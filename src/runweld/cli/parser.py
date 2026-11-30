@@ -1,4 +1,4 @@
-"""Strict 14-branch CLI parser (5 base + 9 stages, 0 dual-purpose commands)."""
+"""Strict 15-branch CLI parser (6 base + 9 stages, 0 dual-purpose commands)."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def build_parser() -> TreeParser:
     top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
 
     # =========================================================================
-    # 5 BASE COMMANDS: help, onboard, next, task, admin
+    # 6 BASE COMMANDS: help, onboard, next, task, admin, ui
     # =========================================================================
 
     # 1. help

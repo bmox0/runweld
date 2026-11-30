@@ -27,7 +27,7 @@ def _read_optional_text(path: Path) -> str | None:
         return None
     try:
         return path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 
@@ -55,8 +55,10 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
     try:
         routed = _route_task(project, task_dir, st)
         next_actions = routed.get("actions") or []
-    except RunweldError as exc:
-        next_actions = [{"kind": "wait", "summary": f"{exc.code}: {exc.message}"}]
+    except (RunweldError, OSError) as exc:
+        code = exc.code if isinstance(exc, RunweldError) else "io-error"
+        msg = exc.message if isinstance(exc, RunweldError) else str(exc)
+        next_actions = [{"kind": "wait", "summary": f"{code}: {msg}"}]
 
     ask_actions = [a for a in next_actions if a.get("kind") == "ask"]
     needs_human = st.get("status") == "active" and len(ask_actions) > 0
@@ -134,7 +136,7 @@ def build_state_snapshot(project: Path) -> tuple[dict[str, Any], str]:
         except RunweldError:
             continue
 
-    # Sort: Waiting on Human first, then Active/Running, then Archive (newest created first inside each)
+    # Sort: Waiting on Human first, then Active/Running, then Archive (alphabetical by id inside each)
     def _sort_key(t: dict[str, Any]) -> tuple[int, str]:
         if t["status"] == "active" and t["needs_human"]:
             bucket = 0

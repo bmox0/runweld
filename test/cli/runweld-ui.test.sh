@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 python3 -B - <<'PY'
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -8,7 +9,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.request
 
@@ -64,16 +64,24 @@ with tempfile.TemporaryDirectory() as td:
         st, _h, hz = http_get(f"{base_url}/healthz")
         assert st == 200 and json.loads(hz)["ok"] is True
         assert http_post(f"{base_url}/api/state") == 405
+        # DNS rebinding guard: non-loopback Host header rejected with 403
+        st403, _h, _b = http_get(f"{base_url}/api/state", {"Host": "evil.example.com"})
+        assert st403 == 403
 
-        # 2. Empty project state + ETag 304 caching
+        # Out-of-range --port returns clean RunweldError (no traceback)
+        bad_port = run_cli(["ui", "--port", "70000", "--no-open"], cwd=repo)
+        assert bad_port.returncode == 1 and "bad-port" in bad_port.stderr
+
+        # 2. Empty project state + RFC 9110 ETag 304 caching (quoted, weak W/, comma list, *)
         st, hdrs, body = http_get(f"{base_url}/api/state")
         assert st == 200
         etag1 = hdrs.get("ETag")
         assert etag1
         data1 = json.loads(body)
         assert data1["tasks"] == []
-        st304, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": etag1})
-        assert st304 == 304
+        for inm in (etag1, f"W/{etag1}", f'"other", {etag1}', "*"):
+            st304, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": inm})
+            assert st304 == 304, f"expected 304 for If-None-Match={inm!r}, got {st304}"
 
         # 3. Create 2 parallel tasks: one waiting on human (`spec`), one cruising in `build`
         a = json.loads(
@@ -118,9 +126,20 @@ with tempfile.TemporaryDirectory() as td:
         assert by_id["feat-build"]["stage"] == "build"
         assert len(by_id["feat-build"]["plan"]["phases"]) == 1
 
-        # Repeating with new ETag returns 304 and zero repo mutations
+        # Repeating with new ETag returns 304 and zero repo/task mutations
+        def _hash_tasks_dir(root: Path) -> str:
+            h = hashlib.sha256()
+            troot = root / ".runweld" / "tasks"
+            for p in sorted(troot.rglob("*")):
+                if p.is_file():
+                    h.update(str(p.relative_to(troot)).encode())
+                    h.update(p.read_bytes())
+            return h.hexdigest()
+
+        before_hash = _hash_tasks_dir(repo)
         st3, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": etag2})
         assert st3 == 304
+        assert _hash_tasks_dir(repo) == before_hash
         assert git_run(["status", "--porcelain"], cwd=repo) == ""
     finally:
         proc.send_signal(signal.SIGINT)

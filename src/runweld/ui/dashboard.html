@@ -217,7 +217,8 @@
                 <h1 class="mono text-[22px] font-semibold tracking-tight m-0 leading-tight">{{ task.id }}</h1>
                 <span v-if="task.needs_human" class="tag-ac px-2.5 py-0.5 rounded-full">нужно решение · {{ task.stage }}</span>
                 <span v-else-if="task.status === 'active'" class="tag-in px-2.5 py-0.5 rounded-full">в работе · {{ task.stage }}</span>
-                <span v-else class="tag-ok px-2.5 py-0.5 rounded-full">✓ {{ task.status }}</span>
+                <span v-else-if="task.status === 'merged'" class="tag-ok px-2.5 py-0.5 rounded-full">✓ merged</span>
+                <span v-else class="tag-muted px-2.5 py-0.5 rounded-full">· {{ task.status }}</span>
                 <span v-if="task.bug" class="tag-wn px-2 py-0.5 rounded-full">--bug</span>
               </div>
               <p class="text-[14px] ink-muted mt-1 mb-0">{{ task.goal }}</p>
@@ -536,6 +537,7 @@
         const dagFullscreen = ref(false);
         const dag = ref({ x: 16, y: 18, k: 0.84 });
         let lastEtag = '';
+        let pollSeq = 0;
         let timer = null;
         let dragState = null;
 
@@ -594,9 +596,11 @@
         });
 
         async function pollState(force = false) {
+          const seq = ++pollSeq;
           try {
             const headers = (!force && lastEtag) ? { 'If-None-Match': lastEtag } : {};
             const res = await fetch('/api/state', { headers, cache: 'no-store' });
+            if (seq !== pollSeq) return;
             connected.value = true;
             if (res.status === 304) {
               loading.value = false;
@@ -605,6 +609,7 @@
             if (!res.ok) return;
             lastEtag = res.headers.get('ETag') || '';
             const data = await res.json();
+            if (seq !== pollSeq) return;
             project.value = data.project || project.value;
             tasks.value = data.tasks || [];
             if (!selectedId.value || !tasks.value.some(t => t.id === selectedId.value)) {
@@ -615,6 +620,7 @@
             }
             loading.value = false;
           } catch (_err) {
+            if (seq !== pollSeq) return;
             connected.value = false;
             loading.value = false;
           }
@@ -640,7 +646,10 @@
           if ((t.skipped_stages || []).includes(stId)) return 'skipped';
           const cur = stageIndex(t.stage);
           if (t.status === 'merged' || idx < cur) return 'done';
-          if (idx === cur) return t.needs_human ? 'human' : 'current';
+          if (idx === cur) {
+            if (t.status !== 'active') return 'closed';
+            return t.needs_human ? 'human' : 'current';
+          }
           return 'upcoming';
         }
         function stageBoxClass(t, stId, idx) {
@@ -648,6 +657,7 @@
           if (s === 'done') return 'bx-ok';
           if (s === 'human') return 'bx-need';
           if (s === 'current') return 'bx-in';
+          if (s === 'closed') return 'bx-agt opacity-80';
           if (s === 'skipped') return 'bx-fut opacity-50';
           return 'bx-fut opacity-80 hover:opacity-100';
         }

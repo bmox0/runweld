@@ -19,8 +19,11 @@ def spec_dir(root: Path) -> Path:
     return root / "docs" / "spec"
 
 
+H3_RULE_RE = re.compile(r"^###\s+([a-z0-9][a-z0-9-]*)(?:\s*[—-]\s*(.*))?$")
+
+
 def parse_area_file(text: str) -> dict[str, Any]:
-    """Parse a docs/spec/<area>.md file into {title, about, rules: {id: {text, why, done}}}."""
+    """Parse a docs/spec/<area>.md file (both `## rule` and `### rule — summary` formats)."""
     lines = text.splitlines()
     title = ""
     about = ""
@@ -34,6 +37,10 @@ def parse_area_file(text: str) -> dict[str, Any]:
         elif line.startswith("## "):
             current_rule = line[3:].strip()
             rules[current_rule] = {"body": [], "why": "", "done": []}
+        elif (m3 := H3_RULE_RE.match(line)) is not None:
+            current_rule = m3.group(1)
+            summary = (m3.group(2) or "").strip()
+            rules[current_rule] = {"body": [summary] if summary else [], "why": "", "done": []}
         elif current_rule is not None:
             if line.startswith("Why:"):
                 rules[current_rule]["why"] = line.removeprefix("Why:").strip()
@@ -41,6 +48,8 @@ def parse_area_file(text: str) -> dict[str, Any]:
                 rules[current_rule]["done"].append(line.removeprefix("Done:").strip())
             elif line.strip() or rules[current_rule]["body"]:
                 rules[current_rule]["body"].append(line)
+        elif not about and line.strip() and title:
+            about = line.strip()
     for r in rules.values():
         while r["body"] and not r["body"][-1].strip():
             r["body"].pop()
@@ -320,6 +329,7 @@ def check_spec_draft(tree: Path, spec_file: Path, base: str) -> dict[str, Any]:
         "title": parsed["title"],
         "none": parsed["none"],
         "entry_count": len(parsed["entries"]),
+        "touched_areas": sorted({e["area"] for e in parsed["entries"]}),
         "areas": working,
         "raw_text": text,
     }
@@ -334,17 +344,17 @@ def apply_spec_draft(tree: Path, spec_file: Path, base: str, folder: str) -> dic
     sdir.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
 
-    # Remove areas that became empty
-    existing = {p.stem for p in sdir.glob("*.md") if p.name != "README.md"}
     target_areas = checked["areas"]
-    for obsolete in sorted(existing - set(target_areas)):
-        (sdir / f"{obsolete}.md").unlink(missing_ok=True)
-        written.append(f"docs/spec/{obsolete}.md (deleted)")
-
-    for area, data in sorted(target_areas.items()):
+    touched = set(checked["touched_areas"])
+    # Only write/delete areas actually touched by this spec draft (never overwrite untouched areas!)
+    for area in sorted(touched):
         p = sdir / f"{area}.md"
-        atomic_write_text(p, render_area_file(area, data))
-        written.append(f"docs/spec/{area}.md")
+        if area not in target_areas:
+            p.unlink(missing_ok=True)
+            written.append(f"docs/spec/{area}.md (deleted)")
+        else:
+            atomic_write_text(p, render_area_file(area, target_areas[area]))
+            written.append(f"docs/spec/{area}.md")
 
     readme = sdir / "README.md"
     atomic_write_text(readme, render_readme(target_areas))

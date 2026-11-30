@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from v8_helpers import git_run, make_repo, onboard_repo, run_cli
 
-# 1. Exact 14-branch tree and zero removed/legacy commands
+# 1. Exact 15-branch tree (6 base + 9 stages) and zero removed/legacy commands
 parser = build_parser()
 expected_l1 = {
     "help", "onboard", "next", "task", "admin", "ui",

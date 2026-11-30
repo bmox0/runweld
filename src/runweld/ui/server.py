@@ -6,8 +6,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import signal
-import socket
 import threading
 from typing import Any
 from urllib.parse import urlparse
@@ -15,21 +15,46 @@ import webbrowser
 
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import require_project_root
-from runweld.state.store import find_task_dir
+from runweld.state.store import find_task_dir, infer_task_from_cwd
 from runweld.ui.snapshot import build_state_snapshot
 
 DASHBOARD_HTML_PATH = Path(__file__).with_name("dashboard.html")
+LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
 
 
-def _pick_free_loopback_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def _is_loopback_host(host_header: str | None) -> bool:
+    if not host_header:
+        return True
+    return LOOPBACK_HOST_RE.match(host_header.strip()) is not None
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """RFC 9110 §13.1.2 If-None-Match weak comparison (supports *, weak W/\"...\", and lists)."""
+    if not if_none_match:
+        return False
+    raw = if_none_match.strip()
+    if raw == "*":
+        return True
+    for part in raw.split(","):
+        token = part.strip()
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token.startswith('"') and token.endswith('"') and len(token) >= 2:
+            token = token[1:-1]
+        if token == etag:
+            return True
+    return False
 
 
 def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTPServer:
     """Create a ThreadingHTTPServer bound strictly to 127.0.0.1."""
-    chosen_port = port if port is not None else _pick_free_loopback_port()
+    if port is not None and not (1 <= port <= 65535):
+        raise RunweldError(
+            "bad-port",
+            f"invalid port {port} (expected 1..65535)",
+            "pass a port between 1 and 65535 or omit `--port` for auto-selection",
+        )
+    bind_port = 0 if port is None else port
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -53,7 +78,19 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
             if body:
                 self.wfile.write(body)
 
+        def _check_host(self) -> bool:
+            if not _is_loopback_host(self.headers.get("Host")):
+                self._send_bytes(
+                    HTTPStatus.FORBIDDEN,
+                    b'{"error":"forbidden-host"}',
+                    "application/json; charset=utf-8",
+                )
+                return False
+            return True
+
         def do_GET(self) -> None:  # noqa: N802
+            if not self._check_host():
+                return
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 if not DASHBOARD_HTML_PATH.is_file():
@@ -66,8 +103,7 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
             if path == "/api/state":
                 payload, etag = build_state_snapshot(project)
                 quoted = f'"{etag}"'
-                if_none_match = (self.headers.get("If-None-Match") or "").strip()
-                if if_none_match == quoted or if_none_match == etag:
+                if _etag_matches(self.headers.get("If-None-Match"), etag):
                     self.send_response(HTTPStatus.NOT_MODIFIED)
                     self.send_header("ETag", quoted)
                     self.send_header("Cache-Control", "no-store")
@@ -90,6 +126,8 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
             self._send_bytes(HTTPStatus.NOT_FOUND, b'{"error":"not-found"}', "application/json; charset=utf-8")
 
         def _reject_mutation(self) -> None:
+            if not self._check_host():
+                return
             self._send_bytes(
                 HTTPStatus.METHOD_NOT_ALLOWED,
                 b'{"error":"read-only"}',
@@ -103,11 +141,11 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
         do_PATCH = _reject_mutation
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", chosen_port), Handler)
-    except OSError as exc:
+        server = ThreadingHTTPServer(("127.0.0.1", bind_port), Handler)
+    except (OSError, OverflowError) as exc:
         raise RunweldError(
             "port-unavailable",
-            f"cannot bind 127.0.0.1:{chosen_port}: {exc}",
+            f"cannot bind 127.0.0.1:{bind_port}: {exc}",
             "choose another port with `--port N` or omit `--port` for auto-selection",
         ) from None
     server.daemon_threads = True
@@ -116,6 +154,7 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
 
 def cmd_ui(args: Any) -> int:
     project = require_project_root()
+    selected_id = args.id or infer_task_from_cwd(project)
     if args.id and find_task_dir(project, args.id) is None:
         raise RunweldError(
             "no-task",
@@ -126,8 +165,8 @@ def cmd_ui(args: Any) -> int:
     server = create_ui_server(project, port=args.port)
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}"
-    if args.id:
-        url += f"?task={args.id}"
+    if selected_id:
+        url += f"?task={selected_id}"
 
     stop_once = threading.Event()
 
@@ -136,14 +175,14 @@ def cmd_ui(args: Any) -> int:
             stop_once.set()
             threading.Thread(target=server.shutdown, daemon=True).start()
 
-    prev_int = signal.signal(signal.SIGINT, _request_shutdown)
-    prev_term = signal.signal(signal.SIGTERM, _request_shutdown)
-
-    print(f"Runweld UI (read-only): {url}", flush=True)
-    if not args.no_open:
-        webbrowser.open(url)
-
+    prev_int = signal.getsignal(signal.SIGINT)
+    prev_term = signal.getsignal(signal.SIGTERM)
     try:
+        signal.signal(signal.SIGINT, _request_shutdown)
+        signal.signal(signal.SIGTERM, _request_shutdown)
+        print(f"Runweld UI (read-only): {url}", flush=True)
+        if not args.no_open:
+            webbrowser.open(url)
         server.serve_forever(poll_interval=0.2)
     finally:
         server.server_close()
