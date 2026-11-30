@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>runweld ui</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <style>
+    :root {
+      --b1: oklch(15% 0 0);
+      --b2: oklch(18% 0 0);
+      --b3: oklch(22% 0 0);
+      --c: oklch(85% 0.01 265);
+      --ac: oklch(70% 0.17 50);
+      --ok: oklch(75% 0.2 150);
+      --wn: oklch(85% 0.15 90);
+      --in: oklch(80% 0.15 200);
+      --bl: oklch(68% 0.16 245);
+      --muted: color-mix(in oklch, var(--c) 62%, transparent);
+      --faint: color-mix(in oklch, var(--c) 38%, transparent);
+      --line: color-mix(in oklch, var(--c) 20%, transparent);
+      --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+      --mono: ui-monospace, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--b1);
+      color: var(--c);
+      font: 14px/1.5 var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    code, pre, .mono { font-family: var(--mono); }
+    .surface-1 { background: var(--b1); }
+    .surface-2 { background: var(--b2); }
+    .surface-3 { background: var(--b3); }
+    .ink { color: var(--c); }
+    .ink-muted { color: var(--muted); }
+    .ink-faint { color: var(--faint); }
+    .bdr { border-color: var(--line); }
+
+    .bx-agt { background: var(--b3); border: 1.2px solid var(--line); }
+    .bx-ok  { background: color-mix(in oklch, var(--ok) 11%, var(--b1)); border: 1.2px solid color-mix(in oklch, var(--ok) 70%, transparent); color: var(--c); }
+    .bx-in  { background: color-mix(in oklch, var(--in) 11%, var(--b1)); border: 1.4px solid var(--in); color: var(--c); }
+    .bx-own { background: color-mix(in oklch, var(--ac) 12%, var(--b1)); border: 1.4px solid var(--ac); color: var(--c); }
+    .bx-need { background: color-mix(in oklch, var(--ac) 20%, var(--b1)); border: 2.5px solid var(--ac); color: var(--c); }
+    .bx-note { background: color-mix(in oklch, var(--wn) 8%, var(--b1)); border: 1.2px dashed var(--wn); color: var(--c); }
+    .bx-fut { background: transparent; border: 1.2px dashed var(--faint); color: var(--muted); }
+
+    .tag-ac { background: var(--ac); color: oklch(15% 0 0); font-weight: 700; font-size: 10.5px; }
+    .tag-in { background: var(--in); color: oklch(15% 0 0); font-weight: 700; font-size: 10.5px; }
+    .tag-ok { background: var(--ok); color: oklch(15% 0 0); font-weight: 700; font-size: 10.5px; }
+    .tag-wn { background: transparent; color: var(--wn); border: 1px dashed var(--wn); font-weight: 600; font-size: 10.5px; }
+    .tag-muted { background: var(--b3); color: var(--muted); border: 1px solid var(--line); font-weight: 600; font-size: 10.5px; }
+
+    .dot-grid {
+      background-color: var(--b1);
+      background-image: radial-gradient(color-mix(in oklch, var(--c) 14%, transparent) 1px, transparent 1px);
+      background-size: 18px 18px;
+    }
+    .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+    .scroll-thin::-webkit-scrollbar-track { background: transparent; }
+    .scroll-thin::-webkit-scrollbar-thumb { background: color-mix(in oklch, var(--c) 20%, transparent); border-radius: 99px; }
+
+    .svg-bx-ok   { fill: color-mix(in oklch, var(--ok) 11%, var(--b1)); stroke: color-mix(in oklch, var(--ok) 70%, transparent); }
+    .svg-bx-in   { fill: color-mix(in oklch, var(--in) 11%, var(--b1)); stroke: var(--in); }
+    .svg-bx-wait { fill: var(--b3); stroke: var(--line); }
+    .svg-bx-sel  { stroke-width: 2.6 !important; }
+    .svg-t1 { fill: var(--c); font-size: 12.5px; font-weight: 600; font-family: var(--sans); }
+    .svg-t2 { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
+    .svg-ar { fill: none; stroke: var(--muted); stroke-width: 1.5; color: var(--muted); }
+    .svg-ar-ok { fill: none; stroke: color-mix(in oklch, var(--ok) 75%, transparent); stroke-width: 1.8; color: color-mix(in oklch, var(--ok) 75%, transparent); }
+  </style>
+</head>
+<body class="h-screen overflow-hidden flex flex-col">
+  <div id="app" class="h-full flex flex-col">
+    <!-- TOP BAR -->
+    <header class="shrink-0 surface-2 border-b bdr px-5 py-2.5 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-7 h-7 rounded-md flex items-center justify-center mono font-bold text-xs" style="background:var(--ok);color:oklch(15% 0 0)">rw</div>
+        <div class="flex items-baseline gap-2.5">
+          <span class="font-semibold text-[15px] tracking-tight">runweld ui</span>
+          <span class="mono text-[12px] ink-muted">{{ project.name }} · {{ project.branch }}</span>
+        </div>
+        <span v-if="connected" class="tag-in px-2 py-0.5 rounded-full inline-flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 rounded-full" style="background:oklch(15% 0 0)"></span>
+          live · 1.5s
+        </span>
+        <span v-else class="tag-ac px-2 py-0.5 rounded-full">
+          сервер остановлен
+        </span>
+      </div>
+
+      <div class="flex items-center gap-3 text-[12.5px]">
+        <span v-if="waitingTasks.length" class="tag-ac px-2.5 py-0.5 rounded-full">
+          нужно решение: {{ waitingTasks.length }}
+        </span>
+        <span class="tag-muted px-2.5 py-0.5 rounded-full mono">
+          в работе: {{ runningTasks.length }}
+        </span>
+        <button @click="pollState(true)" class="surface-3 border bdr px-2 py-0.5 rounded text-[11.5px] ink-muted hover:ink cursor-pointer">
+          ↻ обновить
+        </button>
+        <span class="ink-faint text-[12px]">только чтение · 127.0.0.1</span>
+      </div>
+    </header>
+
+    <!-- EMPTY STATE (NO TASKS YET) -->
+    <div v-if="!loading && tasks.length === 0" class="flex-1 grid place-items-center p-8 surface-1">
+      <div class="max-w-lg w-full p-6 rounded-xl surface-2 border bdr text-center space-y-3">
+        <div class="mono text-[13px]" style="color:var(--in)">{{ project.path }}</div>
+        <h2 class="text-[20px] font-semibold m-0">Пока нет задач Runweld</h2>
+        <p class="text-[13.5px] ink-muted m-0">
+          Запусти первую задачу в терминале — она сразу появится здесь в реальном времени.
+        </p>
+        <code class="block text-[12.5px] surface-1 border bdr px-3 py-2 rounded-lg">
+          runweld task start my-feature --goal "Describe the task"
+        </code>
+      </div>
+    </div>
+
+    <!-- MAIN COCKPIT SHELL -->
+    <div v-else-if="task" class="flex-1 min-h-0 flex">
+      <!-- LEFT SIDEBAR: 3 STRICTLY SEPARATED STATUS GROUPS -->
+      <aside class="w-[300px] shrink-0 surface-2 border-r bdr flex flex-col min-h-0">
+        <div class="flex-1 overflow-y-auto scroll-thin p-3 space-y-4">
+          <!-- Group 1: WAITING ON HUMAN -->
+          <div>
+            <div class="flex items-center justify-between px-1 mb-2">
+              <span class="text-[12px] font-semibold uppercase tracking-wide" style="color:var(--ac)">Нужно решение</span>
+              <span class="tag-ac px-1.5 py-0 rounded-full">{{ waitingTasks.length }}</span>
+            </div>
+            <div v-if="waitingTasks.length" class="space-y-2">
+              <button
+                v-for="t in waitingTasks" :key="t.id"
+                @click="selectTask(t.id)"
+                :class="selectedId === t.id ? 'bx-need' : 'bx-own opacity-90 hover:opacity-100'"
+                class="w-full text-left p-3 rounded-lg transition cursor-pointer"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="mono text-[12.5px] font-semibold truncate">{{ t.id }}</span>
+                  <span v-if="t.bug" class="tag-wn px-1.5 py-0 rounded-full">bug</span>
+                </div>
+                <p class="text-[12px] ink-muted mt-0.5 line-clamp-2 leading-snug">{{ t.goal }}</p>
+                <div class="mt-2 flex items-center justify-between gap-2">
+                  <span class="tag-ac px-2 py-0.5 rounded-full">{{ t.checkpoint_label || t.stage }}</span>
+                  <span class="mono text-[11px] ink-muted">{{ stageIndex(t.stage) + 1 }}/9</span>
+                </div>
+                <div class="mt-2 grid grid-cols-9 gap-1">
+                  <div v-for="(st, idx) in stages" :key="st.id" class="h-1 rounded-full" :style="{ background: miniBarColor(t, idx) }"></div>
+                </div>
+              </button>
+            </div>
+            <div v-else class="px-2 py-2 text-[12px] ink-faint bx-fut rounded-lg">Нет задач, ждущих решения</div>
+          </div>
+
+          <!-- Group 2: ACTIVE / RUNNING -->
+          <div>
+            <div class="flex items-center justify-between px-1 mb-2">
+              <span class="text-[12px] font-semibold uppercase tracking-wide" style="color:var(--in)">В работе</span>
+              <span class="tag-in px-1.5 py-0 rounded-full">{{ runningTasks.length }}</span>
+            </div>
+            <div v-if="runningTasks.length" class="space-y-2">
+              <button
+                v-for="t in runningTasks" :key="t.id"
+                @click="selectTask(t.id)"
+                :class="selectedId === t.id ? 'bx-in' : 'bx-agt hover:brightness-110'"
+                class="w-full text-left p-3 rounded-lg transition cursor-pointer"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="mono text-[12.5px] font-semibold truncate">{{ t.id }}</span>
+                  <span class="mono text-[11px] px-1.5 py-0.5 rounded" style="background:color-mix(in oklch, var(--in) 18%, var(--b1));color:var(--in)">{{ t.stage }}</span>
+                </div>
+                <p class="text-[12px] ink-muted mt-0.5 line-clamp-2 leading-snug">{{ t.goal }}</p>
+                <div class="mt-2 grid grid-cols-9 gap-1">
+                  <div v-for="(st, idx) in stages" :key="st.id" class="h-1 rounded-full" :style="{ background: miniBarColor(t, idx) }"></div>
+                </div>
+              </button>
+            </div>
+            <div v-else class="px-2 py-2 text-[12px] ink-faint bx-fut rounded-lg">Нет активных задач</div>
+          </div>
+
+          <!-- Group 3: DONE / ARCHIVE -->
+          <div>
+            <button @click="showArchive = !showArchive" class="w-full flex items-center justify-between px-1 mb-2 cursor-pointer">
+              <span class="text-[12px] font-semibold uppercase tracking-wide ink-muted">Завершены ({{ archiveTasks.length }})</span>
+              <span class="mono text-[11px] ink-faint">{{ showArchive ? '−' : '+' }}</span>
+            </button>
+            <div v-if="showArchive" class="space-y-1.5">
+              <button
+                v-for="t in archiveTasks" :key="t.id"
+                @click="selectTask(t.id)"
+                :class="selectedId === t.id ? 'bx-ok' : 'surface-1 border bdr opacity-75 hover:opacity-100'"
+                class="w-full text-left p-2.5 rounded-lg transition cursor-pointer"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="mono text-[12px] font-semibold truncate">{{ t.id }}</span>
+                  <span class="mono text-[10.5px]" :style="{ color: t.status === 'merged' ? 'var(--ok)' : 'var(--muted)' }">
+                    {{ t.status === 'merged' ? '✓' : '·' }} {{ t.status }}
+                  </span>
+                </div>
+                <p class="text-[11.5px] ink-muted mt-0.5 truncate">{{ t.goal }}</p>
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- RIGHT WORKSPACE -->
+      <div class="flex-1 min-w-0 flex flex-col min-h-0 surface-1">
+        <!-- TOP FULL-WIDTH HEADER + HORIZONTAL 9-STAGE PIPELINE -->
+        <section class="shrink-0 px-6 pt-4 pb-4 border-b bdr space-y-3.5">
+          <div class="flex items-start justify-between gap-4 flex-wrap">
+            <div>
+              <div class="flex items-center gap-2.5 flex-wrap">
+                <h1 class="mono text-[22px] font-semibold tracking-tight m-0 leading-tight">{{ task.id }}</h1>
+                <span v-if="task.needs_human" class="tag-ac px-2.5 py-0.5 rounded-full">нужно решение · {{ task.stage }}</span>
+                <span v-else-if="task.status === 'active'" class="tag-in px-2.5 py-0.5 rounded-full">в работе · {{ task.stage }}</span>
+                <span v-else class="tag-ok px-2.5 py-0.5 rounded-full">✓ {{ task.status }}</span>
+                <span v-if="task.bug" class="tag-wn px-2 py-0.5 rounded-full">--bug</span>
+              </div>
+              <p class="text-[14px] ink-muted mt-1 mb-0">{{ task.goal }}</p>
+            </div>
+            <div class="flex items-center gap-2 mono text-[12px] flex-wrap">
+              <span class="surface-2 border bdr px-2.5 py-1 rounded-md"><span class="ink-muted">branch:</span> {{ task.branch }}</span>
+              <span v-if="task.port" class="surface-2 border bdr px-2.5 py-1 rounded-md"><span class="ink-muted">port:</span> <span style="color:var(--ok)">{{ task.port }}</span></span>
+              <span class="surface-2 border bdr px-2.5 py-1 rounded-md"><span class="ink-muted">primary:</span> {{ task.executors.primary }}</span>
+              <span class="surface-2 border bdr px-2.5 py-1 rounded-md"><span class="ink-muted">secondary:</span> {{ task.executors.secondary }}</span>
+            </div>
+          </div>
+
+          <!-- HORIZONTAL 9-STAGE PIPELINE -->
+          <div class="flex items-center gap-1 overflow-x-auto scroll-thin pb-0.5">
+            <template v-for="(st, idx) in stages" :key="st.id">
+              <button
+                @click="onStageClick(st.id)"
+                :class="stageBoxClass(task, st.id, idx)"
+                class="shrink-0 px-3 py-1.5 rounded-lg text-left transition cursor-pointer flex items-center gap-2.5"
+              >
+                <span class="w-5 h-5 rounded-full mono text-[10.5px] font-bold grid place-items-center shrink-0" :style="stageDotStyle(task, st.id, idx)">
+                  {{ stageState(task, st.id, idx) === 'done' ? '✓' : (stageState(task, st.id, idx) === 'skipped' ? '–' : idx + 1) }}
+                </span>
+                <div>
+                  <div class="mono text-[12.5px] font-semibold leading-tight" :class="stageState(task, st.id, idx) === 'skipped' ? 'line-through' : ''">
+                    {{ st.id === 'grill' && task.bug ? 'grill bug' : st.id }}
+                  </div>
+                  <div class="text-[11px] ink-muted leading-tight mt-0.5">{{ st.short }}</div>
+                </div>
+              </button>
+              <div v-if="idx < stages.length - 1" class="shrink-0 w-4 h-[1.5px]" :style="{ background: idx < stageIndex(task.stage) || task.status === 'merged' ? 'color-mix(in oklch, var(--ok) 65%, transparent)' : 'var(--line)' }"></div>
+            </template>
+            <span v-if="task.rounds_count > 0" class="ml-2 shrink-0 tag-wn px-2.5 py-1 rounded-full mono">
+              ↻ rounds: {{ task.rounds_count }}
+            </span>
+          </div>
+        </section>
+
+        <!-- BOTTOM 2-COLUMN COCKPIT -->
+        <div class="flex-1 min-h-0 grid grid-cols-12 divide-x bdr" style="--tw-divide-opacity:1;border-color:var(--line)">
+          <!-- CENTER: READING PANE + HUMAN CHECKPOINT BANNER -->
+          <section class="col-span-7 flex flex-col min-h-0 surface-1">
+            <div v-if="task.needs_human" class="shrink-0 mx-5 mt-4 p-3.5 rounded-lg bx-need flex items-start justify-between gap-4">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="tag-ac px-2 py-0.5 rounded-full">нужно решение</span>
+                  <span class="font-semibold text-[13.5px]">{{ task.checkpoint_label }}</span>
+                </div>
+                <p class="text-[13px] ink-muted mt-1 mb-0">{{ task.human_prompt }}</p>
+                <code v-if="task.next_command" class="block mt-2 text-[12px] surface-1 border bdr px-2.5 py-1.5 rounded truncate">{{ task.next_command }}</code>
+              </div>
+              <button v-if="task.next_command" @click="copyCmd(task.next_command)" class="shrink-0 tag-ac px-3 py-1.5 rounded-md cursor-pointer hover:brightness-110 transition">
+                {{ copied === task.next_command ? '✓ скопировано' : 'копировать' }}
+              </button>
+            </div>
+
+            <!-- Tabs -->
+            <div class="shrink-0 px-5 pt-3 border-b bdr flex gap-1.5 overflow-x-auto scroll-thin">
+              <button
+                v-for="tab in detailTabs" :key="tab.id"
+                @click="activeTab = tab.id"
+                :style="activeTab === tab.id ? { borderBottomColor: 'var(--in)', color: 'var(--c)' } : { borderBottomColor: 'transparent', color: 'var(--muted)' }"
+                class="px-3 py-2 text-[13px] font-semibold border-b-2 transition whitespace-nowrap cursor-pointer"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
+
+            <!-- Tab Content -->
+            <div class="flex-1 overflow-y-auto scroll-thin px-6 py-4 space-y-3">
+              <template v-if="activeTab === 'next'">
+                <div class="text-[12px] font-semibold uppercase tracking-wide ink-muted">Следующие шаги (`runweld next`)</div>
+                <div v-if="task.next_actions.length" class="space-y-2.5">
+                  <div v-for="(a, i) in task.next_actions" :key="i" class="p-3.5 rounded-lg" :class="a.kind === 'ask' ? 'bx-own' : 'bx-agt'">
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <span :class="actionTagClass(a.kind)" class="px-2 py-0.5 rounded-full mono">{{ a.kind }}</span>
+                      <span v-if="a.role" class="mono text-[11.5px] ink-muted">{{ a.role }}</span>
+                    </div>
+                    <div class="text-[13.5px]">{{ a.summary }}</div>
+                    <div v-if="a.command" class="mt-2 flex items-center gap-2">
+                      <code class="flex-1 text-[12px] surface-1 border bdr px-2.5 py-1.5 rounded overflow-x-auto">{{ a.command }}</code>
+                      <button @click="copyCmd(a.command)" class="surface-3 border bdr px-2 py-1 rounded text-[11px] ink-muted hover:ink cursor-pointer">
+                        {{ copied === a.command ? '✓' : 'copy' }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="p-4 rounded-lg bx-ok text-[13.5px]">Все этапы выполнены. Остаточных действий нет.</div>
+              </template>
+
+              <template v-else-if="activeTab === 'spec'">
+                <div v-if="task.spec && task.spec.approved" class="p-3 rounded-lg bx-ok text-[12.5px] mono">
+                  ✓ spec approved by {{ task.spec.approved.by }} ({{ task.spec.status }})
+                </div>
+                <pre v-if="task.artifacts.spec_md" class="mono text-[12.5px] leading-relaxed surface-2 border bdr p-4 rounded-lg whitespace-pre-wrap m-0">{{ task.artifacts.spec_md }}</pre>
+                <div v-else class="p-4 rounded-lg bx-fut text-[13px]">Файл `spec.md` ещё не создан.</div>
+              </template>
+
+              <template v-else-if="activeTab === 'plan'">
+                <div v-if="task.artifacts.summary_md" class="p-4 rounded-lg bx-ok">
+                  <div class="mono text-[11.5px] font-semibold uppercase mb-1" style="color:var(--ok)">summary.md</div>
+                  <pre class="font-sans text-[13.5px] leading-relaxed whitespace-pre-wrap m-0">{{ task.artifacts.summary_md }}</pre>
+                </div>
+                <pre v-if="task.artifacts.plan_md" class="mono text-[12.5px] leading-relaxed surface-2 border bdr p-4 rounded-lg whitespace-pre-wrap m-0">{{ task.artifacts.plan_md }}</pre>
+                <div v-else class="p-4 rounded-lg bx-fut text-[13px]">Файл `plan.md` ещё не создан.</div>
+              </template>
+
+              <template v-else-if="activeTab === 'review'">
+                <div class="text-[12px] font-semibold uppercase tracking-wide ink-muted">Проверки, Находки &amp; Судья</div>
+                <div v-if="latestChecks.length" class="space-y-1.5">
+                  <div v-for="(c, i) in latestChecks" :key="i" class="flex items-center justify-between p-3 rounded-lg surface-2 border bdr mono text-[12.5px]">
+                    <span>{{ c.cmd }}</span>
+                    <span :style="{ color: c.exit_code === 0 ? 'var(--ok)' : 'var(--ac)' }">exit {{ c.exit_code }} · {{ (c.head || '').slice(0, 8) }}</span>
+                  </div>
+                </div>
+                <div v-if="latestFindings.length" class="space-y-1.5">
+                  <div class="text-[12px] font-semibold uppercase tracking-wide ink-muted pt-2">Находки ревью</div>
+                  <div v-for="f in latestFindings" :key="f.id" class="p-3 rounded-lg surface-2 border bdr text-[12.5px]">
+                    <span class="mono font-semibold" :style="{ color: f.kind === 'defect' ? 'var(--ac)' : 'var(--wn)' }">{{ f.id }} ({{ f.kind }})</span>
+                    <span v-if="f.where" class="mono text-[11.5px] ink-muted ml-2">{{ f.where }}</span>
+                    <div class="mt-1">{{ f.text }}</div>
+                  </div>
+                </div>
+                <div v-if="task.judge.pending_question" class="p-3.5 rounded-lg bx-need text-[13px]">
+                  <div class="mono text-[11.5px] font-semibold mb-1" style="color:var(--ac)">Вопрос судьи</div>
+                  <div>{{ task.judge.pending_question.text }}</div>
+                  <div v-if="task.judge.pending_question.answer" class="mt-1.5 pt-1.5 border-t bdr ink-muted">Ответ: {{ task.judge.pending_question.answer }}</div>
+                </div>
+                <div v-if="task.judge.latest_verdict" class="p-4 rounded-lg bx-in">
+                  <div class="mono text-[12px] font-semibold mb-1" style="color:var(--in)">
+                    Судья: {{ task.judge.latest_verdict.kind }}
+                    <span v-if="task.judge.latest_verdict.engine" class="ink-muted">({{ task.judge.latest_verdict.engine }})</span>
+                  </div>
+                  <div class="text-[13.5px]">{{ task.judge.latest_verdict.report }}</div>
+                </div>
+                <div v-if="!latestChecks.length && !task.judge.latest_verdict" class="p-4 rounded-lg bx-fut text-[13px]">Цикл проверок ещё не запускался.</div>
+              </template>
+
+              <template v-else-if="activeTab === 'human'">
+                <pre v-if="task.artifacts.guide_md" class="mono text-[12.5px] leading-relaxed surface-2 border bdr p-4 rounded-lg whitespace-pre-wrap m-0">{{ task.artifacts.guide_md }}</pre>
+                <div v-else class="p-4 rounded-lg bx-fut text-[13px]">Страница Human Gate ещё не опубликована.</div>
+                <div v-if="task.decisions.length" class="space-y-1.5 pt-2">
+                  <div class="text-[12px] font-semibold uppercase tracking-wide ink-muted">Decided without you</div>
+                  <div v-for="d in task.decisions" :key="d.id" class="p-3 rounded-lg surface-2 border bdr text-[12.5px]">
+                    <div class="font-semibold">{{ d.id }}: {{ d.question }}</div>
+                    <div class="ink-muted mt-0.5">Ответ: {{ d.answer }} · {{ d.why }}</div>
+                  </div>
+                </div>
+                <div v-if="task.notes.length" class="space-y-1.5 pt-2">
+                  <div class="text-[12px] font-semibold uppercase tracking-wide ink-muted">Заметки</div>
+                  <div v-for="n in task.notes" :key="n.n" class="p-3 rounded-lg bx-note text-[12.5px]">
+                    <span class="mono font-semibold">#{{ n.n }} [{{ n.cause }} · {{ n.status }}]</span> — {{ n.text }}
+                  </div>
+                </div>
+              </template>
+
+              <template v-else-if="activeTab === 'history'">
+                <div v-for="(h, hi) in task.history" :key="hi" class="flex items-baseline gap-3 py-2 border-b bdr mono text-[12px]">
+                  <span class="ink-faint shrink-0">{{ formatTime(h.at) }}</span>
+                  <span class="shrink-0 font-semibold" style="color:var(--ok)">{{ h.action }}</span>
+                  <span class="ink-muted font-sans text-[13px]">{{ h.detail }}</span>
+                </div>
+              </template>
+            </div>
+          </section>
+
+          <!-- RIGHT: INTERACTIVE SVG PHASE DAG + INSPECTOR + CHECKS -->
+          <section class="col-span-5 flex flex-col min-h-0 surface-2">
+            <div class="shrink-0 px-4 py-2.5 border-b bdr flex items-center justify-between">
+              <span class="text-[13px] font-semibold">Граф фаз сборки (DAG)</span>
+              <div class="flex items-center gap-1.5">
+                <button @click="zoomDag(1.15)" class="surface-3 border bdr px-2 py-0.5 rounded mono text-[12px] cursor-pointer">+</button>
+                <button @click="zoomDag(0.87)" class="surface-3 border bdr px-2 py-0.5 rounded mono text-[12px] cursor-pointer">−</button>
+                <button @click="resetDag()" class="surface-3 border bdr px-2 py-0.5 rounded text-[11.5px] ink-muted cursor-pointer">Сброс</button>
+                <button v-if="task.plan.phases.length" @click="dagFullscreen = true" class="surface-3 border bdr px-2 py-0.5 rounded text-[11.5px] cursor-pointer">⛶ Развернуть</button>
+              </div>
+            </div>
+
+            <div
+              class="h-[310px] shrink-0 relative dot-grid border-b bdr overflow-hidden cursor-grab active:cursor-grabbing select-none"
+              @wheel.prevent="onDagWheel"
+              @mousedown="onDagDown"
+            >
+              <svg v-if="task.plan.phases.length" class="w-full h-full">
+                <defs>
+                  <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M0,0 L10,5 L0,10 z" fill="currentColor" />
+                  </marker>
+                </defs>
+                <g :transform="`translate(${dag.x},${dag.y}) scale(${dag.k})`">
+                  <path v-for="(edge, ei) in dagLayout.edges" :key="ei" :d="edge.d" :class="edge.done ? 'svg-ar-ok' : 'svg-ar'" marker-end="url(#ah)" />
+                  <g v-for="node in dagLayout.nodes" :key="node.n" :transform="`translate(${node.x},${node.y})`" @click.stop="selectedPhase = node.n" class="cursor-pointer">
+                    <rect width="178" height="60" rx="8" :class="[phaseSvgClass(node.status), selectedPhase === node.n ? 'svg-bx-sel' : '']" />
+                    <text x="12" y="21" class="svg-t1">P{{ node.n }} · {{ node.title.length > 17 ? node.title.slice(0, 16) + '…' : node.title }}</text>
+                    <text x="12" y="38" class="svg-t2">{{ (node.territory[0] || '').slice(0, 24) }}</text>
+                    <rect x="12" y="44" width="76" height="12" rx="6" :fill="phaseBadgeBg(node.status)" />
+                    <text x="50" y="53" text-anchor="middle" style="font-size:9.5px;font-weight:700;fill:oklch(15% 0 0)">{{ node.status }}</text>
+                  </g>
+                </g>
+              </svg>
+              <div v-else class="h-full grid place-items-center text-center p-6">
+                <div>
+                  <div class="text-[13.5px] font-semibold">Граф фаз появится после стадии Plan</div>
+                  <div class="text-[12px] ink-muted mt-1">Текущая стадия: <code style="color:var(--in)">{{ task.stage }}</code></div>
+                </div>
+              </div>
+              <div class="absolute bottom-2 left-3 text-[11px] mono ink-faint surface-1 border bdr px-2 py-0.5 rounded">
+                колесо — зум · drag — сдвиг · клик — детали фазы
+              </div>
+            </div>
+
+            <!-- Phase Inspector + Checks -->
+            <div class="flex-1 overflow-y-auto scroll-thin p-4 space-y-3.5">
+              <div v-if="activePhaseObj" class="p-3.5 rounded-lg surface-1 border bdr space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-[13.5px]">Phase {{ activePhaseObj.n }}: {{ activePhaseObj.title }}</span>
+                  <span class="px-2 py-0.5 rounded-full mono" :class="phaseTagClass(activePhaseObj.status)">{{ activePhaseObj.status }}</span>
+                </div>
+                <div class="mono text-[12px] ink-muted">
+                  Territory: <span class="ink">{{ (activePhaseObj.territory || []).join(', ') }}</span>
+                </div>
+                <div v-if="(activePhaseObj.grants || []).length" class="mono text-[12px]" style="color:var(--wn)">
+                  Grants: {{ activePhaseObj.grants.join(', ') }}
+                </div>
+                <div v-if="(activePhaseObj.waits || []).length" class="mono text-[12px] ink-muted">
+                  Waits: {{ activePhaseObj.waits.map(w => 'P' + w).join(', ') }}
+                </div>
+                <div v-if="activePhaseObj.report" class="pt-1.5 mt-1.5 border-t bdr text-[12.5px]">
+                  <div>{{ activePhaseObj.report.became }}</div>
+                  <div class="mono text-[11.5px] mt-1" style="color:var(--ok)">
+                    {{ (activePhaseObj.report.commits || []).map(c => c.slice(0, 8)).join(', ') }}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="text-[12px] font-semibold uppercase tracking-wide ink-muted mb-2">Проверки на текущем HEAD</div>
+                <div v-if="latestChecks.length" class="space-y-1.5">
+                  <div v-for="(c, i) in latestChecks" :key="i" class="flex items-center justify-between p-2.5 rounded-lg surface-1 border bdr mono text-[12px]">
+                    <span>{{ c.cmd }}</span>
+                    <span :style="{ color: c.exit_code === 0 ? 'var(--ok)' : 'var(--ac)' }">exit {{ c.exit_code }}</span>
+                  </div>
+                </div>
+                <div v-else class="text-[12.5px] ink-faint">Ещё не запускались</div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- FULLSCREEN DAG MODAL -->
+    <div v-if="dagFullscreen && task" class="fixed inset-0 z-50 surface-1 flex flex-col">
+      <div class="shrink-0 surface-2 border-b bdr px-5 py-3 flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <span class="font-semibold text-[15px]">Граф фаз сборки — <span class="mono">{{ task.id }}</span></span>
+          <span class="text-[12.5px] ink-muted">{{ task.plan.phases.length }} фаз</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button @click="resetDag()" class="surface-3 border bdr px-3 py-1 rounded text-[12.5px] cursor-pointer">Сброс</button>
+          <button @click="dagFullscreen = false" class="tag-ac px-3 py-1 rounded cursor-pointer">✕ Закрыть</button>
+        </div>
+      </div>
+      <div class="flex-1 dot-grid overflow-hidden cursor-grab active:cursor-grabbing select-none" @wheel.prevent="onDagWheel" @mousedown="onDagDown">
+        <svg v-if="task.plan.phases.length" class="w-full h-full">
+          <g :transform="`translate(${dag.x + 80},${dag.y + 80}) scale(${dag.k * 1.25})`">
+            <path v-for="(edge, ei) in dagLayout.edges" :key="ei" :d="edge.d" :class="edge.done ? 'svg-ar-ok' : 'svg-ar'" marker-end="url(#ah)" />
+            <g v-for="node in dagLayout.nodes" :key="node.n" :transform="`translate(${node.x},${node.y})`" @click.stop="selectedPhase = node.n" class="cursor-pointer">
+              <rect width="178" height="60" rx="8" :class="[phaseSvgClass(node.status), selectedPhase === node.n ? 'svg-bx-sel' : '']" />
+              <text x="12" y="21" class="svg-t1">P{{ node.n }} · {{ node.title.slice(0, 17) }}</text>
+              <text x="12" y="38" class="svg-t2">{{ (node.territory[0] || '').slice(0, 24) }}</text>
+              <rect x="12" y="44" width="76" height="12" rx="6" :fill="phaseBadgeBg(node.status)" />
+              <text x="50" y="53" text-anchor="middle" style="font-size:9.5px;font-weight:700;fill:oklch(15% 0 0)">{{ node.status }}</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
+
+    const STAGES = [
+      { id: 'grill', short: 'Интервью' },
+      { id: 'prototype', short: 'Прототип' },
+      { id: 'spec', short: 'OpenSpec' },
+      { id: 'plan', short: 'План' },
+      { id: 'build', short: 'Сборка' },
+      { id: 'review', short: 'Ревью' },
+      { id: 'judge', short: 'Судья' },
+      { id: 'human-gate', short: 'Приёмка' },
+      { id: 'finish', short: 'Финиш' },
+    ];
+
+    createApp({
+      setup() {
+        const loading = ref(true);
+        const connected = ref(true);
+        const project = ref({ name: 'runweld', path: '', branch: '' });
+        const tasks = ref([]);
+        const initialTask = new URLSearchParams(location.search).get('task') || '';
+        const selectedId = ref(initialTask);
+        const showArchive = ref(true);
+        const activeTab = ref('next');
+        const detailTabs = [
+          { id: 'next', label: 'Next & Actions' },
+          { id: 'spec', label: 'Spec' },
+          { id: 'plan', label: 'Plan & Summary' },
+          { id: 'review', label: 'Review & Judge' },
+          { id: 'human', label: 'Human Gate' },
+          { id: 'history', label: 'History' },
+        ];
+        const selectedPhase = ref(null);
+        const copied = ref('');
+        const dagFullscreen = ref(false);
+        const dag = ref({ x: 16, y: 18, k: 0.84 });
+        let lastEtag = '';
+        let timer = null;
+        let dragState = null;
+
+        const waitingTasks = computed(() => tasks.value.filter(t => t.status === 'active' && t.needs_human));
+        const runningTasks = computed(() => tasks.value.filter(t => t.status === 'active' && !t.needs_human));
+        const archiveTasks = computed(() => tasks.value.filter(t => t.status !== 'active'));
+        const task = computed(() => tasks.value.find(t => t.id === selectedId.value) || tasks.value[0] || null);
+        const activePhaseObj = computed(() => {
+          if (!task.value) return null;
+          const phases = task.value.plan?.phases || [];
+          return phases.find(p => p.n === selectedPhase.value) || phases[0] || null;
+        });
+        const latestChecks = computed(() => task.value?.review?.latest_cycle?.checks || []);
+        const latestFindings = computed(() => task.value?.review?.latest_cycle?.findings || []);
+
+        const dagLayout = computed(() => {
+          const phases = task.value?.plan?.phases || [];
+          const depthMap = {};
+          const getDepth = (p) => {
+            if (depthMap[p.n] !== undefined) return depthMap[p.n];
+            if (!p.waits || !p.waits.length) return (depthMap[p.n] = 0);
+            const d = 1 + Math.max(...p.waits.map(w => {
+              const parent = phases.find(x => x.n === w);
+              return parent ? getDepth(parent) : 0;
+            }));
+            return (depthMap[p.n] = d);
+          };
+          const cols = {};
+          phases.forEach(p => {
+            const c = getDepth(p);
+            (cols[c] = cols[c] || []).push(p);
+          });
+          const pos = {};
+          const nodes = [];
+          Object.entries(cols).forEach(([cStr, list]) => {
+            const col = Number(cStr);
+            list.forEach((p, row) => {
+              const x = col * 226;
+              const y = row * 82 + (list.length === 1 ? 42 : 0);
+              pos[p.n] = { x, y, status: p.status };
+              nodes.push({ ...p, x, y });
+            });
+          });
+          const edges = [];
+          phases.forEach(p => {
+            (p.waits || []).forEach(w => {
+              const a = pos[w], b = pos[p.n];
+              if (!a || !b) return;
+              const x1 = a.x + 178, y1 = a.y + 30;
+              const x2 = b.x - 2, y2 = b.y + 30;
+              const mx = (x1 + x2) / 2;
+              edges.push({ d: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`, done: a.status === 'done' });
+            });
+          });
+          return { nodes, edges };
+        });
+
+        async function pollState(force = false) {
+          try {
+            const headers = (!force && lastEtag) ? { 'If-None-Match': lastEtag } : {};
+            const res = await fetch('/api/state', { headers, cache: 'no-store' });
+            connected.value = true;
+            if (res.status === 304) {
+              loading.value = false;
+              return;
+            }
+            if (!res.ok) return;
+            lastEtag = res.headers.get('ETag') || '';
+            const data = await res.json();
+            project.value = data.project || project.value;
+            tasks.value = data.tasks || [];
+            if (!selectedId.value || !tasks.value.some(t => t.id === selectedId.value)) {
+              selectedId.value = tasks.value[0]?.id || '';
+            }
+            if (task.value && !selectedPhase.value && task.value.plan?.phases?.length) {
+              selectedPhase.value = task.value.plan.phases[0].n;
+            }
+            loading.value = false;
+          } catch (_err) {
+            connected.value = false;
+            loading.value = false;
+          }
+        }
+
+        onMounted(() => {
+          pollState(true);
+          timer = setInterval(() => pollState(false), 1500);
+        });
+        onUnmounted(() => { if (timer) clearInterval(timer); });
+
+        function selectTask(id) {
+          selectedId.value = id;
+          const t = tasks.value.find(x => x.id === id);
+          selectedPhase.value = t?.plan?.phases?.[0]?.n || null;
+          dag.value = { x: 16, y: 18, k: 0.84 };
+          if (t?.stage === 'spec') activeTab.value = 'spec';
+          else if (t?.stage === 'human-gate') activeTab.value = 'human';
+          else activeTab.value = 'next';
+        }
+        function stageIndex(stId) { return STAGES.findIndex(s => s.id === stId); }
+        function stageState(t, stId, idx) {
+          if ((t.skipped_stages || []).includes(stId)) return 'skipped';
+          const cur = stageIndex(t.stage);
+          if (t.status === 'merged' || idx < cur) return 'done';
+          if (idx === cur) return t.needs_human ? 'human' : 'current';
+          return 'upcoming';
+        }
+        function stageBoxClass(t, stId, idx) {
+          const s = stageState(t, stId, idx);
+          if (s === 'done') return 'bx-ok';
+          if (s === 'human') return 'bx-need';
+          if (s === 'current') return 'bx-in';
+          if (s === 'skipped') return 'bx-fut opacity-50';
+          return 'bx-fut opacity-80 hover:opacity-100';
+        }
+        function stageDotStyle(t, stId, idx) {
+          const s = stageState(t, stId, idx);
+          if (s === 'done') return { background: 'var(--ok)', color: 'oklch(15% 0 0)' };
+          if (s === 'human') return { background: 'var(--ac)', color: 'oklch(15% 0 0)' };
+          if (s === 'current') return { background: 'var(--in)', color: 'oklch(15% 0 0)' };
+          return { background: 'var(--b3)', color: 'var(--muted)' };
+        }
+        function miniBarColor(t, idx) {
+          const cur = stageIndex(t.stage);
+          if (t.status === 'merged' || idx < cur) return 'var(--ok)';
+          if (idx === cur) return t.needs_human ? 'var(--ac)' : 'var(--in)';
+          return 'var(--b3)';
+        }
+        function onStageClick(stId) {
+          if (stId === 'spec') activeTab.value = 'spec';
+          else if (stId === 'plan') activeTab.value = 'plan';
+          else if (stId === 'review' || stId === 'judge') activeTab.value = 'review';
+          else if (stId === 'human-gate') activeTab.value = 'human';
+          else activeTab.value = 'next';
+        }
+        function phaseSvgClass(s) {
+          if (s === 'done') return 'svg-bx-ok';
+          if (s === 'in progress') return 'svg-bx-in';
+          return 'svg-bx-wait';
+        }
+        function phaseBadgeBg(s) {
+          if (s === 'done') return 'var(--ok)';
+          if (s === 'in progress') return 'var(--in)';
+          return 'var(--faint)';
+        }
+        function phaseTagClass(s) {
+          if (s === 'done') return 'tag-ok';
+          if (s === 'in progress') return 'tag-in';
+          return 'tag-muted';
+        }
+        function actionTagClass(k) {
+          if (k === 'ask') return 'tag-ac';
+          if (k === 'run') return 'tag-ok';
+          return 'tag-in';
+        }
+        function formatTime(iso) {
+          if (!iso) return '';
+          return iso.replace('T', ' ').replace('Z', '').slice(5, 16);
+        }
+        function copyCmd(text) {
+          navigator.clipboard?.writeText(text);
+          copied.value = text;
+          setTimeout(() => { if (copied.value === text) copied.value = ''; }, 1500);
+        }
+        function zoomDag(f) { dag.value.k = Math.max(0.45, Math.min(1.9, dag.value.k * f)); }
+        function resetDag() { dag.value = { x: 16, y: 18, k: 0.84 }; }
+        function onDagWheel(e) { zoomDag(e.deltaY < 0 ? 1.1 : 0.91); }
+        function onDagDown(e) {
+          dragState = { sx: e.clientX - dag.value.x, sy: e.clientY - dag.value.y };
+          const move = (ev) => { dag.value.x = ev.clientX - dragState.sx; dag.value.y = ev.clientY - dragState.sy; };
+          const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+          window.addEventListener('mousemove', move);
+          window.addEventListener('mouseup', up);
+        }
+
+        return {
+          loading, connected, project, tasks, waitingTasks, runningTasks, archiveTasks, showArchive,
+          selectedId, task, stages: STAGES, activeTab, detailTabs, selectedPhase, activePhaseObj,
+          latestChecks, latestFindings, dag, dagLayout, dagFullscreen, copied,
+          pollState, selectTask, stageIndex, stageState, stageBoxClass, stageDotStyle, miniBarColor,
+          onStageClick, phaseSvgClass, phaseBadgeBg, phaseTagClass, actionTagClass, formatTime,
+          copyCmd, zoomDag, resetDag, onDagWheel, onDagDown,
+        };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>
