@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python3 -B - <<'PY'
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path("test/cli").resolve()))
+from v8_helpers import git_run, make_repo, onboard_repo, run_cli
+
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td)
+    repo = make_repo(tmp)
+    onboard_repo(repo)
+
+    # Launch 2 parallel tasks (Tab A: feature, Tab B: bug with merge-request finish)
+    a = json.loads(run_cli(["task", "start", "feat-search", "--goal", "Add search", "--json"], cwd=repo, check=True).stdout)
+    b = json.loads(run_cli(["task", "start", "fix-greet", "--goal", "Fix greet", "--bug", "--finish-how", "merge-request", "--json"], cwd=repo, check=True).stdout)
+    tree_a, tdir_a = Path(a["worktree"]), Path(a["task_dir"])
+    tree_b, tdir_b = Path(b["worktree"]), Path(b["task_dir"])
+
+    # Root next lists both parallel tasks
+    rn = json.loads(run_cli(["next", "--json"], cwd=repo, check=True).stdout)
+    assert {t["id"] for t in rn["tasks"]} == {"feat-search", "fix-greet"}
+
+    # --- TAB A: full rails including review finding + fix + combined judge round+question + hybrid land + ff-only merge + cleanup_pending ---
+    run_cli(["grill", "skip", "--reason", "Clear"], cwd=tree_a, check=True)
+    run_cli(["prototype", "skip", "--reason", "Backend only"], cwd=tree_a, check=True)
+    run_cli(["spec", "start"], cwd=tree_a, check=True)
+    (tdir_a / "spec.md").write_text(
+        "# Search\n\n## Why\nFast lookup.\n\n## Spec\n+ search#basic\nAbout: Search rules\nCase-insensitive match.\nWhy: Predictable UX.\nDone: 'hi' matches 'Hi'.\n",
+        encoding="utf-8",
+    )
+    run_cli(["spec", "check"], cwd=tree_a, check=True)
+    run_cli(["spec", "approve", "--by", "Oleg", "--words", "Approved spec"], cwd=tree_a, check=True)
+
+    run_cli(["plan", "start"], cwd=tree_a, check=True)
+    (tdir_a / "plan.md").write_text(
+        "# Add search\n\nGate: normal\n\n## Phases\n\n### Phase 1: Search\nTerritory: src/search.py\nWaits: none\n\n## Done\n\n1. Search finds matches\n",
+        encoding="utf-8",
+    )
+    run_cli(["plan", "compile"], cwd=tree_a, check=True)
+    (tdir_a / "summary.md").write_text("Implement search in `src/search.py`.\n", encoding="utf-8")
+    rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_a, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "Go"], cwd=tree_a, check=True)
+
+    run_cli(["build", "phase", "start", "1"], cwd=tree_a, check=True)
+    (tree_a / "src" / "search.py").write_text("def search(q, xs): return [x for x in xs if q in x]\n", encoding="utf-8")
+    git_run(["add", "src/search.py"], cwd=tree_a)
+    git_run(["commit", "-m", "feat: search"], cwd=tree_a)
+    sha1 = git_run(["rev-parse", "HEAD"], cwd=tree_a)
+    run_cli(["build", "phase", "report", "1", "--became", "Added search", "--commit", sha1, "--check", "scripts/check", "passed"], cwd=tree_a, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree_a, check=True)
+
+    # Review cycle 1: defect found -> fix loop -> re-verify
+    cyc = json.loads(run_cli(["review", "start", "--json"], cwd=tree_a, check=True).stdout)
+    h1 = git_run(["rev-parse", "HEAD"], cwd=tree_a)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0", "--head", h1], cwd=tree_a, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h1], cwd=tree_a, check=True)
+    rb = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, check=True).stdout)
+    run_cli(["review", "finding", "--assignment", rb["assignment"], "--range", rb["range"], "--kind", "defect", "--where", "src/search.py:1", "--text", "Case-sensitive bug"], cwd=tree_a, check=True)
+    run_cli(["review", "complete", "--assignment", rb["assignment"], "--range", rb["range"]], cwd=tree_a, check=True)
+    cap = tdir_a / "artifacts" / "done1.txt"
+    cap.write_text("ok\n", encoding="utf-8")
+    run_cli(["review", "verify", "result", "--cycle", str(cyc["id"]), "--head", h1, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, check=True)
+
+    # Fix loop
+    run_cli(["review", "fix", "start"], cwd=tree_a, check=True)
+    run_cli(["review", "fix", "brief"], cwd=tree_a, check=True)
+    (tree_a / "src" / "search.py").write_text("def search(q, xs): return [x for x in xs if q.lower() in x.lower()]\n", encoding="utf-8")
+    git_run(["add", "src/search.py"], cwd=tree_a)
+    git_run(["commit", "-m", "fix: case insensitive"], cwd=tree_a)
+    h2 = git_run(["rev-parse", "HEAD"], cwd=tree_a)
+    run_cli(["review", "fix", "report", "--became", "Made case-insensitive", "--commit", h2], cwd=tree_a, check=True)
+    run_cli(["review", "fix", "done"], cwd=tree_a, check=True)
+
+    # Re-record checks, review, verify on h2
+    run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0", "--head", h2], cwd=tree_a, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h2], cwd=tree_a, check=True)
+    rb2 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, check=True).stdout)
+    run_cli(["review", "complete", "--assignment", rb2["assignment"], "--range", rb2["range"]], cwd=tree_a, check=True)
+    run_cli(["review", "verify", "result", "--cycle", str(cyc["id"]), "--head", h2, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, check=True)
+
+    # Judge combined round + question -> question survives round!
+    run_cli(["judge", "brief"], cwd=tree_a, check=True)
+    run_cli(
+        ["judge", "verdict", "round", "--report", "Guard empty query", "--predicted", "round", "--engine", "gpt-5", "--note", "Empty query returns []", "bug", "--question", "Sort results?"],
+        cwd=tree_a, check=True,
+    )
+    run_cli(["build", "round", "start"], cwd=tree_a, check=True)
+    (tree_a / "src" / "search.py").write_text("def search(q, xs): return [] if not q else [x for x in xs if q.lower() in x.lower()]\n", encoding="utf-8")
+    git_run(["add", "src/search.py"], cwd=tree_a)
+    git_run(["commit", "-m", "fix: empty query"], cwd=tree_a)
+    h3 = git_run(["rev-parse", "HEAD"], cwd=tree_a)
+    run_cli(["build", "round", "report", "--became", "Guarded empty query", "--commit", h3], cwd=tree_a, check=True)
+    c2 = json.loads(run_cli(["build", "round", "done", "--json"], cwd=tree_a, check=True).stdout)
+
+    run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0", "--head", h3], cwd=tree_a, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h3], cwd=tree_a, check=True)
+    rb3 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, check=True).stdout)
+    run_cli(["review", "complete", "--assignment", rb3["assignment"], "--range", rb3["range"]], cwd=tree_a, check=True)
+    run_cli(["review", "verify", "result", "--cycle", str(c2["cycle"]), "--head", h3, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, check=True)
+
+    # Pass refused until question answered
+    assert "question-unanswered" in run_cli(["judge", "verdict", "pass", "--report", "nope"], cwd=tree_a).stderr
+    run_cli(["judge", "answer", "--text", "Keep original order"], cwd=tree_a, check=True)
+    run_cli(["judge", "brief"], cwd=tree_a, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "Ship it"], cwd=tree_a, check=True)
+
+    # Hybrid land: mismatch -> revert -> clean squash -> verify!
+    run_cli(["judge", "land", "backup"], cwd=tree_a, check=True)
+    (tree_a / "src" / "search.py").write_text("# accidental edit\n", encoding="utf-8")
+    git_run(["add", "src/search.py"], cwd=tree_a)
+    git_run(["commit", "-m", "oops"], cwd=tree_a)
+    assert "land-tree-mismatch" in run_cli(["judge", "land", "verify"], cwd=tree_a).stderr
+    run_cli(["judge", "land", "revert"], cwd=tree_a, check=True)
+    git_run(["reset", "--soft", a["base"]], cwd=tree_a)
+    git_run(["commit", "-m", "feat: add search with spec"], cwd=tree_a)
+    run_cli(["judge", "land", "verify"], cwd=tree_a, check=True)
+
+    # Human gate + finish with unknown ignored file -> cleanup_pending -> retry cleanup!
+    run_cli(["human-gate", "page", "write", "--guide", "Check search."], cwd=tree_a, check=True)
+    run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "Accepted"], cwd=tree_a, check=True)
+    (tree_a / ".gitignore").write_text("/.runweld/\n*.tmp\n", encoding="utf-8")
+    git_run(["checkout", "--", ".gitignore"], cwd=tree_a)
+    # Place an ignored leftover inside .runweld/dummy or add ignored file via git info/exclude
+    (repo / ".git" / "info" / "exclude").write_text("*.scratch\n", encoding="utf-8")
+    leftover = tree_a / "keep.scratch"
+    leftover.write_text("temp\n", encoding="utf-8")
+    fin_a = json.loads(run_cli(["finish", "apply", "--json"], cwd=tree_a, check=True).stdout)
+    assert fin_a["status"] == "merged" and fin_a["cleanup_pending"] == ["keep.scratch"]
+    assert tree_a.is_dir()
+    leftover.unlink()
+    run_cli(["finish", "cleanup", "feat-search"], cwd=repo, check=True)
+    assert not tree_a.exists()
+
+    # --- TAB B: bug branch + merge-request finish (`link` + `confirm`) ---
+    run_cli(["grill", "bug", "start"], cwd=tree_b, check=True)
+    red = tdir_b / "artifacts" / "red.patch"
+    red.write_text("diff\n", encoding="utf-8")
+    run_cli(["grill", "bug", "done", "--result", "wrong greeting", "--command", "scripts/test", "--artifact", str(red)], cwd=tree_b, check=True)
+    run_cli(["spec", "approve", "--none", "--reason", "bugfix", "--by", "Oleg", "--words", "ok"], cwd=tree_b, check=True)
+    run_cli(["plan", "start"], cwd=tree_b, check=True)
+    (tdir_b / "plan.md").write_text("# Fix greet\n\nGate: small\n\n## Phases\n\n### Phase 1: Fix\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greet returns hello — you check\n", encoding="utf-8")
+    run_cli(["plan", "compile"], cwd=tree_b, check=True)
+    (tdir_b / "summary.md").write_text("Fix greet in src/app.py.\n", encoding="utf-8")
+    rev_b = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev_b, "--by", "Oleg", "--words", "ok"], cwd=tree_b, check=True)
+    run_cli(["build", "phase", "start", "1"], cwd=tree_b, check=True)
+    (tree_b / "src" / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
+    git_run(["add", "src/app.py"], cwd=tree_b)
+    git_run(["commit", "-m", "fix: greet"], cwd=tree_b)
+    hb = git_run(["rev-parse", "HEAD"], cwd=tree_b)
+    run_cli(["build", "phase", "report", "1", "--became", "Fixed greet", "--commit", hb, "--check", "scripts/check", "passed"], cwd=tree_b, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree_b, check=True)
+    run_cli(["review", "start"], cwd=tree_b, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0", "--head", hb], cwd=tree_b, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", hb], cwd=tree_b, check=True)
+    rbb = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_b, check=True).stdout)
+    run_cli(["review", "complete", "--assignment", rbb["assignment"], "--range", rbb["range"]], cwd=tree_b, check=True)
+    run_cli(["judge", "brief"], cwd=tree_b, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "Clean bugfix", "--predicted", "pass", "--engine", "gpt-5"], cwd=tree_b, check=True)
+    run_cli(["judge", "land", "backup"], cwd=tree_b, check=True)
+    run_cli(["judge", "land", "verify"], cwd=tree_b, check=True)
+    run_cli(["human-gate", "page", "write", "--guide", "Check greet", "--message", "fix: greet returns hello"], cwd=tree_b, check=True)
+    run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "ok"], cwd=tree_b, check=True)
+    run_cli(["finish", "apply"], cwd=tree_b, check=True)
+    run_cli(["finish", "link", "https://github.com/example/repo/pull/42"], cwd=tree_b, check=True)
+    fin_b = json.loads(run_cli(["finish", "confirm", "--json"], cwd=tree_b, check=True).stdout)
+    assert fin_b["status"] == "merged" and not tree_b.exists()
+
+print("ok")
+PY

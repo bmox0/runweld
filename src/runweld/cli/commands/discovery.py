@@ -1,0 +1,352 @@
+"""Stage 1 (grill & grill bug) and Stage 2 (prototype) handlers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from runweld.engine.machine import (
+    has_open_questions,
+    record_history,
+    require_onboarded,
+    require_stage,
+    transition,
+)
+from runweld.errors import RunweldError
+from runweld.git_ops.verify import head_sha, require_on_branch, require_project_root
+from runweld.guides.loader import load_stage_guide
+from runweld.state.schema import require_nonempty
+from runweld.state.store import mutate_state, resolve_task_dir
+
+
+def _emit(payload: dict[str, Any], *, as_json: bool, msg: str) -> int:
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(msg)
+    return 0
+
+
+def _resolve_artifact(project: Path, task_dir: Path, raw_path: str) -> str:
+    p = Path(raw_path)
+    if not p.is_absolute():
+        # Check relative to task_dir/artifacts, task_dir, or cwd
+        for base in (task_dir / "artifacts", task_dir, Path.cwd(), project):
+            cand = (base / p).resolve()
+            if cand.is_file():
+                p = cand
+                break
+    if not p.is_file():
+        raise RunweldError(
+            "missing-artifact",
+            f"artifact file {raw_path!r} does not exist",
+            f"create the artifact file (e.g. under `{task_dir / 'artifacts'}`) and pass its path",
+        )
+    return str(p)
+
+
+# ---------------------------------------------------------------------------
+# Stage 1a: grill {start|save|done|skip|guide} (feature branch)
+# ---------------------------------------------------------------------------
+
+def cmd_grill_guide(_args: Any) -> int:
+    print(load_stage_guide("grill"), end="")
+    return 0
+
+
+def cmd_grill_start(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "grill")
+        if st["bug"]:
+            raise RunweldError(
+                "bug-task",
+                f"task `{tid}` is a bug task — use `runweld grill bug start {tid}`",
+                f"run `runweld grill bug start {tid}`",
+            )
+        bucket = st["discovery"]["grill"]
+        if bucket["status"] == "active":
+            return _emit(bucket, as_json=args.json, msg=f"Grill already active for `{tid}`.")
+        bucket["status"] = "active"
+        record_history(st, "grill.start", "interview started")
+    return _emit(bucket, as_json=args.json, msg=f"Started grill for `{tid}`.")
+
+
+def cmd_grill_save(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "grill")
+        if st["bug"]:
+            raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld grill bug save {tid}`")
+        bucket = st["discovery"]["grill"]
+        if bucket["status"] != "active":
+            raise RunweldError("not-started", "grill has not been started yet", f"run `runweld grill start {tid}` first")
+        if args.result is not None:
+            bucket["result"] = require_nonempty(args.result, "--result")
+        if args.clear_questions:
+            bucket["questions"] = []
+        if args.question:
+            for q in args.question:
+                q_clean = require_nonempty(q, "--question")
+                if q_clean not in bucket["questions"]:
+                    bucket["questions"].append(q_clean)
+        record_history(st, "grill.save", f"questions={len(bucket['questions'])}")
+    return _emit(bucket, as_json=args.json, msg=f"Saved grill progress for `{tid}` (open questions: {len(bucket['questions'])}).")
+
+
+def cmd_grill_done(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    result = require_nonempty(args.result, "--result")
+    with mutate_state(tdir) as st:
+        require_stage(st, "grill")
+        if st["bug"]:
+            raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld grill bug done {tid}`")
+        bucket = st["discovery"]["grill"]
+        if bucket["status"] != "active":
+            raise RunweldError("not-started", "grill has not been started yet", f"run `runweld grill start {tid}` first")
+        # FIXES 7.3.0 REGRESSION #1: NEVER wipe open questions on `done`!
+        open_qs = has_open_questions(bucket)
+        if open_qs:
+            raise RunweldError(
+                "open-questions",
+                f"cannot complete grill while {len(open_qs)} question(s) remain open: {open_qs[0]!r}",
+                f"answer them with the human, then run `runweld grill save {tid} --clear-questions --result \"...\"` before `grill done`",
+            )
+        bucket["result"] = result
+        bucket["status"] = "done"
+        next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
+        transition(st, next_stage, action="grill.done", detail=result)
+    return _emit(
+        {"id": tid, "stage": next_stage, "grill": bucket},
+        as_json=args.json,
+        msg=f"Grill completed for `{tid}`. Next stage: `{next_stage}`.",
+    )
+
+
+def cmd_grill_skip(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    reason = require_nonempty(args.reason, "--reason")
+    with mutate_state(tdir) as st:
+        require_stage(st, "grill")
+        if st["bug"]:
+            raise RunweldError("cannot-skip-bug", "bug reproduction cannot be skipped", f"use `runweld grill bug start {tid}`")
+        if st["route"]["grill"] == "take":
+            raise RunweldError("route-required", "grill is required by task route (`take`) and cannot be skipped", f"run `runweld grill start {tid}`")
+        bucket = st["discovery"]["grill"]
+        open_qs = has_open_questions(bucket)
+        if open_qs:
+            raise RunweldError("open-questions", "cannot skip grill while open questions remain", "clear answered questions first")
+        bucket["status"] = "skipped"
+        bucket["reason"] = reason
+        next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
+        transition(st, next_stage, action="grill.skip", detail=reason)
+    return _emit(
+        {"id": tid, "stage": next_stage, "grill": bucket},
+        as_json=args.json,
+        msg=f"Grill skipped for `{tid}`. Next stage: `{next_stage}`.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 1b: grill bug {start|save|done|guide} (bug branch — NO skip!)
+# ---------------------------------------------------------------------------
+
+def cmd_grill_bug_guide(_args: Any) -> int:
+    print(load_stage_guide("grill-bug"), end="")
+    return 0
+
+
+def _require_bug_base(project: Path, st: dict[str, Any]) -> None:
+    tree = project / st["worktree"]
+    require_on_branch(tree, st["branch"])
+    if head_sha(tree) != st["base"]:
+        raise RunweldError(
+            "not-on-base",
+            f"bug reproduction must run on task base {st['base'][:12]}, current HEAD is {head_sha(tree)[:12]}",
+            "reproduce the bug on base commit before making fix commits",
+        )
+
+
+def cmd_grill_bug_start(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "grill")
+        if not st["bug"]:
+            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill start {tid}`")
+        _require_bug_base(project, st)
+        bucket = st["discovery"]["bug"]
+        if bucket["status"] == "active":
+            return _emit(bucket, as_json=args.json, msg=f"Bug reproduction already active for `{tid}`.")
+        bucket["status"] = "active"
+        record_history(st, "grill.bug.start", "reproduction started")
+    return _emit(bucket, as_json=args.json, msg=f"Started bug reproduction for `{tid}`.")
+
+
+def cmd_grill_bug_save(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "grill")
+        if not st["bug"]:
+            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill save {tid}`")
+        _require_bug_base(project, st)
+        bucket = st["discovery"]["bug"]
+        if bucket["status"] != "active":
+            raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld grill bug start {tid}` first")
+        if args.result is not None:
+            bucket["result"] = require_nonempty(args.result, "--result")
+        if args.clear_questions:
+            bucket["questions"] = []
+        if args.question:
+            for q in args.question:
+                q_clean = require_nonempty(q, "--question")
+                if q_clean not in bucket["questions"]:
+                    bucket["questions"].append(q_clean)
+        record_history(st, "grill.bug.save", f"questions={len(bucket['questions'])}")
+    return _emit(bucket, as_json=args.json, msg=f"Saved bug investigation for `{tid}`.")
+
+
+def cmd_grill_bug_done(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    result = require_nonempty(args.result, "--result")
+    command = require_nonempty(args.command, "--command")
+    artifact = _resolve_artifact(project, tdir, require_nonempty(args.artifact, "--artifact"))
+    with mutate_state(tdir) as st:
+        require_stage(st, "grill")
+        if not st["bug"]:
+            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill done {tid}`")
+        _require_bug_base(project, st)
+        bucket = st["discovery"]["bug"]
+        if bucket["status"] != "active":
+            raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld grill bug start {tid}` first")
+        open_qs = has_open_questions(bucket)
+        if open_qs:
+            raise RunweldError("open-questions", f"{len(open_qs)} open question(s) remain", "resolve and clear questions before completing")
+        bucket["result"] = result
+        bucket["command"] = command
+        bucket["artifact"] = artifact
+        bucket["status"] = "done"
+        # Converges into `spec` (which can be confirmed with rules or `--none`) -> `plan`
+        transition(st, "spec", action="grill.bug.done", detail=result)
+    return _emit(
+        {"id": tid, "stage": "spec", "bug": bucket},
+        as_json=args.json,
+        msg=f"Bug reproduction confirmed for `{tid}`. Next stage: `spec`.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 2: prototype {start|save|done|skip|guide}
+# ---------------------------------------------------------------------------
+
+def cmd_prototype_guide(_args: Any) -> int:
+    print(load_stage_guide("prototype"), end="")
+    return 0
+
+
+def cmd_prototype_start(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "prototype")
+        bucket = st["discovery"]["prototype"]
+        if bucket["status"] == "active":
+            return _emit(bucket, as_json=args.json, msg=f"Prototype already active for `{tid}`.")
+        bucket["status"] = "active"
+        record_history(st, "prototype.start", "prototype started")
+    return _emit(bucket, as_json=args.json, msg=f"Started prototype for `{tid}`.")
+
+
+def cmd_prototype_save(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "prototype")
+        bucket = st["discovery"]["prototype"]
+        if bucket["status"] != "active":
+            raise RunweldError("not-started", "prototype has not been started", f"run `runweld prototype start {tid}` first")
+        if args.result is not None:
+            bucket["result"] = require_nonempty(args.result, "--result")
+        if args.artifact is not None:
+            bucket["artifact"] = _resolve_artifact(project, tdir, args.artifact)
+        if args.clear_questions:
+            bucket["questions"] = []
+        if args.question:
+            for q in args.question:
+                q_clean = require_nonempty(q, "--question")
+                if q_clean not in bucket["questions"]:
+                    bucket["questions"].append(q_clean)
+        record_history(st, "prototype.save", f"questions={len(bucket['questions'])}")
+    return _emit(bucket, as_json=args.json, msg=f"Saved prototype progress for `{tid}`.")
+
+
+def cmd_prototype_done(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    result = require_nonempty(args.result, "--result")
+    with mutate_state(tdir) as st:
+        require_stage(st, "prototype")
+        bucket = st["discovery"]["prototype"]
+        if bucket["status"] != "active":
+            raise RunweldError("not-started", "prototype has not been started", f"run `runweld prototype start {tid}` first")
+        open_qs = has_open_questions(bucket)
+        if open_qs:
+            raise RunweldError("open-questions", f"{len(open_qs)} open question(s) remain", "resolve and clear questions before completing")
+        artifact = bucket.get("artifact")
+        if args.artifact:
+            artifact = _resolve_artifact(project, tdir, args.artifact)
+        # FIXES 7.3.0 REGRESSION #2: required prototype MUST have an existing artifact!
+        if not artifact:
+            raise RunweldError(
+                "missing-artifact",
+                "completing a prototype requires an existing `--artifact PATH` (or saved artifact)",
+                f"pass `--artifact <path>` pointing to the prototype file or use `runweld prototype skip {tid} --reason ...`",
+            )
+        bucket["result"] = result
+        bucket["artifact"] = artifact
+        bucket["status"] = "done"
+        transition(st, "spec", action="prototype.done", detail=result)
+    return _emit(
+        {"id": tid, "stage": "spec", "prototype": bucket},
+        as_json=args.json,
+        msg=f"Prototype completed for `{tid}`. Next stage: `spec`.",
+    )
+
+
+def cmd_prototype_skip(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    reason = require_nonempty(args.reason, "--reason")
+    with mutate_state(tdir) as st:
+        require_stage(st, "prototype")
+        if st["route"]["prototype"] == "take":
+            raise RunweldError("route-required", "prototype is required by task route (`take`) and cannot be skipped", f"run `runweld prototype start {tid}`")
+        bucket = st["discovery"]["prototype"]
+        if has_open_questions(bucket):
+            raise RunweldError("open-questions", "cannot skip prototype while open questions remain", "clear answered questions first")
+        bucket["status"] = "skipped"
+        bucket["reason"] = reason
+        transition(st, "spec", action="prototype.skip", detail=reason)
+    return _emit(
+        {"id": tid, "stage": "spec", "prototype": bucket},
+        as_json=args.json,
+        msg=f"Prototype skipped for `{tid}`. Next stage: `spec`.",
+    )

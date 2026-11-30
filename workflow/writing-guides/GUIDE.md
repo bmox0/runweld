@@ -20,8 +20,8 @@ stages use it. Give each instruction file a word budget in
 [scripts/word-budgets.txt](../../scripts/word-budgets.txt).
 
 Terminal help is separate from the guide. Use the argument definitions in
-[pipeline.py](../build/pipeline.py) for syntax and option summaries, and
-[cli_help.py](../build/cli_help.py) for command descriptions and examples.
+[parser.py](../../src/runweld/cli/parser.py) for syntax and option summaries, and
+[help.py](../../src/runweld/cli/help.py) for command descriptions and examples.
 Say who can act, what is required, what is written, which defaults matter,
 and how to verify success or recover. Show a command that ships. Use uppercase
 placeholders for values the agent must get first. Group commands by the job

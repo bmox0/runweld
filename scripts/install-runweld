@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Install Runweld and its launcher, keeping older releases."""
+"""Install Runweld v8 CLI and its pinned DevSkills 5.0.2 assets into --prefix."""
+
+from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,75 +15,97 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-source = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(source / "workflow/build"))
-
-from runweld_release import MANIFEST, PROGRAM, ReleaseError, atomic_write, manifest_bytes, read_workflow, release_id, verify_release
+SOURCE = Path(__file__).resolve().parents[1]
 
 
-def main():
+def atomic_write(path: Path, data: bytes, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def build_manifest(stage: Path, version: str) -> tuple[bytes, str]:
+    files: dict[str, str] = {}
+    for p in sorted(stage.rglob("*")):
+        if p.is_file() and not p.is_symlink():
+            rel = p.relative_to(stage).as_posix()
+            files[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    payload = json.dumps({"version": version, "files": files}, indent=2, sort_keys=True).encode("utf-8") + b"\n"
+    digest = hashlib.sha256(payload).hexdigest()
+    return payload, f"{version}@{digest[:16]}"
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, default=Path.home() / ".local", help="installation prefix (default: ~/.local)")
     prefix = parser.parse_args().prefix.expanduser().resolve()
+
     store = prefix / "lib" / "runweld"
     releases = store / "releases"
     launcher = prefix / "bin" / "runweld"
-    resources = ("workflow", "agents", "references", "adapters", "scripts", "docs",
-                 "bin")
-    if any(prefix.is_relative_to(source / name) for name in resources):
-        raise ReleaseError("choose an installation prefix outside the release resource directories")
-    version = (source / "VERSION").read_text(encoding="utf-8").strip()
+    version = (SOURCE / "VERSION").read_text(encoding="utf-8").strip()
+
     releases.mkdir(parents=True, exist_ok=True)
-    with (store / "install.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=releases) as tmp:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (store / "install.lock").open("a+") as lock, tempfile.TemporaryDirectory(dir=releases) as tmp:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         stage = Path(tmp) / "release"
         stage.mkdir()
-        if os.path.lexists(launcher):
-            if launcher.is_symlink() or not launcher.is_file():
-                raise ReleaseError(f"{launcher} is not a managed Runweld launcher; choose another --prefix")
-            existing = launcher.read_bytes()
-            if existing != (source / "bin/runweld").read_bytes() and not any(
-                existing == path.read_bytes() for path in (prefix / "lib").glob("*/releases/*/bin/runweld") if path.is_file()
-            ):
-                raise ReleaseError(f"{launcher} is not a managed Runweld launcher; choose another --prefix")
-        for name in resources:
-            shutil.copytree(source / name, stage / name, symlinks=True,
-                            ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-        for name in ("README.md", "LICENSE", "install.sh", "VERSION"):
-            shutil.copy2(source / name, stage / name)
-        manifest = manifest_bytes(stage, version)
-        files = json.loads(manifest)["files"]
-        if "workflow/build/cli_help.py" not in files:
-            raise ReleaseError("missing terminal help: workflow/build/cli_help.py")
-        for file in (*stage.rglob("*.py"), stage / "bin/runweld"):
-            compile(file.read_bytes(), str(file.relative_to(stage)), "exec")
-        read_workflow(stage, files)
-        release = release_id(version, manifest)
-        final = releases / release
-        try:
-            verify_release(store, release)
-        except ReleaseError:
-            (stage / MANIFEST).write_bytes(manifest)
-            replaced = Path(tmp) / "damaged"
-            if os.path.lexists(final):
-                final.rename(replaced)
-            try:
-                stage.rename(final)
-            except OSError:
-                if os.path.lexists(replaced):
-                    replaced.rename(final)
-                raise
-        launcher.parent.mkdir(parents=True, exist_ok=True)
-        # A valid router stays usable even if one release's files later go missing.
-        for origin, target in ((PROGRAM, "route_pipeline.py"), ("workflow/build/runweld_release.py", "runweld_release.py")):
-            atomic_write(store / target, (final / origin).read_bytes())
-        atomic_write(store / "default", (release + "\n").encode())
-        atomic_write(launcher, (final / "bin/runweld").read_bytes(), 0o755)
-    print(f"Installed {release}\nRun {launcher} or add {launcher.parent} to PATH")
+
+        # Copy modular v8 source, launcher, DevSkills 5.0.2 assets, and browser helper
+        for rel_dir in ("src", "bin", "scripts", "adapters"):
+            if (SOURCE / rel_dir).is_dir():
+                shutil.copytree(
+                    SOURCE / rel_dir,
+                    stage / rel_dir,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__", ".DS_Store", "*.pyc"),
+                )
+        devskills_src = SOURCE / "docs" / "devskills" / "5.0.2"
+        if devskills_src.is_dir():
+            shutil.copytree(
+                devskills_src,
+                stage / "assets" / "devskills" / "5.0.2",
+                symlinks=True,
+                ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"),
+            )
+        tab_src = SOURCE / "workflow" / "browser-test" / "tab.mjs"
+        if tab_src.is_file():
+            (stage / "assets" / "browser-test").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tab_src, stage / "assets" / "browser-test" / "tab.mjs")
+        for fname in ("VERSION", "README.md", "LICENSE", "install.sh"):
+            if (SOURCE / fname).is_file():
+                shutil.copy2(SOURCE / fname, stage / fname)
+
+        # Verify every Python module compiles cleanly
+        for py in (*stage.rglob("*.py"), stage / "bin" / "runweld"):
+            compile(py.read_bytes(), str(py.relative_to(stage)), "exec")
+
+        manifest_bytes, rel_id = build_manifest(stage, version)
+        atomic_write(stage / "release.json", manifest_bytes)
+        final = releases / rel_id
+        if final.exists():
+            shutil.rmtree(final)
+        stage.rename(final)
+
+        atomic_write(store / "current", (rel_id + "\n").encode("utf-8"))
+        atomic_write(launcher, (final / "bin" / "runweld").read_bytes(), 0o755)
+
+    print(f"Installed Runweld {rel_id}\nRun {launcher} or add {launcher.parent} to PATH")
+    return 0
 
 
 if __name__ == "__main__":
     try:
-        main()
-    except (ReleaseError, OSError, ValueError, KeyError, SyntaxError) as error:
-        sys.exit(f"install-runweld: {error}")
+        sys.exit(main())
+    except Exception as exc:
+        sys.exit(f"install-runweld: {exc}")

@@ -1,0 +1,47 @@
+# Word budgets: every markdown file under skills/, agents/ and references/.
+# scripts/check fails when a file is over its budget or has no line here.
+# A change that raises a budget names what it removes. Words are counted as
+# whitespace-separated tokens, the way wc -w counts them.
+
+agents/implementer.md 428
+agents/judge.md 100
+agents/reviewer.md 100
+references/CODEX.md 400
+references/VOCABULARY.md 640
+skills/browser-test/SKILL.md 1100
+skills/browser-test/references/WEBSOCKETS.md 300
+skills/bug/SKILL.md 455
+skills/bug/references/condition-based-waiting.md 325
+skills/bug/references/defense-in-depth.md 300
+skills/bug/references/root-cause-tracing.md 325
+skills/build/SKILL.md 981
+skills/build/references/gate.md 359
+skills/build/references/judge.md 700
+skills/build/references/rounds.md 660
+skills/commit-work/SKILL.md 300
+skills/commit-work/references/commit-message-template.md 700
+skills/domain-modeling/SKILL.md 650
+skills/domain-modeling/references/ADR-FORMAT.md 450
+skills/domain-modeling/references/CONTEXT-FORMAT.md 350
+skills/epic/SKILL.md 300
+skills/finish/SKILL.md 465
+skills/grill/SKILL.md 340
+skills/grill/references/INTERVIEW.md 601
+skills/handoff/SKILL.md 450
+skills/land/SKILL.md 440
+skills/plan/SKILL.md 1048
+skills/plan/references/environment-contract.md 325
+skills/plan/references/example.md 532
+skills/prototype/SKILL.md 375
+skills/prototype/references/LOGIC.md 450
+skills/prototype/references/UI.md 400
+skills/retro/SKILL.md 300
+skills/review/SKILL.md 315
+skills/review/references/CRITERIA.md 613
+skills/spec/SKILL.md 350
+skills/spec/references/FORMAT.md 1227
+skills/tdd/SKILL.md 315
+skills/verify/SKILL.md 360
+skills/writing-skills/SKILL.md 1700
+skills/writing-skills/references/GLOSSARY.md 2800
+skills/writing-skills/references/TESTING.md 650

@@ -2,3 +2,5 @@ thoughts/*
 .research/
 .DS_Store
 /.runweld/
+__pycache__/
+*.pyc

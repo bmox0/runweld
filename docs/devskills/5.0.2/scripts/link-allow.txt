@@ -1,0 +1,17 @@
+# check-links.py allowlist — one `path:line:token` per line, `#` comments
+# allowed. Suppresses an R3 finding only when the named token is the one
+# found at that exact path and line; a different token on the same line, or
+# a second legacy token sharing the line with an allowlisted one, is still
+# reported. An entry that matches nothing today — the line moved, the token
+# isn't there, the file is gone — is itself reported, as ALLOWLIST, and
+# fails the check.
+
+# "diagnose" as an ordinary verb — "Use these to diagnose issues the user
+# may be having with the skill" — not a reference to the old Superpowers
+# `diagnose` skill.
+skills/writing-skills/SKILL.md:95:diagnose
+
+# "brainstorming" as a generic example class of skill — "a brainstorming
+# skill should predictably diverge" — illustrating Predictability, not
+# naming the old Superpowers `brainstorming` skill.
+skills/writing-skills/references/GLOSSARY.md:11:brainstorming

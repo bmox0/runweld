@@ -1,0 +1,1036 @@
+"""Stage 5 (build) and Stage 6 (review — parallel checks/reviewer/verify/fix)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+from typing import Any
+
+from runweld.engine.machine import (
+    record_history,
+    require_onboarded,
+    require_stage,
+    transition,
+)
+from runweld.errors import RunweldError
+from runweld.git_ops.verify import (
+    changed_files_in_commit,
+    changed_files_range,
+    commit_is_after_base,
+    dirty_paths,
+    git,
+    head_sha,
+    is_ancestor,
+    norm_rel,
+    path_inside_roots,
+    require_clean_tree,
+    require_on_branch,
+    require_project_root,
+    resolve_commit,
+)
+from runweld.git_ops.worktree import run_task_setup
+from runweld.guides.loader import browser_tab_script, load_role_guide, load_stage_guide
+from runweld.spec.engine import apply_spec_draft
+from runweld.state.schema import (
+    FINDING_KINDS,
+    VERIFY_OUTCOMES,
+    require_nonempty,
+    utc_now,
+)
+from runweld.state.store import (
+    atomic_write_text,
+    load_state,
+    mutate_state,
+    resolve_task_dir,
+)
+
+MAX_FIXES_PER_CYCLE = 2
+
+
+def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str]) -> int:
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        for line in lines:
+            print(line)
+    return 0
+
+
+def _phase_by_n(st: dict[str, Any], n: int) -> dict[str, Any]:
+    for ph in st["plan"]["phases"]:
+        if ph["n"] == n:
+            return ph
+    raise RunweldError("no-phase", f"phase {n} does not exist in plan", "check `runweld task status --details`")
+
+
+def _all_phases_done(st: dict[str, Any]) -> bool:
+    return bool(st["plan"]["phases"]) and all(ph["status"] == "done" for ph in st["plan"]["phases"])
+
+
+def _current_cycle(st: dict[str, Any]) -> dict[str, Any]:
+    cycles = st["review"]["cycles"]
+    if not cycles:
+        raise RunweldError("no-cycle", "review has not been started yet", f"run `runweld review start {st['id']}`")
+    return cycles[-1]
+
+
+def _open_round(st: dict[str, Any]) -> dict[str, Any] | None:
+    rounds = st.get("rounds", [])
+    if rounds and rounds[-1]["status"] == "open":
+        return rounds[-1]
+    return None
+
+
+def _open_fix(cycle: dict[str, Any]) -> dict[str, Any] | None:
+    fixes = cycle.get("fixes", [])
+    if fixes and fixes[-1]["status"] == "open":
+        return fixes[-1]
+    return None
+
+
+def _review_assignment(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tuple[str, str]:
+    """Return (assignment_id, commit_range) for the current review scope."""
+    finished_fixes = [f for f in cycle["fixes"] if f["status"] == "done"]
+    if finished_fixes:
+        idx = len(finished_fixes)
+        base = finished_fixes[-1]["before_head"]
+        return f"cycle-{cycle['id']}-fix-{idx}", f"{base}..{head}"
+    return f"cycle-{cycle['id']}-initial", f"{st['base']}..{head}"
+
+
+def checks_satisfied(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tuple[bool, list[str], list[str]]:
+    """Return (all_recorded, missing_cmds, failed_required_cmds) for exact HEAD."""
+    full_cmds = list((st["run"].get("checks") or {}).get("full") or [])
+    req_cmds = set((st["run"].get("checks") or {}).get("required") or [])
+    recorded = {
+        rec["cmd"]: rec
+        for rec in cycle.get("checks", [])
+        if rec.get("head") == head
+    }
+    missing = [c for c in full_cmds if c not in recorded]
+    failed_req = [c for c in full_cmds if c in recorded and recorded[c]["exit_code"] != 0 and c in req_cmds]
+    return len(missing) == 0, missing, failed_req
+
+
+def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
+    """Return the unified open fix list: failed checks, open defects, failed verify cases."""
+    items: list[dict[str, Any]] = []
+    # Failed full checks on current HEAD
+    latest_checks: dict[str, dict[str, Any]] = {}
+    for rec in cycle.get("checks", []):
+        if rec.get("head") == head:
+            latest_checks[rec["cmd"]] = rec
+    for idx, (cmd, rec) in enumerate(latest_checks.items(), start=1):
+        if rec["exit_code"] != 0:
+            items.append({"id": f"check-{idx}", "kind": "check", "summary": f"`{cmd}` exited {rec['exit_code']}"})
+    # Open defects not closed by a later fix
+    for f in cycle.get("findings", []):
+        if f["kind"] == "defect" and f.get("status", "open") == "open":
+            items.append({"id": f["id"], "kind": "defect", "summary": f"{f.get('where') or ''} {f['text']}".strip()})
+    # Latest verify outcome per case
+    latest_res: dict[int, dict[str, Any]] = {}
+    for r in cycle.get("results", []):
+        if r.get("head") == head:
+            latest_res[r["case"]] = r
+    for case_n, r in sorted(latest_res.items()):
+        if r["outcome"] == "failed":
+            items.append({"id": f"done-{case_n}", "kind": "verify", "summary": r.get("detail") or f"Done #{case_n} failed"})
+    return items
+
+
+# ---------------------------------------------------------------------------
+# Stage 5: build
+# ---------------------------------------------------------------------------
+
+def cmd_build_guide(_args: Any) -> int:
+    print(load_stage_guide("build"), end="")
+    return 0
+
+
+def cmd_build_start(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        if not st["plan"].get("approved"):
+            raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        info = run_task_setup(project, tdir, st, preview=False)
+        record_history(st, "build.start", f"port={info['port']}")
+    return _emit(
+        {"id": tid, "stage": "build", "worktree": str(tree), "setup": info},
+        as_json=args.json,
+        lines=[
+            f"Build ready for `{tid}` in {tree}",
+            f"Ready phases: {[p['n'] for p in st['plan']['phases'] if p['status'] == 'waiting' and not p['waits']]}",
+        ],
+    )
+
+
+def cmd_build_phase_start(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        if _open_round(st):
+            raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        ph = _phase_by_n(st, args.n)
+        if ph["status"] == "in progress":
+            raise RunweldError("already-started", f"Phase {args.n} is already in progress")
+        if ph["status"] == "done" and not args.note:
+            raise RunweldError("phase-done", f"Phase {args.n} is already done", "pass `--note \"...\"` only if intentionally reopening it")
+        for dep in ph["waits"]:
+            dph = _phase_by_n(st, dep)
+            if dph["status"] != "done" and not args.note:
+                raise RunweldError(
+                    "phase-blocked",
+                    f"Phase {args.n} waits on Phase {dep} (currently `{dph['status']}`)",
+                    f"complete Phase {dep} first",
+                )
+        run_task_setup(project, tdir, st, preview=False)
+        ph["status"] = "in progress"
+        record_history(st, "build.phase.start", f"P{args.n}" + (f" ({args.note})" if args.note else ""))
+    return _emit(ph, as_json=args.json, lines=[f"Started Phase {args.n} (`{ph['title']}`) for `{tid}`."])
+
+
+def cmd_build_phase_brief(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    require_stage(st, "build")
+    ph = _phase_by_n(st, args.n)
+    if ph["status"] != "in progress":
+        raise RunweldError(
+            "phase-not-active",
+            f"Phase {args.n} is `{ph['status']}`, expected `in progress`",
+            f"run `runweld build phase start {tid} {args.n}` first",
+        )
+    sec = st["run"]["executors"]["secondary"]
+    brief_path = tdir / "briefs" / f"phase-{args.n}.md"
+    content = "\n".join(
+        [
+            f"# Implementer Brief — Task `{tid}` · Phase {args.n}: {ph['title']}",
+            "",
+            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}" + (f" / {sec['effort']}" if sec.get("effort") else ""),
+            f"- **Worktree:** `{project / st['worktree']}` (branch `{st['branch']}`)",
+            f"- **Territory:** {', '.join(ph['territory'])}",
+            f"- **Grants:** {', '.join(ph['grants']) or 'none'}",
+            f"- **Spec file:** `{tdir / 'spec.md'}`",
+            f"- **Plan file:** `{tdir / 'plan.md'}`",
+            f"- **Phase checks:** {', '.join((st['run'].get('checks') or {}).get('phase') or []) or 'none'}",
+            f"- **Report command:** `runweld build phase report {args.n} {tid} --became \"...\" --commit <sha>`",
+            *(["", f"Note: {args.note}"] if args.note else []),
+            "",
+            "---",
+            "",
+            load_role_guide("implementer").strip(),
+            "",
+        ]
+    )
+    atomic_write_text(brief_path, content)
+    return _emit(
+        {"id": tid, "phase": args.n, "brief": str(brief_path), "executor": sec},
+        as_json=args.json,
+        lines=[f"Wrote implementer brief: {brief_path}"],
+    )
+
+
+def cmd_build_phase_report(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    became = require_nonempty(args.became, "--became")
+    commits = list(args.commit or [])
+    if not commits:
+        raise RunweldError("no-commits", "phase report requires at least one `--commit SHA`")
+
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        ph = _phase_by_n(st, args.n)
+        if ph["status"] != "in progress":
+            raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`", f"start Phase {args.n} first")
+
+        configured_phase_checks = list((st["run"].get("checks") or {}).get("phase") or [])
+        reported_checks: dict[str, str] = {}
+        for cmd, outcome in args.check or []:
+            if configured_phase_checks and cmd not in configured_phase_checks:
+                raise RunweldError("unknown-phase-check", f"check {cmd!r} is not in checks.phase", f"configured: {configured_phase_checks}")
+            if cmd in reported_checks:
+                raise RunweldError("dup-phase-check", f"duplicate --check for {cmd!r}")
+            low = outcome.strip().lower()
+            if low != "passed" and not (low.startswith("failed:") and outcome.split(":", 1)[1].strip()):
+                raise RunweldError("bad-phase-outcome", f"invalid outcome {outcome!r} (expected `passed` or `failed: <reason>`)")
+            reported_checks[cmd] = outcome.strip()
+
+        ph["report"] = {
+            "became": became,
+            "commits": commits,
+            "checks": reported_checks,
+            "interfaces": args.interfaces,
+            "at": utc_now(),
+        }
+        record_history(st, "build.phase.report", f"P{args.n}: {len(commits)} commit(s)")
+    return _emit(ph["report"], as_json=args.json, lines=[f"Recorded report for Phase {args.n} ({len(commits)} commit(s))."])
+
+
+def cmd_build_phase_done(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        ph = _phase_by_n(st, args.n)
+        if ph["status"] != "in progress":
+            raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`")
+        report = ph.get("report")
+        if not report:
+            raise RunweldError("no-report", f"Phase {args.n} has no report", f"run `runweld build phase report {tid} {args.n} ...` first")
+
+        req_phase_checks = list((st["run"].get("checks") or {}).get("phase") or [])
+        missing_chk = [c for c in req_phase_checks if c not in (report.get("checks") or {})]
+        if missing_chk:
+            raise RunweldError(
+                "missing-phase-checks",
+                f"Phase {args.n} report missing phase check outcome(s): {', '.join(missing_chk)}",
+                f"rerun `runweld build phase report {tid} {args.n} ... --check \"<cmd>\" passed`",
+            )
+
+        allowed_roots = list(ph["territory"]) + list(ph.get("grants", []))
+        for sha in report["commits"]:
+            if not commit_is_after_base(tree, st["base"], sha):
+                raise RunweldError(
+                    "bad-commit",
+                    f"commit {sha} is not on branch `{st['branch']}` after base {st['base'][:12]}",
+                    "report only commits made for this phase on the task branch",
+                )
+            for changed in changed_files_in_commit(tree, sha):
+                if not path_inside_roots(changed, allowed_roots):
+                    raise RunweldError(
+                        "outside-territory",
+                        f"commit {sha[:12]} touched `{changed}`, outside Phase {args.n} territory ({allowed_roots})",
+                        f"grant access via `runweld build grant {tid} {args.n} {changed}` or move the change to its owning phase",
+                    )
+
+        dirty = [p for p in dirty_paths(tree) if path_inside_roots(p, allowed_roots)]
+        if dirty:
+            raise RunweldError(
+                "dirty-territory",
+                f"uncommitted files in Phase {args.n} territory: {', '.join(dirty[:5])}",
+                "commit or discard changes inside the phase territory before marking done",
+            )
+
+        ph["status"] = "done"
+        record_history(st, "build.phase.done", f"P{args.n}")
+        all_done = _all_phases_done(st)
+
+    lines = [f"Completed Phase {args.n} for `{tid}`."]
+    if all_done:
+        lines.append(f"All phases done! Next: `runweld review start {tid}`.")
+    return _emit({"id": tid, "phase": args.n, "all_phases_done": all_done}, as_json=args.json, lines=lines)
+
+
+def cmd_build_owner(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    target = norm_rel(args.path)
+    owners = [
+        {"phase": ph["n"], "title": ph["title"], "status": ph["status"]}
+        for ph in st["plan"]["phases"]
+        if path_inside_roots(target, list(ph["territory"]) + list(ph.get("grants", [])))
+    ]
+    lines = [f"{target} -> " + (", ".join(f"P{o['phase']} ({o['status']})" for o in owners) or "unowned")]
+    return _emit({"path": target, "owners": owners}, as_json=args.json, lines=lines)
+
+
+def cmd_build_grant(args: Any) -> int:
+    """Grant path to an IN-PROGRESS phase during `build` (closes 7.3 Hole #9!)."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    rel = norm_rel(args.path)
+    if rel.startswith("..") or Path(args.path).is_absolute():
+        raise RunweldError("outside-tree", f"grant path {args.path!r} must be relative inside the worktree")
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        ph = _phase_by_n(st, args.n)
+        if ph["status"] != "in progress":
+            raise RunweldError(
+                "phase-not-active",
+                f"cannot grant `{rel}` to Phase {args.n} (status `{ph['status']}`, expected `in progress`)",
+                f"start Phase {args.n} first",
+            )
+        for other in st["plan"]["phases"]:
+            if other["n"] != args.n and other["status"] == "in progress":
+                if path_inside_roots(rel, list(other["territory"]) + list(other.get("grants", []))):
+                    raise RunweldError(
+                        "territory-conflict",
+                        f"`{rel}` is currently owned by active Phase {other['n']}",
+                        f"wait until Phase {other['n']} finishes before granting `{rel}`",
+                    )
+        if rel not in ph["grants"]:
+            ph["grants"].append(rel)
+        record_history(st, "build.grant", f"P{args.n} += {rel}")
+    return _emit(ph, as_json=args.json, lines=[f"Granted `{rel}` to Phase {args.n} for `{tid}`."])
+
+
+def cmd_build_decision(args: Any) -> int:
+    """Record reversible coordinator decision (strictly during active build/review, closes 7.3 Hole #10!)."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build", "review")
+        if args.phase is not None:
+            _phase_by_n(st, args.phase)
+        entry = {
+            "id": f"DEC-{len(st['decisions']) + 1}",
+            "phase": args.phase,
+            "question": require_nonempty(args.question, "--question"),
+            "source": require_nonempty(args.source, "--from"),
+            "answer": require_nonempty(args.answer, "--answer"),
+            "why": require_nonempty(args.why, "--why"),
+            "cost": require_nonempty(args.cost, "--cost"),
+            "by": args.by,
+            "at": utc_now(),
+        }
+        st["decisions"].append(entry)
+        record_history(st, "build.decision", f"{entry['id']}: {entry['question']}")
+    return _emit(entry, as_json=args.json, lines=[f"Recorded decision {entry['id']} for `{tid}`."])
+
+
+# ---------------------------------------------------------------------------
+# Stage 5b: build round {start|brief|report|done}
+# ---------------------------------------------------------------------------
+
+def cmd_build_round_start(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        # Allowed from judge (verdict round), human-gate (human notes), or finish (--conflict)
+        require_stage(st, "judge", "human-gate", "finish")
+        if _open_round(st):
+            raise RunweldError("round-open", "a feedback round is already open")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+
+        open_human_notes = [n for n in st["notes"] if n["status"] == "open" and n["cause"] != "task"]
+        last_verdict = st["judge"]["verdicts"][-1] if st["judge"]["verdicts"] else None
+        judge_wants_round = last_verdict is not None and last_verdict["kind"] == "round" and not last_verdict.get("stopped")
+
+        if args.conflict:
+            kind = "conflict"
+            taken_notes: list[int] = []
+        elif open_human_notes:
+            kind = "human"
+            taken_notes = [n["n"] for n in open_human_notes]
+            st["judge"]["judge_rounds_streak"] = 0
+        elif judge_wants_round:
+            kind = "judge"
+            taken_notes = [n["n"] for n in st["notes"] if n["status"] == "open" and n["author"] == "judge"]
+        else:
+            raise RunweldError(
+                "nothing-for-round",
+                "no open notes, judge round verdict, or --conflict reason to start a round",
+                "add feedback via `runweld human-gate note add` or pass `--conflict \"...\"`",
+            )
+
+        rnd_n = len(st["rounds"]) + 1
+        for n in st["notes"]:
+            if n["n"] in taken_notes:
+                n["status"] = "in-round"
+                n["round"] = rnd_n
+
+        rnd = {
+            "n": rnd_n,
+            "kind": kind,
+            "conflict": args.conflict,
+            "notes": taken_notes,
+            "status": "open",
+            "before_head": head_sha(tree),
+            "report": None,
+            "at": utc_now(),
+        }
+        st["rounds"].append(rnd)
+        # Invalidate previous land/page/acceptance because branch will change
+        st["judge"]["land"]["verified"] = None
+        st["human_gate"]["page"] = None
+        st["human_gate"]["acceptance"] = None
+        transition(st, "build", action="build.round.start", detail=f"R{rnd_n} ({kind})")
+
+    return _emit(rnd, as_json=args.json, lines=[f"Started Round {rnd_n} ({kind}) for `{tid}` (`stage = build`)."])
+
+
+def cmd_build_round_brief(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    require_stage(st, "build")
+    rnd = _open_round(st)
+    if not rnd:
+        raise RunweldError("no-open-round", "no open round to brief", f"run `runweld build round start {tid}` first")
+    sec = st["run"]["executors"]["secondary"]
+    note_lines = [
+        f"- Note #{n['n']} [{n['cause']}]: {n['text']}"
+        for n in st["notes"]
+        if n["n"] in rnd["notes"]
+    ]
+    brief_path = tdir / "briefs" / f"round-{rnd['n']}.md"
+    content = "\n".join(
+        [
+            f"# Round {rnd['n']} Brief ({rnd['kind']}) — Task `{tid}`",
+            "",
+            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}",
+            f"- **Worktree:** `{project / st['worktree']}` (branch `{st['branch']}`)",
+            *(["- **Conflict:** " + rnd["conflict"]] if rnd.get("conflict") else []),
+            "",
+            "## Items to address",
+            *(note_lines or ["- Resolve the merge conflict and verify behavior."]),
+            "",
+            f"Report with: `runweld build round report {tid} --became \"...\" [--commit <sha>]`",
+            "",
+        ]
+    )
+    atomic_write_text(brief_path, content)
+    return _emit({"id": tid, "round": rnd["n"], "brief": str(brief_path)}, as_json=args.json, lines=[f"Wrote round brief: {brief_path}"])
+
+
+def cmd_build_round_report(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    became = require_nonempty(args.became, "--became")
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        rnd = _open_round(st)
+        if not rnd:
+            raise RunweldError("no-open-round", "no open round to report")
+        rnd["report"] = {
+            "became": became,
+            "commits": list(args.commit or []),
+            "at": utc_now(),
+        }
+        record_history(st, "build.round.report", f"R{rnd['n']}")
+    return _emit(rnd["report"], as_json=args.json, lines=[f"Recorded report for Round {rnd['n']}."])
+
+
+def cmd_build_round_done(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        rnd = _open_round(st)
+        if not rnd:
+            raise RunweldError("no-open-round", "no open round to finish")
+        if not rnd.get("report"):
+            raise RunweldError("no-report", f"Round {rnd['n']} has no report", f"run `runweld build round report {tid} --became ...`")
+        # Human rounds require --source on every human note in the round
+        if rnd["kind"] == "human":
+            missing_src = [
+                n["n"]
+                for n in st["notes"]
+                if n["n"] in rnd["notes"] and n["author"] == "human" and not n.get("source")
+            ]
+            if missing_src:
+                raise RunweldError(
+                    "missing-note-source",
+                    f"human note(s) {missing_src} need `--source <P#|missed>` before closing round",
+                    f"run `runweld human-gate note edit {tid} {missing_src[0]} --source P1`",
+                )
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+        for sha in rnd["report"]["commits"]:
+            if not is_ancestor(tree, resolve_commit(tree, sha), "HEAD"):
+                raise RunweldError("bad-commit", f"reported commit {sha} is not an ancestor of HEAD")
+        rnd["status"] = "done"
+        rnd["after_head"] = head_sha(tree)
+        for n in st["notes"]:
+            if n["n"] in rnd["notes"]:
+                n["status"] = "resolved"
+        # Open a new review cycle immediately so verification runs on the round
+        cycle_id = len(st["review"]["cycles"]) + 1
+        st["review"]["cycles"].append(
+            {
+                "id": cycle_id,
+                "round": rnd["n"],
+                "gate_level": st["plan"]["gate_level"],
+                "head": head_sha(tree),
+                "checks": [],
+                "reviews": [],
+                "findings": [],
+                "results": [],
+                "fixes": [],
+                "at": utc_now(),
+            }
+        )
+        transition(st, "review", action="build.round.done", detail=f"R{rnd['n']} -> review cycle {cycle_id}")
+    return _emit(
+        {"id": tid, "round": rnd["n"], "stage": "review", "cycle": cycle_id},
+        as_json=args.json,
+        lines=[f"Closed Round {rnd['n']} and opened review cycle {cycle_id}. Next: `runweld next {tid}`."],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 6: review {start|checks record|brief|finding|complete|verify|fix|guide}
+# ---------------------------------------------------------------------------
+
+def cmd_review_guide(_args: Any) -> int:
+    print(load_stage_guide("review"), end="")
+    return 0
+
+
+def cmd_review_start(args: Any) -> int:
+    """Transition build -> review: apply approved spec, compute gate level, open review cycle."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build")
+        if _open_round(st):
+            raise RunweldError("round-open", "close the open round via `runweld build round done` before starting review")
+        if not _all_phases_done(st) and not args.note:
+            undone = [p["n"] for p in st["plan"]["phases"] if p["status"] != "done"]
+            raise RunweldError(
+                "phases-open",
+                f"phase(s) {undone} are not done yet",
+                "complete all phases or pass `--note \"...\"` if intentionally starting review early",
+            )
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+
+        # Apply approved OpenSpec delta to docs/spec/ and commit alone
+        spec_res = apply_spec_draft(tree, tdir / "spec.md", st["base"], st["folder"])
+        if spec_res["applied"]:
+            git("add", "docs/spec", cwd=tree)
+            if git("diff", "--cached", "--name-only", cwd=tree).stdout.strip():
+                git("commit", "-m", f"docs(spec): apply specification for {tid}", cwd=tree)
+            st["spec"]["applied_commit"] = head_sha(tree)
+            st["spec"]["status"] = "applied"
+
+        # Auto-promote small gate -> normal if diff touches paths outside phase territories (excluding docs/spec/)
+        gate_level = st["plan"]["gate_level"]
+        promoted_paths: list[str] = []
+        if gate_level == "small":
+            all_territories = [p for ph in st["plan"]["phases"] for p in (*ph["territory"], *ph.get("grants", []))]
+            for changed in changed_files_range(tree, st["base"], "HEAD"):
+                if path_inside_roots(changed, ["docs/spec"]):
+                    continue
+                if not path_inside_roots(changed, all_territories):
+                    promoted_paths.append(changed)
+            if promoted_paths:
+                gate_level = "normal"
+
+        cycle_id = len(st["review"]["cycles"]) + 1
+        cycle = {
+            "id": cycle_id,
+            "round": None,
+            "gate_level": gate_level,
+            "promoted_paths": promoted_paths,
+            "head": head_sha(tree),
+            "checks": [],
+            "reviews": [],
+            "findings": [],
+            "results": [],
+            "fixes": [],
+            "at": utc_now(),
+        }
+        st["review"]["cycles"].append(cycle)
+        transition(st, "review", action="review.start", detail=f"cycle={cycle_id} gate={gate_level}")
+
+    lines = [
+        f"Opened review cycle {cycle_id} for `{tid}` (gate: {gate_level}, HEAD: {cycle['head'][:12]}).",
+        f"Run checks, reviewer, and verify in parallel — see `runweld next {tid}`.",
+    ]
+    if promoted_paths:
+        lines.append(f"Auto-promoted gate small -> normal due to outside-territory paths: {', '.join(promoted_paths)}")
+    return _emit(cycle, as_json=args.json, lines=lines)
+
+
+def cmd_review_checks_record(args: Any) -> int:
+    """Record a project check run performed by the agent, strictly bound to exact HEAD."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    cmd_str = require_nonempty(args.cmd, "--cmd")
+    with mutate_state(tdir) as st:
+        require_stage(st, "review")
+        cycle = _current_cycle(st)
+        if _open_fix(cycle):
+            raise RunweldError("fix-open", "cannot record cycle checks while a fix is still open", f"close the fix via `runweld review fix done {tid}` first")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        cur_head = head_sha(tree)
+        req_head = resolve_commit(tree, args.head) if args.head else cur_head
+        if req_head != cur_head:
+            raise RunweldError(
+                "stale-head",
+                f"--head {req_head[:12]} does not match current HEAD {cur_head[:12]}",
+                "rerun the check on the current HEAD and record it again",
+            )
+        configured = set((st["run"].get("checks") or {}).get("full") or []) | set((st["run"].get("checks") or {}).get("required") or [])
+        if configured and cmd_str not in configured:
+            raise RunweldError("unknown-check", f"command {cmd_str!r} is not configured in checks.full/required", f"configured: {sorted(configured)}")
+        if cmd_str in set((st["run"].get("checks") or {}).get("required") or []):
+            require_clean_tree(tree)
+        if args.log and not Path(args.log).is_file():
+            raise RunweldError("missing-log", f"check log file {args.log!r} does not exist")
+
+        rec = {
+            "cmd": cmd_str,
+            "exit_code": int(args.exit_code),
+            "head": cur_head,
+            "log": args.log,
+            "at": utc_now(),
+        }
+        cycle["checks"].append(rec)
+        cycle["head"] = cur_head
+        record_history(st, "review.checks.record", f"{cmd_str} -> exit {rec['exit_code']}")
+    return _emit(rec, as_json=args.json, lines=[f"Recorded check `{cmd_str}` (exit {rec['exit_code']}) at {cur_head[:12]}."])
+
+
+def cmd_review_brief(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    require_stage(st, "review")
+    cycle = _current_cycle(st)
+    tree = project / st["worktree"]
+    cur_head = head_sha(tree)
+    assignment, commit_range = _review_assignment(st, cycle, cur_head)
+    # First review uses primary executor; follow-up reviews after fix/round use secondary
+    is_initial = cycle["id"] == 1 and not [f for f in cycle["fixes"] if f["status"] == "done"]
+    tier = "primary" if is_initial else "secondary"
+    ec = st["run"]["executors"][tier]
+    brief_path = tdir / "briefs" / f"reviewer-{assignment}.md"
+    content = "\n".join(
+        [
+            f"# Reviewer Brief — Task `{tid}` · {assignment}",
+            "",
+            f"- **Executor ({tier}):** {ec['provider']} / {ec['model']}",
+            f"- **Worktree:** `{tree}` (branch `{st['branch']}`)",
+            f"- **Range:** `{commit_range}`",
+            f"- **Spec file:** `{tdir / 'spec.md'}`",
+            f"- **Plan file:** `{tdir / 'plan.md'}`",
+            f"- **Record finding:** `runweld review finding {tid} --assignment {assignment} --range {commit_range} --kind defect|convention|observation --where FILE:LINE --text \"...\"`",
+            f"- **Complete review:** `runweld review complete {tid} --assignment {assignment} --range {commit_range}`",
+            "",
+            "---",
+            "",
+            load_role_guide("reviewer").strip(),
+            "",
+        ]
+    )
+    atomic_write_text(brief_path, content)
+    return _emit(
+        {"id": tid, "assignment": assignment, "range": commit_range, "tier": tier, "brief": str(brief_path)},
+        as_json=args.json,
+        lines=[f"Wrote reviewer brief ({tier}): {brief_path}"],
+    )
+
+
+def cmd_review_finding(args: Any) -> int:
+    """Record a review finding — MANDATORY assignment & range (closes 7.3 Hole #6a!)."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    if args.kind not in FINDING_KINDS:
+        raise RunweldError("bad-kind", f"invalid finding kind {args.kind!r}")
+    if args.kind == "defect" and not args.where:
+        raise RunweldError("missing-where", "defects require `--where FILE:LINE`")
+    with mutate_state(tdir) as st:
+        require_stage(st, "review")
+        cycle = _current_cycle(st)
+        if _open_fix(cycle):
+            raise RunweldError("fix-open", "cannot record findings while a fix is open")
+        tree = project / st["worktree"]
+        cur_head = head_sha(tree)
+        exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+        if args.assignment != exp_assign or args.range != exp_range:
+            raise RunweldError(
+                "review-target-mismatch",
+                f"got ({args.assignment}, {args.range}), expected ({exp_assign}, {exp_range})",
+                "re-generate the current reviewer brief and use its exact --assignment and --range",
+            )
+        prefix = {"defect": "D", "convention": "C", "observation": "O", "unjudged": "U"}[args.kind]
+        count = sum(1 for f in cycle["findings"] if f["kind"] == args.kind) + 1
+        fid = f"{prefix}{count}"
+        finding = {
+            "id": fid,
+            "kind": args.kind,
+            "where": args.where,
+            "source": args.source,
+            "text": require_nonempty(args.text, "--text"),
+            "again": args.again,
+            "assignment": args.assignment,
+            "range": args.range,
+            "status": "open",
+            "at": utc_now(),
+        }
+        cycle["findings"].append(finding)
+        record_history(st, "review.finding", f"{fid} ({args.kind})")
+    return _emit(finding, as_json=args.json, lines=[f"Recorded finding {fid} ({args.kind}) for `{tid}`."])
+
+
+def cmd_review_complete(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "review")
+        cycle = _current_cycle(st)
+        if _open_fix(cycle):
+            raise RunweldError("fix-open", "cannot complete review while a fix is open")
+        tree = project / st["worktree"]
+        cur_head = head_sha(tree)
+        exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+        if args.assignment != exp_assign or args.range != exp_range:
+            raise RunweldError(
+                "review-target-mismatch",
+                f"got ({args.assignment}, {args.range}), expected ({exp_assign}, {exp_range})",
+                "complete the exact active review assignment and range",
+            )
+        entry = {"assignment": exp_assign, "range": exp_range, "head": cur_head, "at": utc_now()}
+        cycle["reviews"].append(entry)
+        record_history(st, "review.complete", f"{exp_assign} ({exp_range})")
+    return _emit(entry, as_json=args.json, lines=[f"Completed review `{exp_assign}` for `{tid}`."])
+
+
+def cmd_review_verify_brief(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    require_stage(st, "review")
+    cycle = _current_cycle(st)
+    tree = project / st["worktree"]
+    cur_head = head_sha(tree)
+    sec = st["run"]["executors"]["secondary"]
+
+    auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]]
+    if args.cases:
+        wanted = {int(x) for x in args.cases.split(",") if x.strip()}
+        valid_ids = {c["n"] for c in st["plan"]["done_cases"]}
+        unknown = wanted - valid_ids
+        if unknown:
+            raise RunweldError("unknown-case", f"unknown Done case(s): {sorted(unknown)}")
+        auto_cases = [c for c in st["plan"]["done_cases"] if c["n"] in wanted]
+
+    brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
+    case_lines = [f"- Case #{c['n']}: {c['text']}" for c in auto_cases] or ["- (no automated Done cases; all marked manual)"]
+    content = "\n".join(
+        [
+            f"# Verify Brief — Task `{tid}` · Cycle {cycle['id']}",
+            "",
+            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}",
+            f"- **Worktree:** `{tree}` (HEAD `{cur_head}`)",
+            f"- **Record result:** `runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case N --outcome passed|failed|not-reached --capture PATH`",
+            "",
+            "## Cases",
+            *case_lines,
+            "",
+        ]
+    )
+    atomic_write_text(brief_path, content)
+    return _emit(
+        {"id": tid, "cycle": cycle["id"], "head": cur_head, "cases": [c["n"] for c in auto_cases], "brief": str(brief_path)},
+        as_json=args.json,
+        lines=[f"Wrote verify brief: {brief_path}"],
+    )
+
+
+def cmd_review_verify_result(args: Any) -> int:
+    """Record verify case outcome — MANDATORY --cycle & --head + capture existence check (closes 7.3 Hole #6b!)."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    if args.outcome not in VERIFY_OUTCOMES:
+        raise RunweldError("bad-outcome", f"invalid outcome {args.outcome!r}")
+    if args.outcome in ("passed", "failed") and not args.capture:
+        raise RunweldError("missing-capture", f"outcome `{args.outcome}` requires `--capture PATH`")
+    if args.outcome != "passed" and not args.detail:
+        raise RunweldError("missing-detail", f"outcome `{args.outcome}` requires `--detail TEXT`")
+
+    capture_path: str | None = None
+    if args.capture:
+        p = Path(args.capture)
+        if not p.is_absolute():
+            for base in (tdir / "artifacts", tdir, Path.cwd()):
+                cand = (base / p).resolve()
+                if cand.is_file():
+                    p = cand
+                    break
+        if not p.is_file():
+            raise RunweldError("missing-capture-file", f"capture file {args.capture!r} does not exist", "save the screenshot/log file before recording the result")
+        capture_path = str(p)
+
+    with mutate_state(tdir) as st:
+        require_stage(st, "review")
+        cycle = _current_cycle(st)
+        if _open_fix(cycle):
+            raise RunweldError("fix-open", "cannot record verify results while a fix is open")
+        valid_cases = {c["n"] for c in st["plan"]["done_cases"]}
+        if args.case not in valid_cases:
+            raise RunweldError("unknown-case", f"Done case #{args.case} does not exist")
+        tree = project / st["worktree"]
+        cur_head = head_sha(tree)
+        if args.cycle != cycle["id"] or resolve_commit(tree, args.head) != cur_head:
+            raise RunweldError(
+                "verify-target-mismatch",
+                f"got (cycle={args.cycle}, head={args.head[:12]}), expected (cycle={cycle['id']}, head={cur_head[:12]})",
+                "record results against the current cycle and HEAD",
+            )
+        rec = {
+            "case": args.case,
+            "outcome": args.outcome,
+            "capture": capture_path,
+            "detail": args.detail,
+            "width": args.width,
+            "cycle": cycle["id"],
+            "head": cur_head,
+            "at": utc_now(),
+        }
+        cycle["results"].append(rec)
+        record_history(st, "review.verify.result", f"case #{args.case} -> {args.outcome}")
+    return _emit(rec, as_json=args.json, lines=[f"Recorded verify result for Done #{args.case}: {args.outcome}."])
+
+
+def cmd_review_verify_browser(args: Any) -> int:
+    """Delegate cleanly to tab.mjs without falsely write-locking read-only subcommands."""
+    script = browser_tab_script()
+    browser_args = list(args.browser_args or ["help"])
+    proc = subprocess.run(["node", str(script), *browser_args], check=False)
+    return proc.returncode
+
+
+# ---------------------------------------------------------------------------
+# Stage 6b: review fix {start|brief|report|done}
+# ---------------------------------------------------------------------------
+
+def cmd_review_fix_start(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "review")
+        cycle = _current_cycle(st)
+        if _open_fix(cycle):
+            raise RunweldError("fix-open", "a fix is already open in this cycle")
+        if len(cycle["fixes"]) >= MAX_FIXES_PER_CYCLE:
+            raise RunweldError(
+                "fixes-spent",
+                f"cycle {cycle['id']} has reached the limit of {MAX_FIXES_PER_CYCLE} fixes",
+                f"hand off to judge via `runweld judge brief {tid}`",
+            )
+        tree = project / st["worktree"]
+        cur_head = head_sha(tree)
+        items = open_defects_and_failures(st, cycle, cur_head)
+        if not items:
+            raise RunweldError("nothing-open", "there are no open defects, failed checks, or failed verify cases to fix")
+        fix = {
+            "n": len(cycle["fixes"]) + 1,
+            "items": items,
+            "status": "open",
+            "before_head": cur_head,
+            "report": None,
+            "at": utc_now(),
+        }
+        cycle["fixes"].append(fix)
+        record_history(st, "review.fix.start", f"cycle {cycle['id']} fix {fix['n']} ({len(items)} item(s))")
+    return _emit(fix, as_json=args.json, lines=[f"Opened Fix {fix['n']} in cycle {cycle['id']} ({len(items)} item(s))."])
+
+
+def cmd_review_fix_brief(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    require_stage(st, "review")
+    cycle = _current_cycle(st)
+    fix = _open_fix(cycle)
+    if not fix:
+        raise RunweldError("no-open-fix", "no open fix to brief")
+    sec = st["run"]["executors"]["secondary"]
+    brief_path = tdir / "briefs" / f"fix-c{cycle['id']}-{fix['n']}.md"
+    content = "\n".join(
+        [
+            f"# Fix Brief — Task `{tid}` · Cycle {cycle['id']} · Fix {fix['n']}",
+            "",
+            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}",
+            f"- **Worktree:** `{project / st['worktree']}` (branch `{st['branch']}`)",
+            "",
+            "## Open items",
+            *[f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in fix["items"]],
+            "",
+            f"Report with: `runweld review fix report {tid} --became \"...\" [--commit <sha>]`",
+            "",
+        ]
+    )
+    atomic_write_text(brief_path, content)
+    return _emit({"id": tid, "fix": fix["n"], "brief": str(brief_path)}, as_json=args.json, lines=[f"Wrote fix brief: {brief_path}"])
+
+
+def cmd_review_fix_report(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    became = require_nonempty(args.became, "--became")
+    with mutate_state(tdir) as st:
+        require_stage(st, "review")
+        cycle = _current_cycle(st)
+        fix = _open_fix(cycle)
+        if not fix:
+            raise RunweldError("no-open-fix", "no open fix to report")
+        fix["report"] = {"became": became, "commits": list(args.commit or []), "at": utc_now()}
+        record_history(st, "review.fix.report", f"fix {fix['n']}")
+    return _emit(fix["report"], as_json=args.json, lines=[f"Recorded report for Fix {fix['n']}."])
+
+
+def cmd_review_fix_done(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "review")
+        cycle = _current_cycle(st)
+        fix = _open_fix(cycle)
+        if not fix:
+            raise RunweldError("no-open-fix", "no open fix to close")
+        if not fix.get("report"):
+            raise RunweldError("no-report", "record a fix report before closing the fix", f"run `runweld review fix report {tid} --became ...`")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+        for sha in fix["report"]["commits"]:
+            if not is_ancestor(tree, resolve_commit(tree, sha), "HEAD"):
+                raise RunweldError("bad-commit", f"commit {sha} is not an ancestor of HEAD")
+        fix["status"] = "done"
+        fix["after_head"] = head_sha(tree)
+        # Mark addressed defects closed (re-review can reopen via --again)
+        taken_ids = {i["id"] for i in fix["items"]}
+        for f in cycle["findings"]:
+            if f["id"] in taken_ids:
+                f["status"] = "fixed"
+        cycle["head"] = head_sha(tree)
+        record_history(st, "review.fix.done", f"fix {fix['n']} at {cycle['head'][:12]}")
+    return _emit(
+        {"id": tid, "fix": fix["n"], "head": cycle["head"]},
+        as_json=args.json,
+        lines=[f"Closed Fix {fix['n']} at {cycle['head'][:12]}. Re-run checks & targeted review/verify (`runweld next {tid}`)."],
+    )

@@ -1,0 +1,395 @@
+"""Progressive-disclosure `runweld next` router ("rails" with parallel assignments & human stops)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from runweld.cli.commands.build_review import (
+    MAX_FIXES_PER_CYCLE,
+    _open_fix,
+    _open_round,
+    _review_assignment,
+    checks_satisfied,
+    open_defects_and_failures,
+)
+from runweld.errors import RunweldError
+from runweld.git_ops.verify import (
+    has_head_commit,
+    head_sha,
+    project_root,
+)
+from runweld.guides.loader import load_stage_guide, read_devskills_file
+from runweld.state.store import (
+    find_task_dir,
+    infer_task_from_cwd,
+    list_task_dirs,
+    load_state,
+    read_project_config,
+    read_project_lock,
+    sha256_text,
+)
+
+
+def _act(kind: str, summary: str, *, command: str | None = None, role: str | None = None, checkpoint: str | None = None) -> dict[str, Any]:
+    item: dict[str, Any] = {"kind": kind, "summary": summary}
+    if command:
+        item["command"] = command
+    if role:
+        item["role"] = role
+    if checkpoint:
+        item["checkpoint"] = checkpoint
+    return item
+
+
+def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]:
+    tid = st["id"]
+    stage = st["stage"]
+    status = st["status"]
+    actions: list[dict[str, Any]] = []
+    guide_ref: str | None = None
+
+    # Terminal / cleanup states
+    if status == "merged":
+        pending = (st.get("finish") or {}).get("cleanup_pending") or []
+        if pending:
+            actions.append(_act("run", f"Remove leftover ignored files ({', '.join(pending)}) and finish cleanup", command=f"runweld finish cleanup {tid}"))
+        return {"scope": "task", "id": tid, "status": status, "stage": stage, "actions": actions, "guide": None}
+    if status in ("completed", "cancelled"):
+        return {"scope": "task", "id": tid, "status": status, "stage": stage, "actions": [], "guide": None}
+
+    # Stage 1: grill (feature or bug)
+    if stage == "grill":
+        if st["bug"]:
+            b = st["discovery"]["bug"]
+            guide_ref = "skills/bug/SKILL.md"
+            if b["status"] == "pending":
+                actions.append(_act("work", "Read the bug reproduction guide", command=f"runweld grill bug guide", role="coordinator"))
+                actions.append(_act("run", "Start bug reproduction on base commit", command=f"runweld grill bug start {tid}"))
+            else:
+                if b["questions"]:
+                    actions.append(_act("ask", f"Resolve open bug question(s): {'; '.join(b['questions'])}", checkpoint="grill-bug"))
+                actions.append(_act("run", "Save investigation notes or open questions", command=f"runweld grill bug save {tid} --result \"...\""))
+                actions.append(_act("run", "Confirm root cause + red test patch", command=f"runweld grill bug done {tid} --result \"...\" --command \"...\" --artifact <path>"))
+        else:
+            g = st["discovery"]["grill"]
+            guide_ref = "skills/grill/SKILL.md" if g["status"] == "pending" else "skills/grill/references/INTERVIEW.md"
+            if g["status"] == "pending":
+                actions.append(_act("work", "Read the grill interview guide", command="runweld grill guide", role="coordinator"))
+                actions.append(_act("run", "Start grill interview with the human", command=f"runweld grill start {tid}"))
+                if st["route"]["grill"] != "take":
+                    actions.append(_act("run", "Or skip grill if requirements are already crystal clear", command=f"runweld grill skip {tid} --reason \"...\""))
+            else:
+                if g["questions"]:
+                    actions.append(_act("ask", f"Ask human open question(s): {'; '.join(g['questions'])}", checkpoint="grill-questions"))
+                actions.append(_act("run", "Save settled answers or clear answered questions", command=f"runweld grill save {tid} --result \"...\" [--clear-questions]"))
+                if not g["questions"]:
+                    actions.append(_act("ask", "Confirm shared understanding with the human, then finish grill", command=f"runweld grill done {tid} --result \"...\"", checkpoint="grill-confirm"))
+
+    # Stage 2: prototype
+    elif stage == "prototype":
+        p = st["discovery"]["prototype"]
+        guide_ref = "skills/prototype/SKILL.md"
+        if p["status"] == "pending":
+            actions.append(_act("work", "Offer the prototype options from the guide", command="runweld prototype guide", role="coordinator"))
+            actions.append(_act("run", "Start prototyping", command=f"runweld prototype start {tid}"))
+            if st["route"]["prototype"] != "take":
+                actions.append(_act("run", "Or skip prototype if design risk is low", command=f"runweld prototype skip {tid} --reason \"...\""))
+        else:
+            if p["questions"]:
+                actions.append(_act("ask", f"Resolve prototype question(s): {'; '.join(p['questions'])}", checkpoint="prototype-questions"))
+            actions.append(_act("run", "Save prototype progress/artifact", command=f"runweld prototype save {tid} --result \"...\" --artifact <path>"))
+            if not p["questions"]:
+                actions.append(_act("ask", "Have the human pick a variant, then finish prototype", command=f"runweld prototype done {tid} --result \"...\" --artifact <path>", checkpoint="prototype-choice"))
+
+    # Stage 3: spec (OpenSpec before plan — Human Checkpoint #1)
+    elif stage == "spec":
+        sp = st["spec"]
+        guide_ref = "skills/spec/SKILL.md"
+        spec_file = tdir / "spec.md"
+        if sp["status"] == "pending" or not spec_file.is_file():
+            actions.append(_act("run", "Initialize standalone OpenSpec draft (`spec.md`)", command=f"runweld spec start {tid}"))
+            actions.append(_act("work", "Inspect existing rules (`runweld spec list`) and author `spec.md` (*what & why*)", command="runweld spec guide", role="primary"))
+        else:
+            cur_digest = sha256_text(spec_file.read_text(encoding="utf-8"))
+            if sp.get("checked_digest") != cur_digest:
+                actions.append(_act("run", "Validate `spec.md` against `docs/spec/`", command=f"runweld spec check {tid}"))
+            else:
+                actions.append(
+                    _act(
+                        "ask",
+                        f"Present `{spec_file}` (*what & why*) to the human for explicit spec approval",
+                        command=f"runweld spec approve {tid} --by \"<Human>\" --words \"<approval>\"",
+                        checkpoint="spec-approval",
+                    )
+                )
+
+    # Stage 4: plan (NO plan skip; approve immediately opens build — Human Checkpoint #2)
+    elif stage == "plan":
+        pl = st["plan"]
+        guide_ref = "skills/plan/SKILL.md"
+        plan_file = tdir / "plan.md"
+        summary_file = tdir / "summary.md"
+        if pl["status"] == "pending" or not plan_file.is_file():
+            actions.append(_act("run", "Initialize implementation plan (`plan.md`)", command=f"runweld plan start {tid}"))
+            actions.append(_act("work", "Author `plan.md` (*how* to implement the approved spec) and `summary.md` (<= 350 words)", command="runweld plan guide", role="primary"))
+        else:
+            cur_digest = sha256_text(plan_file.read_text(encoding="utf-8"))
+            if pl.get("compiled_digest") != cur_digest:
+                actions.append(_act("run", "Validate and compile `plan.md` into `state.json`", command=f"runweld plan compile {tid}"))
+            elif not summary_file.is_file():
+                actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="primary"))
+            else:
+                actions.append(_act("run", "Render plan review & revision hash", command=f"runweld plan review {tid}"))
+                actions.append(
+                    _act(
+                        "ask",
+                        "Present plan summary to the human; approval immediately opens `build`",
+                        command=f"runweld plan approve {tid} --revision <REV> --by \"<Human>\" --words \"<approval>\"",
+                        checkpoint="plan-approval",
+                    )
+                )
+
+    # Stage 5: build (parallel phases OR open feedback round)
+    elif stage == "build":
+        guide_ref = "skills/build/SKILL.md"
+        rnd = _open_round(st)
+        if rnd:
+            if not rnd.get("report"):
+                actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role="secondary"))
+                actions.append(_act("work", f"Implement Round {rnd['n']} changes and report", command=f"runweld build round report {tid} --became \"...\" --commit <sha>", role="secondary"))
+            else:
+                missing_src = [
+                    n["n"]
+                    for n in st["notes"]
+                    if n["n"] in rnd["notes"] and n["author"] == "human" and not n.get("source")
+                ]
+                if missing_src:
+                    for num in missing_src:
+                        actions.append(_act("run", f"Tag root-cause source on human note #{num}", command=f"runweld human-gate note edit {num} {tid} --source <P#|missed>"))
+                else:
+                    actions.append(_act("run", f"Close Round {rnd['n']} and open verification cycle", command=f"runweld build round done {tid}"))
+        else:
+            phases = st["plan"]["phases"]
+            done_nums = {p["n"] for p in phases if p["status"] == "done"}
+            for ph in phases:
+                if ph["status"] == "in progress":
+                    if ph.get("report"):
+                        actions.append(_act("run", f"Verify territory & close Phase {ph['n']} ({ph['title']})", command=f"runweld build phase done {ph['n']} {tid}"))
+                    else:
+                        actions.append(_act("run", f"Generate implementer brief for Phase {ph['n']}", command=f"runweld build phase brief {ph['n']} {tid}", role="secondary"))
+                        actions.append(_act("work", f"Implement Phase {ph['n']} and report commits", command=f"runweld build phase report {ph['n']} {tid} --became \"...\" --commit <sha>", role="secondary"))
+                elif ph["status"] == "waiting":
+                    if all(w in done_nums for w in ph["waits"]):
+                        actions.append(_act("run", f"Start ready Phase {ph['n']} ({ph['title']})", command=f"runweld build phase start {ph['n']} {tid}"))
+            if not actions and phases and len(done_nums) == len(phases):
+                actions.append(_act("run", "All phases done — apply spec and open parallel review cycle", command=f"runweld review start {tid}"))
+
+    # Stage 6: review (PARALLEL checks + reviewer + verify; bounded fix loop)
+    elif stage == "review":
+        guide_ref = "skills/build/references/gate.md"
+        cycle = st["review"]["cycles"][-1]
+        tree = project / st["worktree"]
+        cur_head = head_sha(tree)
+        fix = _open_fix(cycle)
+        if fix:
+            if not fix.get("report"):
+                actions.append(_act("run", f"Generate brief for Fix {fix['n']}", command=f"runweld review fix brief {tid}", role="secondary"))
+                actions.append(_act("work", f"Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="secondary"))
+            else:
+                actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
+        else:
+            all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
+            exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+            reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
+            auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
+            rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
+            missing_cases = [n for n in auto_cases if n not in rec_cases]
+
+            # Expose ALL ready parallel verification tracks simultaneously!
+            for cmd_str in missing_chk:
+                actions.append(
+                    _act(
+                        "work",
+                        f"Run project check `{cmd_str}` and record outcome at {cur_head[:12]}",
+                        command=f"runweld review checks record {tid} --cmd \"{cmd_str}\" --exit 0 --head {cur_head}",
+                        role="coordinator",
+                    )
+                )
+            if not reviewed:
+                actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="primary" if cycle["id"] == 1 else "secondary"))
+                actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="primary" if cycle["id"] == 1 else "secondary"))
+            if missing_cases:
+                actions.append(_act("run", f"Generate verify brief for Done case(s) {missing_cases}", command=f"runweld review verify brief {tid}", role="secondary"))
+                actions.append(_act("work", f"Run E2E verify for case(s) {missing_cases} and record results", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {missing_cases[0]} --outcome passed --capture <path>", role="secondary"))
+
+            # Only propose fix start AFTER checks, review, AND verify are all recorded (fixes 7.3 early-fix bug!)
+            if all_chk and reviewed and not missing_cases:
+                open_items = open_defects_and_failures(st, cycle, cur_head)
+                if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
+                    actions.append(_act("run", f"Open Fix {len(cycle['fixes']) + 1} for {len(open_items)} open item(s)", command=f"runweld review fix start {tid}"))
+                elif failed_req:
+                    actions.append(_act("work", f"Mandatory check(s) failed ({', '.join(failed_req)}) — fix and re-record checks"))
+                else:
+                    # Check if an unanswered pending_question exists from an earlier combined round+question!
+                    pq = st["judge"].get("pending_question")
+                    if pq and not pq.get("answer"):
+                        actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
+                    else:
+                        actions.append(_act("run", "All verification evidence ready — brief fresh primary Judge", command=f"runweld judge brief {tid}", role="primary"))
+
+    # Stage 7: judge (verdict + hybrid land)
+    elif stage == "judge":
+        guide_ref = "skills/build/references/judge.md"
+        pq = st["judge"].get("pending_question")
+        verdicts = st["judge"].get("verdicts", [])
+        last = verdicts[-1] if verdicts else None
+        if pq and not pq.get("answer"):
+            actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
+        elif last and last["kind"] == "round" and not last.get("stopped"):
+            actions.append(_act("run", "Judge ordered a round — start round", command=f"runweld build round start {tid}"))
+        elif last and (last["kind"] == "pass" or last.get("stopped")):
+            backups = st["judge"]["land"]["backups"]
+            if not backups:
+                actions.append(_act("run", "Create land backup branch & record checked tree_id", command=f"runweld judge land backup {tid}"))
+            else:
+                actions.append(_act("work", "Shape/squash commits cleanly per DevSkills 5.0.2 (`runweld judge guide`), then verify tree_id", command=f"runweld judge land verify {tid}", role="coordinator"))
+        else:
+            actions.append(_act("run", "Generate fresh Judge brief", command=f"runweld judge brief {tid}", role="primary"))
+
+    # Stage 8: human-gate (Human Checkpoint #3)
+    elif stage == "human-gate":
+        guide_ref = "skills/build/references/rounds.md"
+        page = st["human_gate"].get("page")
+        open_notes = [n for n in st["notes"] if n["status"] == "open" and n["cause"] != "task"]
+        if not page:
+            actions.append(_act("run", "Publish human-gate review guide", command=f"runweld human-gate page write {tid} --guide-file <path>"))
+        elif open_notes:
+            actions.append(_act("ask", f"{len(open_notes)} human feedback note(s) open — authorize a feedback round", command=f"runweld build round start {tid}", checkpoint="round-authorization"))
+        else:
+            actions.append(_act("ask", "Present human-gate review guide to the human for acceptance (or record feedback notes)", command=f"runweld human-gate accept {tid} --by \"<Human>\" --words \"<acceptance>\"", checkpoint="human-acceptance"))
+
+    # Stage 9: finish
+    elif stage == "finish":
+        guide_ref = "skills/finish/SKILL.md"
+        fin = st["run"]["finish"]
+        if fin["how"] == "merge-request":
+            if st["finish"].get("request_url"):
+                actions.append(_act("ask", f"Wait for PR/MR ({st['finish']['request_url']}) to merge, then confirm", command=f"runweld finish confirm {tid}", checkpoint="mr-merge"))
+            else:
+                actions.append(_act("work", f"Push `{st['branch']}` and open PR/MR to `{fin['target']}`, then link it", command=f"runweld finish link <PR_URL> {tid}"))
+        else:
+            actions.append(_act("run", f"Merge `{st['branch']}` into `{fin['target']}` ({fin['how']}) and clean up worktree", command=f"runweld finish apply {tid}"))
+
+    guide_text = None
+    if guide_ref:
+        try:
+            end_before = "## The end" if guide_ref == "skills/grill/SKILL.md" else None
+            guide_text = read_devskills_file(guide_ref, end_before=end_before)
+        except RunweldError:
+            guide_text = None
+
+    return {
+        "scope": "task",
+        "id": tid,
+        "status": status,
+        "stage": stage,
+        "bug": st["bug"],
+        "worktree": str(project / st["worktree"]),
+        "branch": st["branch"],
+        "actions": actions,
+        "guide_source": guide_ref,
+        "guide": guide_text,
+    }
+
+
+def cmd_next(args: Any) -> int:
+    project = project_root()
+    if project is None:
+        payload = {
+            "scope": "none",
+            "actions": [_act("ask", "Open a Git repository or run `git init`", checkpoint="git-repo")],
+        }
+        return _print_next(payload, as_json=args.json, details=args.details)
+
+    # Check onboarding first
+    lock = read_project_lock(project)
+    cfg = read_project_config(project, required=False)
+    if lock is None or cfg is None:
+        payload = {
+            "scope": "project",
+            "project": str(project),
+            "stage": "onboard",
+            "actions": [
+                _act("run", "Inspect onboarding requirements for this repository", command="runweld onboard check"),
+                _act("ask", "Confirm primary/secondary models & checks, then apply onboarding", command="runweld onboard apply ...", checkpoint="onboard"),
+            ],
+        }
+        return _print_next(payload, as_json=args.json, details=args.details)
+
+    if not has_head_commit(project):
+        payload = {
+            "scope": "project",
+            "project": str(project),
+            "actions": [_act("ask", "Create an initial Git commit before starting tasks", checkpoint="initial-commit")],
+        }
+        return _print_next(payload, as_json=args.json, details=args.details)
+
+    # Task selection: explicit ID > cwd inside worktree > project inventory
+    selected_id = args.id or infer_task_from_cwd(project)
+    if selected_id:
+        tdir = find_task_dir(project, selected_id)
+        if tdir is None:
+            raise RunweldError("no-task", f"no task named {selected_id!r}", "run `runweld task list` or `runweld task start <id> --goal \"...\"`")
+        st = load_state(tdir)
+        payload = _route_task(project, tdir, st)
+        return _print_next(payload, as_json=args.json, details=args.details)
+
+    # Project root: list all active parallel tasks + offer starting a new task
+    open_tasks = []
+    actions: list[dict[str, Any]] = []
+    for tid, tdir in list_task_dirs(project):
+        st = load_state(tdir)
+        if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending")):
+            open_tasks.append({"id": tid, "stage": st["stage"], "status": st["status"], "goal": st["goal"]})
+            actions.append(_act("run", f"Resume `{tid}` (stage: {st['stage']}) — {st['goal']}", command=f"runweld next {tid}"))
+    actions.append(_act("ask", "Start a new parallel task in its own worktree", command='runweld task start <id> --goal "<goal>" [--bug]', checkpoint="new-task"))
+    payload = {"scope": "project", "project": str(project), "tasks": open_tasks, "actions": actions}
+    return _print_next(payload, as_json=args.json, details=args.details)
+
+
+def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int:
+    if as_json:
+        out = dict(payload)
+        if not details:
+            out.pop("guide", None)
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+
+    if payload["scope"] == "task":
+        print(f"Task: {payload['id']} · Status: {payload['status']} · Stage: {payload['stage']}")
+        print(f"Worktree: {payload['worktree']} (branch {payload['branch']})")
+    elif payload["scope"] == "project":
+        print(f"Project: {payload['project']}")
+    else:
+        print("Outside Git repository")
+
+    actions = payload.get("actions") or []
+    if not actions:
+        print("No remaining actions.")
+    else:
+        print("Next actions:")
+        for a in actions:
+            tag = f"[{a['kind']}]"
+            extra = f" ({a['role']})" if a.get("role") else ""
+            print(f"  {tag:<7} {a['summary']}{extra}")
+            if a.get("command"):
+                print(f"          $ {a['command']}")
+
+    if details and payload.get("guide"):
+        print("\n--- Current stage instructions (DevSkills 5.0.2) ---\n")
+        print(payload["guide"], end="")
+    elif payload.get("guide_source"):
+        print(f"\nTip: pass `--details` to print verbatim stage instructions ({payload['guide_source']}).")
+    return 0

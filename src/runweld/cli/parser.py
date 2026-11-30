@@ -1,0 +1,707 @@
+"""Strict 14-branch CLI parser (5 base + 9 stages, 0 dual-purpose commands)."""
+
+from __future__ import annotations
+
+import argparse
+from typing import Any
+
+from runweld import __version__
+from runweld.cli.commands import base, build_review, discovery, judge_finish, spec_plan
+from runweld.cli.help import TreeParser, cmd_help
+from runweld.engine.next_router import cmd_next
+from runweld.state.schema import (
+    EXECUTOR_ROLES,
+    FINDING_KINDS,
+    FINISH_MODES,
+    NOTE_CAUSES,
+    ROUTE_VALUES,
+    VERIFY_OUTCOMES,
+)
+
+
+def _add_json(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+
+
+def _add_opt_id(p: argparse.ArgumentParser) -> None:
+    p.add_argument("id", nargs="?", metavar="TASK_ID", help="task ID (auto-detected inside a task worktree)")
+
+
+def _add_executor_flags(p: argparse.ArgumentParser) -> None:
+    for role in EXECUTOR_ROLES:
+        p.add_argument(f"--{role}-provider", help=f"{role} executor provider name")
+        p.add_argument(f"--{role}-model", help=f"{role} executor model name")
+        g = p.add_mutually_exclusive_group()
+        g.add_argument(f"--{role}-effort", help=f"optional {role} effort level")
+        g.add_argument(f"--no-{role}-effort", action="store_true", help=f"clear {role} effort")
+
+
+def build_parser() -> TreeParser:
+    root = TreeParser(prog="runweld")
+    root.add_argument("--version", action="version", version=f"runweld {__version__}", help="show CLI version")
+    top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
+
+    # =========================================================================
+    # 5 BASE COMMANDS: help, onboard, next, task, admin
+    # =========================================================================
+
+    # 1. help
+    p_help = top.add_parser("help", help="show help, guides (`help guide`), roles (`help role`), or `help agents`")
+    p_help.add_argument("path", nargs="*", metavar="PATH", help="command path, `agents`, `guide <topic>`, or `role <name>`")
+    p_help.set_defaults(handler=lambda a: cmd_help(root, a))
+
+    # 2. onboard {check|apply}
+    p_onb = top.add_parser("onboard", help="inspect or apply repository onboarding")
+    s_onb = p_onb.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_onb_chk = s_onb.add_parser("check", help="read-only onboarding diagnostic")
+    _add_json(p_onb_chk)
+    p_onb_chk.set_defaults(handler=base.cmd_onboard_check)
+
+    p_onb_app = s_onb.add_parser("apply", help="write runweld.lock, .runweld/config.toml, .gitignore, AGENTS.md")
+    _add_json(p_onb_app)
+    _add_executor_flags(p_onb_app)
+    p_onb_app.add_argument("--phase-check", action="append", help="check command run per phase (repeatable)")
+    p_onb_app.add_argument("--full-check", action="append", help="full verification check command (repeatable)")
+    req_g = p_onb_app.add_mutually_exclusive_group()
+    req_g.add_argument("--required-check", action="append", help="mandatory check command (repeatable)")
+    req_g.add_argument("--no-required-checks", action="store_true", help="mark no checks mandatory")
+    p_onb_app.add_argument("--build", help="optional build command")
+    p_onb_app.add_argument("--port", action=argparse.BooleanOptionalAction, default=None, help="allocate a local port per task")
+    p_onb_app.add_argument("--data-dir", action=argparse.BooleanOptionalAction, default=None, help="allocate an isolated data_dir per task")
+    p_onb_app.add_argument("--dev", help="optional dev server command")
+    p_onb_app.add_argument("--url", help="optional dev server URL")
+    setup_g = p_onb_app.add_mutually_exclusive_group()
+    setup_g.add_argument("--setup", help="worktree setup command")
+    setup_g.add_argument("--no-setup", action="store_true", help="disable worktree setup command")
+    p_onb_app.add_argument("--finish-how", choices=FINISH_MODES, help="default finish strategy")
+    p_onb_app.add_argument("--finish-target", help="default target branch (e.g. main)")
+    p_onb_app.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None, help="delete backup branches after merge")
+    p_onb_app.set_defaults(handler=base.cmd_onboard_apply)
+
+    # 3. next
+    p_next = top.add_parser("next", help="show current stage, next actions, and progressive instructions")
+    _add_opt_id(p_next)
+    p_next.add_argument("--details", action="store_true", help="include verbatim stage instructions")
+    _add_json(p_next)
+    p_next.set_defaults(handler=cmd_next)
+
+    # 4. task {start|list|status|setup|path|handoff|complete|cancel}
+    p_task = top.add_parser("task", help="manage isolated tasks and worktrees")
+    s_task = p_task.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_ts = s_task.add_parser("start", help="create a new task with its own branch, worktree, and state")
+    p_ts.add_argument("id", metavar="TASK_ID", help="lowercase task slug (e.g. report-search)")
+    p_ts.add_argument("--goal", required=True, help="clear description of what the task achieves")
+    p_ts.add_argument("--bug", action="store_true", help="start as a bug-reproduction task (`grill bug`)")
+    p_ts.add_argument("--base", help="base Git commit/ref (default: HEAD)")
+    p_ts.add_argument("--finish-how", choices=FINISH_MODES, help="override finish strategy")
+    p_ts.add_argument("--finish-target", help="override target branch")
+    p_ts.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None)
+    p_ts.add_argument("--grill-route", choices=ROUTE_VALUES, help="grill route override (ask|take|skip)")
+    p_ts.add_argument("--prototype-route", choices=ROUTE_VALUES, help="prototype route override (ask|take|skip)")
+    _add_executor_flags(p_ts)
+    _add_json(p_ts)
+    p_ts.set_defaults(handler=base.cmd_task_start)
+
+    p_tl = s_task.add_parser("list", help="list active tasks (use --all to include closed/merged)")
+    p_tl.add_argument("--all", action="store_true", help="include completed, cancelled, and merged tasks")
+    _add_json(p_tl)
+    p_tl.set_defaults(handler=base.cmd_task_list)
+
+    p_tst = s_task.add_parser("status", help="show detailed state for a task")
+    _add_opt_id(p_tst)
+    p_tst.add_argument("--details", action="store_true", help="show phases and breakdown")
+    _add_json(p_tst)
+    p_tst.set_defaults(handler=base.cmd_task_status)
+
+    p_tsu = s_task.add_parser("setup", help="preview or execute worktree setup")
+    _add_opt_id(p_tsu)
+    p_tsu.add_argument("--preview", action="store_true", help="show setup environment without running")
+    _add_json(p_tsu)
+    p_tsu.set_defaults(handler=base.cmd_task_setup)
+
+    p_tp = s_task.add_parser("path", help="print path to task dir or artifact subdir")
+    _add_opt_id(p_tp)
+    p_tp.add_argument("area", nargs="?", help="optional subdirectory name")
+    p_tp.set_defaults(handler=base.cmd_task_path)
+
+    p_th = s_task.add_parser("handoff", help="print handoff coordinates to continue task in another tab/session")
+    _add_opt_id(p_th)
+    _add_json(p_th)
+    p_th.set_defaults(handler=base.cmd_task_handoff)
+
+    for outcome_cmd in ("complete", "cancel"):
+        p_tc = s_task.add_parser(outcome_cmd, help=f"close a task early as `{outcome_cmd}`")
+        _add_opt_id(p_tc)
+        p_tc.add_argument("--by", required=True, help="person closing the task")
+        p_tc.add_argument("--reason", required=True, help="reason for closure")
+        _add_json(p_tc)
+        kind = "completed" if outcome_cmd == "complete" else "cancelled"
+        p_tc.set_defaults(handler=lambda a, k=kind: base.cmd_task_close(a, outcome_kind=k))
+
+    # 5. admin {update|run|executor}
+    p_adm = top.add_parser("admin", help="CLI updates, run config checks, and executor inspection")
+    s_adm = p_adm.add_subparsers(dest="l2", metavar="GROUP", required=True)
+
+    p_au = s_adm.add_parser("update", help="update the installed CLI or project lock")
+    s_au = p_au.add_subparsers(dest="target", metavar="TARGET", required=True)
+    p_au_cli = s_au.add_parser("cli", help="update installed Runweld CLI")
+    p_au_cli.set_defaults(handler=base.cmd_admin_update)
+    p_au_prj = s_au.add_parser("project", help="update runweld.lock to current or specified version")
+    p_au_prj.add_argument("version", nargs="?", help="optional target version")
+    p_au_prj.set_defaults(handler=base.cmd_admin_update)
+
+    p_ar = s_adm.add_parser("run", help="inspect or validate run configuration")
+    s_ar = p_ar.add_subparsers(dest="action", metavar="ACTION", required=True)
+    for act in ("show", "check"):
+        p_ara = s_ar.add_parser(act, help=f"{act} project or task run configuration")
+        _add_opt_id(p_ara)
+        _add_json(p_ara)
+        p_ara.set_defaults(handler=base.cmd_admin_run)
+
+    p_ae = s_adm.add_parser("executor", help="inspect configured primary/secondary executors")
+    s_ae = p_ae.add_subparsers(dest="l3", metavar="ACTION", required=True)
+    p_aes = s_ae.add_parser("show", help="show primary and secondary executors")
+    _add_opt_id(p_aes)
+    _add_json(p_aes)
+    p_aes.set_defaults(handler=base.cmd_admin_executor_show)
+
+    # =========================================================================
+    # 9 WORKFLOW STAGES: grill, prototype, spec, plan, build, review, judge, human-gate, finish
+    # =========================================================================
+
+    # Stage 1: grill {start|save|done|skip|bug|guide}
+    p_gr = top.add_parser("grill", help="Stage 1: feature interview or bug reproduction (`grill bug`)")
+    s_gr = p_gr.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_gr_s = s_gr.add_parser("start", help="start feature grill interview")
+    _add_opt_id(p_gr_s)
+    _add_json(p_gr_s)
+    p_gr_s.set_defaults(handler=discovery.cmd_grill_start)
+
+    p_gr_sv = s_gr.add_parser("save", help="save grill progress and open questions")
+    _add_opt_id(p_gr_sv)
+    p_gr_sv.add_argument("--result", help="summary of settled decisions")
+    qg = p_gr_sv.add_mutually_exclusive_group()
+    qg.add_argument("--question", action="append", help="record an open human question (repeatable)")
+    qg.add_argument("--clear-questions", action="store_true", help="clear answered open questions")
+    _add_json(p_gr_sv)
+    p_gr_sv.set_defaults(handler=discovery.cmd_grill_save)
+
+    p_gr_d = s_gr.add_parser("done", help="complete grill (refuses while open questions remain)")
+    _add_opt_id(p_gr_d)
+    p_gr_d.add_argument("--result", required=True, help="final shared understanding summary")
+    _add_json(p_gr_d)
+    p_gr_d.set_defaults(handler=discovery.cmd_grill_done)
+
+    p_gr_sk = s_gr.add_parser("skip", help="skip grill for a clear feature task")
+    _add_opt_id(p_gr_sk)
+    p_gr_sk.add_argument("--reason", required=True, help="why grill is not needed")
+    _add_json(p_gr_sk)
+    p_gr_sk.set_defaults(handler=discovery.cmd_grill_skip)
+
+    p_gr_gd = s_gr.add_parser("guide", help="print verbatim DevSkills 5.0.2 grill guide")
+    p_gr_gd.set_defaults(handler=discovery.cmd_grill_guide)
+
+    # Stage 1b: grill bug {start|save|done|guide} (NO skip!)
+    p_gb = s_gr.add_parser("bug", help="bug discussion & reproduction branch (no skip)")
+    s_gb = p_gb.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_gb_s = s_gb.add_parser("start", help="start bug reproduction on base commit")
+    _add_opt_id(p_gb_s)
+    _add_json(p_gb_s)
+    p_gb_s.set_defaults(handler=discovery.cmd_grill_bug_start)
+
+    p_gb_sv = s_gb.add_parser("save", help="save bug investigation notes or questions")
+    _add_opt_id(p_gb_sv)
+    p_gb_sv.add_argument("--result", help="current hypothesis or findings")
+    bqg = p_gb_sv.add_mutually_exclusive_group()
+    bqg.add_argument("--question", action="append", help="open question")
+    bqg.add_argument("--clear-questions", action="store_true", help="clear answered questions")
+    _add_json(p_gb_sv)
+    p_gb_sv.set_defaults(handler=discovery.cmd_grill_bug_save)
+
+    p_gb_d = s_gb.add_parser("done", help="confirm root cause, command, and red-test artifact")
+    _add_opt_id(p_gb_d)
+    p_gb_d.add_argument("--result", required=True, help="confirmed root cause")
+    p_gb_d.add_argument("--command", required=True, help="command that reproduces the bug")
+    p_gb_d.add_argument("--artifact", required=True, help="path to red-test patch/artifact file")
+    _add_json(p_gb_d)
+    p_gb_d.set_defaults(handler=discovery.cmd_grill_bug_done)
+
+    p_gb_gd = s_gb.add_parser("guide", help="print verbatim DevSkills 5.0.2 bug reproduction guide")
+    p_gb_gd.set_defaults(handler=discovery.cmd_grill_bug_guide)
+
+    # Stage 2: prototype {start|save|done|skip|guide}
+    p_pr = top.add_parser("prototype", help="Stage 2: optional prototype before spec")
+    s_pr = p_pr.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_pr_s = s_pr.add_parser("start", help="start prototyping")
+    _add_opt_id(p_pr_s)
+    _add_json(p_pr_s)
+    p_pr_s.set_defaults(handler=discovery.cmd_prototype_start)
+
+    p_pr_sv = s_pr.add_parser("save", help="save prototype progress/artifact")
+    _add_opt_id(p_pr_sv)
+    p_pr_sv.add_argument("--result", help="notes on prototype variants")
+    p_pr_sv.add_argument("--artifact", help="path to prototype file")
+    pqg = p_pr_sv.add_mutually_exclusive_group()
+    pqg.add_argument("--question", action="append", help="open question")
+    pqg.add_argument("--clear-questions", action="store_true", help="clear answered questions")
+    _add_json(p_pr_sv)
+    p_pr_sv.set_defaults(handler=discovery.cmd_prototype_save)
+
+    p_pr_d = s_pr.add_parser("done", help="complete prototype (requires existing artifact)")
+    _add_opt_id(p_pr_d)
+    p_pr_d.add_argument("--result", required=True, help="chosen variant and rationale")
+    p_pr_d.add_argument("--artifact", help="path to prototype file (required if not saved earlier)")
+    _add_json(p_pr_d)
+    p_pr_d.set_defaults(handler=discovery.cmd_prototype_done)
+
+    p_pr_sk = s_pr.add_parser("skip", help="skip prototype")
+    _add_opt_id(p_pr_sk)
+    p_pr_sk.add_argument("--reason", required=True, help="why prototype is not needed")
+    _add_json(p_pr_sk)
+    p_pr_sk.set_defaults(handler=discovery.cmd_prototype_skip)
+
+    p_pr_gd = s_pr.add_parser("guide", help="print verbatim DevSkills 5.0.2 prototype guide")
+    p_pr_gd.set_defaults(handler=discovery.cmd_prototype_guide)
+
+    # Stage 3: spec {list|show|start|check|approve|apply|guide}
+    p_sp = top.add_parser("spec", help="Stage 3: OpenSpec *what & why* (`spec.md` -> `docs/spec/`)")
+    s_sp = p_sp.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_sp_l = s_sp.add_parser("list", help="list all product rules in docs/spec/")
+    _add_json(p_sp_l)
+    p_sp_l.set_defaults(handler=spec_plan.cmd_spec_list)
+
+    p_sp_sh = s_sp.add_parser("show", help="show a single rule `area#rule` and its archive history")
+    p_sp_sh.add_argument("rule_id", metavar="AREA#RULE")
+    _add_json(p_sp_sh)
+    p_sp_sh.set_defaults(handler=spec_plan.cmd_spec_show)
+
+    p_sp_st = s_sp.add_parser("start", help="create standalone `<task>/spec.md` draft")
+    _add_opt_id(p_sp_st)
+    _add_json(p_sp_st)
+    p_sp_st.set_defaults(handler=spec_plan.cmd_spec_start)
+
+    p_sp_ck = s_sp.add_parser("check", help="validate `<task>/spec.md` against `docs/spec/`")
+    _add_opt_id(p_sp_ck)
+    p_sp_ck.add_argument("--base", help="optional Git base commit override")
+    _add_json(p_sp_ck)
+    p_sp_ck.set_defaults(handler=spec_plan.cmd_spec_check)
+
+    p_sp_ap = s_sp.add_parser("approve", help="record human approval of spec and open Stage 4 (`plan`)")
+    _add_opt_id(p_sp_ap)
+    p_sp_ap.add_argument("--by", required=True, help="approving human")
+    p_sp_ap.add_argument("--words", required=True, help="human's approval words")
+    p_sp_ap.add_argument("--none", action="store_true", help="explicitly confirm no product rules change")
+    p_sp_ap.add_argument("--reason", help="rationale when using --none")
+    _add_json(p_sp_ap)
+    p_sp_ap.set_defaults(handler=spec_plan.cmd_spec_approve)
+
+    p_sp_ay = s_sp.add_parser("apply", help="apply approved spec to `docs/spec/` (review stage only)")
+    _add_opt_id(p_sp_ay)
+    _add_json(p_sp_ay)
+    p_sp_ay.set_defaults(handler=spec_plan.cmd_spec_apply)
+
+    p_sp_gd = s_sp.add_parser("guide", help="print spec guide and format")
+    p_sp_gd.set_defaults(handler=spec_plan.cmd_spec_guide)
+
+    # Stage 4: plan {start|compile|review|approve|base|guide} (NO plan skip!)
+    p_pl = top.add_parser("plan", help="Stage 4: implementation plan *how* (mandatory; approval opens build)")
+    s_pl = p_pl.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_pl_st = s_pl.add_parser("start", help="create `<task>/plan.md` draft")
+    _add_opt_id(p_pl_st)
+    _add_json(p_pl_st)
+    p_pl_st.set_defaults(handler=spec_plan.cmd_plan_start)
+
+    p_pl_cm = s_pl.add_parser("compile", help="validate and compile `plan.md` into `state.json`")
+    _add_opt_id(p_pl_cm)
+    _add_json(p_pl_cm)
+    p_pl_cm.set_defaults(handler=spec_plan.cmd_plan_compile)
+
+    p_pl_rv = s_pl.add_parser("review", help="validate `summary.md` and print revision hash for approval")
+    _add_opt_id(p_pl_rv)
+    _add_json(p_pl_rv)
+    p_pl_rv.set_defaults(handler=spec_plan.cmd_plan_review)
+
+    p_pl_ap = s_pl.add_parser("approve", help="record human plan approval and immediately open `build`")
+    _add_opt_id(p_pl_ap)
+    p_pl_ap.add_argument("--revision", required=True, help="revision hash from `runweld plan review`")
+    p_pl_ap.add_argument("--by", required=True, help="approving human")
+    p_pl_ap.add_argument("--words", required=True, help="human's approval words")
+    p_pl_ap.add_argument("--acceptor", help="optional delegated acceptor for human-gate")
+    p_pl_ap.add_argument("--authority", help="rationale for delegating acceptance")
+    _add_json(p_pl_ap)
+    p_pl_ap.set_defaults(handler=spec_plan.cmd_plan_approve)
+
+    p_pl_bs = s_pl.add_parser("base", help="update task base commit")
+    p_pl_bs.add_argument("ref", metavar="REF", help="Git commit or branch")
+    _add_opt_id(p_pl_bs)
+    p_pl_bs.add_argument("--note", help="reason for updating base")
+    _add_json(p_pl_bs)
+    p_pl_bs.set_defaults(handler=spec_plan.cmd_plan_base)
+
+    p_pl_gd = s_pl.add_parser("guide", help="print verbatim DevSkills 5.0.2 plan guide")
+    p_pl_gd.set_defaults(handler=spec_plan.cmd_plan_guide)
+
+    # Stage 5: build {start|phase|owner|grant|decision|round|guide}
+    p_bd = top.add_parser("build", help="Stage 5: phase execution, territories, decisions, and rounds")
+    s_bd = p_bd.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_bd_st = s_bd.add_parser("start", help="initialize worktree setup and print ready phases")
+    _add_opt_id(p_bd_st)
+    _add_json(p_bd_st)
+    p_bd_st.set_defaults(handler=build_review.cmd_build_start)
+
+    p_bd_ph = s_bd.add_parser("phase", help="manage individual build phases")
+    s_bd_ph = p_bd_ph.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_ph_s = s_bd_ph.add_parser("start", help="start Phase N")
+    p_ph_s.add_argument("n", type=int, metavar="N", help="phase number")
+    _add_opt_id(p_ph_s)
+    p_ph_s.add_argument("--note", help="optional note (required to reopen a done phase)")
+    _add_json(p_ph_s)
+    p_ph_s.set_defaults(handler=build_review.cmd_build_phase_start)
+
+    p_ph_b = s_bd_ph.add_parser("brief", help="write implementer brief for Phase N")
+    p_ph_b.add_argument("n", type=int, metavar="N")
+    _add_opt_id(p_ph_b)
+    p_ph_b.add_argument("--note", help="extra context for implementer")
+    _add_json(p_ph_b)
+    p_ph_b.set_defaults(handler=build_review.cmd_build_phase_brief)
+
+    p_ph_r = s_bd_ph.add_parser("report", help="record implementer report for Phase N")
+    p_ph_r.add_argument("n", type=int, metavar="N")
+    _add_opt_id(p_ph_r)
+    p_ph_r.add_argument("--became", required=True, help="summary of what changed")
+    p_ph_r.add_argument("--commit", action="append", required=True, help="commit SHA (repeatable)")
+    p_ph_r.add_argument("--check", nargs=2, action="append", metavar=("CMD", "OUTCOME"), help="phase check outcome")
+    p_ph_r.add_argument("--interfaces", default="none")
+    _add_json(p_ph_r)
+    p_ph_r.set_defaults(handler=build_review.cmd_build_phase_report)
+
+    p_ph_d = s_bd_ph.add_parser("done", help="verify territory & commits and close Phase N")
+    p_ph_d.add_argument("n", type=int, metavar="N")
+    _add_opt_id(p_ph_d)
+    _add_json(p_ph_d)
+    p_ph_d.set_defaults(handler=build_review.cmd_build_phase_done)
+
+    p_bd_ow = s_bd.add_parser("owner", help="check which phase owns PATH")
+    p_bd_ow.add_argument("path", metavar="PATH")
+    _add_opt_id(p_bd_ow)
+    _add_json(p_bd_ow)
+    p_bd_ow.set_defaults(handler=build_review.cmd_build_owner)
+
+    p_bd_gr = s_bd.add_parser("grant", help="grant PATH to an active phase")
+    p_bd_gr.add_argument("n", type=int, metavar="N")
+    p_bd_gr.add_argument("path", metavar="PATH")
+    _add_opt_id(p_bd_gr)
+    _add_json(p_bd_gr)
+    p_bd_gr.set_defaults(handler=build_review.cmd_build_grant)
+
+    p_bd_dc = s_bd.add_parser("decision", help="record a reversible coordinator decision")
+    _add_opt_id(p_bd_dc)
+    p_bd_dc.add_argument("--question", required=True)
+    p_bd_dc.add_argument("--from", dest="source", required=True)
+    p_bd_dc.add_argument("--answer", required=True)
+    p_bd_dc.add_argument("--why", required=True)
+    p_bd_dc.add_argument("--cost", required=True)
+    p_bd_dc.add_argument("--phase", type=int)
+    p_bd_dc.add_argument("--by", default="coordinator")
+    _add_json(p_bd_dc)
+    p_bd_dc.set_defaults(handler=build_review.cmd_build_decision)
+
+    p_bd_rn = s_bd.add_parser("round", help="feedback / conflict rounds")
+    s_bd_rn = p_bd_rn.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_rn_s = s_bd_rn.add_parser("start", help="open a new round from notes, judge verdict, or --conflict")
+    _add_opt_id(p_rn_s)
+    p_rn_s.add_argument("--conflict", help="merge conflict reason")
+    _add_json(p_rn_s)
+    p_rn_s.set_defaults(handler=build_review.cmd_build_round_start)
+
+    p_rn_b = s_bd_rn.add_parser("brief", help="write round brief")
+    _add_opt_id(p_rn_b)
+    _add_json(p_rn_b)
+    p_rn_b.set_defaults(handler=build_review.cmd_build_round_brief)
+
+    p_rn_r = s_bd_rn.add_parser("report", help="record round report")
+    _add_opt_id(p_rn_r)
+    p_rn_r.add_argument("--became", required=True)
+    p_rn_r.add_argument("--commit", action="append", default=[])
+    _add_json(p_rn_r)
+    p_rn_r.set_defaults(handler=build_review.cmd_build_round_report)
+
+    p_rn_d = s_bd_rn.add_parser("done", help="close round and open verification cycle")
+    _add_opt_id(p_rn_d)
+    _add_json(p_rn_d)
+    p_rn_d.set_defaults(handler=build_review.cmd_build_round_done)
+
+    p_bd_gd = s_bd.add_parser("guide", help="print verbatim DevSkills 5.0.2 build guide")
+    p_bd_gd.set_defaults(handler=build_review.cmd_build_guide)
+
+    # Stage 6: review {start|checks|brief|finding|complete|verify|fix|guide}
+    p_rv = top.add_parser("review", help="Stage 6: parallel checks, code review, E2E verify, and fixes")
+    s_rv = p_rv.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_rv_s = s_rv.add_parser("start", help="apply spec, compute gate level, and open review cycle")
+    _add_opt_id(p_rv_s)
+    p_rv_s.add_argument("--note", help="optional justification if starting before all phases are done")
+    _add_json(p_rv_s)
+    p_rv_s.set_defaults(handler=build_review.cmd_review_start)
+
+    p_rv_ck = s_rv.add_parser("checks", help="record agent-executed check results")
+    s_rv_ck = p_rv_ck.add_subparsers(dest="l3", metavar="ACTION", required=True)
+    p_rv_ckr = s_rv_ck.add_parser("record", help="record check exit code bound to exact HEAD")
+    _add_opt_id(p_rv_ckr)
+    p_rv_ckr.add_argument("--cmd", required=True, help="check command string")
+    p_rv_ckr.add_argument("--exit", dest="exit_code", type=int, required=True, help="process exit code")
+    p_rv_ckr.add_argument("--head", help="commit SHA tested (default: current HEAD)")
+    p_rv_ckr.add_argument("--log", help="optional path to saved check output log")
+    _add_json(p_rv_ckr)
+    p_rv_ckr.set_defaults(handler=build_review.cmd_review_checks_record)
+
+    p_rv_b = s_rv.add_parser("brief", help="write reviewer brief")
+    _add_opt_id(p_rv_b)
+    _add_json(p_rv_b)
+    p_rv_b.set_defaults(handler=build_review.cmd_review_brief)
+
+    p_rv_f = s_rv.add_parser("finding", help="record review finding (requires --assignment and --range)")
+    _add_opt_id(p_rv_f)
+    p_rv_f.add_argument("--assignment", required=True)
+    p_rv_f.add_argument("--range", required=True)
+    p_rv_f.add_argument("--kind", required=True, choices=FINDING_KINDS)
+    p_rv_f.add_argument("--where", help="FILE:LINE (required for defects)")
+    p_rv_f.add_argument("--source")
+    p_rv_f.add_argument("--text", required=True)
+    p_rv_f.add_argument("--again", help="prior defect ID if this finding survived a fix")
+    _add_json(p_rv_f)
+    p_rv_f.set_defaults(handler=build_review.cmd_review_finding)
+
+    p_rv_c = s_rv.add_parser("complete", help="attest review completion for exact assignment and range")
+    _add_opt_id(p_rv_c)
+    p_rv_c.add_argument("--assignment", required=True)
+    p_rv_c.add_argument("--range", required=True)
+    _add_json(p_rv_c)
+    p_rv_c.set_defaults(handler=build_review.cmd_review_complete)
+
+    p_rv_v = s_rv.add_parser("verify", help="E2E verify briefs, results, and browser runner")
+    s_rv_v = p_rv_v.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_vv_b = s_rv_v.add_parser("brief", help="write verify brief")
+    _add_opt_id(p_vv_b)
+    p_vv_b.add_argument("--cases", default="", help="comma-separated Done case numbers")
+    _add_json(p_vv_b)
+    p_vv_b.set_defaults(handler=build_review.cmd_review_verify_brief)
+
+    p_vv_r = s_rv_v.add_parser("result", help="record verify outcome for a Done case (requires --cycle and --head)")
+    _add_opt_id(p_vv_r)
+    p_vv_r.add_argument("--cycle", type=int, required=True)
+    p_vv_r.add_argument("--head", required=True)
+    p_vv_r.add_argument("--case", type=int, required=True)
+    p_vv_r.add_argument("--outcome", required=True, choices=VERIFY_OUTCOMES)
+    p_vv_r.add_argument("--capture", help="path to capture/screenshot file (verified on disk)")
+    p_vv_r.add_argument("--detail", help="detail (required for failed/not-reached)")
+    p_vv_r.add_argument("--width", type=int)
+    _add_json(p_vv_r)
+    p_vv_r.set_defaults(handler=build_review.cmd_review_verify_result)
+
+    p_vv_br = s_rv_v.add_parser("browser", help="invoke tab.mjs browser automation helper")
+    p_vv_br.add_argument("browser_args", nargs=argparse.REMAINDER)
+    p_vv_br.set_defaults(handler=build_review.cmd_review_verify_browser)
+
+    p_rv_fx = s_rv.add_parser("fix", help="bounded fix loop inside verification cycle")
+    s_rv_fx = p_rv_fx.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_fx_s = s_rv_fx.add_parser("start", help="open a fix for open defects/failures")
+    _add_opt_id(p_fx_s)
+    _add_json(p_fx_s)
+    p_fx_s.set_defaults(handler=build_review.cmd_review_fix_start)
+
+    p_fx_b = s_rv_fx.add_parser("brief", help="write fix brief")
+    _add_opt_id(p_fx_b)
+    _add_json(p_fx_b)
+    p_fx_b.set_defaults(handler=build_review.cmd_review_fix_brief)
+
+    p_fx_r = s_rv_fx.add_parser("report", help="record fix report")
+    _add_opt_id(p_fx_r)
+    p_fx_r.add_argument("--became", required=True)
+    p_fx_r.add_argument("--commit", action="append", default=[])
+    _add_json(p_fx_r)
+    p_fx_r.set_defaults(handler=build_review.cmd_review_fix_report)
+
+    p_fx_d = s_rv_fx.add_parser("done", help="close fix")
+    _add_opt_id(p_fx_d)
+    _add_json(p_fx_d)
+    p_fx_d.set_defaults(handler=build_review.cmd_review_fix_done)
+
+    p_rv_gd = s_rv.add_parser("guide", help="print verbatim DevSkills 5.0.2 review & gate guide")
+    p_rv_gd.set_defaults(handler=build_review.cmd_review_guide)
+
+    # Stage 7: judge {brief|answer|verdict|land|guide}
+    p_jd = top.add_parser("judge", help="Stage 7: fresh primary judge verdicts and hybrid land")
+    s_jd = p_jd.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_jd_b = s_jd.add_parser("brief", help="write read-only judge brief")
+    _add_opt_id(p_jd_b)
+    p_jd_b.add_argument("--note", help="optional E2E exception note")
+    _add_json(p_jd_b)
+    p_jd_b.set_defaults(handler=judge_finish.cmd_judge_brief)
+
+    p_jd_a = s_jd.add_parser("answer", help="explicitly record human answer to a pending judge question")
+    _add_opt_id(p_jd_a)
+    p_jd_a.add_argument("--text", required=True, help="human's answer")
+    _add_json(p_jd_a)
+    p_jd_a.set_defaults(handler=judge_finish.cmd_judge_answer)
+
+    p_jd_v = s_jd.add_parser("verdict", help="record judge verdict")
+    s_jd_v = p_jd_v.add_subparsers(dest="l3", metavar="KIND", required=True)
+
+    def _add_common_verdict_flags(vp: argparse.ArgumentParser) -> None:
+        _add_opt_id(vp)
+        vp.add_argument("--report", required=True, help="judge assessment")
+        vp.add_argument("--predicted", choices=("pass", "round"), help="required on first substantive verdict")
+        vp.add_argument("--engine", help="judge model/engine name (required on first substantive verdict)")
+        vp.add_argument("--decide", nargs=3, action="append", metavar=("ID", "ACTION", "REASON"))
+        vp.add_argument("--evidence-note", help="optional E2E exception justification")
+        _add_json(vp)
+
+    p_vp = s_jd_v.add_parser("pass", help="pass verification and open land")
+    _add_common_verdict_flags(p_vp)
+    p_vp.set_defaults(handler=lambda a: judge_finish.cmd_judge_verdict(a, kind="pass"))
+
+    p_vr = s_jd_v.add_parser("round", help="request a feedback round (optionally also asking a human --question)")
+    _add_common_verdict_flags(p_vr)
+    p_vr.add_argument("--note", nargs=2, action="append", required=True, metavar=("TEXT", "CAUSE"))
+    p_vr.add_argument("--question", help="optional product question preserved independently across the round")
+    p_vr.set_defaults(handler=lambda a: judge_finish.cmd_judge_verdict(a, kind="round"))
+
+    p_vq = s_jd_v.add_parser("question", help="ask the human a product question")
+    _add_common_verdict_flags(p_vq)
+    p_vq.add_argument("--question", required=True, help="question for the human")
+    p_vq.set_defaults(handler=lambda a: judge_finish.cmd_judge_verdict(a, kind="question"))
+
+    p_ve = s_jd_v.add_parser("evidence-owed", help="request missing reviewer or verify evidence")
+    _add_opt_id(p_ve)
+    p_ve.add_argument("--owed", required=True, choices=("reviewer", "verify"))
+    p_ve.add_argument("--case", type=int, action="append", default=[])
+    p_ve.add_argument("--report", required=True)
+    _add_json(p_ve)
+    p_ve.set_defaults(handler=lambda a: judge_finish.cmd_judge_verdict(a, kind="evidence-owed"))
+
+    p_jd_l = s_jd.add_parser("land", help="hybrid land: CLI creates backup & verifies tree_id; agent shapes commits")
+    s_jd_l = p_jd_l.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_lb = s_jd_l.add_parser("backup", help="create backup/<branch>-N and record checked tree_id")
+    _add_opt_id(p_lb)
+    _add_json(p_lb)
+    p_lb.set_defaults(handler=judge_finish.cmd_judge_land_backup)
+
+    p_lv = s_jd_l.add_parser("verify", help="verify HEAD^{tree} == backup^{tree} and open human-gate")
+    _add_opt_id(p_lv)
+    _add_json(p_lv)
+    p_lv.set_defaults(handler=judge_finish.cmd_judge_land_verify)
+
+    p_la = s_jd_l.add_parser("accept-diff", help="explicitly accept hook-altered tree difference")
+    _add_opt_id(p_la)
+    p_la.add_argument("--note", required=True, help="why the tree diff is acceptable")
+    _add_json(p_la)
+    p_la.set_defaults(handler=judge_finish.cmd_judge_land_accept_diff)
+
+    p_lr = s_jd_l.add_parser("revert", help="reset branch to backup/<branch>-N (only in judge/human-gate)")
+    _add_opt_id(p_lr)
+    _add_json(p_lr)
+    p_lr.set_defaults(handler=judge_finish.cmd_judge_land_revert)
+
+    p_jd_gd = s_jd.add_parser("guide", help="print verbatim DevSkills 5.0.2 judge & land guide")
+    p_jd_gd.set_defaults(handler=judge_finish.cmd_judge_guide)
+
+    # Stage 8: human-gate {page|note|accept|guide}
+    p_hg = top.add_parser("human-gate", help="Stage 8: human review page, feedback notes, and acceptance")
+    s_hg = p_hg.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_hg_p = s_hg.add_parser("page", help="publish or show human review guide")
+    s_hg_p = p_hg_p.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_pw = s_hg_p.add_parser("write", help="publish human-gate review guide")
+    _add_opt_id(p_pw)
+    gg = p_pw.add_mutually_exclusive_group(required=True)
+    gg.add_argument("--guide", help="inline review guide Markdown")
+    gg.add_argument("--guide-file", help="path to review guide Markdown file")
+    p_pw.add_argument("--message", help="merge/PR title (required for no-ff and merge-request)")
+    _add_json(p_pw)
+    p_pw.set_defaults(handler=judge_finish.cmd_human_gate_page_write)
+
+    p_ps = s_hg_p.add_parser("show", help="display the published human-gate review guide")
+    _add_opt_id(p_ps)
+    _add_json(p_ps)
+    p_ps.set_defaults(handler=judge_finish.cmd_human_gate_page_show)
+
+    p_hg_n = s_hg.add_parser("note", help="manage human feedback notes")
+    s_hg_n = p_hg_n.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_na = s_hg_n.add_parser("add", help="add a feedback note")
+    _add_opt_id(p_na)
+    p_na.add_argument("--text", required=True)
+    p_na.add_argument("--cause", required=True, choices=NOTE_CAUSES)
+    _add_json(p_na)
+    p_na.set_defaults(handler=judge_finish.cmd_human_gate_note_add)
+
+    p_ne = s_hg_n.add_parser("edit", help="edit an open note or tag its --source")
+    p_ne.add_argument("n", type=int, metavar="N")
+    _add_opt_id(p_ne)
+    p_ne.add_argument("--text")
+    p_ne.add_argument("--cause", choices=NOTE_CAUSES)
+    p_ne.add_argument("--source", help="root-cause phase tag (e.g. P1 or missed)")
+    _add_json(p_ne)
+    p_ne.set_defaults(handler=judge_finish.cmd_human_gate_note_edit)
+
+    p_nd = s_hg_n.add_parser("drop", help="drop an open human note")
+    p_nd.add_argument("n", type=int, metavar="N")
+    _add_opt_id(p_nd)
+    _add_json(p_nd)
+    p_nd.set_defaults(handler=judge_finish.cmd_human_gate_note_drop)
+
+    p_hg_ac = s_hg.add_parser("accept", help="record explicit human acceptance and open Stage 9 (`finish`)")
+    _add_opt_id(p_hg_ac)
+    p_hg_ac.add_argument("--by", required=True)
+    p_hg_ac.add_argument("--words", required=True)
+    _add_json(p_hg_ac)
+    p_hg_ac.set_defaults(handler=judge_finish.cmd_human_gate_accept)
+
+    p_hg_gd = s_hg.add_parser("guide", help="print human-gate & rounds guide")
+    p_hg_gd.set_defaults(handler=judge_finish.cmd_human_gate_guide)
+
+    # Stage 9: finish {apply|link|confirm|cleanup|guide}
+    p_fn = top.add_parser("finish", help="Stage 9: merge / PR integration and worktree cleanup")
+    s_fn = p_fn.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_fn_a = s_fn.add_parser("apply", help="perform local merge (ff-only/no-ff) or show PR instructions")
+    _add_opt_id(p_fn_a)
+    _add_json(p_fn_a)
+    p_fn_a.set_defaults(handler=judge_finish.cmd_finish_apply)
+
+    p_fn_l = s_fn.add_parser("link", help="record the opened PR/MR URL")
+    p_fn_l.add_argument("url", metavar="URL")
+    _add_opt_id(p_fn_l)
+    _add_json(p_fn_l)
+    p_fn_l.set_defaults(handler=judge_finish.cmd_finish_link)
+
+    p_fn_c = s_fn.add_parser("confirm", help="confirm external PR/MR merged and clean up worktree")
+    _add_opt_id(p_fn_c)
+    _add_json(p_fn_c)
+    p_fn_c.set_defaults(handler=judge_finish.cmd_finish_confirm)
+
+    p_fn_cl = s_fn.add_parser("cleanup", help="retry worktree cleanup after removing unknown ignored files")
+    _add_opt_id(p_fn_cl)
+    _add_json(p_fn_cl)
+    p_fn_cl.set_defaults(handler=judge_finish.cmd_finish_cleanup)
+
+    p_fn_gd = s_fn.add_parser("guide", help="print verbatim DevSkills 5.0.2 finish guide")
+    p_fn_gd.set_defaults(handler=judge_finish.cmd_finish_guide)
+
+    return root

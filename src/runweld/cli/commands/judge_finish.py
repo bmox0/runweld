@@ -1,0 +1,738 @@
+"""Stage 7 (judge + hybrid land), Stage 8 (human-gate), and Stage 9 (finish)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from runweld.cli.commands.build_review import (
+    _current_cycle,
+    _open_fix,
+    _review_assignment,
+    checks_satisfied,
+    open_defects_and_failures,
+)
+from runweld.engine.machine import (
+    record_history,
+    require_onboarded,
+    require_stage,
+    transition,
+)
+from runweld.errors import RunweldError
+from runweld.git_ops.land_finish import (
+    create_land_backup,
+    delete_task_backups,
+    local_merge,
+    revert_land_backup,
+    verify_land_tree,
+)
+from runweld.git_ops.verify import (
+    head_sha,
+    require_clean_tree,
+    require_on_branch,
+    require_project_root,
+)
+from runweld.git_ops.worktree import cleanup_task_worktree
+from runweld.guides.loader import load_role_guide, load_stage_guide
+from runweld.state.schema import (
+    NOTE_CAUSES,
+    require_nonempty,
+    require_single_line,
+    utc_now,
+)
+from runweld.state.store import (
+    atomic_write_text,
+    load_state,
+    mutate_state,
+    resolve_task_dir,
+)
+
+MAX_CONSECUTIVE_JUDGE_ROUNDS = 3
+
+
+def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str]) -> int:
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        for line in lines:
+            print(line)
+    return 0
+
+
+def _require_evidence_ready(st: dict[str, Any], tree: Path, *, allow_e2e_exception: bool = False) -> tuple[dict[str, Any], str]:
+    cycle = _current_cycle(st)
+    if _open_fix(cycle):
+        raise RunweldError("fix-open", "close the open fix before invoking judge")
+    cur_head = head_sha(tree)
+    all_chk, missing_chk, _failed_req = checks_satisfied(st, cycle, cur_head)
+    if not all_chk:
+        raise RunweldError(
+            "checks-missing",
+            f"missing check record(s) at HEAD {cur_head[:12]}: {', '.join(missing_chk)}",
+            "run each check and record it with `runweld review checks record`",
+        )
+    exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+    reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
+    if not reviewed:
+        raise RunweldError(
+            "review-missing",
+            f"review `{exp_assign}` ({exp_range}) is not completed",
+            f"run `runweld review complete {st['id']} --assignment {exp_assign} --range {exp_range}`",
+        )
+    if cycle["gate_level"] == "normal" and not allow_e2e_exception:
+        auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
+        recorded_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
+        missing_cases = [n for n in auto_cases if n not in recorded_cases]
+        if missing_cases:
+            raise RunweldError(
+                "verify-missing",
+                f"missing verify result(s) for Done case(s) {missing_cases} at HEAD {cur_head[:12]}",
+                f"record them via `runweld review verify result {st['id']} ...` or pass `--evidence-note` if justified",
+            )
+    return cycle, cur_head
+
+
+# ---------------------------------------------------------------------------
+# Stage 7: judge {brief|answer|verdict|land|guide}
+# ---------------------------------------------------------------------------
+
+def cmd_judge_guide(_args: Any) -> int:
+    print(load_stage_guide("judge"), end="")
+    return 0
+
+
+def cmd_judge_brief(args: Any) -> int:
+    """STRICTLY read-only judge brief generator (NEVER silently mutates state.json!)."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    require_stage(st, "review", "judge")
+    tree = project / st["worktree"]
+    require_on_branch(tree, st["branch"])
+    cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(args.note))
+
+    pq = st["judge"].get("pending_question")
+    if pq and not pq.get("answer"):
+        raise RunweldError(
+            "question-unanswered",
+            f"human has not answered the pending judge question yet: {pq['text']!r}",
+            f"record the human's answer explicitly via `runweld judge answer {tid} --text \"...\"`",
+        )
+
+    prim = st["run"]["executors"]["primary"]
+    open_items = open_defects_and_failures(st, cycle, cur_head)
+    brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
+    content = "\n".join(
+        [
+            f"# Judge Brief — Task `{tid}` · Cycle {cycle['id']}",
+            "",
+            f"- **Executor (primary):** {prim['provider']} / {prim['model']}",
+            f"- **Worktree:** `{tree}` (branch `{st['branch']}`, HEAD `{cur_head}`)",
+            f"- **Gate level:** {cycle['gate_level']}",
+            f"- **Spec file:** `{tdir / 'spec.md'}`",
+            f"- **Plan file:** `{tdir / 'plan.md'}`",
+            *(["- **Human answer to question:** " + pq["answer"]] if pq and pq.get("answer") else []),
+            *(["- **Evidence note:** " + args.note] if args.note else []),
+            "",
+            "## Open items requiring decision",
+            *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+            "",
+            "## Verdict commands",
+            f"- `runweld judge verdict pass {tid} --report \"...\" --engine <name> --predicted pass|round`",
+            f"- `runweld judge verdict round {tid} --report \"...\" --note \"text\" <cause> [--question \"...\"]`",
+            f"- `runweld judge verdict question {tid} --report \"...\" --question \"...\"`",
+            f"- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report \"...\"`",
+            "",
+            "---",
+            "",
+            load_role_guide("judge").strip(),
+            "",
+        ]
+    )
+    atomic_write_text(brief_path, content)
+    return _emit(
+        {"id": tid, "cycle": cycle["id"], "head": cur_head, "brief": str(brief_path), "executor": prim},
+        as_json=args.json,
+        lines=[f"Wrote judge brief (primary): {brief_path}"],
+    )
+
+
+def cmd_judge_answer(args: Any) -> int:
+    """Explicitly record the human's answer to a pending judge question."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    ans = require_nonempty(args.text, "--text")
+    with mutate_state(tdir) as st:
+        require_stage(st, "judge", "review")
+        pq = st["judge"].get("pending_question")
+        if not pq:
+            raise RunweldError("no-question", "there is no pending judge question to answer")
+        if pq.get("answer"):
+            raise RunweldError("already-answered", "the pending judge question already has an answer")
+        pq["answer"] = ans
+        pq["answered_at"] = utc_now()
+        record_history(st, "judge.answer", ans[:80])
+    return _emit(pq, as_json=args.json, lines=[f"Recorded human answer for `{tid}`. Next: `runweld judge brief {tid}`."])
+
+
+def cmd_judge_verdict(args: Any, *, kind: str) -> int:
+    """Record a judge verdict (pass | round | question | evidence-owed).
+
+    Fixes 7.3.0 Regression #4: a `round` verdict can ALSO carry `--question`, stored
+    independently in `judge.pending_question` so the question is NEVER dropped after the round!
+    """
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    report = require_nonempty(args.report, "--report")
+
+    with mutate_state(tdir) as st:
+        require_stage(st, "review", "judge")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        cycle = _current_cycle(st)
+        cur_head = head_sha(tree)
+
+        if kind == "evidence-owed":
+            if _open_fix(cycle):
+                raise RunweldError("fix-open", "cannot request evidence-owed while a fix is open")
+            verdict = {
+                "cycle": cycle["id"],
+                "head": cur_head,
+                "kind": "evidence-owed",
+                "owed": args.owed,
+                "cases": list(args.case or []),
+                "report": report,
+                "at": utc_now(),
+            }
+            st["judge"]["verdicts"].append(verdict)
+            transition(st, "review", action="judge.verdict.evidence-owed", detail=f"owed={args.owed}")
+            return _emit(verdict, as_json=args.json, lines=[f"Recorded `evidence-owed` ({args.owed}) for `{tid}`."])
+
+        # Substantive verdicts (pass / round / question) require full current evidence
+        cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(getattr(args, "evidence_note", None)))
+        all_chk, _missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
+
+        # Cannot pass while an unanswered pending_question still exists!
+        pq = st["judge"].get("pending_question")
+        if kind == "pass" and pq and not pq.get("answer"):
+            raise RunweldError(
+                "question-unanswered",
+                f"cannot pass while human question remains unanswered: {pq['text']!r}",
+                f"get the human's answer and run `runweld judge answer {tid} --text \"...\"` first",
+            )
+        if kind == "pass" and failed_req:
+            raise RunweldError(
+                "mandatory-check-failed",
+                f"cannot pass while mandatory check(s) failed: {', '.join(failed_req)}",
+                "fix the mandatory check failures and rerun checks",
+            )
+
+        substantive = [v for v in st["judge"]["verdicts"] if v["kind"] != "evidence-owed"]
+        is_first = len(substantive) == 0
+        if is_first:
+            if not getattr(args, "predicted", None) or not getattr(args, "engine", None):
+                raise RunweldError(
+                    "first-verdict-fields",
+                    "first substantive verdict requires `--predicted pass|round` and `--engine NAME`",
+                    "pass both `--predicted` and `--engine`",
+                )
+            engine = require_single_line(args.engine, "--engine")
+            judge_md = tdir / "judge.md"
+            atomic_write_text(
+                judge_md,
+                f"# Judge Record — `{tid}`\n\n- Engine: {engine}\n- Predicted: {args.predicted}\n- At: {utc_now()}\n\n{report}\n",
+            )
+
+        # Check all open items have explicit --decide on pass/round
+        decisions = [{"id": d[0], "action": d[1], "reason": d[2]} for d in (getattr(args, "decide", None) or [])]
+        decided_ids = {d["id"] for d in decisions}
+        if kind in ("pass", "round"):
+            open_items = open_defects_and_failures(st, cycle, cur_head)
+            undecided = [i["id"] for i in open_items if i["id"] not in decided_ids]
+            if undecided:
+                raise RunweldError(
+                    "undecided-items",
+                    f"verdict must decide open item(s): {', '.join(undecided)}",
+                    "add `--decide ID let-through|round REASON` for each open item",
+                )
+
+        # Store independent pending_question if asked (on EITHER `question` OR combined `round --question`)!
+        q_text = getattr(args, "question", None)
+        if q_text:
+            st["judge"]["pending_question"] = {
+                "text": require_nonempty(q_text, "--question"),
+                "asked_at": utc_now(),
+                "answer": None,
+                "answered_at": None,
+            }
+        elif kind == "pass" and pq and pq.get("answer"):
+            # Clear answered question once judge passes
+            st["judge"]["pending_question"] = None
+
+        stopped = False
+        stop_reason = None
+        added_notes: list[dict[str, Any]] = []
+        if kind == "round":
+            raw_notes = getattr(args, "note", None) or []
+            if not raw_notes:
+                raise RunweldError("missing-note", "verdict `round` requires at least one `--note TEXT CAUSE`")
+            st["judge"]["judge_rounds_streak"] += 1
+            if st["judge"]["judge_rounds_streak"] > MAX_CONSECUTIVE_JUDGE_ROUNDS:
+                stopped = True
+                stop_reason = f"exceeded cap of {MAX_CONSECUTIVE_JUDGE_ROUNDS} consecutive judge rounds"
+            else:
+                for text_val, cause_val in raw_notes:
+                    if cause_val not in NOTE_CAUSES:
+                        raise RunweldError("bad-cause", f"invalid note cause {cause_val!r}")
+                    note_n = len(st["notes"]) + 1
+                    note_obj = {
+                        "n": note_n,
+                        "text": require_nonempty(text_val, "--note text"),
+                        "cause": cause_val,
+                        "author": "judge",
+                        "status": "open",
+                        "round": None,
+                        "source": None,
+                        "at": utc_now(),
+                    }
+                    st["notes"].append(note_obj)
+                    added_notes.append(note_obj)
+
+        verdict = {
+            "cycle": cycle["id"],
+            "head": cur_head,
+            "kind": kind,
+            "report": report,
+            "predicted": getattr(args, "predicted", None),
+            "engine": getattr(args, "engine", None),
+            "decisions": decisions,
+            "notes": [n["n"] for n in added_notes],
+            "question": q_text,
+            "stopped": stopped,
+            "stop_reason": stop_reason,
+            "at": utc_now(),
+        }
+        st["judge"]["verdicts"].append(verdict)
+        transition(st, "judge", action=f"judge.verdict.{kind}", detail=stop_reason or kind)
+
+    lines = [f"Recorded judge verdict `{kind}` for `{tid}`."]
+    if stopped:
+        lines.append(f"Round cap reached ({stop_reason}) — escalate to land / human-gate.")
+    elif kind == "pass":
+        lines.append(f"Next: `runweld judge land backup {tid}`.")
+    elif kind == "round":
+        lines.append(f"Next: `runweld build round start {tid}`" + (" (and remember: pending human question is preserved!)" if q_text else "."))
+    elif kind == "question":
+        lines.append(f"Ask human: {q_text}\nThen record answer with `runweld judge answer {tid} --text \"...\"`.")
+    return _emit(verdict, as_json=args.json, lines=lines)
+
+
+# ---------------------------------------------------------------------------
+# Stage 7b: Hybrid judge land {backup|verify|accept-diff|revert}
+# ---------------------------------------------------------------------------
+
+def _require_judge_passed(st: dict[str, Any]) -> dict[str, Any]:
+    verdicts = st["judge"].get("verdicts", [])
+    if not verdicts:
+        raise RunweldError("no-verdict", "judge has not issued a verdict yet")
+    last = verdicts[-1]
+    if last["kind"] != "pass" and not last.get("stopped"):
+        raise RunweldError("not-passed", f"last judge verdict is `{last['kind']}`, expected `pass`")
+    pq = st["judge"].get("pending_question")
+    if pq and not pq.get("answer"):
+        raise RunweldError("question-unanswered", "cannot land while a judge question is unanswered")
+    return last
+
+
+def cmd_judge_land_backup(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "judge")
+        _require_judge_passed(st)
+        tree = project / st["worktree"]
+        backup = create_land_backup(project, tree, st["branch"])
+        st["judge"]["land"]["backups"].append(backup)
+        st["judge"]["land"]["verified"] = None
+        record_history(st, "judge.land.backup", f"{backup['branch']} tree={backup['tree_id'][:12]}")
+    return _emit(
+        backup,
+        as_json=args.json,
+        lines=[
+            f"Created backup `{backup['branch']}` (tree `{backup['tree_id'][:12]}`).",
+            f"Agent may now shape/squash commits per DevSkills 5.0.2, then run `runweld judge land verify {tid}`.",
+        ],
+    )
+
+
+def cmd_judge_land_verify(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "judge")
+        _require_judge_passed(st)
+        backups = st["judge"]["land"]["backups"]
+        if not backups:
+            raise RunweldError("no-backup", "create a backup before verifying land", f"run `runweld judge land backup {tid}`")
+        tree = project / st["worktree"]
+        matches, info = verify_land_tree(tree, st["branch"], backups[-1])
+        if not matches:
+            st["judge"]["land"]["stops"].append({"kind": "tree-diff", **info})
+            raise RunweldError(
+                "land-tree-mismatch",
+                f"HEAD tree `{info['actual_tree_id'][:12]}` differs from checked backup `{info['expected_tree_id'][:12]}`",
+                f"run `runweld judge land revert {tid}` or explicitly accept hook diff via `runweld judge land accept-diff {tid} --note \"...\"`",
+            )
+        st["judge"]["land"]["verified"] = {**info, "diff_accepted_note": None}
+        transition(st, "human-gate", action="judge.land.verify", detail=f"head={info['head'][:12]}")
+    return _emit(
+        info,
+        as_json=args.json,
+        lines=[
+            f"Land verified for `{tid}` — tree `{info['actual_tree_id'][:12]}` matches backup identically.",
+            f"Next stage: `human-gate` (`runweld human-gate page write {tid} ...`).",
+        ],
+    )
+
+
+def cmd_judge_land_accept_diff(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    note = require_nonempty(args.note, "--note")
+    with mutate_state(tdir) as st:
+        require_stage(st, "judge")
+        _require_judge_passed(st)
+        backups = st["judge"]["land"]["backups"]
+        if not backups:
+            raise RunweldError("no-backup", "no backup exists to compare")
+        tree = project / st["worktree"]
+        _matches, info = verify_land_tree(tree, st["branch"], backups[-1])
+        st["judge"]["land"]["verified"] = {**info, "diff_accepted_note": note}
+        transition(st, "human-gate", action="judge.land.accept-diff", detail=note)
+    return _emit(
+        st["judge"]["land"]["verified"],
+        as_json=args.json,
+        lines=[f"Accepted land tree diff for `{tid}` ({note}). Next stage: `human-gate`."],
+    )
+
+
+def cmd_judge_land_revert(args: Any) -> int:
+    """Strictly allowed ONLY in `judge` or `human-gate` — NEVER after `finish`/`merged` (closes 7.3 Hole #15!)."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "judge", "human-gate")
+        backups = st["judge"]["land"]["backups"]
+        if not backups:
+            raise RunweldError("no-backup", "no land backup to revert to")
+        tree = project / st["worktree"]
+        restored = revert_land_backup(tree, st["branch"], backups[-1])
+        st["judge"]["land"]["verified"] = None
+        st["human_gate"]["page"] = None
+        st["judge"]["land"]["stops"].append({"kind": "revert", "backup": backups[-1]["branch"], "at": utc_now()})
+        transition(st, "judge", action="judge.land.revert", detail=f"restored {restored[:12]}")
+    return _emit(
+        {"id": tid, "restored_head": restored, "stage": "judge"},
+        as_json=args.json,
+        lines=[f"Reverted `{tid}` to `{backups[-1]['branch']}` ({restored[:12]})."],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 8: human-gate {page {write|show}|note {add|edit|drop}|accept|guide}
+# ---------------------------------------------------------------------------
+
+def cmd_human_gate_guide(_args: Any) -> int:
+    print(load_stage_guide("human-gate"), end="")
+    return 0
+
+
+def cmd_human_gate_page_write(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    if args.guide_file:
+        p = Path(args.guide_file)
+        if not p.is_file():
+            raise RunweldError("no-guide-file", f"guide file {args.guide_file!r} does not exist")
+        guide_text = require_nonempty(p.read_text(encoding="utf-8"), "--guide-file")
+    else:
+        guide_text = require_nonempty(args.guide or "", "--guide")
+
+    with mutate_state(tdir) as st:
+        require_stage(st, "human-gate")
+        land_v = st["judge"]["land"].get("verified")
+        if not land_v:
+            raise RunweldError("no-land", "verify land before publishing human-gate page", f"run `runweld judge land verify {tid}`")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+        cur_head = head_sha(tree)
+        if cur_head != land_v["head"]:
+            raise RunweldError("land-stale", "HEAD moved after land verify", f"re-verify land or start a round")
+        fin_how = (st["run"].get("finish") or {}).get("how", "ff-only")
+        if fin_how in ("no-ff", "merge-request") and not (args.message and args.message.strip()):
+            raise RunweldError("no-message", f"finish mode `{fin_how}` requires `--message TEXT` on the human-gate page")
+
+        page = {
+            "guide": guide_text,
+            "message": args.message.strip() if args.message else None,
+            "head": cur_head,
+            "land_tree_id": land_v["actual_tree_id"],
+            "at": utc_now(),
+        }
+        st["human_gate"]["page"] = page
+        atomic_write_text(tdir / "guide.md", guide_text + "\n")
+        record_history(st, "human-gate.page.write", f"head={cur_head[:12]}")
+    return _emit(page, as_json=args.json, lines=[f"Published human-gate page for `{tid}` (saved to `{tdir / 'guide.md'}`)."])
+
+
+def cmd_human_gate_page_show(args: Any) -> int:
+    project = require_project_root()
+    tid, tdir = resolve_task_dir(project, args.id)
+    st = load_state(tdir)
+    page = st["human_gate"].get("page")
+    if not page:
+        raise RunweldError("no-page", f"no human-gate page published yet for `{tid}`")
+    if args.json:
+        print(json.dumps(page, indent=2, ensure_ascii=False))
+    else:
+        print(page["guide"])
+    return 0
+
+
+def cmd_human_gate_note_add(args: Any) -> int:
+    """Strictly disallowed in draft/discovery/merged (closes 7.3 Hole #10!)."""
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    if args.cause not in NOTE_CAUSES:
+        raise RunweldError("bad-cause", f"invalid cause {args.cause!r}")
+    with mutate_state(tdir) as st:
+        require_stage(st, "build", "review", "judge", "human-gate")
+        n = len(st["notes"]) + 1
+        note = {
+            "n": n,
+            "text": require_nonempty(args.text, "--text"),
+            "cause": args.cause,
+            "author": "human",
+            "status": "task" if args.cause == "task" else "open",
+            "round": None,
+            "source": None,
+            "at": utc_now(),
+        }
+        st["notes"].append(note)
+        _write_notes_md(tdir, st)
+        record_history(st, "human-gate.note.add", f"#{n} ({args.cause})")
+    return _emit(note, as_json=args.json, lines=[f"Added note #{n} ({args.cause}) to `{tid}`."])
+
+
+def cmd_human_gate_note_edit(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build", "review", "judge", "human-gate")
+        note = next((x for x in st["notes"] if x["n"] == args.n), None)
+        if not note:
+            raise RunweldError("no-note", f"note #{args.n} does not exist")
+        if args.text is not None:
+            if note["status"] != "open" or note["author"] != "human":
+                raise RunweldError("note-locked", f"note #{args.n} text can only be edited while open")
+            note["text"] = require_nonempty(args.text, "--text")
+        if args.cause is not None:
+            if args.cause not in NOTE_CAUSES:
+                raise RunweldError("bad-cause", f"invalid cause {args.cause!r}")
+            note["cause"] = args.cause
+        if args.source is not None:
+            if note["author"] != "human":
+                raise RunweldError("not-human-note", "only human notes take --source")
+            note["source"] = require_single_line(args.source, "--source")
+        _write_notes_md(tdir, st)
+        record_history(st, "human-gate.note.edit", f"#{args.n}")
+    return _emit(note, as_json=args.json, lines=[f"Updated note #{args.n}."])
+
+
+def cmd_human_gate_note_drop(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "build", "review", "judge", "human-gate")
+        note = next((x for x in st["notes"] if x["n"] == args.n), None)
+        if not note:
+            raise RunweldError("no-note", f"note #{args.n} does not exist")
+        if note["status"] != "open" or note["author"] != "human":
+            raise RunweldError("note-locked", f"only open human notes can be dropped")
+        note["status"] = "dropped"
+        _write_notes_md(tdir, st)
+        record_history(st, "human-gate.note.drop", f"#{args.n}")
+    return _emit(note, as_json=args.json, lines=[f"Dropped note #{args.n}."])
+
+
+def _write_notes_md(tdir: Path, st: dict[str, Any]) -> None:
+    open_l = [f"- #{n['n']} [{n['cause']}] ({n['author']}): {n['text']}" for n in st["notes"] if n["status"] in ("open", "in-round")]
+    task_l = [f"- #{n['n']}: {n['text']}" for n in st["notes"] if n["status"] == "task"]
+    done_l = [f"- #{n['n']} [{n['cause']}] (source: {n.get('source') or '-'}): {n['text']}" for n in st["notes"] if n["status"] == "resolved"]
+    text = "\n".join(["# Notes", "", "## Open", *(open_l or ["- None"]), "", "## Tasks", *(task_l or ["- None"]), "", "## Resolved", *(done_l or ["- None"]), ""])
+    atomic_write_text(tdir / "notes.md", text)
+
+
+def cmd_human_gate_accept(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    by = require_single_line(args.by, "--by")
+    words = require_nonempty(args.words, "--words")
+
+    with mutate_state(tdir) as st:
+        require_stage(st, "human-gate")
+        page = st["human_gate"].get("page")
+        if not page:
+            raise RunweldError("no-page", "publish the human-gate page before accepting", f"run `runweld human-gate page write {tid} ...`")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+        cur_head = head_sha(tree)
+        if cur_head != page["head"]:
+            raise RunweldError("page-stale", "HEAD moved after the human-gate page was written")
+        authorized = (st["plan"].get("approved") or {}).get("acceptor")
+        if authorized and by != authorized:
+            raise RunweldError(
+                "unauthorized-acceptor",
+                f"{by!r} is not the authorized acceptor ({authorized!r})",
+                f"obtain acceptance from {authorized!r}",
+            )
+        st["human_gate"]["acceptance"] = {"by": by, "words": words, "head": cur_head, "page_at": page["at"], "at": utc_now()}
+        transition(st, "finish", action="human-gate.accept", detail=f"by {by}")
+    return _emit(
+        {"id": tid, "stage": "finish", "acceptance": st["human_gate"]["acceptance"]},
+        as_json=args.json,
+        lines=[f"Accepted `{tid}` by {by}. Next stage: `finish` (`runweld finish apply {tid}`)."],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 9: finish {apply|link|confirm|cleanup|guide}
+# ---------------------------------------------------------------------------
+
+def cmd_finish_guide(_args: Any) -> int:
+    print(load_stage_guide("finish"), end="")
+    return 0
+
+
+def _complete_merge_and_cleanup(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]:
+    fin = st["run"]["finish"]
+    deleted_backups: list[str] = []
+    if fin.get("delete_backups"):
+        deleted_backups = delete_task_backups(project, st["judge"]["land"]["backups"])
+    leftovers = cleanup_task_worktree(project, tdir, st)
+    st["status"] = "merged"
+    st["finish"]["merged_at"] = utc_now()
+    st["finish"]["cleanup_pending"] = leftovers
+    record_history(st, "finish.merged", f"leftovers={len(leftovers)}")
+    return {"deleted_backups": deleted_backups, "cleanup_pending": leftovers}
+
+
+def cmd_finish_apply(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "finish")
+        acc = st["human_gate"].get("acceptance")
+        if not acc:
+            raise RunweldError("not-accepted", "human acceptance is required before finish")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+        if head_sha(tree) != acc["head"]:
+            raise RunweldError("acceptance-stale", "HEAD changed after acceptance")
+
+        fin = st["run"]["finish"]
+        how = fin["how"]
+        if how == "merge-request":
+            return _emit(
+                {"id": tid, "how": how, "branch": st["branch"], "target": fin["target"]},
+                as_json=args.json,
+                lines=[
+                    f"Finish mode is `merge-request` for `{tid}`.",
+                    f"Push `{st['branch']}` and open a PR/MR to `{fin['target']}`, then run:",
+                    f"  runweld finish link <PR_URL> {tid}",
+                ],
+            )
+
+        msg = (st["human_gate"].get("page") or {}).get("message")
+        merge_info = local_merge(project, branch=st["branch"], target=fin["target"], how=how, message=msg)
+        cleanup = _complete_merge_and_cleanup(project, tdir, st)
+        payload = {"id": tid, "status": "merged", **merge_info, **cleanup}
+
+    lines = [f"Merged `{st['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
+    if cleanup["cleanup_pending"]:
+        lines.append(f"Cleanup pending (unknown ignored files): {', '.join(cleanup['cleanup_pending'])}")
+        lines.append(f"Remove them and run `runweld finish cleanup {tid}`.")
+    else:
+        lines.append("Worktree and allocated runtime cleaned up. Task complete.")
+    return _emit(payload, as_json=args.json, lines=lines)
+
+
+def cmd_finish_link(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    url = require_single_line(args.url, "URL")
+    if not url.startswith(("http://", "https://")):
+        raise RunweldError("bad-url", f"expected an http(s) PR/MR URL, got {url!r}")
+    with mutate_state(tdir) as st:
+        require_stage(st, "finish")
+        if not st["human_gate"].get("acceptance"):
+            raise RunweldError("not-accepted", "human acceptance is required before linking a PR/MR")
+        st["finish"]["request_url"] = url
+        record_history(st, "finish.link", url)
+    return _emit(
+        {"id": tid, "request_url": url},
+        as_json=args.json,
+        lines=[f"Linked PR/MR for `{tid}`: {url}", f"Once merged, run `runweld finish confirm {tid}`."],
+    )
+
+
+def cmd_finish_confirm(args: Any) -> int:
+    project = require_project_root()
+    require_onboarded(project)
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        require_stage(st, "finish")
+        if not st["finish"].get("request_url"):
+            raise RunweldError("no-request-url", "link the PR/MR URL before confirming merge", f"run `runweld finish link {tid} <URL>`")
+        cleanup = _complete_merge_and_cleanup(project, tdir, st)
+    lines = [f"Confirmed merge of `{tid}` ({st['finish']['request_url']})."]
+    if cleanup["cleanup_pending"]:
+        lines.append(f"Cleanup pending: {', '.join(cleanup['cleanup_pending'])}. Run `runweld finish cleanup {tid}`.")
+    return _emit({"id": tid, "status": "merged", **cleanup}, as_json=args.json, lines=lines)
+
+
+def cmd_finish_cleanup(args: Any) -> int:
+    """Retry cleanup ONLY when status == merged and cleanup_pending is non-empty."""
+    project = require_project_root()
+    tid, tdir = resolve_task_dir(project, args.id)
+    with mutate_state(tdir) as st:
+        if st["status"] != "merged":
+            raise RunweldError("not-merged", f"task `{tid}` is `{st['status']}`, not `merged`")
+        leftovers = cleanup_task_worktree(project, tdir, st)
+        st["finish"]["cleanup_pending"] = leftovers
+        record_history(st, "finish.cleanup", f"remaining={len(leftovers)}")
+    if leftovers:
+        raise RunweldError(
+            "cleanup-pending",
+            f"unrecognized ignored files remain in worktree: {', '.join(leftovers)}",
+            f"remove them manually and rerun `runweld finish cleanup {tid}`",
+        )
+    return _emit({"id": tid, "cleanup_pending": []}, as_json=args.json, lines=[f"Cleanup complete for `{tid}`."])
