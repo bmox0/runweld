@@ -10,9 +10,10 @@ from runweld.engine.next_router import _route_task
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import current_branch
 from runweld.state.schema import STAGES
-from runweld.state.store import list_task_dirs, load_state, sha256_json
+from runweld.state.store import effective_task_run, list_task_dirs, load_state, sha256_json
 
 ARTIFACT_FILES = (
+    ("run_toml", "run.toml"),
     ("spec_md", "spec.md"),
     ("plan_md", "plan.md"),
     ("summary_md", "summary.md"),
@@ -70,7 +71,11 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
     latest_cycle = cycles[-1] if cycles else None
     verdicts = (st.get("judge") or {}).get("verdicts") or []
     latest_verdict = verdicts[-1] if verdicts else None
-    executors = (st.get("run") or {}).get("executors") or {}
+    try:
+        eff_run, _run_src, _run_drifted = effective_task_run(task_dir, st)
+        executors = eff_run.get("executors") or {}
+    except RunweldError:
+        executors = (st.get("run") or {}).get("executors") or {}
 
     return {
         "id": task_id,
@@ -88,6 +93,7 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
             "primary": _format_executor(executors.get("primary")),
             "secondary": _format_executor(executors.get("secondary")),
         },
+        "build_handoff": st.get("build_handoff"),
         "needs_human": needs_human,
         "checkpoint": first_ask.get("checkpoint") if first_ask else None,
         "checkpoint_label": (first_ask.get("checkpoint") or st.get("stage")) if first_ask else None,

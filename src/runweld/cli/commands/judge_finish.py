@@ -22,6 +22,7 @@ from runweld.engine.machine import (
 from runweld.errors import RunweldError
 from runweld.git_ops.land_finish import (
     create_land_backup,
+    delete_merged_branch,
     delete_task_backups,
     local_merge,
     revert_land_backup,
@@ -629,17 +630,29 @@ def cmd_finish_guide(_args: Any) -> int:
     return 0
 
 
-def _complete_merge_and_cleanup(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]:
+def _finalize_branches(project: Path, st: dict[str, Any]) -> tuple[list[str], bool]:
+    """Delete recorded backups and merged task branch according to finish settings (after worktree removal)."""
     fin = st["run"]["finish"]
     deleted_backups: list[str] = []
-    if fin.get("delete_backups"):
+    if fin.get("delete_backups", True):
         deleted_backups = delete_task_backups(project, st["judge"]["land"]["backups"])
+    deleted_branch = False
+    if fin.get("delete_branch", True):
+        deleted_branch = delete_merged_branch(project, st["branch"])
+    return deleted_backups, deleted_branch
+
+
+def _complete_merge_and_cleanup(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]:
     leftovers = cleanup_task_worktree(project, tdir, st)
+    deleted_backups: list[str] = []
+    deleted_branch = False
+    if not leftovers:
+        deleted_backups, deleted_branch = _finalize_branches(project, st)
     st["status"] = "merged"
     st["finish"]["merged_at"] = utc_now()
     st["finish"]["cleanup_pending"] = leftovers
-    record_history(st, "finish.merged", f"leftovers={len(leftovers)}")
-    return {"deleted_backups": deleted_backups, "cleanup_pending": leftovers}
+    record_history(st, "finish.merged", f"leftovers={len(leftovers)} deleted_branch={deleted_branch}")
+    return {"deleted_backups": deleted_backups, "deleted_branch": deleted_branch, "cleanup_pending": leftovers}
 
 
 def cmd_finish_apply(args: Any) -> int:
@@ -723,16 +736,24 @@ def cmd_finish_cleanup(args: Any) -> int:
     """Retry cleanup ONLY when status == merged and cleanup_pending is non-empty."""
     project = require_project_root()
     tid, tdir = resolve_task_dir(project, args.id)
+    deleted_backups: list[str] = []
+    deleted_branch = False
     with mutate_state(tdir) as st:
         if st["status"] != "merged":
             raise RunweldError("not-merged", f"task `{tid}` is `{st['status']}`, not `merged`")
         leftovers = cleanup_task_worktree(project, tdir, st)
         st["finish"]["cleanup_pending"] = leftovers
-        record_history(st, "finish.cleanup", f"remaining={len(leftovers)}")
+        if not leftovers:
+            deleted_backups, deleted_branch = _finalize_branches(project, st)
+        record_history(st, "finish.cleanup", f"remaining={len(leftovers)} deleted_branch={deleted_branch}")
     if leftovers:
         raise RunweldError(
             "cleanup-pending",
             f"unrecognized ignored files remain in worktree: {', '.join(leftovers)}",
             f"remove them manually and rerun `runweld finish cleanup {tid}`",
         )
-    return _emit({"id": tid, "cleanup_pending": []}, as_json=args.json, lines=[f"Cleanup complete for `{tid}`."])
+    return _emit(
+        {"id": tid, "cleanup_pending": [], "deleted_backups": deleted_backups, "deleted_branch": deleted_branch},
+        as_json=args.json,
+        lines=[f"Cleanup complete for `{tid}`."],
+    )

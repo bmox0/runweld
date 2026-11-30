@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,8 @@ from runweld.git_ops.verify import (
 )
 from runweld.guides.loader import load_stage_guide, read_devskills_file
 from runweld.state.store import (
+    TASK_RUN_FILENAME,
+    effective_task_run,
     find_task_dir,
     infer_task_from_cwd,
     list_task_dirs,
@@ -43,12 +46,30 @@ def _act(kind: str, summary: str, *, command: str | None = None, role: str | Non
     return item
 
 
+def _fmt_exec(ec: dict[str, Any] | None) -> str:
+    if not isinstance(ec, dict):
+        return "-"
+    parts = [str(ec.get("provider") or "-"), str(ec.get("model") or "-")]
+    if ec.get("effort"):
+        parts.append(str(ec["effort"]))
+    return " / ".join(parts)
+
+
 def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]:
     tid = st["id"]
     stage = st["stage"]
     status = st["status"]
     actions: list[dict[str, Any]] = []
     guide_ref: str | None = None
+    run_error: str | None = None
+    try:
+        eff_run, _run_src, _run_drifted = effective_task_run(tdir, st)
+    except RunweldError as exc:
+        eff_run = st.get("run") or {}
+        run_error = exc.message
+    executors = eff_run.get("executors") or (st.get("run") or {}).get("executors") or {}
+    prim_label = _fmt_exec(executors.get("primary"))
+    sec_label = _fmt_exec(executors.get("secondary"))
 
     # Terminal / cleanup states
     if status == "merged":
@@ -136,16 +157,18 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
             actions.append(_act("work", "Author `plan.md` (*how* to implement the approved spec) and `summary.md` (<= 350 words)", command="runweld plan guide", role="primary"))
         else:
             cur_digest = sha256_text(plan_file.read_text(encoding="utf-8"))
-            if pl.get("compiled_digest") != cur_digest:
+            if run_error:
+                actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld admin run check {tid}", role="coordinator"))
+            elif pl.get("compiled_digest") != cur_digest:
                 actions.append(_act("run", "Validate and compile `plan.md` into `state.json`", command=f"runweld plan compile {tid}"))
             elif not summary_file.is_file():
                 actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="primary"))
             else:
-                actions.append(_act("run", "Render plan review & revision hash", command=f"runweld plan review {tid}"))
+                actions.append(_act("run", f"Render plan & run.toml review (`{tdir / TASK_RUN_FILENAME}`) and revision hash", command=f"runweld plan review {tid}"))
                 actions.append(
                     _act(
                         "ask",
-                        "Present plan summary to the human; approval immediately opens `build`",
+                        f"Present plan summary & executors (primary={prim_label}, secondary={sec_label}) to the human; approval immediately opens `build`",
                         command=f"runweld plan approve {tid} --revision <REV> --by \"<Human>\" --words \"<approval>\"",
                         checkpoint="plan-approval",
                     )
@@ -155,10 +178,40 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
     elif stage == "build":
         guide_ref = "skills/build/SKILL.md"
         rnd = _open_round(st)
-        if rnd:
+        handoff = st.get("build_handoff")
+        herdr_ws = os.environ.get("HERDR_WORKSPACE_ID")
+        herdr_pane = os.environ.get("HERDR_PANE_ID")
+        tree = project / st["worktree"]
+        if handoff and handoff.get("kind") == "herdr" and herdr_pane and handoff.get("pane") and herdr_pane != handoff["pane"]:
+            actions.append(
+                _act(
+                    "wait",
+                    f"Build is handed off to herdr pane `{handoff['pane']}` (primary={prim_label}, secondary={sec_label}) — watch that tab until `human-gate`",
+                    command=f"herdr agent get {handoff['pane']}",
+                    role="coordinator",
+                )
+            )
+        elif herdr_ws and not handoff and not rnd:
+            actions.append(
+                _act(
+                    "work",
+                    f"Open a fresh herdr tab for build using approved executors (primary={prim_label}, secondary={sec_label})",
+                    command=f'herdr tab create --workspace "{herdr_ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus',
+                    role="coordinator",
+                )
+            )
+            actions.append(
+                _act(
+                    "run",
+                    "Record the new herdr build tab handoff (or `--kind local --note \"...\"` if staying in this tab)",
+                    command=f"runweld task handoff {tid} --kind herdr --workspace {herdr_ws} --pane <NEW_PANE>",
+                    role="coordinator",
+                )
+            )
+        elif rnd:
             if not rnd.get("report"):
-                actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role="secondary"))
-                actions.append(_act("work", f"Implement Round {rnd['n']} changes and report", command=f"runweld build round report {tid} --became \"...\" --commit <sha>", role="secondary"))
+                actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role=f"secondary: {sec_label}"))
+                actions.append(_act("work", f"Implement Round {rnd['n']} changes and report", command=f"runweld build round report {tid} --became \"...\" --commit <sha>", role=f"secondary: {sec_label}"))
             else:
                 missing_src = [
                     n["n"]
@@ -173,16 +226,18 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
         else:
             phases = st["plan"]["phases"]
             done_nums = {p["n"] for p in phases if p["status"] == "done"}
+            if not handoff and phases and all(p["status"] == "waiting" for p in phases):
+                actions.append(_act("run", f"Optional: inspect/record separate build session handoff (primary={prim_label}, secondary={sec_label})", command=f"runweld task handoff {tid}"))
             for ph in phases:
                 if ph["status"] == "in progress":
                     if ph.get("report"):
                         actions.append(_act("run", f"Verify territory & close Phase {ph['n']} ({ph['title']})", command=f"runweld build phase done {ph['n']} {tid}"))
                     else:
-                        actions.append(_act("run", f"Generate implementer brief for Phase {ph['n']}", command=f"runweld build phase brief {ph['n']} {tid}", role="secondary"))
-                        actions.append(_act("work", f"Implement Phase {ph['n']} and report commits", command=f"runweld build phase report {ph['n']} {tid} --became \"...\" --commit <sha>", role="secondary"))
+                        actions.append(_act("run", f"Generate implementer brief for Phase {ph['n']}", command=f"runweld build phase brief {ph['n']} {tid}", role=f"secondary: {sec_label}"))
+                        actions.append(_act("work", f"Implement Phase {ph['n']} and report commits", command=f"runweld build phase report {ph['n']} {tid} --became \"...\" --commit <sha>", role=f"secondary: {sec_label}"))
                 elif ph["status"] == "waiting":
                     if all(w in done_nums for w in ph["waits"]):
-                        actions.append(_act("run", f"Start ready Phase {ph['n']} ({ph['title']})", command=f"runweld build phase start {ph['n']} {tid}"))
+                        actions.append(_act("run", f"Start ready Phase {ph['n']} ({ph['title']})", command=f"runweld build phase start {ph['n']} {tid}", role=f"secondary: {sec_label}"))
             if not actions and phases and len(done_nums) == len(phases):
                 actions.append(_act("run", "All phases done — apply spec and open parallel review cycle", command=f"runweld review start {tid}"))
 
@@ -298,6 +353,8 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
         "bug": st["bug"],
         "worktree": str(project / st["worktree"]),
         "branch": st["branch"],
+        "executors": {"primary": prim_label, "secondary": sec_label},
+        "build_handoff": st.get("build_handoff"),
         "actions": actions,
         "guide_source": guide_ref,
         "guide": guide_text,
@@ -370,6 +427,9 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
     if payload["scope"] == "task":
         print(f"Task: {payload['id']} · Status: {payload['status']} · Stage: {payload['stage']}")
         print(f"Worktree: {payload['worktree']} (branch {payload['branch']})")
+        ex = payload.get("executors")
+        if isinstance(ex, dict):
+            print(f"Executors: primary={ex.get('primary', '-')} · secondary={ex.get('secondary', '-')}")
     elif payload["scope"] == "project":
         print(f"Project: {payload['project']}")
     else:

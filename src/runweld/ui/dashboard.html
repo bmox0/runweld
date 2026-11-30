@@ -309,6 +309,15 @@
                 <div v-else class="p-4 rounded-lg bx-ok text-[13.5px]">Все этапы выполнены. Остаточных действий нет.</div>
               </template>
 
+              <template v-else-if="activeTab === 'run'">
+                <div v-if="task.build_handoff" class="p-3.5 rounded-lg bx-ok mono text-[12.5px] space-y-1">
+                  <div>✓ build handoff: {{ task.build_handoff.kind }}<span v-if="task.build_handoff.pane"> · pane {{ task.build_handoff.pane }}</span><span v-if="task.build_handoff.agent"> · {{ task.build_handoff.agent }}</span></div>
+                  <div v-if="task.build_handoff.note" class="ink-muted">{{ task.build_handoff.note }}</div>
+                </div>
+                <pre v-if="task.artifacts.run_toml" class="mono text-[12.5px] leading-relaxed surface-2 border bdr p-4 rounded-lg whitespace-pre-wrap m-0">{{ task.artifacts.run_toml }}</pre>
+                <div v-else class="p-4 rounded-lg bx-fut text-[13px]">Файл `run.toml` не найден (задача создана до появления run.toml).</div>
+              </template>
+
               <template v-else-if="activeTab === 'spec'">
                 <div v-if="task.spec && task.spec.approved" class="p-3 rounded-lg bx-ok text-[12.5px] mono">
                   ✓ spec approved by {{ task.spec.approved.by }} ({{ task.spec.status }})
@@ -526,6 +535,7 @@
         const activeTab = ref('next');
         const detailTabs = [
           { id: 'next', label: 'Next & Actions' },
+          { id: 'run', label: 'Run Config' },
           { id: 'spec', label: 'Spec' },
           { id: 'plan', label: 'Plan & Summary' },
           { id: 'review', label: 'Review & Judge' },

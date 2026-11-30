@@ -121,6 +121,7 @@ with tempfile.TemporaryDirectory() as td:
         by_id = {t["id"]: t for t in data2["tasks"]}
         assert set(by_id) == {"feat-spec", "feat-build"}
         assert by_id["feat-spec"]["needs_human"] is True
+        assert by_id["feat-spec"]["artifacts"]["run_toml"] is not None
         assert by_id["feat-spec"]["artifacts"]["spec_md"] is not None
         assert by_id["feat-build"]["needs_human"] is False
         assert by_id["feat-build"]["stage"] == "build"

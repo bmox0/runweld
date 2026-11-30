@@ -31,9 +31,11 @@ from runweld.state.schema import (
     validate_task_id,
 )
 from runweld.state.store import (
+    TASK_RUN_FILENAME,
     TASKS_REL,
     atomic_write_json,
     atomic_write_text,
+    effective_task_run,
     file_lock,
     find_task_dir,
     list_task_dirs,
@@ -44,6 +46,7 @@ from runweld.state.store import (
     resolve_task_dir,
     write_project_config,
     write_project_lock,
+    write_task_run_toml,
 )
 
 AGENTS_BEGIN = "<!-- runweld:begin -->"
@@ -62,6 +65,13 @@ def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str
         for line in lines:
             print(line)
     return 0
+
+
+def _fmt_executor(ec: dict[str, Any]) -> str:
+    parts = [ec["provider"], ec["model"]]
+    if ec.get("effort"):
+        parts.append(ec["effort"])
+    return " / ".join(parts)
 
 
 def _discover_checks(project: Path) -> dict[str, list[str]]:
@@ -210,7 +220,8 @@ def cmd_onboard_apply(args: Any) -> int:
     finish = {
         "how": how,
         "target": args.finish_target or prev_fin.get("target", "main"),
-        "delete_backups": args.delete_backups if args.delete_backups is not None else bool(prev_fin.get("delete_backups", False)),
+        "delete_backups": args.delete_backups if args.delete_backups is not None else bool(prev_fin.get("delete_backups", True)),
+        "delete_branch": args.delete_branch if args.delete_branch is not None else bool(prev_fin.get("delete_branch", True)),
     }
 
     route = validate_route(existing.get("route"))
@@ -278,12 +289,17 @@ def cmd_task_start(args: Any) -> int:
             )
 
         run_cfg = json.loads(json.dumps(cfg))
+        run_cfg["release"] = __version__
+        run_cfg.setdefault("finish", {}).setdefault("delete_backups", True)
+        run_cfg["finish"].setdefault("delete_branch", True)
         if args.finish_how:
             run_cfg["finish"]["how"] = args.finish_how
         if args.finish_target:
             run_cfg["finish"]["target"] = args.finish_target
         if args.delete_backups is not None:
             run_cfg["finish"]["delete_backups"] = args.delete_backups
+        if args.delete_branch is not None:
+            run_cfg["finish"]["delete_branch"] = args.delete_branch
         for role in EXECUTOR_ROLES:
             for field in ("provider", "model", "effort"):
                 val = getattr(args, f"{role}_{field}", None)
@@ -296,6 +312,7 @@ def cmd_task_start(args: Any) -> int:
         if args.prototype_route:
             route["prototype"] = args.prototype_route
         route = validate_route(route)
+        run_cfg["route"] = dict(route)
 
         branch, tree = create_task_worktree(project, task_id, base_sha)
         folder = f"{today_utc()}-{task_id}"
@@ -303,6 +320,7 @@ def cmd_task_start(args: Any) -> int:
         (task_dir / "artifacts").mkdir(parents=True, exist_ok=True)
         (task_dir / "briefs").mkdir(parents=True, exist_ok=True)
 
+        run_file = write_task_run_toml(task_dir, run_cfg)
         state = initial_task_state(
             task_id=task_id,
             folder=folder,
@@ -320,6 +338,7 @@ def cmd_task_start(args: Any) -> int:
         "id": task_id,
         "folder": folder,
         "task_dir": str(task_dir),
+        "run_file": str(run_file),
         "worktree": str(tree),
         "branch": branch,
         "base": base_sha,
@@ -335,6 +354,8 @@ def cmd_task_start(args: Any) -> int:
             f"  branch: {branch}",
             f"  worktree: {tree}",
             f"  task dir: {task_dir}",
+            f"  run file: {run_file} (editable until `runweld plan approve`)",
+            f"  executors: primary={_fmt_executor(run_cfg['executors']['primary'])} · secondary={_fmt_executor(run_cfg['executors']['secondary'])}",
             f"Next: run `runweld next {task_id}`",
         ],
     )
@@ -425,23 +446,135 @@ def cmd_task_handoff(args: Any) -> int:
     project = require_project_root()
     require_onboarded(project)
     tid, tdir = resolve_task_dir(project, args.id)
-    st = load_state(tdir)
-    require_active_task(st)
-    tree = project / st["worktree"]
-    payload = {
-        "task_id": tid,
-        "stage": st["stage"],
-        "worktree": str(tree),
-        "branch": st["branch"],
-        "resume_command": f"runweld next {tid}",
-    }
+    recording = any([args.kind, args.workspace, args.pane, args.agent, args.note])
+
+    if not recording:
+        st = load_state(tdir)
+        require_active_task(st)
+        run_cfg, _src, _drifted = effective_task_run(tdir, st)
+        tree = project / st["worktree"]
+        prim = _fmt_executor(run_cfg["executors"]["primary"])
+        sec = _fmt_executor(run_cfg["executors"]["secondary"])
+        herdr_ws = os.environ.get("HERDR_WORKSPACE_ID") or "$HERDR_WORKSPACE_ID"
+        create_cmd = f'herdr tab create --workspace "{herdr_ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus'
+        record_cmd = f"runweld task handoff {tid} --kind herdr --workspace <WS> --pane <PANE> [--agent <NAME>]"
+        payload = {
+            "task_id": tid,
+            "stage": st["stage"],
+            "worktree": str(tree),
+            "branch": st["branch"],
+            "run_file": str(tdir / TASK_RUN_FILENAME),
+            "executors": run_cfg["executors"],
+            "build_handoff": st.get("build_handoff"),
+            "herdr_create_command": create_cmd,
+            "record_command": record_cmd,
+            "resume_command": f"runweld next {tid}",
+        }
+        lines = [
+            f"Handoff coordinates for `{tid}` (stage: {st['stage']})",
+            f"  worktree:  {tree} (branch {st['branch']})",
+            f"  run file:  {tdir / TASK_RUN_FILENAME}",
+            f"  primary:   {prim} (coordinator, first review, judge)",
+            f"  secondary: {sec} (implementer, fixes, verify, re-review)",
+            f"  herdr tab: {create_cmd}",
+            f"  record:    {record_cmd}",
+            f"  resume:    cd {tree} && runweld next {tid}",
+        ]
+        if st.get("build_handoff"):
+            bh = st["build_handoff"]
+            lines.append(f"  recorded:  kind={bh['kind']} workspace={bh.get('workspace') or '-'} pane={bh.get('pane') or '-'} agent={bh.get('agent') or '-'}")
+        return _emit(payload, as_json=args.json, lines=lines)
+
+    kind = args.kind or ("herdr" if (args.workspace or args.pane) else None)
+    if not kind:
+        raise RunweldError(
+            "missing-handoff-kind",
+            "pass `--kind herdr|native|manual|local` when recording a build handoff",
+            f"example: `runweld task handoff {tid} --kind herdr --workspace <WS> --pane <PANE>`",
+        )
+    workspace = require_single_line(args.workspace, "--workspace") if args.workspace else None
+    pane = require_single_line(args.pane, "--pane") if args.pane else None
+    agent = require_single_line(args.agent, "--agent") if args.agent else None
+    note = require_nonempty(args.note, "--note") if args.note else None
+
+    if kind == "herdr":
+        if not workspace or not pane:
+            raise RunweldError(
+                "incomplete-herdr-handoff",
+                "`--kind herdr` requires both `--workspace ID` and `--pane ID`",
+                "create a new tab with `herdr tab create ...` and pass its returned workspace and pane IDs",
+            )
+        cur_pane = os.environ.get("HERDR_PANE_ID")
+        if cur_pane and pane == cur_pane:
+            raise RunweldError(
+                "same-herdr-pane",
+                f"--pane `{pane}` is the current orchestrator pane (`HERDR_PANE_ID={cur_pane}`)",
+                "open a fresh herdr tab for build, or explicitly opt in to same-tab build with `--kind local --note \"...\"`",
+            )
+    elif kind == "local" and not note:
+        raise RunweldError(
+            "missing-local-note",
+            "`--kind local` requires `--note TEXT` explaining why build stays in the current session",
+            f"pass `--kind local --note \"user requested same-session build\"`",
+        )
+
+    with mutate_state(tdir) as st:
+        require_active_task(st)
+        run_cfg, _src, _drifted = effective_task_run(tdir, st)
+        tree = project / st["worktree"]
+        handoff = {
+            "kind": kind,
+            "workspace": workspace,
+            "pane": pane,
+            "agent": agent,
+            "note": note,
+            "orchestrator_pane": os.environ.get("HERDR_PANE_ID"),
+            "executors": run_cfg["executors"],
+            "at": utc_now(),
+        }
+        st["build_handoff"] = handoff
+        prim = _fmt_executor(run_cfg["executors"]["primary"])
+        sec = _fmt_executor(run_cfg["executors"]["secondary"])
+        brief_path = tdir / "briefs" / "build-handoff.md"
+        brief_lines = [
+            f"# Build Session Handoff — Task `{tid}`",
+            "",
+            f"- **Goal:** {st['goal']}",
+            f"- **Handoff kind:** {kind}" + (f" (workspace `{workspace}`, pane `{pane}`)" if kind == "herdr" else ""),
+            *(["- **Target agent/host:** " + agent] if agent else []),
+            *(["- **Note:** " + note] if note else []),
+            f"- **Worktree:** `{tree}` (branch `{st['branch']}`)",
+            f"- **Run config:** `{tdir / TASK_RUN_FILENAME}`",
+            f"- **Spec file:** `{tdir / 'spec.md'}`",
+            f"- **Plan file:** `{tdir / 'plan.md'}`",
+            f"- **Summary file:** `{tdir / 'summary.md'}`",
+            "",
+            "## Mandatory Executors (from approved run.toml)",
+            f"- **Primary (coordinator, first review, judge):** `{prim}`",
+            f"- **Secondary (implementer, fixes, verify, re-review):** `{sec}`",
+            "- Apply these exact provider/model/effort settings to every dispatch; never silently substitute defaults.",
+            "",
+            "## Start Commands (run inside the build session)",
+            f"1. `cd {tree}`",
+            f"2. `runweld build start {tid}`",
+            f"3. `runweld next {tid} --details`",
+            "",
+            "Stop at `human-gate` after publishing the review page and report back to the orchestrator session.",
+            "",
+        ]
+        atomic_write_text(brief_path, "\n".join(brief_lines))
+        record_history(st, "task.handoff", f"kind={kind}" + (f" pane={pane}" if pane else ""))
+
+    payload = {"task_id": tid, "build_handoff": handoff, "brief": str(brief_path)}
     return _emit(
         payload,
         as_json=args.json,
         lines=[
-            f"Handoff ready for `{tid}` (stage: {st['stage']})",
-            f"  cd {tree}",
-            f"  runweld next {tid}",
+            f"Recorded `{kind}` build handoff for `{tid}`.",
+            f"  brief:     {brief_path}",
+            f"  primary:   {prim}",
+            f"  secondary: {sec}",
+            f"Next in the build session: `cd {tree} && runweld build start {tid} && runweld next {tid}`",
         ],
     )
 
@@ -502,11 +635,11 @@ def cmd_admin_update(args: Any) -> int:
 
 def cmd_admin_run(args: Any) -> int:
     project = require_project_root()
+    drifted = False
     if args.id:
         _tid, tdir = resolve_task_dir(project, args.id)
         st = load_state(tdir)
-        cfg = st["run"]
-        source = f"task:{st['id']}"
+        cfg, source, drifted = effective_task_run(tdir, st)
     else:
         cfg = require_onboarded(project)
         source = str(project / ".runweld" / "config.toml")
@@ -516,30 +649,39 @@ def cmd_admin_run(args: Any) -> int:
         problems.append("invalid finish.how")
     if args.action == "check":
         if problems:
-            raise RunweldError("bad-run-config", "; ".join(problems), "fix config via `runweld onboard apply`")
-        print(f"Run config OK ({source})")
+            raise RunweldError("bad-run-config", "; ".join(problems), "fix config via `runweld onboard apply` or edit `<task>/run.toml`")
+        msg = f"Run config OK ({source})"
+        if drifted:
+            msg += " — warning: run.toml modified since plan approval; rerun `runweld plan review` to re-approve"
+        print(msg)
         return 0
+    lines = [
+        f"Run config ({source}):",
+        f"  executors.primary: {_fmt_executor(cfg['executors']['primary'])}",
+        f"  executors.secondary: {_fmt_executor(cfg['executors']['secondary'])}",
+        f"  checks.phase: {cfg.get('checks', {}).get('phase', [])}",
+        f"  checks.full: {cfg.get('checks', {}).get('full', [])}",
+        f"  checks.required: {cfg.get('checks', {}).get('required', [])}",
+        f"  finish: {cfg.get('finish', {})}",
+        f"  runtime: {cfg.get('runtime', {})}",
+    ]
+    if drifted:
+        lines.append("  warning: run.toml modified since plan approval; rerun `runweld plan review` & `plan approve` to apply changes")
     return _emit(
-        {"source": source, "config": cfg},
+        {"source": source, "drifted": drifted, "config": cfg},
         as_json=args.json,
-        lines=[
-            f"Run config ({source}):",
-            f"  checks.phase: {cfg.get('checks', {}).get('phase', [])}",
-            f"  checks.full: {cfg.get('checks', {}).get('full', [])}",
-            f"  checks.required: {cfg.get('checks', {}).get('required', [])}",
-            f"  finish: {cfg.get('finish', {})}",
-            f"  runtime: {cfg.get('runtime', {})}",
-        ],
+        lines=lines,
     )
 
 
 def cmd_admin_executor_show(args: Any) -> int:
     project = require_project_root()
+    drifted = False
     if args.id:
         _tid, tdir = resolve_task_dir(project, args.id)
         st = load_state(tdir)
-        executors = st["run"]["executors"]
-        source = f"task:{st['id']}"
+        cfg, source, drifted = effective_task_run(tdir, st)
+        executors = cfg["executors"]
     else:
         cfg = require_onboarded(project)
         executors = cfg["executors"]
@@ -547,9 +689,7 @@ def cmd_admin_executor_show(args: Any) -> int:
 
     lines = [f"Executors ({source}):"]
     for role in EXECUTOR_ROLES:
-        ec = executors[role]
-        parts = [ec["provider"], ec["model"]]
-        if ec.get("effort"):
-            parts.append(ec["effort"])
-        lines.append(f"  {role}: {' / '.join(parts)}")
-    return _emit({"source": source, "executors": executors}, as_json=args.json, lines=lines)
+        lines.append(f"  {role}: {_fmt_executor(executors[role])}")
+    if drifted:
+        lines.append("  warning: run.toml modified since plan approval; re-approve plan to apply")
+    return _emit({"source": source, "drifted": drifted, "executors": executors}, as_json=args.json, lines=lines)

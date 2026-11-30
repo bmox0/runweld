@@ -21,6 +21,9 @@ def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
         "GIT_COMMITTER_EMAIL": "test@example.com",
     }
     env.pop("PYTHONPATH", None)
+    for k in list(env):
+        if k.startswith("HERDR_"):
+            env.pop(k, None)
     if extra:
         env.update(extra)
     return env
@@ -32,11 +35,12 @@ def run_cli(
     cwd: Path,
     binary: Path = BIN_RUNWELD,
     check: bool = False,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         [str(binary), *args],
         cwd=str(cwd),
-        env=clean_env(),
+        env=clean_env(env),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

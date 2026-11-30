@@ -73,6 +73,18 @@ def delete_task_backups(project: Path, backups: list[dict[str, Any]]) -> list[st
     return deleted
 
 
+def delete_merged_branch(project: Path, branch: str) -> bool:
+    """Safely delete a fully merged local task branch (`git branch -d`) once its worktree is gone."""
+    if not branch:
+        return False
+    if git("show-ref", "--verify", "--quiet", f"refs/heads/{branch}", cwd=project, check=False).returncode != 0:
+        return False
+    if current_branch(project) == branch:
+        return False
+    proc = git("branch", "-d", branch, cwd=project, check=False)
+    return proc.returncode == 0
+
+
 def local_merge(
     project: Path,
     *,

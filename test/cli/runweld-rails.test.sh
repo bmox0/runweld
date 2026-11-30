@@ -119,21 +119,26 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["commit", "-m", "feat: add search with spec"], cwd=tree_a)
     run_cli(["judge", "land", "verify"], cwd=tree_a, check=True)
 
-    # Human gate + finish with unknown ignored file -> cleanup_pending -> retry cleanup!
+    # Human gate + finish with disposable __pycache__ (auto-cleaned) + unknown ignored file -> cleanup_pending -> retry cleanup -> branch & backup deleted!
     run_cli(["human-gate", "page", "write", "--guide", "Check search."], cwd=tree_a, check=True)
     run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "Accepted"], cwd=tree_a, check=True)
-    (tree_a / ".gitignore").write_text("/.runweld/\n*.tmp\n", encoding="utf-8")
-    git_run(["checkout", "--", ".gitignore"], cwd=tree_a)
-    # Place an ignored leftover inside .runweld/dummy or add ignored file via git info/exclude
-    (repo / ".git" / "info" / "exclude").write_text("*.scratch\n", encoding="utf-8")
+    (repo / ".git" / "info" / "exclude").write_text("*.scratch\n__pycache__/\n*.pyc\n", encoding="utf-8")
+    pycache_file = tree_a / "src" / "__pycache__" / "search.cpython-314.pyc"
+    pycache_file.parent.mkdir(parents=True, exist_ok=True)
+    pycache_file.write_bytes(b"\x00\x01")
     leftover = tree_a / "keep.scratch"
     leftover.write_text("temp\n", encoding="utf-8")
     fin_a = json.loads(run_cli(["finish", "apply", "--json"], cwd=tree_a, check=True).stdout)
+    # __pycache__ is ignored as disposable; ONLY keep.scratch blocks cleanup
     assert fin_a["status"] == "merged" and fin_a["cleanup_pending"] == ["keep.scratch"]
     assert tree_a.is_dir()
     leftover.unlink()
-    run_cli(["finish", "cleanup", "feat-search"], cwd=repo, check=True)
+    clean_a = json.loads(run_cli(["finish", "cleanup", "feat-search", "--json"], cwd=repo, check=True).stdout)
     assert not tree_a.exists()
+    assert clean_a["deleted_branch"] is True
+    assert "backup/runweld/feat-search-1" in clean_a["deleted_backups"]
+    branches = git_run(["branch", "--list"], cwd=repo)
+    assert "runweld/feat-search" not in branches and "backup/runweld/feat-search-1" not in branches
 
     # --- TAB B: bug branch + merge-request finish (`link` + `confirm`) ---
     run_cli(["grill", "bug", "start"], cwd=tree_b, check=True)

@@ -29,6 +29,7 @@ RUNWELD_DIR = ".runweld"
 CONFIG_REL = Path(RUNWELD_DIR) / "config.toml"
 TASKS_REL = Path(RUNWELD_DIR) / "tasks"
 TREES_REL = Path(RUNWELD_DIR) / "trees"
+TASK_RUN_FILENAME = "run.toml"
 
 
 def atomic_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
@@ -136,7 +137,8 @@ def format_config_toml(cfg: dict[str, Any]) -> str:
     lines.append("[finish]")
     lines.append(f"how = {_toml_val(finish.get('how', 'ff-only'))}")
     lines.append(f"target = {_toml_val(finish.get('target', 'main'))}")
-    lines.append(f"delete_backups = {_toml_val(bool(finish.get('delete_backups', False)))}")
+    lines.append(f"delete_backups = {_toml_val(bool(finish.get('delete_backups', True)))}")
+    lines.append(f"delete_branch = {_toml_val(bool(finish.get('delete_branch', True)))}")
     lines.append("")
 
     route = cfg.get("route", {"grill": "ask", "prototype": "ask"})
@@ -145,6 +147,175 @@ def format_config_toml(cfg: dict[str, Any]) -> str:
     lines.append(f"prototype = {_toml_val(route.get('prototype', 'ask'))}")
     lines.append("")
     return "\n".join(lines)
+
+
+def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> str:
+    """Format editable per-task `<task>/run.toml` (frozen into state.json on `plan approve`)."""
+    rel = release or cfg.get("release") or __version__
+    lines: list[str] = [
+        "# Runweld v8 per-task run configuration (editable until `runweld plan approve`)",
+        f"schema_version = {SCHEMA_VERSION}",
+        f"release = {_toml_val(str(rel))}",
+        "",
+    ]
+    for role in EXECUTOR_ROLES:
+        ec = cfg.get("executors", {}).get(role, {})
+        lines.append(f"[executors.{role}]")
+        for key in ("provider", "model", "effort"):
+            if key in ec and ec[key] is not None:
+                lines.append(f"{key} = {_toml_val(ec[key])}")
+        lines.append("")
+
+    checks = cfg.get("checks", {})
+    lines.append("[checks]")
+    for key in ("phase", "full", "required"):
+        lines.append(f"{key} = {_toml_val(list(checks.get(key, [])))}")
+    if checks.get("build"):
+        lines.append(f"build = {_toml_val(checks['build'])}")
+    lines.append("")
+
+    runtime = cfg.get("runtime", {})
+    lines.append("[runtime]")
+    lines.append(f"setup = {_toml_val(runtime.get('setup', ''))}")
+    lines.append(f"port = {_toml_val(bool(runtime.get('port', False)))}")
+    lines.append(f"data_dir = {_toml_val(bool(runtime.get('data_dir', False)))}")
+    if runtime.get("dev"):
+        lines.append(f"dev = {_toml_val(runtime['dev'])}")
+    if runtime.get("url"):
+        lines.append(f"url = {_toml_val(runtime['url'])}")
+    lines.append("")
+
+    finish = cfg.get("finish", {})
+    lines.append("[finish]")
+    lines.append(f"how = {_toml_val(finish.get('how', 'ff-only'))}")
+    lines.append(f"target = {_toml_val(finish.get('target', 'main'))}")
+    lines.append(f"delete_backups = {_toml_val(bool(finish.get('delete_backups', True)))}")
+    lines.append(f"delete_branch = {_toml_val(bool(finish.get('delete_branch', True)))}")
+    lines.append("")
+
+    route = cfg.get("route", {"grill": "ask", "prototype": "ask"})
+    lines.append("[route]")
+    lines.append(f"grill = {_toml_val(route.get('grill', 'ask'))}")
+    lines.append(f"prototype = {_toml_val(route.get('prototype', 'ask'))}")
+    lines.append("")
+
+    extra_run = cfg.get("run")
+    if isinstance(extra_run, dict) and extra_run:
+        lines.append("[run]")
+        for k, v in extra_run.items():
+            lines.append(f"{k} = {_toml_val(v)}")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
+    problems = validate_executors(data.get("executors"))
+    finish = data.get("finish")
+    if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
+        problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
+    elif not isinstance(finish.get("target", "main"), str) or not str(finish.get("target", "main")).strip():
+        problems.append("invalid [finish].target")
+
+    checks = data.get("checks", {})
+    if not isinstance(checks, dict):
+        problems.append("[checks] must be a table")
+    else:
+        for key in ("phase", "full", "required"):
+            val = checks.get(key, [])
+            if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+                problems.append(f"[checks].{key} must be a list of non-empty strings")
+
+    runtime = data.get("runtime", {})
+    if not isinstance(runtime, dict):
+        problems.append("[runtime] must be a table")
+
+    if problems:
+        raise RunweldError(
+            "bad-run-config",
+            "; ".join(problems),
+            "fix the task's `run.toml` before proceeding",
+        )
+
+    out: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "release": str(data.get("release") or __version__),
+        "executors": data["executors"],
+        "checks": {
+            "phase": list(checks.get("phase", [])),
+            "full": list(checks.get("full", [])),
+            "required": list(checks.get("required", [])),
+            **({"build": checks["build"]} if checks.get("build") else {}),
+        },
+        "runtime": {
+            "setup": str(runtime.get("setup", "")),
+            "port": bool(runtime.get("port", False)),
+            "data_dir": bool(runtime.get("data_dir", False)),
+            **({"dev": str(runtime["dev"])} if runtime.get("dev") else {}),
+            **({"url": str(runtime["url"])} if runtime.get("url") else {}),
+        },
+        "finish": {
+            "how": finish.get("how", "ff-only"),
+            "target": str(finish.get("target", "main")).strip(),
+            "delete_backups": bool(finish.get("delete_backups", True)),
+            "delete_branch": bool(finish.get("delete_branch", True)),
+        },
+        "route": validate_route(data.get("route")),
+    }
+    if isinstance(data.get("run"), dict) and data["run"]:
+        out["run"] = dict(data["run"])
+    return out
+
+
+def write_task_run_toml(task_dir: Path, run_cfg: dict[str, Any]) -> Path:
+    path = task_dir / TASK_RUN_FILENAME
+    atomic_write_text(path, format_task_run_toml(run_cfg))
+    return path
+
+
+def read_task_run_toml(
+    task_dir: Path,
+    *,
+    fallback: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], Path | None]:
+    """Read and validate `<task>/run.toml` if present, or fall back to state['run']."""
+    path = task_dir / TASK_RUN_FILENAME
+    if not path.exists():
+        if fallback is not None:
+            return _normalize_run_dict(fallback), None
+        raise RunweldError("missing-run-toml", f"{path} does not exist", "start the task via `runweld task start`")
+    if path.is_symlink() or not path.is_file():
+        raise RunweldError("bad-run-config", f"{path} must be a regular file", "replace it with a valid TOML file")
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise RunweldError("bad-run-config", f"cannot parse {path}: {exc}", f"fix TOML syntax in {path}") from None
+    return _normalize_run_dict(raw), path
+
+
+def effective_task_run(task_dir: Path, state: dict[str, Any]) -> tuple[dict[str, Any], str, bool]:
+    """Return (run_cfg, source, drifted_since_approval).
+
+    Before `plan approve`, `<task>/run.toml` is live and editable.
+    After `plan approve`, `state['run']` is the frozen approved snapshot and edits to
+    `run.toml` are reported as `drifted=True` until re-approved.
+    """
+    approved = (state.get("plan") or {}).get("approved")
+    run_path = task_dir / TASK_RUN_FILENAME
+    if not approved:
+        cfg, used_path = read_task_run_toml(task_dir, fallback=state.get("run"))
+        src = str(used_path) if used_path else f"task:{state['id']}"
+        return cfg, src, False
+
+    frozen = _normalize_run_dict(state["run"])
+    drifted = False
+    if run_path.is_file():
+        try:
+            live, _ = read_task_run_toml(task_dir)
+            drifted = sha256_json(live) != sha256_json(frozen)
+        except RunweldError:
+            drifted = True
+    return frozen, f"task:{state['id']} (approved)", drifted
 
 
 def read_project_lock(project: Path) -> dict[str, Any] | None:
@@ -201,7 +372,10 @@ def read_project_config(project: Path, *, required: bool = True) -> dict[str, An
     data["route"] = validate_route(data.get("route"))
     data.setdefault("checks", {"phase": [], "full": [], "required": []})
     data.setdefault("runtime", {"setup": "", "port": False, "data_dir": False})
-    data.setdefault("finish", {"how": "ff-only", "target": "main", "delete_backups": False})
+    fin = data.setdefault("finish", {"how": "ff-only", "target": "main", "delete_backups": True, "delete_branch": True})
+    if isinstance(fin, dict):
+        fin.setdefault("delete_backups", True)
+        fin.setdefault("delete_branch", True)
     return data
 
 

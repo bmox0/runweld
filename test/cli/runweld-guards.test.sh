@@ -78,7 +78,9 @@ with tempfile.TemporaryDirectory() as td:
     proto.write_text("<p>v1</p>\n", encoding="utf-8")
     run_cli(["prototype", "done", "--result", "Picked v1", "--artifact", str(proto)], cwd=tree, check=True)
 
-    # Spec stage -> Plan stage -> Build stage territory & grant enforcement
+    # Spec stage -> Plan stage -> editable run.toml binding -> Build stage herdr handoff + territory & grant enforcement
+    run_toml = tdir / "run.toml"
+    assert run_toml.is_file(), "task start must create editable <task>/run.toml"
     run_cli(["spec", "approve", "--none", "--reason", "Internal", "--by", "Oleg", "--words", "ok"], cwd=tree, check=True)
     run_cli(["plan", "start"], cwd=tree, check=True)
     (tdir / "plan.md").write_text(
@@ -87,15 +89,43 @@ with tempfile.TemporaryDirectory() as td:
     )
     run_cli(["plan", "compile"], cwd=tree, check=True)
     (tdir / "summary.md").write_text("Two sequential phases.\n", encoding="utf-8")
+    rev1 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, check=True).stdout)["revision"]
+    # Editing run.toml after plan review MUST invalidate revision hash
+    run_toml.write_text(run_toml.read_text(encoding="utf-8").replace('model = "gpt-5-mini"', 'model = "gpt-5-custom"'), encoding="utf-8")
+    stale = run_cli(["plan", "approve", "--revision", rev1, "--by", "Oleg", "--words", "go"], cwd=tree)
+    assert stale.returncode != 0 and "review-stale" in stale.stderr
+    # Live admin executor show reflects edited run.toml before approval
+    ex_live = json.loads(run_cli(["admin", "executor", "show", "alpha", "--json"], cwd=repo, check=True).stdout)
+    assert ex_live["executors"]["secondary"]["model"] == "gpt-5-custom"
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, check=True).stdout)["revision"]
+    assert rev != rev1
     run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, check=True)
+    # Post-approval edits to run.toml do NOT silently alter frozen executors and are flagged as drifted
+    run_toml.write_text(run_toml.read_text(encoding="utf-8").replace('model = "gpt-5-custom"', 'model = "gpt-5-drifted"'), encoding="utf-8")
+    ex_frozen = json.loads(run_cli(["admin", "executor", "show", "alpha", "--json"], cwd=repo, check=True).stdout)
+    assert ex_frozen["executors"]["secondary"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
+
+    # Herdr handoff enforcement: inside a herdr workspace, build phase start MUST refuse until handoff is recorded
+    herdr_orch = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p1"}
+    herdr_build = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p2"}
+    res = run_cli(["build", "phase", "start", "1"], cwd=tree, env=herdr_orch)
+    assert res.returncode != 0 and "handoff-required" in res.stderr
+    # Recording handoff to the same orchestrator pane MUST be refused
+    res = run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p1"], cwd=tree, env=herdr_orch)
+    assert res.returncode != 0 and "same-herdr-pane" in res.stderr
+    # Recording handoff to a fresh build pane writes build-handoff.md
+    ho = json.loads(run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p2", "--agent", "codex", "--json"], cwd=tree, env=herdr_orch, check=True).stdout)
+    assert Path(ho["brief"]).is_file() and "gpt-5-custom" in Path(ho["brief"]).read_text(encoding="utf-8")
+    # Orchestrator pane STILL cannot start build phases (`wrong-herdr-pane`)
+    res = run_cli(["build", "phase", "start", "1"], cwd=tree, env=herdr_orch)
+    assert res.returncode != 0 and "wrong-herdr-pane" in res.stderr
 
     # Grant to waiting phase MUST be refused (closes 7.3 Hole #9)
-    res = run_cli(["build", "grant", "1", "README.md"], cwd=tree)
+    res = run_cli(["build", "grant", "1", "README.md"], cwd=tree, env=herdr_build)
     assert res.returncode != 0 and "phase-not-active" in res.stderr
 
-    # Territory violation on phase done MUST be refused until granted
-    run_cli(["build", "phase", "start", "1"], cwd=tree, check=True)
+    # Territory violation on phase done MUST be refused until granted (and build phase start succeeds in herdr_build pane!)
+    run_cli(["build", "phase", "start", "1"], cwd=tree, env=herdr_build, check=True)
     (tree / "README.md").write_text("# Edited\n", encoding="utf-8")
     git_run(["add", "README.md"], cwd=tree)
     git_run(["commit", "-m", "touch outside"], cwd=tree)

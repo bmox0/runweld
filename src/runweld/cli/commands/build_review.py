@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -143,6 +144,40 @@ def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: s
 # Stage 5: build
 # ---------------------------------------------------------------------------
 
+def _fmt_exec(ec: dict[str, Any]) -> str:
+    parts = [ec["provider"], ec["model"]]
+    if ec.get("effort"):
+        parts.append(ec["effort"])
+    return " / ".join(parts)
+
+
+def _require_build_handoff_in_herdr(project: Path, st: dict[str, Any]) -> None:
+    """When running inside a Herdr workspace, enforce recorded build tab handoff and pane ownership."""
+    ws = os.environ.get("HERDR_WORKSPACE_ID")
+    if not ws:
+        return
+    tid = st["id"]
+    tree = project / st["worktree"]
+    handoff = st.get("build_handoff")
+    if not handoff:
+        raise RunweldError(
+            "handoff-required",
+            f"herdr workspace `{ws}` detected, but no build session handoff is recorded for `{tid}`",
+            (
+                f'open a new herdr tab (`herdr tab create --workspace "{ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus`), '
+                f"record it via `runweld task handoff {tid} --kind herdr --workspace {ws} --pane <NEW_PANE>`, "
+                f"or opt into same-tab build with `runweld task handoff {tid} --kind local --note \"<reason>\"`"
+            ),
+        )
+    cur_pane = os.environ.get("HERDR_PANE_ID")
+    if handoff.get("kind") == "herdr" and cur_pane and handoff.get("pane") and cur_pane != handoff["pane"]:
+        raise RunweldError(
+            "wrong-herdr-pane",
+            f"current herdr pane `{cur_pane}` does not match the recorded build pane `{handoff['pane']}` for `{tid}`",
+            f"run build commands inside herdr pane `{handoff['pane']}` (or update handoff via `runweld task handoff {tid} ...`)",
+        )
+
+
 def cmd_build_guide(_args: Any) -> int:
     print(load_stage_guide("build"), end="")
     return 0
@@ -156,15 +191,20 @@ def cmd_build_start(args: Any) -> int:
         require_stage(st, "build")
         if not st["plan"].get("approved"):
             raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
+        _require_build_handoff_in_herdr(project, st)
         tree = project / st["worktree"]
         require_on_branch(tree, st["branch"])
         info = run_task_setup(project, tdir, st, preview=False)
         record_history(st, "build.start", f"port={info['port']}")
+        prim = _fmt_exec(st["run"]["executors"]["primary"])
+        sec = _fmt_exec(st["run"]["executors"]["secondary"])
     return _emit(
-        {"id": tid, "stage": "build", "worktree": str(tree), "setup": info},
+        {"id": tid, "stage": "build", "worktree": str(tree), "executors": st["run"]["executors"], "setup": info},
         as_json=args.json,
         lines=[
             f"Build ready for `{tid}` in {tree}",
+            f"  primary:   {prim}",
+            f"  secondary: {sec}",
             f"Ready phases: {[p['n'] for p in st['plan']['phases'] if p['status'] == 'waiting' and not p['waits']]}",
         ],
     )
@@ -178,6 +218,7 @@ def cmd_build_phase_start(args: Any) -> int:
         require_stage(st, "build")
         if _open_round(st):
             raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
+        _require_build_handoff_in_herdr(project, st)
         tree = project / st["worktree"]
         require_on_branch(tree, st["branch"])
         ph = _phase_by_n(st, args.n)
@@ -196,7 +237,15 @@ def cmd_build_phase_start(args: Any) -> int:
         run_task_setup(project, tdir, st, preview=False)
         ph["status"] = "in progress"
         record_history(st, "build.phase.start", f"P{args.n}" + (f" ({args.note})" if args.note else ""))
-    return _emit(ph, as_json=args.json, lines=[f"Started Phase {args.n} (`{ph['title']}`) for `{tid}`."])
+        sec = _fmt_exec(st["run"]["executors"]["secondary"])
+    return _emit(
+        ph,
+        as_json=args.json,
+        lines=[
+            f"Started Phase {args.n} (`{ph['title']}`) for `{tid}`.",
+            f"  executor (secondary): {sec}",
+        ],
+    )
 
 
 def cmd_build_phase_brief(args: Any) -> int:

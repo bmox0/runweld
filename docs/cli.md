@@ -2,14 +2,14 @@
 
 Runweld v8 uses a strict **stage-first tree** (`runweld <base|stage> <action> [subaction]`) with **15 top-level commands** (6 base commands + 9 ordered workflow stages) and zero dual-purpose commands.
 
-Every task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch (`runweld/<id>`), port, and `state.json`, so multiple parallel agent tabs never interfere. Inside a task worktree, `TASK_ID` is auto-detected from `cwd`.
+Every task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch (`runweld/<id>`), port, editable `run.toml` (frozen at `plan approve`), and `state.json`, so multiple parallel agent tabs never interfere. Inside a task worktree, `TASK_ID` is auto-detected from `cwd`.
 
 ## Base commands (6)
 
 - `runweld help [PATH...]` — uniform terminal help (`help <cmd> [sub]` == `<cmd> [sub] --help`), `help agents`, `help guide <topic>`, `help role <implementer|reviewer|judge>`
 - `runweld onboard check | apply [flags]` — inspect or apply checkout onboarding (`AGENTS.md`, `.gitignore`, `runweld.lock`, `.runweld/config.toml`)
-- `runweld next [TASK_ID] [--details] [--json]` — progressive-disclosure router showing current stage, ready parallel actions, and verbatim DevSkills 5.0.2 instructions
-- `runweld task start|list|status|setup|path|handoff|complete|cancel` — manage isolated task worktrees and early closure
+- `runweld next [TASK_ID] [--details] [--json]` — progressive-disclosure router showing current stage, effective executors, ready parallel actions, and verbatim DevSkills 5.0.2 instructions
+- `runweld task start|list|status|setup|path|handoff|complete|cancel` — manage isolated task worktrees, per-task `run.toml`, herdr/session build handoff (`--kind herdr --workspace ID --pane ID`), and early closure
 - `runweld admin update {cli|project} | run {show|check} | executor show` — CLI updates, config validation, and executor inspection
 - `runweld ui [TASK_ID] [--port N] [--no-open]` — launch the local read-only desktop dashboard (`127.0.0.1`) with horizontal 9-stage pipeline and interactive SVG Phase DAG
 

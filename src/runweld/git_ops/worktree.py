@@ -132,18 +132,32 @@ def run_task_setup(project: Path, task_dir: Path, state: dict[str, Any], *, prev
     return info
 
 
+DISPOSABLE_CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+DISPOSABLE_CACHE_NAMES = frozenset({".DS_Store"})
+DISPOSABLE_CACHE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _is_disposable_cache(rel: str) -> bool:
+    parts = Path(rel).parts
+    if any(p in DISPOSABLE_CACHE_DIRS for p in parts):
+        return True
+    name = parts[-1] if parts else ""
+    return name in DISPOSABLE_CACHE_NAMES or name.endswith(DISPOSABLE_CACHE_SUFFIXES)
+
+
 def cleanup_task_worktree(project: Path, task_dir: Path, state: dict[str, Any]) -> list[str]:
-    """Remove setup-created files, data_dir, and worktree; return any unknown files blocking removal."""
+    """Remove setup-created files, disposable caches, data_dir, and worktree; return any unknown files blocking removal."""
     tree = project / state["worktree"]
     alloc = state.get("alloc") or {}
     setup_files = set(alloc.get("setup_files") or [])
 
     if tree.is_dir():
         ignored = _ignored_files(tree)
-        unknown = sorted(ignored - setup_files)
+        disposable = {p for p in ignored if _is_disposable_cache(p)}
+        unknown = sorted(ignored - setup_files - disposable)
         if unknown:
             return unknown
-        for rel in sorted(setup_files, reverse=True):
+        for rel in sorted(setup_files | disposable, reverse=True):
             target = tree / rel
             if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target, ignore_errors=True)

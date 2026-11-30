@@ -14,6 +14,7 @@ from runweld.state.schema import (
     EXECUTOR_ROLES,
     FINDING_KINDS,
     FINISH_MODES,
+    HANDOFF_KINDS,
     NOTE_CAUSES,
     ROUTE_VALUES,
     VERIFY_OUTCOMES,
@@ -78,6 +79,7 @@ def build_parser() -> TreeParser:
     p_onb_app.add_argument("--finish-how", choices=FINISH_MODES, help="default finish strategy")
     p_onb_app.add_argument("--finish-target", help="default target branch (e.g. main)")
     p_onb_app.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None, help="delete backup branches after merge")
+    p_onb_app.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None, help="delete merged task branch after cleanup")
     p_onb_app.set_defaults(handler=base.cmd_onboard_apply)
 
     # 3. next
@@ -99,6 +101,7 @@ def build_parser() -> TreeParser:
     p_ts.add_argument("--finish-how", choices=FINISH_MODES, help="override finish strategy")
     p_ts.add_argument("--finish-target", help="override target branch")
     p_ts.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None)
+    p_ts.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--grill-route", choices=ROUTE_VALUES, help="grill route override (ask|take|skip)")
     p_ts.add_argument("--prototype-route", choices=ROUTE_VALUES, help="prototype route override (ask|take|skip)")
     _add_executor_flags(p_ts)
@@ -127,8 +130,13 @@ def build_parser() -> TreeParser:
     p_tp.add_argument("area", nargs="?", help="optional subdirectory name")
     p_tp.set_defaults(handler=base.cmd_task_path)
 
-    p_th = s_task.add_parser("handoff", help="print handoff coordinates to continue task in another tab/session")
+    p_th = s_task.add_parser("handoff", help="show or record build session handoff (herdr/native/manual/local)")
     _add_opt_id(p_th)
+    p_th.add_argument("--kind", choices=HANDOFF_KINDS, help="record build handoff kind (herdr|native|manual|local)")
+    p_th.add_argument("--workspace", help="herdr workspace ID (required with --kind herdr)")
+    p_th.add_argument("--pane", help="herdr target pane ID for the new build tab (required with --kind herdr)")
+    p_th.add_argument("--agent", help="optional herdr agent/session name or host CLI (e.g. codex)")
+    p_th.add_argument("--note", help="optional note (required when choosing --kind local)")
     _add_json(p_th)
     p_th.set_defaults(handler=base.cmd_task_handoff)
 

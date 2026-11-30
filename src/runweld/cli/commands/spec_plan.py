@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -34,9 +35,11 @@ from runweld.spec.engine import (
 )
 from runweld.state.schema import require_nonempty, require_single_line, utc_now
 from runweld.state.store import (
+    TASK_RUN_FILENAME,
     atomic_write_text,
     load_state,
     mutate_state,
+    read_task_run_toml,
     resolve_task_dir,
     sha256_json,
     sha256_text,
@@ -329,13 +332,20 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
     return {"title": title, "gate_level": gate_level, "phases": phases, "done_cases": done_cases}
 
 
-def _compute_revision(state: dict[str, Any], plan_text: str, summary_text: str) -> str:
+def _fmt_exec(ec: dict[str, Any]) -> str:
+    parts = [ec["provider"], ec["model"]]
+    if ec.get("effort"):
+        parts.append(ec["effort"])
+    return " / ".join(parts)
+
+
+def _compute_revision(state: dict[str, Any], plan_text: str, summary_text: str, *, run_cfg: dict[str, Any] | None = None) -> str:
     return sha256_json(
         {
             "spec_digest": (state["spec"].get("approved") or {}).get("digest"),
             "plan": sha256_text(plan_text),
             "summary": sha256_text(summary_text),
-            "run": state["run"],
+            "run": run_cfg if run_cfg is not None else state["run"],
         }
     )[:16]
 
@@ -461,7 +471,11 @@ def cmd_plan_review(args: Any) -> int:
     if sha256_text(plan_text) != st["plan"]["compiled_digest"]:
         raise RunweldError("plan-stale", "plan.md changed after compile", f"rerun `runweld plan compile {tid}`")
     summary_text = _validate_summary(tdir / "summary.md")
-    rev = _compute_revision(st, plan_text, summary_text)
+    live_run, run_path = read_task_run_toml(tdir, fallback=st["run"])
+    rev = _compute_revision(st, plan_text, summary_text, run_cfg=live_run)
+    prim = _fmt_exec(live_run["executors"]["primary"])
+    sec = _fmt_exec(live_run["executors"]["secondary"])
+    fin = live_run["finish"]
 
     payload = {
         "id": tid,
@@ -469,7 +483,11 @@ def cmd_plan_review(args: Any) -> int:
         "spec_file": str(tdir / "spec.md"),
         "plan_file": str(tdir / "plan.md"),
         "summary_file": str(tdir / "summary.md"),
+        "run_file": str(run_path or (tdir / TASK_RUN_FILENAME)),
         "summary": summary_text,
+        "executors": live_run["executors"],
+        "checks": live_run["checks"],
+        "finish": fin,
         "gate_level": st["plan"]["gate_level"],
         "phases": len(st["plan"]["phases"]),
         "done_cases": len(st["plan"]["done_cases"]),
@@ -480,6 +498,11 @@ def cmd_plan_review(args: Any) -> int:
         as_json=args.json,
         lines=[
             f"Plan review for `{tid}` (revision `{rev}`)",
+            f"  run file:  {run_path or (tdir / TASK_RUN_FILENAME)}",
+            f"  primary:   {prim}",
+            f"  secondary: {sec}",
+            f"  checks:    phase={live_run['checks'].get('phase', [])} · required={live_run['checks'].get('required', [])}",
+            f"  finish:    {fin['how']} -> {fin['target']} (delete_backups={fin.get('delete_backups', True)}, delete_branch={fin.get('delete_branch', True)})",
             "---",
             summary_text,
             "---",
@@ -508,18 +531,22 @@ def cmd_plan_approve(args: Any) -> int:
         if sha256_text(plan_text) != st["plan"]["compiled_digest"]:
             raise RunweldError("plan-stale", "plan.md changed since compile", f"rerun `runweld plan compile {tid}` and `runweld plan review {tid}`")
         summary_text = _validate_summary(tdir / "summary.md")
-        expected_rev = _compute_revision(st, plan_text, summary_text)
+        live_run, _run_path = read_task_run_toml(tdir, fallback=st["run"])
+        expected_rev = _compute_revision(st, plan_text, summary_text, run_cfg=live_run)
         if args.revision != expected_rev:
             raise RunweldError(
                 "review-stale",
-                f"revision mismatch: got {args.revision!r}, current is {expected_rev!r}",
+                f"revision mismatch: got {args.revision!r}, current is {expected_rev!r} (plan, summary, or run.toml changed)",
                 f"rerun `runweld plan review {tid}` and approve the current revision",
             )
 
+        # Freeze validated run.toml snapshot into state.json on approval
+        st["run"] = live_run
         st["plan"]["revision"] = expected_rev
         st["plan"]["status"] = "approved"
         st["plan"]["approved"] = {
             "revision": expected_rev,
+            "run_digest": sha256_json(live_run)[:16],
             "by": by,
             "words": words,
             "acceptor": require_single_line(args.acceptor, "--acceptor") if args.acceptor else by,
@@ -528,14 +555,38 @@ def cmd_plan_approve(args: Any) -> int:
         }
         # Decision A3: plan approve immediately opens `build` — no second human stop!
         transition(st, "build", action="plan.approve", detail=f"rev={expected_rev} by {by}")
+        tree = project / st["worktree"]
+        prim = _fmt_exec(live_run["executors"]["primary"])
+        sec = _fmt_exec(live_run["executors"]["secondary"])
+
+    herdr_ws = os.environ.get("HERDR_WORKSPACE_ID")
+    lines = [
+        f"Plan & run.toml approved and frozen for `{tid}` (revision `{expected_rev}`) by {by}.",
+        f"  primary:   {prim} (coordinator, first review, judge)",
+        f"  secondary: {sec} (implementer, fixes, verify, re-review)",
+        f"Build is now open (`stage = build`).",
+    ]
+    if herdr_ws:
+        lines.extend(
+            [
+                "Handoff build to a fresh herdr tab using the approved executors:",
+                f'  herdr tab create --workspace "{herdr_ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus',
+                f"  runweld task handoff {tid} --kind herdr --workspace {herdr_ws} --pane <NEW_PANE>",
+            ]
+        )
+    else:
+        lines.append(f"Next: run `runweld task handoff {tid}` (for separate build session) or `runweld next {tid}`.")
 
     return _emit(
-        {"id": tid, "stage": "build", "revision": expected_rev, "approved": st["plan"]["approved"]},
+        {
+            "id": tid,
+            "stage": "build",
+            "revision": expected_rev,
+            "executors": live_run["executors"],
+            "approved": st["plan"]["approved"],
+        },
         as_json=args.json,
-        lines=[
-            f"Plan approved for `{tid}` (revision `{expected_rev}`) by {by}.",
-            f"Build is now open (`stage = build`). Next: `runweld next {tid}`.",
-        ],
+        lines=lines,
     )
 
 
