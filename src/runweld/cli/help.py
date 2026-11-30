@@ -25,12 +25,13 @@ Usage:
 Start here:
   runweld next [TASK_ID] [--details] [--json]   See current stage, actions, and instructions
 
-Base commands (5):
+Base commands (6):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
   onboard      Check or apply repository onboarding (`check`, `apply`)
   next         Route to what is due next (auto-detects task inside a worktree)
   task         Manage tasks (`start`, `list`, `status`, `setup`, `path`, `handoff`, `complete`, `cancel`)
   admin        CLI/project settings (`update cli|project`, `run show|check`, `executor show`)
+  ui           Open local read-only desktop dashboard (`runweld ui [TASK_ID] [--port N] [--no-open]`)
 
 Workflow stages (9, strictly ordered by State Machine):
   grill        Stage 1: feature interview (`start|save|done|skip|guide`) or bug repro (`bug start|save|done|guide`)

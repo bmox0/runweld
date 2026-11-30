@@ -9,6 +9,7 @@ from runweld import __version__
 from runweld.cli.commands import base, build_review, discovery, judge_finish, spec_plan
 from runweld.cli.help import TreeParser, cmd_help
 from runweld.engine.next_router import cmd_next
+from runweld.ui.server import cmd_ui
 from runweld.state.schema import (
     EXECUTOR_ROLES,
     FINDING_KINDS,
@@ -166,6 +167,13 @@ def build_parser() -> TreeParser:
     _add_opt_id(p_aes)
     _add_json(p_aes)
     p_aes.set_defaults(handler=base.cmd_admin_executor_show)
+
+    # 6. ui (desktop read-only dashboard)
+    p_ui = top.add_parser("ui", help="open local read-only desktop dashboard (127.0.0.1)")
+    _add_opt_id(p_ui)
+    p_ui.add_argument("--port", type=int, help="local loopback port (default: auto-selected free port)")
+    p_ui.add_argument("--no-open", action="store_true", help="start server without opening a browser window")
+    p_ui.set_defaults(handler=cmd_ui)
 
     # =========================================================================
     # 9 WORKFLOW STAGES: grill, prototype, spec, plan, build, review, judge, human-gate, finish
