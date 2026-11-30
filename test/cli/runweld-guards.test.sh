@@ -14,7 +14,7 @@ from v8_helpers import git_run, make_repo, onboard_repo, run_cli
 # 1. Exact 14-branch tree and zero removed/legacy commands
 parser = build_parser()
 expected_l1 = {
-    "help", "onboard", "next", "task", "admin",
+    "help", "onboard", "next", "task", "admin", "ui",
     "grill", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }
 assert set(parser.subcommand_map.keys()) == expected_l1

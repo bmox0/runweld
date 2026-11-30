@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as td:
     ver = run_cli(["--version"], cwd=tmp, binary=installed, check=True)
     assert "8.0.0" in ver.stdout
     h = run_cli(["help"], cwd=tmp, binary=installed, check=True)
-    assert "Base commands (5):" in h.stdout and "Workflow stages (9" in h.stdout
+    assert "Base commands (6):" in h.stdout and "Workflow stages (9" in h.stdout
     g = run_cli(["help", "guide", "tdd"], cwd=tmp, binary=installed, check=True)
     assert len(g.stdout) > 100
     r = run_cli(["help", "role", "implementer"], cwd=tmp, binary=installed, check=True)
