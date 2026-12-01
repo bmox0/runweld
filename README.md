@@ -22,67 +22,57 @@
 
 ## Quick start
 
-### Set up a checkout
+### 1. Install
 
-Open your project's Git checkout in your coding agent and ask:
-
-> Set up Runweld in this checkout. If it isn't installed, use the installation instructions below. Run `runweld next` and preview onboarding. Show me the project checks and their sources. Ask me to confirm both executors and settle anything the repo leaves unclear before saving. Then show me what changed and what belongs in Git.
-
-Each checkout confirms its own primary and secondary executor, even if you
-have personal defaults. Keep `.runweld/` local. Commit `runweld.lock`,
-`AGENTS.md`, and `.gitignore` so teammates can onboard after cloning.
-[Checkout configuration](workflow/run-file/references/project-config.md)
-
-### Install
-
-On macOS or Linux, use Bash, Git, curl and Python 3.11+ (`python3`) to install the
-latest published stable release. This resolves the release tag to a commit
-before running the installer from that commit.
-
-<details>
-<summary>Show the installation command</summary>
+Requires macOS or Linux with Bash, Git, `curl`, and Python 3.11+ (`python3`) — zero external Python dependencies.
 
 ```sh
-bash <<'RUNWELD_INSTALL' && export PATH="$HOME/.local/bin:$PATH"
-set -euo pipefail
-repo=https://github.com/bmox0/runweld
-upstream="$repo.git"
-latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest")
-tag=${latest##*/}
-[[ "$latest" == "$repo/releases/tag/$tag" && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-  { echo "Cannot find a published stable Runweld release" >&2; exit 1; }
-ref="refs/tags/$tag"
-revision=$(git ls-remote --exit-code "$upstream" "$ref" "$ref^{}" |
-  awk -v ref="$ref" '$2 == ref {tag = $1} $2 == ref "^{}" {peeled = $1} END {print (peeled ? peeled : tag)}')
-[[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "Cannot resolve $tag to a Git commit" >&2; exit 1; }
-checkout=$(mktemp -d)
-trap 'rm -rf -- "$checkout"' EXIT
-git -C "$checkout" init -q
-git -C "$checkout" fetch -q --depth 1 --no-tags "$upstream" "$revision"
-[[ "$(git -C "$checkout" rev-parse 'FETCH_HEAD^{commit}')" == "$revision" ]] || { echo "Fetched a different commit than $revision" >&2; exit 1; }
-git -C "$checkout" -c core.autocrlf=false checkout -q --detach "$revision"
-[[ "$(cat "$checkout/VERSION")" == "${tag#v}" ]] || { echo "$tag does not match VERSION" >&2; exit 1; }
-"$checkout/scripts/install-runweld"
-RUNWELD_INSTALL
+curl -fsSL https://raw.githubusercontent.com/bmox0/runweld/main/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+runweld --version
 ```
 
-</details>
-
-To install the source in a Runweld checkout, run `./scripts/install-runweld` there.
-Use `runweld admin update cli` for the latest published stable release and
-`runweld admin update project` to select an installed build for new tasks.
+The installer fetches the latest published stable release into `~/.local/lib/runweld/` and links `~/.local/bin/runweld`.
+To update later, run `runweld admin update cli` (and `runweld admin update project` in a repo to bump `runweld.lock`).
+From a local Runweld source checkout, run `./scripts/install-runweld`.
 [Installation and updates](docs/cli.md#update-the-cli)
 
-### Start or resume a task
+### 2. Onboard a repository
 
-> Use Runweld to add report search by title. Start a task called `report-search` and show me the spec, plan, and checks for approval before building.
+Run once per project checkout. Open the repo in your coding agent and ask:
 
-In Runweld v8, each task moves through 9 ordered stages: approve the OpenSpec (`spec.md`) before planning, then approve `plan.md`, `summary.md`, and `<task>/run.toml` together to open `build`. When the landed result is ready, review and accept it at `human-gate` before finishing the task.
+> Set up Runweld in this checkout: run `runweld onboard check`, show me the project checks and their sources, ask me to confirm primary and secondary executors, and apply onboarding once confirmed.
 
-To resume, ask a fresh agent to run `runweld next` in the task worktree, or
-`runweld next report-search` in the project checkout. It can see who acts next
-and what they need. Add `--details` for verbatim stage instructions and paths,
-or launch `runweld ui` to inspect tasks and the phase DAG in a local browser dashboard.
+Or run `runweld onboard check` and `runweld onboard apply` directly from the terminal.
+
+- **Commit to Git:** `runweld.lock`, `AGENTS.md`, and `.gitignore` (shared with teammates).
+- **Keep local (gitignored):** `.runweld/` (your checkout's `config.toml`, task states, and worktrees).
+[Checkout configuration](workflow/run-file/references/project-config.md)
+
+### 3. Run a task
+
+Start a task from the terminal (or ask your coding agent to start one):
+
+```sh
+runweld task start report-search --goal "Search reports by title"
+```
+
+This creates an isolated branch (`runweld/report-search`), worktree (`.runweld/trees/report-search`), and task folder (`.runweld/tasks/<date>-report-search/`). Open your coding agent in that worktree and say:
+
+> Run `runweld next` and follow the workflow.
+
+Runweld guides the agent through 9 ordered stages (`grill` → `prototype` → `spec` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`) and pauses at **3 human checkpoints**:
+1. **Spec approval** — confirm *what & why* (`spec.md`) before planning.
+2. **Plan approval** — confirm *how*, checks, and executors (`plan.md`, `summary.md`, `run.toml`) to open `build`.
+3. **Human gate** — inspect the landed result and accept it before `finish` merges and cleans up.
+
+Monitor or resume from any terminal or fresh agent session:
+
+```sh
+runweld ui                  # Open the local read-only dashboard (127.0.0.1)
+runweld task list           # List active tasks in this repo
+runweld next report-search  # See current stage and next actions (--details for stage guide)
+```
 [Start or resume a task](docs/cli.md#start-or-resume-a-task)
 
 ## How it works
