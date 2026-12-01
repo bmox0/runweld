@@ -24,3 +24,21 @@ Every task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch
 7. **`judge`**: `brief | answer | verdict {pass|round|question|evidence-owed} | land {backup|verify|accept-diff|revert} | guide`
 8. **`human-gate`**: `page {write|show} | note {add|edit|drop} | accept | guide`
 9. **`finish`**: `apply | link | confirm | cleanup | guide`
+
+## Start or resume a task
+
+- Start a task: `runweld task start <id> --goal "<goal>" [--bug]`
+- List active tasks: `runweld task list [--all]`
+- Inspect what is due next: `runweld next [TASK_ID] [--details] [--json]`
+- Record a build session handoff: `runweld task handoff [TASK_ID] --kind <herdr|native|manual|local> [...]`
+- Open the local dashboard: `runweld ui [TASK_ID] [--port N] [--no-open]`
+
+## Workflow actions
+
+`runweld next [TASK_ID] --json` returns the current stage, effective executors, task directory/worktree paths, and typed `next_actions` (`run`, `work`, `ask`, `wait`), each with its exact command and working directory so a fresh agent or automation client can resume deterministically.
+
+## Update the CLI
+
+- Update to the latest published stable release: `runweld admin update cli`
+- Update the repository lock (`runweld.lock`) to the installed or specified version: `runweld admin update project [VERSION]`
+- Install from a local Runweld source checkout: `./scripts/install-runweld`
