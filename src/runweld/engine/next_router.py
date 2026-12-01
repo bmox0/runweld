@@ -21,7 +21,7 @@ from runweld.git_ops.verify import (
     head_sha,
     project_root,
 )
-from runweld.guides.loader import load_stage_guide, read_devskills_file
+from runweld.guides.loader import load_stage_guide, read_guide_file
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     effective_task_run,
@@ -84,7 +84,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
     if stage == "grill":
         if st["bug"]:
             b = st["discovery"]["bug"]
-            guide_ref = "skills/bug/SKILL.md"
+            guide_ref = "workflow/bug/GUIDE.md"
             if b["status"] == "pending":
                 actions.append(_act("work", "Read the bug reproduction guide", command=f"runweld grill bug guide", role="coordinator"))
                 actions.append(_act("run", "Start bug reproduction on base commit", command=f"runweld grill bug start {tid}"))
@@ -95,7 +95,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
                 actions.append(_act("run", "Confirm root cause + red test patch", command=f"runweld grill bug done {tid} --result \"...\" --command \"...\" --artifact <path>"))
         else:
             g = st["discovery"]["grill"]
-            guide_ref = "skills/grill/SKILL.md" if g["status"] == "pending" else "skills/grill/references/INTERVIEW.md"
+            guide_ref = "workflow/grill/GUIDE.md" if g["status"] == "pending" else "workflow/grill/references/INTERVIEW.md"
             if g["status"] == "pending":
                 actions.append(_act("work", "Read the grill interview guide", command="runweld grill guide", role="coordinator"))
                 actions.append(_act("run", "Start grill interview with the human", command=f"runweld grill start {tid}"))
@@ -111,7 +111,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
     # Stage 2: prototype
     elif stage == "prototype":
         p = st["discovery"]["prototype"]
-        guide_ref = "skills/prototype/SKILL.md"
+        guide_ref = "workflow/prototype/GUIDE.md"
         if p["status"] == "pending":
             actions.append(_act("work", "Offer the prototype options from the guide", command="runweld prototype guide", role="coordinator"))
             actions.append(_act("run", "Start prototyping", command=f"runweld prototype start {tid}"))
@@ -127,7 +127,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
     # Stage 3: spec (OpenSpec before plan — Human Checkpoint #1)
     elif stage == "spec":
         sp = st["spec"]
-        guide_ref = "skills/spec/SKILL.md"
+        guide_ref = "workflow/spec/GUIDE.md"
         spec_file = tdir / "spec.md"
         if sp["status"] == "pending" or not spec_file.is_file():
             actions.append(_act("run", "Initialize standalone OpenSpec draft (`spec.md`)", command=f"runweld spec start {tid}"))
@@ -149,7 +149,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
     # Stage 4: plan (NO plan skip; approve immediately opens build — Human Checkpoint #2)
     elif stage == "plan":
         pl = st["plan"]
-        guide_ref = "skills/plan/SKILL.md"
+        guide_ref = "workflow/plan/GUIDE.md"
         plan_file = tdir / "plan.md"
         summary_file = tdir / "summary.md"
         if pl["status"] == "pending" or not plan_file.is_file():
@@ -176,7 +176,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
 
     # Stage 5: build (parallel phases OR open feedback round)
     elif stage == "build":
-        guide_ref = "skills/build/SKILL.md"
+        guide_ref = "workflow/build/GUIDE.md"
         rnd = _open_round(st)
         handoff = st.get("build_handoff")
         herdr_ws = os.environ.get("HERDR_WORKSPACE_ID")
@@ -243,7 +243,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
 
     # Stage 6: review (PARALLEL checks + reviewer + verify; bounded fix loop)
     elif stage == "review":
-        guide_ref = "skills/build/references/gate.md"
+        guide_ref = "workflow/build/references/gate.md"
         cycle = st["review"]["cycles"][-1]
         tree = project / st["worktree"]
         cur_head = head_sha(tree)
@@ -296,7 +296,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
 
     # Stage 7: judge (verdict + hybrid land)
     elif stage == "judge":
-        guide_ref = "skills/build/references/judge.md"
+        guide_ref = "workflow/build/references/judge.md"
         pq = st["judge"].get("pending_question")
         verdicts = st["judge"].get("verdicts", [])
         last = verdicts[-1] if verdicts else None
@@ -309,13 +309,13 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
             if not backups:
                 actions.append(_act("run", "Create land backup branch & record checked tree_id", command=f"runweld judge land backup {tid}"))
             else:
-                actions.append(_act("work", "Shape/squash commits cleanly per DevSkills 5.0.2 (`runweld judge guide`), then verify tree_id", command=f"runweld judge land verify {tid}", role="coordinator"))
+                actions.append(_act("work", "Shape/squash commits cleanly per the land guide (`runweld judge guide`), then verify tree_id", command=f"runweld judge land verify {tid}", role="coordinator"))
         else:
             actions.append(_act("run", "Generate fresh Judge brief", command=f"runweld judge brief {tid}", role="primary"))
 
     # Stage 8: human-gate (Human Checkpoint #3)
     elif stage == "human-gate":
-        guide_ref = "skills/build/references/rounds.md"
+        guide_ref = "workflow/build/references/rounds.md"
         page = st["human_gate"].get("page")
         open_notes = [n for n in st["notes"] if n["status"] == "open" and n["cause"] != "task"]
         if not page:
@@ -327,7 +327,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
 
     # Stage 9: finish
     elif stage == "finish":
-        guide_ref = "skills/finish/SKILL.md"
+        guide_ref = "workflow/finish/GUIDE.md"
         fin = st["run"]["finish"]
         if fin["how"] == "merge-request":
             if st["finish"].get("request_url"):
@@ -340,8 +340,8 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
     guide_text = None
     if guide_ref:
         try:
-            end_before = "## The end" if guide_ref == "skills/grill/SKILL.md" else None
-            guide_text = read_devskills_file(guide_ref, end_before=end_before)
+            end_before = "## The end" if guide_ref == "workflow/grill/GUIDE.md" else None
+            guide_text = read_guide_file(guide_ref, end_before=end_before)
         except RunweldError:
             guide_text = None
 
@@ -448,7 +448,7 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
                 print(f"          $ {a['command']}")
 
     if details and payload.get("guide"):
-        print("\n--- Current stage instructions (DevSkills 5.0.2) ---\n")
+        print("\n--- Current stage instructions ---\n")
         print(payload["guide"], end="")
     elif payload.get("guide_source"):
         print(f"\nTip: pass `--details` to print verbatim stage instructions ({payload['guide_source']}).")

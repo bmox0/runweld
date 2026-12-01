@@ -366,7 +366,7 @@ def cmd_judge_land_backup(args: Any) -> int:
         as_json=args.json,
         lines=[
             f"Created backup `{backup['branch']}` (tree `{backup['tree_id'][:12]}`).",
-            f"Agent may now shape/squash commits per DevSkills 5.0.2, then run `runweld judge land verify {tid}`.",
+            f"Agent may now shape/squash commits per the land guide (`runweld judge guide`), then run `runweld judge land verify {tid}`.",
         ],
     )
 

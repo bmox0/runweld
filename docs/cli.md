@@ -8,7 +8,7 @@ Every task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch
 
 - `runweld help [PATH...]` — uniform terminal help (`help <cmd> [sub]` == `<cmd> [sub] --help`), `help agents`, `help guide <topic>`, `help role <implementer|reviewer|judge>`
 - `runweld onboard check | apply [flags]` — inspect or apply checkout onboarding (`AGENTS.md`, `.gitignore`, `runweld.lock`, `.runweld/config.toml`)
-- `runweld next [TASK_ID] [--details] [--json]` — progressive-disclosure router showing current stage, effective executors, ready parallel actions, and verbatim DevSkills 5.0.2 instructions
+- `runweld next [TASK_ID] [--details] [--json]` — progressive-disclosure router showing current stage, effective executors, ready parallel actions, and current stage instructions
 - `runweld task start|list|status|setup|path|handoff|complete|cancel` — manage isolated task worktrees, per-task `run.toml`, herdr/session build handoff (`--kind herdr --workspace ID --pane ID`), and early closure
 - `runweld admin update {cli|project} | run {show|check} | executor show` — CLI updates, config validation, and executor inspection
 - `runweld ui [TASK_ID] [--port N] [--no-open]` — launch the local read-only desktop dashboard (`127.0.0.1`) with horizontal 9-stage pipeline and interactive SVG Phase DAG

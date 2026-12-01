@@ -192,13 +192,7 @@ for f in "$repo_root"/agents/*.md; do
   ! frontmatter "$f" | grep -q '^model:' || fail "run#executor-presets: TC-13: role must use the selected preset"
   grep -q 'AGENTS.md' "$f" || fail "TC-13: role must read shared rules"
 done
-# The reference copy keeps the original prose, including its numeric caps.
-reference_repo=$(mktemp_dir)
-git init --bare -q "$reference_repo" || exit 1
-reference_git=(git -C "$repo_root/docs/devskills/5.0.2" --git-dir="$reference_repo" --work-tree=. -c core.filemode=true -c core.autocrlf=false)
-"${reference_git[@]}" add -f -- . || exit 1
-assert_eq 4e0cff88875ae13e800143ca34c2d3db782cf39c "$("${reference_git[@]}" write-tree)" 'DevSkills 5.0.2 reference tree' || exit 1
-caps_out=$(cd "$repo_root" && grep -rniE --exclude-dir=archive --exclude-dir=devskills 'two fixes at most|one round per gate|fix [12]\b' workflow agents AGENTS.md README.md references docs 2>/dev/null)
+caps_out=$(cd "$repo_root" && grep -rniE --exclude-dir=archive 'two fixes at most|one round per gate|fix [12]\b' workflow agents AGENTS.md README.md references docs 2>/dev/null)
 [ -z "$caps_out" ] || fail "build#caps-in-code: TC-13: no cap in prose an agent reads, found: $caps_out"
 grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$' "$repo_root/VERSION" || fail "invalid Runweld version"
 

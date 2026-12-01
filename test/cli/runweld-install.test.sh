@@ -47,7 +47,8 @@ with tempfile.TemporaryDirectory() as td:
     )
     assert started["stage"] == "grill"
     nxt = run_cli(["next", "hello-v8", "--details"], cwd=repo, binary=installed, check=True)
-    assert "Current stage instructions (DevSkills 5.0.2)" in nxt.stdout
+    assert "Current stage instructions" in nxt.stdout
+    assert "# Grill" in nxt.stdout
 
 print("ok")
 PY

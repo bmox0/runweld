@@ -217,7 +217,7 @@ def build_parser() -> TreeParser:
     _add_json(p_gr_sk)
     p_gr_sk.set_defaults(handler=discovery.cmd_grill_skip)
 
-    p_gr_gd = s_gr.add_parser("guide", help="print verbatim DevSkills 5.0.2 grill guide")
+    p_gr_gd = s_gr.add_parser("guide", help="print grill guide")
     p_gr_gd.set_defaults(handler=discovery.cmd_grill_guide)
 
     # Stage 1b: grill bug {start|save|done|guide} (NO skip!)
@@ -246,7 +246,7 @@ def build_parser() -> TreeParser:
     _add_json(p_gb_d)
     p_gb_d.set_defaults(handler=discovery.cmd_grill_bug_done)
 
-    p_gb_gd = s_gb.add_parser("guide", help="print verbatim DevSkills 5.0.2 bug reproduction guide")
+    p_gb_gd = s_gb.add_parser("guide", help="print bug reproduction guide")
     p_gb_gd.set_defaults(handler=discovery.cmd_grill_bug_guide)
 
     # Stage 2: prototype {start|save|done|skip|guide}
@@ -281,7 +281,7 @@ def build_parser() -> TreeParser:
     _add_json(p_pr_sk)
     p_pr_sk.set_defaults(handler=discovery.cmd_prototype_skip)
 
-    p_pr_gd = s_pr.add_parser("guide", help="print verbatim DevSkills 5.0.2 prototype guide")
+    p_pr_gd = s_pr.add_parser("guide", help="print prototype guide")
     p_pr_gd.set_defaults(handler=discovery.cmd_prototype_guide)
 
     # Stage 3: spec {list|show|start|check|approve|apply|guide}
@@ -361,7 +361,7 @@ def build_parser() -> TreeParser:
     _add_json(p_pl_bs)
     p_pl_bs.set_defaults(handler=spec_plan.cmd_plan_base)
 
-    p_pl_gd = s_pl.add_parser("guide", help="print verbatim DevSkills 5.0.2 plan guide")
+    p_pl_gd = s_pl.add_parser("guide", help="print plan guide")
     p_pl_gd.set_defaults(handler=spec_plan.cmd_plan_guide)
 
     # Stage 5: build {start|phase|owner|grant|decision|round|guide}
@@ -457,7 +457,7 @@ def build_parser() -> TreeParser:
     _add_json(p_rn_d)
     p_rn_d.set_defaults(handler=build_review.cmd_build_round_done)
 
-    p_bd_gd = s_bd.add_parser("guide", help="print verbatim DevSkills 5.0.2 build guide")
+    p_bd_gd = s_bd.add_parser("guide", help="print build guide")
     p_bd_gd.set_defaults(handler=build_review.cmd_build_guide)
 
     # Stage 6: review {start|checks|brief|finding|complete|verify|fix|guide}
@@ -555,7 +555,7 @@ def build_parser() -> TreeParser:
     _add_json(p_fx_d)
     p_fx_d.set_defaults(handler=build_review.cmd_review_fix_done)
 
-    p_rv_gd = s_rv.add_parser("guide", help="print verbatim DevSkills 5.0.2 review & gate guide")
+    p_rv_gd = s_rv.add_parser("guide", help="print review & gate guide")
     p_rv_gd.set_defaults(handler=build_review.cmd_review_guide)
 
     # Stage 7: judge {brief|answer|verdict|land|guide}
@@ -633,7 +633,7 @@ def build_parser() -> TreeParser:
     _add_json(p_lr)
     p_lr.set_defaults(handler=judge_finish.cmd_judge_land_revert)
 
-    p_jd_gd = s_jd.add_parser("guide", help="print verbatim DevSkills 5.0.2 judge & land guide")
+    p_jd_gd = s_jd.add_parser("guide", help="print judge & land guide")
     p_jd_gd.set_defaults(handler=judge_finish.cmd_judge_guide)
 
     # Stage 8: human-gate {page|note|accept|guide}
@@ -717,7 +717,7 @@ def build_parser() -> TreeParser:
     _add_json(p_fn_cl)
     p_fn_cl.set_defaults(handler=judge_finish.cmd_finish_cleanup)
 
-    p_fn_gd = s_fn.add_parser("guide", help="print verbatim DevSkills 5.0.2 finish guide")
+    p_fn_gd = s_fn.add_parser("guide", help="print finish guide")
     p_fn_gd.set_defaults(handler=judge_finish.cmd_finish_guide)
 
     return root
