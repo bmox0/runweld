@@ -32,7 +32,7 @@ from runweld.git_ops.verify import (
 )
 from runweld.git_ops.worktree import run_task_setup
 from runweld.guides.loader import browser_tab_script, load_role_guide, load_stage_guide
-from runweld.spec.engine import apply_spec_draft
+from runweld.spec.engine import apply_spec_draft, verify_approved_spec_digest
 from runweld.state.schema import (
     FINDING_KINDS,
     VERIFY_OUTCOMES,
@@ -112,6 +112,49 @@ def checks_satisfied(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tu
     missing = [c for c in full_cmds if c not in recorded]
     failed_req = [c for c in full_cmds if c in recorded and recorded[c]["exit_code"] != 0 and c in req_cmds]
     return len(missing) == 0, missing, failed_req
+
+
+def require_cycle_evidence_ready(
+    st: dict[str, Any],
+    tree: Path,
+    *,
+    allow_e2e_exception: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """Require checks, review, and (for normal gate) verify evidence to be complete on current HEAD."""
+    cycle = _current_cycle(st)
+    if _open_fix(cycle):
+        raise RunweldError(
+            "fix-open",
+            "close the open fix first",
+            f"run `runweld review fix done {st['id']}`",
+        )
+    cur_head = head_sha(tree)
+    all_chk, missing_chk, _failed_req = checks_satisfied(st, cycle, cur_head)
+    if not all_chk:
+        raise RunweldError(
+            "checks-missing",
+            f"missing check record(s) at HEAD {cur_head[:12]}: {', '.join(missing_chk)}",
+            "run each check and record it with `runweld review checks record`",
+        )
+    exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+    reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
+    if not reviewed:
+        raise RunweldError(
+            "review-missing",
+            f"review `{exp_assign}` ({exp_range}) is not completed",
+            f"run `runweld review complete {st['id']} --assignment {exp_assign} --range {exp_range}`",
+        )
+    if cycle["gate_level"] == "normal" and not allow_e2e_exception:
+        auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
+        recorded_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
+        missing_cases = [n for n in auto_cases if n not in recorded_cases]
+        if missing_cases:
+            raise RunweldError(
+                "verify-missing",
+                f"missing verify result(s) for Done case(s) {missing_cases} at HEAD {cur_head[:12]}",
+                f"record them via `runweld review verify result {st['id']} ...` or pass `--evidence-note` if justified",
+            )
+    return cycle, cur_head
 
 
 def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
@@ -597,7 +640,7 @@ def cmd_build_round_done(args: Any) -> int:
                 raise RunweldError(
                     "missing-note-source",
                     f"human note(s) {missing_src} need `--source <P#|missed>` before closing round",
-                    f"run `runweld human-gate note edit {tid} {missing_src[0]} --source P1`",
+                    f"run `runweld human-gate note edit {missing_src[0]} {tid} --source P1`",
                 )
         tree = project / st["worktree"]
         require_on_branch(tree, st["branch"])
@@ -663,7 +706,8 @@ def cmd_review_start(args: Any) -> int:
         require_on_branch(tree, st["branch"])
         require_clean_tree(tree)
 
-        # Apply approved OpenSpec delta to docs/spec/ and commit alone
+        # Verify approved spec.md has not drifted, then apply OpenSpec delta to docs/spec/ and commit alone
+        verify_approved_spec_digest(st, tdir / "spec.md")
         spec_res = apply_spec_draft(tree, tdir / "spec.md", st["base"], st["folder"])
         if spec_res["applied"]:
             git("add", "docs/spec", cwd=tree)
@@ -978,17 +1022,15 @@ def cmd_review_fix_start(args: Any) -> int:
     tid, tdir = resolve_task_dir(project, args.id)
     with mutate_state(tdir) as st:
         require_stage(st, "review")
-        cycle = _current_cycle(st)
-        if _open_fix(cycle):
-            raise RunweldError("fix-open", "a fix is already open in this cycle")
+        tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        cycle, cur_head = require_cycle_evidence_ready(st, tree)
         if len(cycle["fixes"]) >= MAX_FIXES_PER_CYCLE:
             raise RunweldError(
                 "fixes-spent",
                 f"cycle {cycle['id']} has reached the limit of {MAX_FIXES_PER_CYCLE} fixes",
                 f"hand off to judge via `runweld judge brief {tid}`",
             )
-        tree = project / st["worktree"]
-        cur_head = head_sha(tree)
         items = open_defects_and_failures(st, cycle, cur_head)
         if not items:
             raise RunweldError("nothing-open", "there are no open defects, failed checks, or failed verify cases to fix")

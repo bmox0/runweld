@@ -23,6 +23,39 @@ with tempfile.TemporaryDirectory() as td:
     installed = prefix / "bin" / "runweld"
     assert installed.is_file()
 
+    # Verify package_repo_root() / "install.sh" resolves to an existing install.sh
+    # both in the source checkout AND inside the installed release under --prefix
+    probe = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from runweld.guides.loader import package_repo_root; "
+        "print(package_repo_root() / 'install.sh')"
+    )
+    src_installer = Path(
+        subprocess.run(
+            [sys.executable, "-B", "-c", probe, str(REPO_ROOT / "src")],
+            env=clean_env(),
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ).stdout.strip()
+    )
+    assert src_installer.is_file() and src_installer.resolve() == (REPO_ROOT / "install.sh").resolve()
+
+    rel_id = (prefix / "lib" / "runweld" / "current").read_text(encoding="utf-8").strip()
+    rel_root = (prefix / "lib" / "runweld" / "releases" / rel_id).resolve()
+    inst_installer = Path(
+        subprocess.run(
+            [sys.executable, "-B", "-c", probe, str(rel_root / "src")],
+            env=clean_env(),
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ).stdout.strip()
+    )
+    assert inst_installer.is_file() and inst_installer.resolve() == (rel_root / "install.sh").resolve()
+
     # Run outside repo: --version, help, help guide, help role, next
     ver = run_cli(["--version"], cwd=tmp, binary=installed, check=True)
     assert "8.0.0" in ver.stdout

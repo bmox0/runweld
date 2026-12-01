@@ -335,6 +335,30 @@ def check_spec_draft(tree: Path, spec_file: Path, base: str) -> dict[str, Any]:
     }
 
 
+def verify_approved_spec_digest(st: dict[str, Any], spec_file: Path) -> str:
+    approved = st["spec"].get("approved")
+    if not approved or not approved.get("digest"):
+        raise RunweldError(
+            "spec-unapproved",
+            "spec has not been approved",
+            f"run `runweld spec approve {st['id']}`",
+        )
+    if not spec_file.is_file():
+        raise RunweldError(
+            "no-spec-draft",
+            f"approved spec file {spec_file} is missing",
+            "restore spec.md before continuing",
+        )
+    cur_digest = sha256_text(spec_file.read_text(encoding="utf-8"))
+    if cur_digest != approved["digest"]:
+        raise RunweldError(
+            "spec-drifted",
+            f"spec.md changed after approval (approved {approved['digest'][:12]}, current {cur_digest[:12]})",
+            f"restore the approved spec.md or re-approve via `runweld spec approve {st['id']}`",
+        )
+    return cur_digest
+
+
 def apply_spec_draft(tree: Path, spec_file: Path, base: str, folder: str) -> dict[str, Any]:
     checked = check_spec_draft(tree, spec_file, base)
     if checked["none"]:

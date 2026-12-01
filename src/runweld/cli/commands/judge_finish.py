@@ -9,9 +9,9 @@ from typing import Any
 from runweld.cli.commands.build_review import (
     _current_cycle,
     _open_fix,
-    _review_assignment,
     checks_satisfied,
     open_defects_and_failures,
+    require_cycle_evidence_ready,
 )
 from runweld.engine.machine import (
     record_history,
@@ -62,36 +62,7 @@ def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str
 
 
 def _require_evidence_ready(st: dict[str, Any], tree: Path, *, allow_e2e_exception: bool = False) -> tuple[dict[str, Any], str]:
-    cycle = _current_cycle(st)
-    if _open_fix(cycle):
-        raise RunweldError("fix-open", "close the open fix before invoking judge")
-    cur_head = head_sha(tree)
-    all_chk, missing_chk, _failed_req = checks_satisfied(st, cycle, cur_head)
-    if not all_chk:
-        raise RunweldError(
-            "checks-missing",
-            f"missing check record(s) at HEAD {cur_head[:12]}: {', '.join(missing_chk)}",
-            "run each check and record it with `runweld review checks record`",
-        )
-    exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
-    reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
-    if not reviewed:
-        raise RunweldError(
-            "review-missing",
-            f"review `{exp_assign}` ({exp_range}) is not completed",
-            f"run `runweld review complete {st['id']} --assignment {exp_assign} --range {exp_range}`",
-        )
-    if cycle["gate_level"] == "normal" and not allow_e2e_exception:
-        auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
-        recorded_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
-        missing_cases = [n for n in auto_cases if n not in recorded_cases]
-        if missing_cases:
-            raise RunweldError(
-                "verify-missing",
-                f"missing verify result(s) for Done case(s) {missing_cases} at HEAD {cur_head[:12]}",
-                f"record them via `runweld review verify result {st['id']} ...` or pass `--evidence-note` if justified",
-            )
-    return cycle, cur_head
+    return require_cycle_evidence_ready(st, tree, allow_e2e_exception=allow_e2e_exception)
 
 
 # ---------------------------------------------------------------------------
@@ -349,15 +320,34 @@ def _require_judge_passed(st: dict[str, Any]) -> dict[str, Any]:
     return last
 
 
+def _current_land_backup(st: dict[str, Any], verdict: dict[str, Any]) -> dict[str, Any] | None:
+    for b in reversed(st["judge"]["land"].get("backups", [])):
+        if (b.get("verdict_head") or b.get("head")) == verdict["head"] and (
+            b.get("cycle") is None or b.get("cycle") == verdict["cycle"]
+        ):
+            return b
+    return None
+
+
 def cmd_judge_land_backup(args: Any) -> int:
     project = require_project_root()
     require_onboarded(project)
     tid, tdir = resolve_task_dir(project, args.id)
     with mutate_state(tdir) as st:
         require_stage(st, "judge")
-        _require_judge_passed(st)
+        last = _require_judge_passed(st)
         tree = project / st["worktree"]
+        require_on_branch(tree, st["branch"])
+        cur_head = head_sha(tree)
+        if cur_head != last["head"]:
+            raise RunweldError(
+                "verdict-head-mismatch",
+                f"HEAD {cur_head[:12]} does not match passed judge verdict HEAD {last['head'][:12]}",
+                "reset to the judged commit or re-verify and obtain a new judge verdict",
+            )
         backup = create_land_backup(project, tree, st["branch"])
+        backup["verdict_head"] = last["head"]
+        backup["cycle"] = last["cycle"]
         st["judge"]["land"]["backups"].append(backup)
         st["judge"]["land"]["verified"] = None
         record_history(st, "judge.land.backup", f"{backup['branch']} tree={backup['tree_id'][:12]}")
@@ -377,12 +367,16 @@ def cmd_judge_land_verify(args: Any) -> int:
     tid, tdir = resolve_task_dir(project, args.id)
     with mutate_state(tdir) as st:
         require_stage(st, "judge")
-        _require_judge_passed(st)
-        backups = st["judge"]["land"]["backups"]
-        if not backups:
-            raise RunweldError("no-backup", "create a backup before verifying land", f"run `runweld judge land backup {tid}`")
+        last = _require_judge_passed(st)
+        backup = _current_land_backup(st, last)
+        if not backup:
+            raise RunweldError(
+                "no-backup",
+                f"create a backup for current verdict (cycle {last['cycle']}, HEAD {last['head'][:12]}) before verifying land",
+                f"run `runweld judge land backup {tid}`",
+            )
         tree = project / st["worktree"]
-        matches, info = verify_land_tree(tree, st["branch"], backups[-1])
+        matches, info = verify_land_tree(tree, st["branch"], backup)
         if not matches:
             st["judge"]["land"]["stops"].append({"kind": "tree-diff", **info})
             raise RunweldError(
@@ -409,12 +403,16 @@ def cmd_judge_land_accept_diff(args: Any) -> int:
     note = require_nonempty(args.note, "--note")
     with mutate_state(tdir) as st:
         require_stage(st, "judge")
-        _require_judge_passed(st)
-        backups = st["judge"]["land"]["backups"]
-        if not backups:
-            raise RunweldError("no-backup", "no backup exists to compare")
+        last = _require_judge_passed(st)
+        backup = _current_land_backup(st, last)
+        if not backup:
+            raise RunweldError(
+                "no-backup",
+                f"no backup exists for current verdict (cycle {last['cycle']}, HEAD {last['head'][:12]})",
+                f"run `runweld judge land backup {tid}`",
+            )
         tree = project / st["worktree"]
-        _matches, info = verify_land_tree(tree, st["branch"], backups[-1])
+        _matches, info = verify_land_tree(tree, st["branch"], backup)
         st["judge"]["land"]["verified"] = {**info, "diff_accepted_note": note}
         transition(st, "human-gate", action="judge.land.accept-diff", detail=note)
     return _emit(
@@ -434,16 +432,23 @@ def cmd_judge_land_revert(args: Any) -> int:
         backups = st["judge"]["land"]["backups"]
         if not backups:
             raise RunweldError("no-backup", "no land backup to revert to")
+        verdicts = st["judge"].get("verdicts", [])
+        last = verdicts[-1] if verdicts else None
+        target_backup = None
+        if last and (last["kind"] == "pass" or last.get("stopped")):
+            target_backup = _current_land_backup(st, last)
+        if target_backup is None:
+            target_backup = backups[-1]
         tree = project / st["worktree"]
-        restored = revert_land_backup(tree, st["branch"], backups[-1])
+        restored = revert_land_backup(tree, st["branch"], target_backup)
         st["judge"]["land"]["verified"] = None
         st["human_gate"]["page"] = None
-        st["judge"]["land"]["stops"].append({"kind": "revert", "backup": backups[-1]["branch"], "at": utc_now()})
+        st["judge"]["land"]["stops"].append({"kind": "revert", "backup": target_backup["branch"], "at": utc_now()})
         transition(st, "judge", action="judge.land.revert", detail=f"restored {restored[:12]}")
     return _emit(
         {"id": tid, "restored_head": restored, "stage": "judge"},
         as_json=args.json,
-        lines=[f"Reverted `{tid}` to `{backups[-1]['branch']}` ({restored[:12]})."],
+        lines=[f"Reverted `{tid}` to `{target_backup['branch']}` ({restored[:12]})."],
     )
 
 

@@ -1,10 +1,10 @@
 # Plan: Rebind keyboard shortcuts in Settings
 
-A worked example: the territories and commands are made up. It passes `pipeline.py spec check`.
+A worked example: the territories and commands are made up. It compiles cleanly with `runweld plan compile`.
 
-Status: approved · branch `feat/shortcut-rebinding` · base `a1b2c3d`
+Gate: normal
 Grill: done
-Prototype: `.runweld/workflow/prototypes/2026-09-26-settings-shortcuts.html`, variant B
+Prototype: `.runweld/tasks/shortcut-rebinding/artifacts/settings-shortcuts.html`, variant B
 
 ## Result
 
@@ -33,33 +33,26 @@ edits overrides only.
 
 ## Phases
 
-### 1. Overrides store — `done`
+### Phase 1: Overrides store
 
 Keep the user's overrides with the other settings, lay them over the defaults at
-start, and offer read, change and reset. True when a saved override is active
+start, and offer read, change and reset (`getBindings()`, `setOverride(action, keys)`, `reset(action?)` and change event). True when a saved override is active
 after a restart and a reset brings the default back.
-Territory: `src/shared/shortcuts/`, `src/main/settings/`
-Skills: `.agents/skills/writing-types/GUIDE.md`
-Spec: none
-Waits for: nothing
+Territory: src/shared/shortcuts/, src/main/settings/
+Waits: none
 
-### 2. Shortcuts panel — `in progress`
+### Phase 2: Shortcuts panel
 
 The Settings tab from the prototype: the list, recording, the "taken" message,
-reset one and reset all.
-Territory: `src/renderer/settings/shortcuts/`
-Skills: `.agents/skills/structuring-components/GUIDE.md`,
-`~/.claude/skills/vue-development/GUIDE.md`
-Spec: none
-Waits for: 1 — `getBindings()`, `setOverride(action, keys)`, `reset(action?)`
+reset one and reset all. Uses `getBindings()`, `setOverride(action, keys)` and `reset(action?)` from Phase 1.
+Territory: src/renderer/settings/shortcuts/
+Waits: 1
 
-### 3. Live rebinding — `in progress`
+### Phase 3: Live rebinding
 
-The app listens to the merged map, so a change applies without a restart.
-Territory: `src/renderer/keyboard/`
-Skills: none
-Spec: none
-Waits for: 1 — `getBindings()` and its change event. Runs beside 2.
+The app listens to `getBindings()` and its change event from Phase 1, so a change applies without a restart. Runs in parallel with Phase 2.
+Territory: src/renderer/keyboard/
+Waits: 1
 
 ## Checks
 
@@ -71,20 +64,9 @@ Waits for: 1 — `getBindings()` and its change event. Runs beside 2.
 
 ## Done
 
-1. Settings → Shortcuts → "New task" → Record → ⌘⇧N → the row shows ⌘⇧N, and
-   ⌘⇧N opens a new task.
-2. Record ⌘K for "New task" while ⌘K opens search → "⌘K is taken by Search",
-   and Save is disabled.
+1. Settings → Shortcuts → "New task" → Record → ⌘⇧N → the row shows ⌘⇧N, and ⌘⇧N opens a new task.
+2. Record ⌘K for "New task" while ⌘K opens search → "⌘K is taken by Search", and Save is disabled.
 3. Restart the app → ⌘⇧N still opens a new task.
-4. Reset on the row → the default comes back and works; Reset all → every row
-   is back to its default.
+4. Reset on the row → the default comes back and works; Reset all → every row is back to its default.
 5. Press ⌥ alone while recording → nothing is recorded.
 6. Open Shortcuts → it reads like the rest of Settings — you check
-
-## Spec
-
-+ settings — Settings
-  About: The window where the user changes how the app behaves.
-+ settings#taken-blocks — A taken combination cannot be saved
-  Why: a silent swap would unbind another action without the user noticing
-  Done: 2

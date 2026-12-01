@@ -9,7 +9,7 @@ import tempfile
 sys.path.insert(0, str(Path("src").resolve()))
 sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
-from v8_helpers import git_run, make_repo, onboard_repo, run_cli
+from v8_helpers import REPO_ROOT, git_run, make_repo, onboard_repo, run_cli
 
 # 1. Exact 15-branch tree (6 base + 9 stages) and zero removed/legacy commands
 parser = build_parser()
@@ -83,6 +83,28 @@ with tempfile.TemporaryDirectory() as td:
     assert run_toml.is_file(), "task start must create editable <task>/run.toml"
     run_cli(["spec", "approve", "--none", "--reason", "Internal", "--by", "Oleg", "--words", "ok"], cwd=tree, check=True)
     run_cli(["plan", "start"], cwd=tree, check=True)
+
+    # Bundled workflow/plan/references/example.md compiles cleanly end-to-end
+    example_plan = (REPO_ROOT / "workflow" / "plan" / "references" / "example.md").read_text(encoding="utf-8")
+    (tdir / "plan.md").write_text(example_plan, encoding="utf-8")
+    run_cli(["plan", "compile"], cwd=tree, check=True)
+
+    # Plan cycle detection (P1 -> P2 -> P1) MUST fail with bad-plan and report the cycle chain
+    (tdir / "plan.md").write_text(
+        "# Cyclic\n\nGate: normal\n\n## Phases\n\n### Phase 1: One\nTerritory: src/a.py\nWaits: 2\n\n### Phase 2: Two\nTerritory: src/b.py\nWaits: 1\n\n## Done\n\n1. Works\n",
+        encoding="utf-8",
+    )
+    cyc_res = run_cli(["plan", "compile"], cwd=tree)
+    assert cyc_res.returncode != 0 and "bad-plan" in cyc_res.stderr and "P1 -> P2 -> P1" in cyc_res.stderr, cyc_res.stderr
+
+    # Transitive territory dependency + backticks around Territory paths MUST compile cleanly
+    (tdir / "plan.md").write_text(
+        "# Transitive\n\nGate: normal\n\n## Phases\n\n### Phase 1: First\nTerritory: `src/shared/`\nWaits: none\n\n### Phase 2: Mid\nTerritory: src/mid/\nWaits: 1\n\n### Phase 3: Last\nTerritory: `src/shared/`\nWaits: 2\n\n## Done\n\n1. Works\n",
+        encoding="utf-8",
+    )
+    trans_out = json.loads(run_cli(["plan", "compile", "--json"], cwd=tree, check=True).stdout)
+    assert trans_out["phases"] == 3
+
     (tdir / "plan.md").write_text(
         "# Guard tests\n\nGate: normal\n\n## Phases\n\n### Phase 1: App\nTerritory: src/app.py\nWaits: none\n\n### Phase 2: Extra\nTerritory: src/extra.py\nWaits: 1\n\n## Done\n\n1. Works\n",
         encoding="utf-8",
@@ -140,6 +162,80 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["task", "cancel", "--by", "Oleg", "--reason", "Done testing"], cwd=tree, check=True)
     res = run_cli(["build", "phase", "start", "2"], cwd=tree)
     assert res.returncode != 0 and "task-closed" in res.stderr
+
+    # `runweld next alpha` on cancelled task works in both text and --json modes
+    nxt_cancel_txt = run_cli(["next", "alpha"], cwd=repo, check=True)
+    assert "alpha" in nxt_cancel_txt.stdout and "cancelled" in nxt_cancel_txt.stdout
+    nxt_cancel_json = json.loads(run_cli(["next", "alpha", "--json"], cwd=repo, check=True).stdout)
+    assert nxt_cancel_json["status"] == "cancelled"
+    assert nxt_cancel_json["worktree"] and nxt_cancel_json["task_dir"] and nxt_cancel_json["branch"]
+    assert nxt_cancel_json["actions"] == []
+
+    # Spec drift detection & recovery across plan, build -> review start, and review -> spec apply
+    beta = json.loads(run_cli(["task", "start", "beta", "--goal", "Spec drift tests", "--json"], cwd=repo, check=True).stdout)
+    tree_b, tdir_b = Path(beta["worktree"]), Path(beta["task_dir"])
+    run_cli(["grill", "skip", "--reason", "Testing spec drift"], cwd=tree_b, check=True)
+    run_cli(["prototype", "skip", "--reason", "Backend only"], cwd=tree_b, check=True)
+    run_cli(["spec", "start"], cwd=tree_b, check=True)
+    spec_v1 = (
+        "# Alpha Rules\n\n## Why\nConsistent behavior.\n\n## Spec\n+ core#rule1\nAbout: Core rules\nMust return hi.\nWhy: Stable API.\nDone: greet() returns hi.\n"
+    )
+    (tdir_b / "spec.md").write_text(spec_v1, encoding="utf-8")
+    run_cli(["spec", "check"], cwd=tree_b, check=True)
+    run_cli(["spec", "approve", "--by", "Oleg", "--words", "Approved v1"], cwd=tree_b, check=True)
+
+    run_cli(["plan", "start"], cwd=tree_b, check=True)
+    (tdir_b / "plan.md").write_text(
+        "# Spec drift tests\n\nGate: small\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Works — you check\n",
+        encoding="utf-8",
+    )
+    (tdir_b / "summary.md").write_text("Single phase.\n", encoding="utf-8")
+
+    # Modify spec.md after spec approve -> plan compile, plan review, plan approve MUST fail with spec-drifted
+    spec_v2 = (
+        "# Alpha Rules\n\n## Why\nConsistent behavior.\n\n## Spec\n+ core#rule1\nAbout: Core rules\nMust return hello.\nWhy: Friendlier API.\nDone: greet() returns hello.\n"
+    )
+    (tdir_b / "spec.md").write_text(spec_v2, encoding="utf-8")
+    for cmd in (
+        ["plan", "compile"],
+        ["plan", "review"],
+        ["plan", "approve", "--revision", "deadbeef", "--by", "Oleg", "--words", "ok"],
+    ):
+        dr = run_cli(cmd, cwd=tree_b)
+        assert dr.returncode != 0 and "spec-drifted" in dr.stderr, f"expected spec-drifted for {cmd}: {dr.stderr}"
+
+    # Re-approving spec.md in plan stage (spec check + spec approve) unlocks plan compile/review/approve
+    run_cli(["spec", "check"], cwd=tree_b, check=True)
+    run_cli(["spec", "approve", "--by", "Oleg", "--words", "Approved v2"], cwd=tree_b, check=True)
+    run_cli(["plan", "compile"], cwd=tree_b, check=True)
+    rev_b = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev_b, "--by", "Oleg", "--words", "Go"], cwd=tree_b, check=True)
+
+    # Complete phase 1 in build stage
+    run_cli(["build", "phase", "start", "1"], cwd=tree_b, check=True)
+    (tree_b / "src" / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
+    git_run(["add", "src/app.py"], cwd=tree_b)
+    git_run(["commit", "-m", "feat: return hello"], cwd=tree_b)
+    head_b = git_run(["rev-parse", "HEAD"], cwd=tree_b)
+    run_cli(["build", "phase", "report", "1", "--became", "Updated greet", "--commit", head_b, "--check", "scripts/check", "passed"], cwd=tree_b, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree_b, check=True)
+
+    # Modify spec.md during build -> review start MUST fail with spec-drifted and MUST NOT commit to docs/spec/
+    (tdir_b / "spec.md").write_text(spec_v2 + "\n<!-- drifted -->\n", encoding="utf-8")
+    rs_drift = run_cli(["review", "start"], cwd=tree_b)
+    assert rs_drift.returncode != 0 and "spec-drifted" in rs_drift.stderr, rs_drift.stderr
+    assert not (tree_b / "docs" / "spec").exists()
+    assert git_run(["rev-parse", "HEAD"], cwd=tree_b) == head_b
+
+    # Restoring approved spec.md lets review start succeed
+    (tdir_b / "spec.md").write_text(spec_v2, encoding="utf-8")
+    run_cli(["review", "start"], cwd=tree_b, check=True)
+    assert (tree_b / "docs" / "spec").is_dir()
+
+    # Modifying spec.md during review -> spec apply MUST refuse with spec-drifted
+    (tdir_b / "spec.md").write_text(spec_v2 + "\n<!-- drifted in review -->\n", encoding="utf-8")
+    sa_drift = run_cli(["spec", "apply"], cwd=tree_b)
+    assert sa_drift.returncode != 0 and "spec-drifted" in sa_drift.stderr, sa_drift.stderr
 
 print("ok")
 PY

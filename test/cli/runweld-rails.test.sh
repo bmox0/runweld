@@ -60,12 +60,17 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h1], cwd=tree_a, check=True)
     rb = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, check=True).stdout)
     run_cli(["review", "finding", "--assignment", rb["assignment"], "--range", rb["range"], "--kind", "defect", "--where", "src/search.py:1", "--text", "Case-sensitive bug"], cwd=tree_a, check=True)
+    # Readiness guard: review fix start MUST refuse until review complete and verify result are recorded
+    fix_early1 = run_cli(["review", "fix", "start"], cwd=tree_a)
+    assert fix_early1.returncode != 0 and "review-missing" in fix_early1.stderr, fix_early1.stderr
     run_cli(["review", "complete", "--assignment", rb["assignment"], "--range", rb["range"]], cwd=tree_a, check=True)
+    fix_early2 = run_cli(["review", "fix", "start"], cwd=tree_a)
+    assert fix_early2.returncode != 0 and "verify-missing" in fix_early2.stderr, fix_early2.stderr
     cap = tdir_a / "artifacts" / "done1.txt"
     cap.write_text("ok\n", encoding="utf-8")
     run_cli(["review", "verify", "result", "--cycle", str(cyc["id"]), "--head", h1, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, check=True)
 
-    # Fix loop
+    # Fix loop (now succeeds once checks + review + verify are all recorded)
     run_cli(["review", "fix", "start"], cwd=tree_a, check=True)
     run_cli(["review", "fix", "brief"], cwd=tree_a, check=True)
     (tree_a / "src" / "search.py").write_text("def search(q, xs): return [x for x in xs if q.lower() in x.lower()]\n", encoding="utf-8")
@@ -108,6 +113,14 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["judge", "brief"], cwd=tree_a, check=True)
     run_cli(["judge", "verdict", "pass", "--report", "Ship it"], cwd=tree_a, check=True)
 
+    # Judge verdict HEAD mismatch guard on judge land backup
+    (tree_a / "src" / "unjudged.py").write_text("# unjudged\n", encoding="utf-8")
+    git_run(["add", "src/unjudged.py"], cwd=tree_a)
+    git_run(["commit", "-m", "chore: unjudged commit"], cwd=tree_a)
+    bad_bak = run_cli(["judge", "land", "backup"], cwd=tree_a)
+    assert bad_bak.returncode != 0 and "verdict-head-mismatch" in bad_bak.stderr, bad_bak.stderr
+    git_run(["reset", "--hard", h3], cwd=tree_a)
+
     # Hybrid land: mismatch -> revert -> clean squash -> verify!
     run_cli(["judge", "land", "backup"], cwd=tree_a, check=True)
     (tree_a / "src" / "search.py").write_text("# accidental edit\n", encoding="utf-8")
@@ -117,6 +130,38 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["judge", "land", "revert"], cwd=tree_a, check=True)
     git_run(["reset", "--soft", a["base"]], cwd=tree_a)
     git_run(["commit", "-m", "feat: add search with spec"], cwd=tree_a)
+    run_cli(["judge", "land", "verify"], cwd=tree_a, check=True)
+
+    # Cycle-scoped land backups across a human-gate round (Cycle 3 / new HEAD)
+    hg_note = json.loads(run_cli(["human-gate", "note", "add", "--text", "Trim query whitespace", "--cause", "bug", "--json"], cwd=tree_a, check=True).stdout)
+    run_cli(["build", "round", "start"], cwd=tree_a, check=True)
+    (tree_a / "src" / "search.py").write_text("def search(q, xs): q = q.strip(); return [] if not q else [x for x in xs if q.lower() in x.lower()]\n", encoding="utf-8")
+    git_run(["add", "src/search.py"], cwd=tree_a)
+    git_run(["commit", "-m", "fix: trim whitespace"], cwd=tree_a)
+    h4 = git_run(["rev-parse", "HEAD"], cwd=tree_a)
+    run_cli(["build", "round", "report", "--became", "Trimmed query whitespace", "--commit", h4], cwd=tree_a, check=True)
+    run_cli(["human-gate", "note", "edit", str(hg_note["n"]), "--source", "P1"], cwd=tree_a, check=True)
+    c3 = json.loads(run_cli(["build", "round", "done", "--json"], cwd=tree_a, check=True).stdout)
+
+    run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0", "--head", h4], cwd=tree_a, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h4], cwd=tree_a, check=True)
+    rb4 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, check=True).stdout)
+    run_cli(["review", "complete", "--assignment", rb4["assignment"], "--range", rb4["range"]], cwd=tree_a, check=True)
+    run_cli(["review", "verify", "result", "--cycle", str(c3["cycle"]), "--head", h4, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, check=True)
+    run_cli(["judge", "brief"], cwd=tree_a, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "Ship trimmed search"], cwd=tree_a, check=True)
+
+    # Next MUST suggest a fresh judge land backup (not verify against Cycle 2's stale backup)
+    nxt_c3_txt = run_cli(["next", "feat-search"], cwd=repo, check=True)
+    assert "judge land backup" in nxt_c3_txt.stdout and "judge land verify" not in nxt_c3_txt.stdout, nxt_c3_txt.stdout
+    nxt_c3_json = json.loads(run_cli(["next", "feat-search", "--json"], cwd=repo, check=True).stdout)
+    assert any("judge land backup" in act.get("command", "") for act in nxt_c3_json["actions"])
+    assert not any("judge land verify" in act.get("command", "") for act in nxt_c3_json["actions"])
+    # judge land verify BEFORE fresh backup for Cycle 3 MUST fail with no-backup
+    stale_ver = run_cli(["judge", "land", "verify"], cwd=tree_a)
+    assert stale_ver.returncode != 0 and "no-backup" in stale_ver.stderr, stale_ver.stderr
+    # Fresh backup + verify succeeds
+    run_cli(["judge", "land", "backup"], cwd=tree_a, check=True)
     run_cli(["judge", "land", "verify"], cwd=tree_a, check=True)
 
     # Human gate + finish with disposable __pycache__ (auto-cleaned) + unknown ignored file -> cleanup_pending -> retry cleanup -> branch & backup deleted!
@@ -132,13 +177,25 @@ with tempfile.TemporaryDirectory() as td:
     # __pycache__ is ignored as disposable; ONLY keep.scratch blocks cleanup
     assert fin_a["status"] == "merged" and fin_a["cleanup_pending"] == ["keep.scratch"]
     assert tree_a.is_dir()
+    # `runweld next feat-search` on merged task with cleanup_pending (text AND --json)
+    nxt_pend_txt = run_cli(["next", "feat-search"], cwd=repo, check=True)
+    assert "finish cleanup" in nxt_pend_txt.stdout, nxt_pend_txt.stdout
+    nxt_pend_json = json.loads(run_cli(["next", "feat-search", "--json"], cwd=repo, check=True).stdout)
+    assert nxt_pend_json["status"] == "merged" and nxt_pend_json["worktree"] and nxt_pend_json["task_dir"] and nxt_pend_json["branch"]
+    assert any("finish cleanup" in act.get("command", "") for act in nxt_pend_json["actions"])
     leftover.unlink()
     clean_a = json.loads(run_cli(["finish", "cleanup", "feat-search", "--json"], cwd=repo, check=True).stdout)
     assert not tree_a.exists()
     assert clean_a["deleted_branch"] is True
     assert "backup/runweld/feat-search-1" in clean_a["deleted_backups"]
+    assert "backup/runweld/feat-search-2" in clean_a["deleted_backups"]
     branches = git_run(["branch", "--list"], cwd=repo)
-    assert "runweld/feat-search" not in branches and "backup/runweld/feat-search-1" not in branches
+    assert "runweld/feat-search" not in branches and "backup/runweld/feat-search-1" not in branches and "backup/runweld/feat-search-2" not in branches
+    # `runweld next feat-search` after cleanup still exits 0 cleanly (text AND --json)
+    nxt_done_txt = run_cli(["next", "feat-search"], cwd=repo, check=True)
+    assert "feat-search" in nxt_done_txt.stdout and "merged" in nxt_done_txt.stdout
+    nxt_done_json = json.loads(run_cli(["next", "feat-search", "--json"], cwd=repo, check=True).stdout)
+    assert nxt_done_json["status"] == "merged" and nxt_done_json["actions"] == []
 
     # --- TAB B: bug branch + merge-request finish (`link` + `confirm`) ---
     run_cli(["grill", "bug", "start"], cwd=tree_b, check=True)

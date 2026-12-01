@@ -76,9 +76,31 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
         pending = (st.get("finish") or {}).get("cleanup_pending") or []
         if pending:
             actions.append(_act("run", f"Remove leftover ignored files ({', '.join(pending)}) and finish cleanup", command=f"runweld finish cleanup {tid}"))
-        return {"scope": "task", "id": tid, "status": status, "stage": stage, "actions": actions, "guide": None}
+        return {
+            "scope": "task",
+            "id": tid,
+            "status": status,
+            "stage": stage,
+            "task_dir": str(tdir),
+            "worktree": str(project / st["worktree"]),
+            "branch": st["branch"],
+            "executors": {"primary": prim_label, "secondary": sec_label},
+            "actions": actions,
+            "guide": None,
+        }
     if status in ("completed", "cancelled"):
-        return {"scope": "task", "id": tid, "status": status, "stage": stage, "actions": [], "guide": None}
+        return {
+            "scope": "task",
+            "id": tid,
+            "status": status,
+            "stage": stage,
+            "task_dir": str(tdir),
+            "worktree": str(project / st["worktree"]),
+            "branch": st["branch"],
+            "executors": {"primary": prim_label, "secondary": sec_label},
+            "actions": [],
+            "guide": None,
+        }
 
     # Stage 1: grill (feature or bug)
     if stage == "grill":
@@ -306,7 +328,12 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
             actions.append(_act("run", "Judge ordered a round — start round", command=f"runweld build round start {tid}"))
         elif last and (last["kind"] == "pass" or last.get("stopped")):
             backups = st["judge"]["land"]["backups"]
-            if not backups:
+            has_current_backup = any(
+                (b.get("verdict_head") or b.get("head")) == last["head"]
+                and (b.get("cycle") in (None, last["cycle"]))
+                for b in backups
+            )
+            if not has_current_backup:
                 actions.append(_act("run", "Create land backup branch & record checked tree_id", command=f"runweld judge land backup {tid}"))
             else:
                 actions.append(_act("work", "Shape/squash commits cleanly per the land guide (`runweld judge guide`), then verify tree_id", command=f"runweld judge land verify {tid}", role="coordinator"))
@@ -351,6 +378,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
         "status": status,
         "stage": stage,
         "bug": st["bug"],
+        "task_dir": str(tdir),
         "worktree": str(project / st["worktree"]),
         "branch": st["branch"],
         "executors": {"primary": prim_label, "secondary": sec_label},
@@ -426,7 +454,14 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
 
     if payload["scope"] == "task":
         print(f"Task: {payload['id']} · Status: {payload['status']} · Stage: {payload['stage']}")
-        print(f"Worktree: {payload['worktree']} (branch {payload['branch']})")
+        wt = payload.get("worktree")
+        br = payload.get("branch")
+        if wt and br:
+            print(f"Worktree: {wt} (branch {br})")
+        elif wt:
+            print(f"Worktree: {wt}")
+        elif br:
+            print(f"Branch: {br}")
         ex = payload.get("executors")
         if isinstance(ex, dict):
             print(f"Executors: primary={ex.get('primary', '-')} · secondary={ex.get('secondary', '-')}")

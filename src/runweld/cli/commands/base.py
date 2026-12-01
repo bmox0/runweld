@@ -18,6 +18,7 @@ from runweld.git_ops.verify import (
     resolve_commit,
 )
 from runweld.git_ops.worktree import create_task_worktree, run_task_setup
+from runweld.guides.loader import package_repo_root
 from runweld.state.schema import (
     EXECUTOR_ROLES,
     FINISH_MODES,
@@ -619,7 +620,7 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
 
 def cmd_admin_update(args: Any) -> int:
     if args.target == "cli":
-        install_sh = Path(__file__).resolve().parents[3] / "install.sh"
+        install_sh = package_repo_root() / "install.sh"
         if not install_sh.is_file():
             raise RunweldError("missing-installer", f"{install_sh} not found")
         proc = subprocess.run(["bash", str(install_sh)], check=False)

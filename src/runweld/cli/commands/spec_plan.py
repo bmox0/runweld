@@ -32,6 +32,7 @@ from runweld.spec.engine import (
     check_spec_draft,
     list_specs,
     show_spec,
+    verify_approved_spec_digest,
 )
 from runweld.state.schema import require_nonempty, require_single_line, utc_now
 from runweld.state.store import (
@@ -149,7 +150,7 @@ def cmd_spec_approve(args: Any) -> int:
     spec_file = tdir / "spec.md"
 
     with mutate_state(tdir) as st:
-        require_stage(st, "spec")
+        require_stage(st, "spec", "plan")
         tree = project / st["worktree"]
         if args.none:
             reason = require_nonempty(args.reason or "", "--reason (required with --none)")
@@ -167,6 +168,11 @@ def cmd_spec_approve(args: Any) -> int:
 
         st["spec"]["status"] = "approved"
         st["spec"]["approved"] = {"digest": digest, "by": by, "words": words, "at": utc_now()}
+        if st["stage"] == "plan":
+            st["plan"]["compiled_digest"] = None
+            st["plan"]["approved"] = None
+            if st["plan"].get("status") == "compiled":
+                st["plan"]["status"] = "active"
         transition(st, "plan", action="spec.approve", detail=f"approved by {by}")
 
     return _emit(
@@ -191,6 +197,7 @@ def cmd_spec_apply(args: Any) -> int:
             raise RunweldError("spec-unapproved", "spec has not been approved", "approve spec first")
         tree = project / st["worktree"]
         require_on_branch(tree, st["branch"])
+        verify_approved_spec_digest(st, spec_file)
         res = apply_spec_draft(tree, spec_file, st["base"], st["folder"])
         if res["applied"]:
             git("add", "docs/spec", cwd=tree)
@@ -277,13 +284,17 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
             if cur_phase is not None:
                 s = raw.strip()
                 if s.lower().startswith("territory:"):
-                    vals = [norm_rel(x) for x in s.split(":", 1)[1].split(",") if x.strip()]
+                    vals = []
+                    for x in s.split(":", 1)[1].split(","):
+                        cleaned = x.strip().strip("`").strip()
+                        if cleaned:
+                            vals.append(norm_rel(cleaned))
                     cur_phase["territory"].extend(vals)
                 elif s.lower().startswith("waits:"):
                     raw_w = s.split(":", 1)[1].strip().lower()
                     if raw_w and raw_w != "none":
                         for tok in re.split(r"[,\s]+", raw_w):
-                            tok = tok.lstrip("p")
+                            tok = tok.strip("`").lstrip("p")
                             if tok.isdigit():
                                 cur_phase["waits"].append(int(tok))
         elif section == "done":
@@ -309,10 +320,58 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
         for w in ph["waits"]:
             if w not in seen_nums or w == ph["n"]:
                 problems.append(f"Phase {ph['n']} has invalid dependency `Waits: {w}`")
-    # Parallel phases (neither waits on the other) must not have overlapping territories
+
+    # Build valid dependency graph and detect cycles (3-state DFS)
+    waits_map: dict[int, list[int]] = {n: [] for n in seen_nums}
+    for ph in phases:
+        for w in ph["waits"]:
+            if w in seen_nums and w != ph["n"] and w not in waits_map[ph["n"]]:
+                waits_map[ph["n"]].append(w)
+
+    color: dict[int, int] = {}
+    stack: list[int] = []
+    pos: dict[int, int] = {}
+    reported_cycles: set[tuple[int, ...]] = set()
+
+    def _dfs_cycle(u: int) -> None:
+        color[u] = 1
+        pos[u] = len(stack)
+        stack.append(u)
+        for v in waits_map.get(u, []):
+            state = color.get(v, 0)
+            if state == 1:
+                cycle_nodes = tuple(stack[pos[v] :] + [v])
+                if cycle_nodes not in reported_cycles:
+                    reported_cycles.add(cycle_nodes)
+                    chain = " -> ".join(f"P{n}" for n in cycle_nodes)
+                    problems.append(f"dependency cycle detected: {chain}")
+            elif state == 0:
+                _dfs_cycle(v)
+        stack.pop()
+        del pos[u]
+        color[u] = 2
+
+    for ph in phases:
+        if color.get(ph["n"], 0) == 0:
+            _dfs_cycle(ph["n"])
+
+    # Compute transitive dependencies (ancestors) per phase with bounded traversal
+    ancestors: dict[int, set[int]] = {}
+    for start in seen_nums:
+        visited: set[int] = set()
+        queue = list(waits_map.get(start, []))
+        while queue:
+            cur = queue.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            queue.extend(waits_map.get(cur, []))
+        ancestors[start] = visited
+
+    # Parallel phases (neither transitively waits on the other) must not have overlapping territories
     for i, a in enumerate(phases):
         for b in phases[i + 1 :]:
-            if a["n"] in b["waits"] or b["n"] in a["waits"]:
+            if a["n"] in ancestors.get(b["n"], set()) or b["n"] in ancestors.get(a["n"], set()):
                 continue
             for ta in a["territory"]:
                 for tb in b["territory"]:
@@ -415,6 +474,7 @@ def cmd_plan_compile(args: Any) -> int:
         require_stage(st, "plan", "build")
         if not st["spec"].get("approved"):
             raise RunweldError("spec-unapproved", "spec must be approved before compiling plan", f"run `runweld spec approve {tid}`")
+        verify_approved_spec_digest(st, tdir / "spec.md")
         # Preserve existing phase statuses/grants/reports when recompiling
         prev_phases = {p["n"]: p for p in st["plan"].get("phases", [])}
         merged_phases = []
@@ -465,6 +525,7 @@ def cmd_plan_review(args: Any) -> int:
     tid, tdir = resolve_task_dir(project, args.id)
     st = load_state(tdir)
     require_stage(st, "plan", "build")
+    verify_approved_spec_digest(st, tdir / "spec.md")
     if not st["plan"].get("compiled_digest"):
         raise RunweldError("not-compiled", "plan has not been compiled yet", f"run `runweld plan compile {tid}` first")
     plan_text = (tdir / "plan.md").read_text(encoding="utf-8")
@@ -525,6 +586,7 @@ def cmd_plan_approve(args: Any) -> int:
         require_stage(st, "plan", "build")
         if not st["spec"].get("approved"):
             raise RunweldError("spec-unapproved", "spec must be approved before plan approval", f"run `runweld spec approve {tid}`")
+        verify_approved_spec_digest(st, tdir / "spec.md")
         if not st["plan"].get("compiled_digest"):
             raise RunweldError("not-compiled", "plan must be compiled before approval", f"run `runweld plan compile {tid}`")
         plan_text = (tdir / "plan.md").read_text(encoding="utf-8")

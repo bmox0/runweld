@@ -35,7 +35,15 @@ Every task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch
 
 ## Workflow actions
 
-`runweld next [TASK_ID] --json` returns the current stage, effective executors, task directory/worktree paths, and typed `next_actions` (`run`, `work`, `ask`, `wait`), each with its exact command and working directory so a fresh agent or automation client can resume deterministically.
+`runweld next [TASK_ID] --json` returns the exact routing state so a fresh agent or automation client can resume deterministically. For a task (`scope: "task"`), the JSON payload includes:
+
+- `scope`, `id`, `status`, `stage`
+- `task_dir`, `worktree`, `branch`
+- `executors` (`primary`, `secondary`)
+- `actions`: array of typed items, each with `kind` (`run`, `work`, `ask`, or `wait`), `summary`, and optional `command`, `role`, and `checkpoint`
+- plus task metadata (`bug`, `build_handoff`, `guide_source`, and `guide` when `--details` is passed)
+
+Outside a task, `scope` is `"project"` (with `project`, `tasks` or `stage: "onboard"`, and `actions`) or `"none"` outside a Git repository.
 
 ## Update the CLI
 
