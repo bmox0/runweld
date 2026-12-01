@@ -150,24 +150,7 @@ Run `runweld next --details` to read the verbatim instructions for the current s
 
 The planning session and build coordinator use **primary** for decisions that affect the whole change. **Secondary** workers get a bounded assignment, such as tracing a code path, implementing one phase or rerunning a failed case. A fresh primary model handles the first review and every judge verdict. Use `runweld admin executor show` for checkout defaults or `runweld admin executor show <TASK_ID>` for a task's recorded roles.
 
-```mermaid
-flowchart TD
-    task(["Task"]) -->|"New task worktree"| planner["Planning session"]:::primary
-    planner -->|"Trace code"| code["Code researcher"]:::secondary
-    planner -->|"Read rules"| scout["Spec scout"]:::secondary
-    planner -->|"Approved build"| coord["Build coordinator"]:::primary
-    coord -->|"Ready phases"| implement["Implementers"]:::secondary
-    coord -->|"Diff and spec"| review["Code reviewer"]:::primary
-    coord -->|"Done cases"| verify["E2E verifier"]:::secondary
-    coord -->|"Gate evidence"| judge["Judge"]:::primary
-    planner -.->|"Record approvals"| cli["runweld CLI"]:::cli
-    coord -.->|"Advance run"| cli
-    cli -->|"Save transition"| records[("Task state")]:::cli
-    records -.->|"Next action and owner"| coord
-    classDef secondary fill:#d6f3ee,stroke:#428478,color:#113c36
-    classDef primary fill:#e5eaff,stroke:#596eb0,color:#182951
-    classDef cli fill:#e6ebf1,stroke:#667588,color:#1c2b3a
-```
+![The primary planner and coordinator assign work. Secondary workers handle research, implementation and verification. The first reviewer and every judge use primary. Runweld records the task state for handoff.](docs/workflow-stages/roles-and-handoffs.png)
 
 ### What survives a handoff
 
