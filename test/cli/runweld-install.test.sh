@@ -57,8 +57,9 @@ with tempfile.TemporaryDirectory() as td:
     assert inst_installer.is_file() and inst_installer.resolve() == (rel_root / "install.sh").resolve()
 
     # Run outside repo: --version, help, help guide, help role, next
+    version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
     ver = run_cli(["--version"], cwd=tmp, binary=installed, check=True)
-    assert "8.0.0" in ver.stdout
+    assert ver.stdout.strip() == f"runweld {version}", ver.stdout
     h = run_cli(["help"], cwd=tmp, binary=installed, check=True)
     assert "Base commands (6):" in h.stdout and "Workflow stages (9" in h.stdout
     g = run_cli(["help", "guide", "tdd"], cwd=tmp, binary=installed, check=True)
