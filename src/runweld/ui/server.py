@@ -8,18 +8,26 @@ import json
 from pathlib import Path
 import re
 import signal
+import subprocess
 import threading
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import webbrowser
 
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import require_project_root
 from runweld.state.store import find_task_dir, infer_task_from_cwd
+from runweld.ui.editor import PatchEditor
+from runweld.ui.evidence import IMAGE_TYPES, index_evidence, load_ui_task, read_commit_patch
 from runweld.ui.snapshot import build_state_snapshot
 
 DASHBOARD_HTML_PATH = Path(__file__).with_name("dashboard.html")
 LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
+PREVIEW_POLICY = (
+    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "img-src data: blob:; font-src data:; media-src data: blob:; frame-src about: data: blob:; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+)
 
 
 def _is_loopback_host(host_header: str | None) -> bool:
@@ -55,6 +63,14 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
             "pass a port between 1 and 65535 or omit `--port` for auto-selection",
         )
     bind_port = 0 if port is None else port
+    editor = PatchEditor(project)
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def server_close(self) -> None:
+            super().server_close()
+            editor.close()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -88,16 +104,102 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
                 return False
             return True
 
+        def _send_evidence(self, query: str) -> None:
+            try:
+                params = parse_qs(query, max_num_fields=4)
+                task_id, = params["task"]
+                item_id, = params["id"]
+                view, = params.get("view", ["text"])
+                task_dir = find_task_dir(project, task_id)
+                if task_dir is None:
+                    raise FileNotFoundError
+                entries, _ = index_evidence(project, task_dir, load_ui_task(task_dir))
+                item = entries[item_id]
+                kind = item.descriptor["type"]
+                if view == "preview" and kind == "html":
+                    body = item.read(project)
+                    content_type = "text/html; charset=utf-8"
+                    headers = {
+                        "Content-Security-Policy": PREVIEW_POLICY,
+                        "Referrer-Policy": "no-referrer",
+                        "X-Content-Type-Options": "nosniff",
+                    }
+                elif view == "image" and kind == "image" and item.path is not None:
+                    body = item.read(project)
+                    content_type = IMAGE_TYPES[item.path.suffix.lower()]
+                    headers = {"X-Content-Type-Options": "nosniff"}
+                elif view == "text" and kind != "image":
+                    content = item.read(project).decode("utf-8")
+                    if "\0" in content:
+                        raise ValueError
+                    if kind == "source" and item.descriptor["line"] > len(content.splitlines()):
+                        raise FileNotFoundError
+                    body = json.dumps({**item.descriptor, "available": True, "text": content}, ensure_ascii=False).encode("utf-8")
+                    content_type = "application/json; charset=utf-8"
+                    headers = {"X-Content-Type-Options": "nosniff"}
+                else:
+                    raise FileNotFoundError
+            except (KeyError, OSError, RunweldError, ValueError):
+                self._send_bytes(
+                    HTTPStatus.NOT_FOUND,
+                    b'{"error":"unavailable-evidence","message":"This evidence is unavailable."}',
+                    "application/json; charset=utf-8",
+                    {"X-Content-Type-Options": "nosniff"},
+                )
+                return
+            self._send_bytes(HTTPStatus.OK, body, content_type, headers)
+
+        def _send_commit(self, query: str, *, launch: bool = False) -> None:
+            try:
+                params = parse_qs(query, max_num_fields=2 if launch else 3)
+                task_id, = params["task"]
+                sha, = params["sha"]
+                view, = params.get("view", ["text"])
+                if view not in ("text", "download"):
+                    raise FileNotFoundError
+                task_dir = find_task_dir(project, task_id)
+                if task_dir is None:
+                    raise FileNotFoundError
+                patch = read_commit_patch(project, load_ui_task(task_dir), sha)
+            except (AttributeError, KeyError, OSError, RunweldError, TypeError, ValueError):
+                self._send_bytes(
+                    HTTPStatus.NOT_FOUND,
+                    b'{"error":"unavailable-commit","message":"This recorded commit is unavailable."}',
+                    "application/json; charset=utf-8",
+                )
+                return
+
+            if launch:
+                try:
+                    editor.open(sha, patch)
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    self._send_bytes(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        b'{"error":"unavailable-editor","message":"The Git editor is unavailable. Download the patch instead."}',
+                        "application/json; charset=utf-8",
+                    )
+                    return
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+
+            headers = {"X-Content-Type-Options": "nosniff"}
+            if view == "download":
+                headers["Content-Disposition"] = f'attachment; filename="{sha}.patch"'
+            self._send_bytes(HTTPStatus.OK, patch, "text/plain; charset=utf-8", headers)
+
         def do_GET(self) -> None:  # noqa: N802
             if not self._check_host():
                 return
-            path = urlparse(self.path).path
+            url = urlparse(self.path)
+            path = url.path
             if path in ("/", "/index.html"):
                 if not DASHBOARD_HTML_PATH.is_file():
                     self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"dashboard.html missing", "text/plain; charset=utf-8")
                     return
                 html = DASHBOARD_HTML_PATH.read_bytes()
-                self._send_bytes(HTTPStatus.OK, html, "text/html; charset=utf-8")
+                self._send_bytes(HTTPStatus.OK, html, "text/html; charset=utf-8", {"Content-Security-Policy": "frame-ancestors 'none'"})
                 return
 
             if path == "/api/state":
@@ -118,6 +220,14 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
                 )
                 return
 
+            if path == "/api/evidence":
+                self._send_evidence(url.query)
+                return
+
+            if path == "/api/commit":
+                self._send_commit(url.query)
+                return
+
             if path == "/healthz":
                 body = json.dumps({"ok": True}).encode("utf-8")
                 self._send_bytes(HTTPStatus.OK, body, "application/json; charset=utf-8")
@@ -135,20 +245,33 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
                 {"Allow": "GET"},
             )
 
-        do_POST = _reject_mutation
+        def do_POST(self) -> None:  # noqa: N802
+            url = urlparse(self.path)
+            if url.path != "/api/commit/editor":
+                self._reject_mutation()
+                return
+            host = f"127.0.0.1:{self.server.server_port}"
+            if self.headers.get_all("Host") != [host] or self.headers.get_all("Origin") != [f"http://{host}"]:
+                self._send_bytes(
+                    HTTPStatus.FORBIDDEN,
+                    b'{"error":"forbidden-origin","message":"Open the Git editor from the local dashboard."}',
+                    "application/json; charset=utf-8",
+                )
+                return
+            self._send_commit(url.query, launch=True)
+
         do_PUT = _reject_mutation
         do_DELETE = _reject_mutation
         do_PATCH = _reject_mutation
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", bind_port), Handler)
+        server = Server(("127.0.0.1", bind_port), Handler)
     except (OSError, OverflowError) as exc:
         raise RunweldError(
             "port-unavailable",
             f"cannot bind 127.0.0.1:{bind_port}: {exc}",
             "choose another port with `--port N` or omit `--port` for auto-selection",
         ) from None
-    server.daemon_threads = True
     return server
 
 

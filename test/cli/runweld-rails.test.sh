@@ -2,12 +2,15 @@
 set -euo pipefail
 python3 -B - <<'PY'
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
 from v8_helpers import git_run, make_repo, onboard_repo, run_cli
+sys.path.insert(0, str(Path("src").resolve()))
+from runweld.state.store import load_state, read_task_run_toml
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
@@ -28,20 +31,35 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["grill", "skip", "--reason", "Clear"], cwd=tree_a, check=True)
     run_cli(["prototype", "skip", "--reason", "Backend only"], cwd=tree_a, check=True)
     run_cli(["spec", "start"], cwd=tree_a, check=True)
-    (tdir_a / "spec.md").write_text(
+    spec_draft = tdir_a / "spec-draft.md"
+    spec_draft.write_text(
         "# Search\n\n## Why\nFast lookup.\n\n## Spec\n+ search#basic\nAbout: Search rules\nCase-insensitive match.\nWhy: Predictable UX.\nDone: 'hi' matches 'Hi'.\n",
         encoding="utf-8",
     )
+    (tdir_a / "spec.md").unlink()
+    (tdir_a / "spec.md").symlink_to(spec_draft.name)
     run_cli(["spec", "check"], cwd=tree_a, check=True)
+    result = run_cli(["next", "--json"], cwd=tree_a)
+    assert result.returncode == 0 and any(a.get("checkpoint") == "spec-approval" for a in json.loads(result.stdout)["actions"]), (
+        "D12: a checked linked spec still routes to approval", result.stderr, result.stdout)
     run_cli(["spec", "approve", "--by", "Oleg", "--words", "Approved spec"], cwd=tree_a, check=True)
 
     run_cli(["plan", "start"], cwd=tree_a, check=True)
-    (tdir_a / "plan.md").write_text(
+    plan_draft = tdir_a / "plan-draft.md"
+    plan_draft.write_text(
         "# Add search\n\nGate: normal\n\n## Phases\n\n### Phase 1: Search\nTerritory: src/search.py\nWaits: none\n\n## Done\n\n1. Search finds matches\n",
         encoding="utf-8",
     )
+    (tdir_a / "plan.md").unlink()
+    (tdir_a / "plan.md").symlink_to(plan_draft.name)
     run_cli(["plan", "compile"], cwd=tree_a, check=True)
     (tdir_a / "summary.md").write_text("Implement search in `src/search.py`.\n", encoding="utf-8")
+    result = run_cli(["next", "--json"], cwd=tree_a)
+    assert result.returncode == 0 and any(a.get("checkpoint") == "plan-approval" for a in json.loads(result.stdout)["actions"]), (
+        "D12: a compiled linked plan still routes to approval", result.stderr, result.stdout)
+    relative_task_dir = Path(os.path.relpath(tdir_a))
+    assert load_state(relative_task_dir)["id"] == "feat-search"
+    assert read_task_run_toml(relative_task_dir)[1] == relative_task_dir / "run.toml"
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_a, check=True).stdout)["revision"]
     run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "Go"], cwd=tree_a, check=True)
 

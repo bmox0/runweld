@@ -31,6 +31,7 @@ from runweld.state.store import (
     load_state,
     read_project_config,
     read_project_lock,
+    read_task_text,
     sha256_text,
 )
 
@@ -55,15 +56,16 @@ def _fmt_exec(ec: dict[str, Any] | None) -> str:
     return " / ".join(parts)
 
 
-def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]:
+def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
     tid = st["id"]
     stage = st["stage"]
     status = st["status"]
     actions: list[dict[str, Any]] = []
     guide_ref: str | None = None
     run_error: str | None = None
+    review_head: str | None = None
     try:
-        eff_run, _run_src, _run_drifted = effective_task_run(tdir, st)
+        eff_run, _run_src, _run_drifted = effective_task_run(tdir, st, direct=direct)
     except RunweldError as exc:
         eff_run = st.get("run") or {}
         run_error = exc.message
@@ -155,7 +157,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
             actions.append(_act("run", "Initialize standalone OpenSpec draft (`spec.md`)", command=f"runweld spec start {tid}"))
             actions.append(_act("work", "Inspect existing rules (`runweld spec list`) and author `spec.md` (*what & why*)", command="runweld spec guide", role="primary"))
         else:
-            cur_digest = sha256_text(spec_file.read_text(encoding="utf-8"))
+            cur_digest = sha256_text(read_task_text(spec_file, direct=direct))
             if sp.get("checked_digest") != cur_digest:
                 actions.append(_act("run", "Validate `spec.md` against `docs/spec/`", command=f"runweld spec check {tid}"))
             else:
@@ -178,7 +180,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
             actions.append(_act("run", "Initialize implementation plan (`plan.md`)", command=f"runweld plan start {tid}"))
             actions.append(_act("work", "Author `plan.md` (*how* to implement the approved spec) and `summary.md` (<= 350 words)", command="runweld plan guide", role="primary"))
         else:
-            cur_digest = sha256_text(plan_file.read_text(encoding="utf-8"))
+            cur_digest = sha256_text(read_task_text(plan_file, direct=direct))
             if run_error:
                 actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld admin run check {tid}", role="coordinator"))
             elif pl.get("compiled_digest") != cur_digest:
@@ -268,7 +270,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
         guide_ref = "workflow/build/references/gate.md"
         cycle = st["review"]["cycles"][-1]
         tree = project / st["worktree"]
-        cur_head = head_sha(tree)
+        cur_head = review_head = head_sha(tree)
         fix = _open_fix(cycle)
         if fix:
             if not fix.get("report"):
@@ -382,6 +384,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]
         "worktree": str(project / st["worktree"]),
         "branch": st["branch"],
         "executors": {"primary": prim_label, "secondary": sec_label},
+        "review_head": review_head,
         "build_handoff": st.get("build_handoff"),
         "actions": actions,
         "guide_source": guide_ref,

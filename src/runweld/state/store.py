@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import tomllib
 from typing import Any, Iterator
@@ -30,6 +31,40 @@ CONFIG_REL = Path(RUNWELD_DIR) / "config.toml"
 TASKS_REL = Path(RUNWELD_DIR) / "tasks"
 TREES_REL = Path(RUNWELD_DIR) / "trees"
 TASK_RUN_FILENAME = "run.toml"
+
+
+def _open_direct_file(name: str, flags: int) -> int:
+    path = Path(name)
+    if not path.is_absolute() or not path.name or ".." in path.parts:
+        raise FileNotFoundError(name)
+    directories = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(path.anchor, directories)
+    try:
+        # Each lookup stays anchored to the directory already opened without following links.
+        for part in path.parts[1:-1]:
+            child = os.open(part, directories, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        fd = os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise FileNotFoundError(name)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+    finally:
+        os.close(parent)
+
+
+def read_direct_bytes(path: Path) -> bytes:
+    with open(path, "rb", opener=_open_direct_file) as file:
+        return file.read()
+
+
+def read_task_text(path: Path, *, direct: bool = False) -> str:
+    with open(path, encoding="utf-8", opener=_open_direct_file if direct else None) as file:
+        return file.read()
 
 
 def atomic_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
@@ -277,6 +312,7 @@ def read_task_run_toml(
     task_dir: Path,
     *,
     fallback: dict[str, Any] | None = None,
+    direct: bool = False,
 ) -> tuple[dict[str, Any], Path | None]:
     """Read and validate `<task>/run.toml` if present, or fall back to state['run']."""
     path = task_dir / TASK_RUN_FILENAME
@@ -287,13 +323,13 @@ def read_task_run_toml(
     if path.is_symlink() or not path.is_file():
         raise RunweldError("bad-run-config", f"{path} must be a regular file", "replace it with a valid TOML file")
     try:
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        raw = tomllib.loads(read_task_text(path, direct=direct))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise RunweldError("bad-run-config", f"cannot parse {path}: {exc}", f"fix TOML syntax in {path}") from None
     return _normalize_run_dict(raw), path
 
 
-def effective_task_run(task_dir: Path, state: dict[str, Any]) -> tuple[dict[str, Any], str, bool]:
+def effective_task_run(task_dir: Path, state: dict[str, Any], *, direct: bool = False) -> tuple[dict[str, Any], str, bool]:
     """Return (run_cfg, source, drifted_since_approval).
 
     Before `plan approve`, `<task>/run.toml` is live and editable.
@@ -303,7 +339,7 @@ def effective_task_run(task_dir: Path, state: dict[str, Any]) -> tuple[dict[str,
     approved = (state.get("plan") or {}).get("approved")
     run_path = task_dir / TASK_RUN_FILENAME
     if not approved:
-        cfg, used_path = read_task_run_toml(task_dir, fallback=state.get("run"))
+        cfg, used_path = read_task_run_toml(task_dir, fallback=state.get("run"), direct=direct)
         src = str(used_path) if used_path else f"task:{state['id']}"
         return cfg, src, False
 
@@ -311,7 +347,7 @@ def effective_task_run(task_dir: Path, state: dict[str, Any]) -> tuple[dict[str,
     drifted = False
     if run_path.is_file():
         try:
-            live, _ = read_task_run_toml(task_dir)
+            live, _ = read_task_run_toml(task_dir, direct=direct)
             drifted = sha256_json(live) != sha256_json(frozen)
         except RunweldError:
             drifted = True
@@ -449,12 +485,12 @@ def resolve_task_dir(project: Path, task_id: str | None, cwd: Path | None = None
     )
 
 
-def load_state(task_dir: Path) -> dict[str, Any]:
+def load_state(task_dir: Path, *, direct: bool = False) -> dict[str, Any]:
     path = task_dir / "state.json"
     if not path.is_file():
         raise RunweldError("missing-state", f"{path} does not exist", "check the task directory")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_task_text(path, direct=direct))
     except (OSError, json.JSONDecodeError) as exc:
         raise RunweldError("corrupt-state", f"cannot read {path}: {exc}", "restore state.json") from None
     if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:

@@ -1,0 +1,246 @@
+"""Stage evidence indexed from a task's records, never from requested paths."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import subprocess
+from typing import Any
+
+from runweld.errors import RunweldError
+from runweld.state.schema import STAGES
+from runweld.state.store import TREES_REL, load_state, read_direct_bytes
+
+DOCUMENTS = {
+    "run.toml": "plan",
+    "spec.md": "spec",
+    "summary.md": "plan",
+    "plan.md": "plan",
+    "guide.md": "human-gate",
+    "notes.md": "human-gate",
+    "judge.md": "judge",
+}
+IMAGE_TYPES = {
+    ".gif": "image/gif",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+BRIEF_STAGES = {"reviewer": "review", "verify": "review", "fix": "review", "judge": "judge", "round": "rounds"}
+EVIDENCE_STAGES = (*STAGES, "rounds")
+OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
+
+
+def _git_read(project: Path, *args: str) -> bytes:
+    proc = subprocess.run(
+        ["git", "--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
+        cwd=project, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+    )
+    if proc.returncode:
+        raise FileNotFoundError
+    return proc.stdout
+
+
+def read_commit_patch(project: Path, state: dict[str, Any], sha: str) -> bytes:
+    if not OBJECT_ID.fullmatch(sha):
+        raise FileNotFoundError
+    records = [*((state.get("plan") or {}).get("phases") or []), *(state.get("rounds") or [])]
+    for cycle in (state.get("review") or {}).get("cycles") or []:
+        records.extend(cycle.get("fixes") or [])
+    if not any(
+        sha.lower() == recorded.lower()
+        for record in records
+        for recorded in ((record.get("report") or {}).get("commits") or [])
+        if isinstance(recorded, str)
+    ):
+        raise FileNotFoundError
+
+    # A recorded abbreviation identifies a Git object, never a ref with the same name.
+    object_ids = _git_read(project, "rev-parse", "--disambiguate=" + sha.lower()).splitlines()
+    if len(object_ids) != 1:
+        raise FileNotFoundError
+    commit = object_ids[0].decode("ascii")
+    if _git_read(project, "cat-file", "-t", commit).strip() != b"commit":
+        raise FileNotFoundError
+    return _git_read(
+        project, "show", "--format=medium", "--encoding=UTF-8", "--patch", "--binary", "--no-color",
+        "--no-ext-diff", "--no-textconv", "--no-show-signature", "--submodule=short", "--diff-merges=first-parent",
+        commit, "--",
+    )
+
+
+def is_direct_path(path: Path) -> bool:
+    """Reject symlinks, including ancestors, so a record cannot alias another file."""
+    try:
+        return path.resolve() == path
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def load_ui_task(task_dir: Path) -> dict[str, Any]:
+    if not is_direct_path(task_dir / "state.json"):
+        raise RunweldError("unavailable-task", "The task record is unavailable.")
+    return load_state(task_dir, direct=True)
+
+
+def _available(path: Path) -> bool:
+    try:
+        return is_direct_path(path) and path.is_file()
+    except OSError:
+        return False
+
+
+def _recorded_file(task_dir: Path, raw: Any, *, external: bool = False, task_root_fallback: bool = True) -> Path | None:
+    if not isinstance(raw, str) or not raw or "\0" in raw:
+        return None
+    path = Path(raw)
+    if not path.name or ".." in path.parts:
+        return None
+    if path.is_absolute():
+        return path if (external or path.is_relative_to(task_dir)) and is_direct_path(path) else None
+    base = task_dir if path.parts[:1] in (("artifacts",), ("briefs",)) else task_dir / "artifacts"
+    candidate = base / path
+    if task_root_fallback and not _available(candidate) and _available(task_dir / path):
+        candidate = task_dir / path
+    return candidate if is_direct_path(candidate) else None
+
+
+@dataclass(frozen=True)
+class Evidence:
+    descriptor: dict[str, Any]
+    path: Path | None = None
+
+    def read(self, project: Path) -> bytes:
+        if self.path is not None:
+            return read_direct_bytes(self.path)
+        revision = self.descriptor["revision"]
+        name = self.descriptor["name"]
+        if not revision:
+            raise FileNotFoundError
+        return _git_read(project, "cat-file", "blob", f"{revision}:{name}")
+
+
+def _finding_source(project: Path, state: dict[str, Any], cycle: dict[str, Any], finding: dict[str, Any]) -> Evidence | None:
+    raw = finding.get("where")
+    if not isinstance(raw, str):
+        return None
+    name, _, line = raw.rpartition(":")
+    if not name or "\0" in name or not re.fullmatch(r"[0-9]{1,9}", line) or int(line) == 0:
+        return None
+    path = Path(name)
+    if ".." in path.parts:
+        return None
+    if path.is_absolute():
+        tree = project / TREES_REL / state["id"]
+        if path.is_relative_to(tree):
+            path = path.relative_to(tree)
+        elif path.is_relative_to(project) and not path.is_relative_to(project / ".runweld"):
+            path = path.relative_to(project)
+        else:
+            return None
+    if not path.parts:
+        return None
+    span = finding.get("range")
+    revision = span.rsplit("..", 1)[-1] if isinstance(span, str) and span else finding.get("head") or cycle.get("head")
+    if not isinstance(revision, str) or not OBJECT_ID.fullmatch(revision):
+        revision = None
+    return Evidence({
+        "id": f"review:finding:{cycle.get('id')}:{finding.get('id')}",
+        "stage": "review",
+        "name": path.as_posix(),
+        "type": "source",
+        "available": None if revision else False,
+        "cycle": cycle.get("id"),
+        "finding": finding.get("id"),
+        "line": int(line),
+        "revision": revision,
+    })
+
+
+def index_evidence(project: Path, task_dir: Path, state: dict[str, Any]) -> tuple[dict[str, Evidence], dict[str, str]]:
+    entries: dict[str, Evidence] = {}
+
+    def add(stage: str, path: Path, *, primary: bool = False) -> str:
+        relative = path.relative_to(task_dir).as_posix() if path.is_relative_to(task_dir) else None
+        key = relative or "external-" + sha256(str(path).encode()).hexdigest()
+        item_id = f"{stage}:{key}"
+        suffix = path.suffix.lower()
+        kind = (
+            "image" if suffix in IMAGE_TYPES
+            else "html" if suffix in (".html", ".htm")
+            else "markdown" if suffix in (".md", ".markdown")
+            else "text"
+        )
+        descriptor = {
+            "id": item_id, "stage": stage, "name": path.name, "path": relative,
+            "type": kind, "available": _available(path),
+        }
+        if primary:
+            descriptor["primary"] = True
+        entries[item_id] = Evidence(descriptor, path)
+        return item_id
+
+    for filename, stage in DOCUMENTS.items():
+        add(stage, task_dir / filename)
+
+    discovery = state.get("discovery") or {}
+    prototype = _recorded_file(task_dir, (discovery.get("prototype") or {}).get("artifact"), external=True)
+    bug = _recorded_file(task_dir, (discovery.get("bug") or {}).get("artifact"))
+    cycles = (state.get("review") or {}).get("cycles") or []
+    captures = {
+        raw: path
+        for cycle in cycles
+        for result in (cycle.get("results") or [])
+        if (path := _recorded_file(task_dir, raw := result.get("capture"), task_root_fallback=False)) is not None
+    }
+    capture_paths = set(captures.values())
+    artifacts = task_dir / "artifacts"
+    briefs = task_dir / "briefs"
+    for directory in (artifacts, briefs):
+        if not is_direct_path(directory):
+            continue
+        for path in sorted(directory.rglob("*")):
+            if path in capture_paths or path in (prototype, bug) or not _available(path):
+                continue
+            if directory == briefs:
+                stage = BRIEF_STAGES.get(path.name.split("-", 1)[0], "build")
+            else:
+                folders = path.relative_to(artifacts).parts[:-1]
+                stage = folders[0] if folders and folders[0] in EVIDENCE_STAGES else "prototype"
+            add(stage, path)
+
+    for stage, path in (("prototype", prototype), ("grill", bug)):
+        if path is not None:
+            add(stage, path, primary=True)
+    capture_ids = {path: add("review", path) for path in sorted(capture_paths)}
+
+    for phase in (state.get("plan") or {}).get("phases") or []:
+        if isinstance(phase.get("n"), int):
+            add("build", briefs / f"phase-{phase['n']}.md")
+    for rnd in state.get("rounds") or []:
+        if isinstance(rnd.get("n"), int):
+            add("rounds", briefs / f"round-{rnd['n']}.md")
+
+    for cycle in cycles:
+        cycle_id = cycle.get("id")
+        if isinstance(cycle_id, int):
+            add("review", briefs / f"verify-cycle-{cycle_id}.md")
+            add("judge", briefs / f"judge-cycle-{cycle_id}.md")
+            for fix in cycle.get("fixes") or []:
+                if isinstance(fix.get("n"), int):
+                    add("review", briefs / f"fix-c{cycle_id}-{fix['n']}.md")
+        for record in (cycle.get("reviews") or []) + (cycle.get("findings") or []):
+            assignment = record.get("assignment")
+            if isinstance(assignment, str) and re.fullmatch(r"[a-zA-Z0-9-]+", assignment):
+                add("review", briefs / f"reviewer-{assignment}.md")
+        for finding in cycle.get("findings") or []:
+            source = _finding_source(project, state, cycle, finding)
+            if source is not None:
+                entries[source.descriptor["id"]] = source
+
+    return entries, {raw: capture_ids[path] for raw, path in captures.items()}

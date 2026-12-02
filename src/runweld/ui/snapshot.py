@@ -8,27 +8,16 @@ from typing import Any
 from runweld import __version__
 from runweld.engine.next_router import _route_task
 from runweld.errors import RunweldError
-from runweld.git_ops.verify import current_branch
+from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state.schema import STAGES
-from runweld.state.store import effective_task_run, list_task_dirs, load_state, sha256_json
-
-ARTIFACT_FILES = (
-    ("run_toml", "run.toml"),
-    ("spec_md", "spec.md"),
-    ("plan_md", "plan.md"),
-    ("summary_md", "summary.md"),
-    ("guide_md", "guide.md"),
-    ("notes_md", "notes.md"),
-    ("judge_md", "judge.md"),
-)
+from runweld.state.store import effective_task_run, list_task_dirs, read_direct_bytes, sha256_json
+from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
 
 
 def _read_optional_text(path: Path) -> str | None:
-    if not path.is_file():
-        return None
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return read_direct_bytes(path).decode("utf-8")
+    except (OSError, UnicodeError):
         return None
 
 
@@ -52,30 +41,64 @@ def _format_executor(ec: dict[str, Any] | None) -> str:
 
 
 def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, Any]:
-    st = load_state(task_dir)
+    st = load_ui_task(task_dir)
+    review_head = None
     try:
-        routed = _route_task(project, task_dir, st)
+        if not all(is_direct_path(task_dir / name) for name in ("run.toml", "spec.md", "plan.md")):
+            raise RunweldError("unavailable-document", "A task document is unavailable.")
+        routed = _route_task(project, task_dir, st, direct=True)
         next_actions = routed.get("actions") or []
+        review_head = routed.get("review_head")
     except (RunweldError, OSError) as exc:
         code = exc.code if isinstance(exc, RunweldError) else "io-error"
         msg = exc.message if isinstance(exc, RunweldError) else str(exc)
         next_actions = [{"kind": "wait", "summary": f"{code}: {msg}"}]
+    except (KeyError, UnicodeError):
+        next_actions = [{"kind": "wait", "summary": "The task's workflow records are incomplete."}]
+
+    if review_head is None and st.get("status") == "active" and st.get("stage") == "review" and st.get("worktree"):
+        try:
+            review_head = head_sha(project / st["worktree"])
+        except (RunweldError, OSError, UnicodeError):
+            pass
 
     ask_actions = [a for a in next_actions if a.get("kind") == "ask"]
     needs_human = st.get("status") == "active" and len(ask_actions) > 0
     first_ask = ask_actions[0] if ask_actions else None
 
-    artifacts = {key: _read_optional_text(task_dir / fname) for key, fname in ARTIFACT_FILES}
+    artifacts = {name.replace(".", "_"): _read_optional_text(task_dir / name) for name in DOCUMENTS}
 
-    cycles = (st.get("review") or {}).get("cycles") or []
-    latest_cycle = cycles[-1] if cycles else None
     verdicts = (st.get("judge") or {}).get("verdicts") or []
     latest_verdict = verdicts[-1] if verdicts else None
+    run = st.get("run") or {}
     try:
-        eff_run, _run_src, _run_drifted = effective_task_run(task_dir, st)
-        executors = eff_run.get("executors") or {}
-    except RunweldError:
-        executors = (st.get("run") or {}).get("executors") or {}
+        if is_direct_path(task_dir / "run.toml"):
+            run, _run_src, _run_drifted = effective_task_run(task_dir, st, direct=True)
+    except (RunweldError, UnicodeError):
+        pass
+    executors = run.get("executors") or {}
+    checks = run.get("checks") or {}
+
+    evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
+    entries, capture_ids = index_evidence(project, task_dir, st)
+    for item in entries.values():
+        evidence[item.descriptor["stage"]].append(item.descriptor)
+    cycles = [
+        {**cycle, "results": [
+            {**result, "capture_id": capture_ids.get(capture) if isinstance(capture := result.get("capture"), str) else None}
+            for result in (cycle.get("results") or [])
+        ]}
+        for cycle in ((st.get("review") or {}).get("cycles") or [])
+    ]
+
+    history = list(reversed(st.get("history") or []))
+    stage_history: dict[str, list[int]] = {stage: [] for stage in EVIDENCE_STAGES}
+    for index, event in enumerate(history):
+        action = event.get("action") or ""
+        origin = "rounds" if action.startswith("build.round.") else action.split(".", 1)[0]
+        for stage in dict.fromkeys((origin, event.get("stage"))):
+            if stage in stage_history:
+                stage_history[stage].append(index)
 
     return {
         "id": task_id,
@@ -98,10 +121,13 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
         "checkpoint": first_ask.get("checkpoint") if first_ask else None,
         "checkpoint_label": (first_ask.get("checkpoint") or st.get("stage")) if first_ask else None,
         "human_prompt": first_ask.get("summary") if first_ask else None,
-        "next_command": first_ask.get("command") if first_ask else (next_actions[0].get("command") if next_actions else None),
+        "next_command": (first_ask or {}).get("command") or next(
+            (action["command"] for action in next_actions if action.get("command")), None
+        ),
         "next_actions": next_actions,
         "skipped_stages": _skipped_stages(st),
         "rounds_count": len(st.get("rounds") or []),
+        "rounds": st.get("rounds") or [],
         "outcome": st.get("outcome"),
         "discovery": st.get("discovery") or {},
         "spec": st.get("spec") or {},
@@ -117,19 +143,25 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
         "decisions": st.get("decisions") or [],
         "notes": st.get("notes") or [],
         "review": {
+            "current_head": review_head,
             "cycles_count": len(cycles),
-            "latest_cycle": latest_cycle,
+            "latest_cycle": cycles[-1] if cycles else None,
+            "cycles": cycles,
+            "check_commands": list(dict.fromkeys([*(checks.get("full") or []), *(checks.get("required") or [])])),
         },
         "judge": {
             "verdicts_count": len(verdicts),
             "latest_verdict": latest_verdict,
+            "verdicts": verdicts,
             "pending_question": (st.get("judge") or {}).get("pending_question"),
             "land": (st.get("judge") or {}).get("land") or {},
         },
         "human_gate": st.get("human_gate") or {},
         "finish": st.get("finish") or {},
-        "history": list(reversed(st.get("history") or [])),
+        "history": history,
+        "stage_history": stage_history,
         "artifacts": artifacts,
+        "evidence": evidence,
     }
 
 
@@ -139,7 +171,7 @@ def build_state_snapshot(project: Path) -> tuple[dict[str, Any], str]:
     for tid, tdir in list_task_dirs(project):
         try:
             tasks.append(_summarize_task(project, tid, tdir))
-        except RunweldError:
+        except (RunweldError, UnicodeError):
             continue
 
     # Sort: Waiting on Human first, then Active/Running, then Archive (alphabetical by id inside each)

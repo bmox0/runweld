@@ -7,6 +7,6 @@
 - [planning](planning.md) (3 rules) — Interviewing, configuring a run and approving its execution summary.
 - [run](run.md) (11 rules) — `.runweld/workflow/plans/<slug>.run.toml`, written before the plan: what a run may do, its checks, its isolation and how it ends.
 - [spec](spec.md) (2 rules) — The project's rules in `docs/spec/` and the plans that write them.
-- [ui](ui.md) (3 rules) — Local desktop read-only task dashboard served by `runweld ui`
+- [ui](ui.md) (9 rules) — Local desktop read-only task dashboard served by `runweld ui`
 - [usage](usage.md) (2 rules) — Session measurements through explicit transcript-format adapters.
 - [validation](validation.md) (1 rule) — Portable checks and explicitly selected native-host evidence.
