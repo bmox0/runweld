@@ -4,15 +4,15 @@ About: Local desktop read-only task dashboard served by `runweld ui`
 
 ## command-and-server
 
-`runweld ui [TASK_ID] [--port N] [--no-open]` starts a local Python stdlib HTTP server bound strictly to `127.0.0.1` for the current repository, picking a free port when `--port` is omitted, opening the browser unless `--no-open` is passed, and stopping cleanly on SIGINT/SIGTERM.
-Why: Zero external runtime dependencies, safe loopback-only exposure, and frictionless desktop launch or headless verification.
-Done: Running `runweld ui --no-open` prints the `http://127.0.0.1:<port>` URL, serves HTTP 200 on `/` and `/api/state`, and shuts down cleanly on SIGINT.
+`runweld ui [start|stop|status|serve|open] [--port N] [--no-open]` manages a single global Python stdlib HTTP dashboard daemon bound strictly to `127.0.0.1` (default port `7340`) serving all registered factories and projects from `$RUNWELD_STATE_DIR/runweld.db`, opening the browser unless `--no-open` is passed, and shutting down cleanly on SIGINT/SIGTERM.
+Why: One loopback daemon gives cross-project visibility without starting a separate server per repository or adding external dependencies.
+Done: Running `runweld ui start --port 0` / `runweld ui serve --port 0` binds `127.0.0.1:<port>`, serves HTTP 200 on `/`, `/healthz`, and `/api/state`, and stops cleanly via `runweld ui stop` or SIGINT.
 
 ## read-only-live-state
 
-The `/api/state` endpoint reads `.runweld/tasks/*/state.json`, computes each task's `next` actions and human-checkpoint flags, loads task markdown artifacts (`spec.md`, `plan.md`, `summary.md`, `guide.md`, `notes.md`, `judge.md`), returns an ETag hash for 304 caching, and never mutates task state or Git repositories.
-Why: Live smart polling keeps parallel tasks up to date without resetting graph pan/zoom or risking out-of-band state corruption.
-Done: Polling `/api/state` returns valid JSON for all tasks in `.runweld/tasks/` with `If-None-Match` returning 304 when unchanged and 200 after a task advances stages; zero files are modified.
+The `/api/state` endpoint reads factories, linked projects, and tasks from `$RUNWELD_STATE_DIR/runweld.db` (SQLite WAL), computes each task's `next` actions, human-checkpoint flags, and global `needs_human` summary, loads task markdown artifacts (`spec.md`, `plan.md`, `summary.md`, `guide.md`, `notes.md`, `judge.md`) using direct `O_NOFOLLOW` reads, returns an ETag hash for 304 caching, and never mutates task state or Git repositories.
+Why: Live smart polling keeps parallel tasks across all projects up to date without resetting graph pan/zoom or risking out-of-band state corruption.
+Done: Polling `/api/state` returns valid multi-project JSON with `If-None-Match` returning 304 when unchanged and 200 after a task advances stages; zero files are modified.
 
 ## cockpit-layout
 

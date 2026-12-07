@@ -33,20 +33,30 @@ runweld --version
 ```
 
 The installer fetches the latest published stable release into `~/.local/lib/runweld/` and links `~/.local/bin/runweld`.
-To update later, run `runweld admin update cli` (and `runweld admin update project` in a repo to bump `runweld.lock`).
+To update later, run `runweld admin update cli`.
 From a local Runweld source checkout, run `./scripts/install-runweld`.
 [Installation and updates](docs/cli.md#update-the-cli)
 
-### 2. Onboard a repository
+### 2. Initialize a factory & onboard a repository (zero repo footprint)
 
-Run once per project checkout. Open the repo in your coding agent and ask:
+Create one or more git-backed factory repositories (for example, `work` and `personal`) to hold project configs, agent instructions (`AGENTS.md`), and accumulated lessons (`lessons.md`) outside your target codebases:
 
-> Set up Runweld in this checkout: run `runweld onboard check`, show me the project checks and their sources, ask me to confirm primary and secondary executors, and apply onboarding once confirmed.
+```sh
+runweld factory init personal ~/repos/personal-factory \
+  --primary-provider anthropic --primary-model claude-opus-4 \
+  --secondary-provider anthropic --secondary-model claude-sonnet-4
+```
 
-Or run `runweld onboard check` and `runweld onboard apply` directly from the terminal.
+Then onboard any Git checkout with **zero files written inside the target repository** (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits):
 
-- **Commit to Git:** `runweld.lock`, `AGENTS.md`, and `.gitignore` (shared with teammates).
-- **Keep local (gitignored):** `.runweld/` (your checkout's `config.toml`, task states, and worktrees).
+```sh
+cd ~/src/reports
+runweld project onboard --factory personal
+```
+
+- **Tracked in your factory repo:** `factory.toml`, `shared/lessons.md`, and `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
+- **Kept machine-local (`~/.local/state/runweld/`):** `runweld.db` (SQLite WAL), external worktrees (`trees/`), task drafts (`tasks/`), `0600` local test credentials (`local/`), and UI daemon metadata.
+- **Kept in the target repo:** only product code and product specs (`docs/spec/`, `CONTEXT.md`, `docs/adr/`).
 [Checkout configuration](workflow/run-file/references/project-config.md)
 
 ### 3. Run a task
@@ -57,7 +67,7 @@ Start a task from the terminal (or ask your coding agent to start one):
 runweld task start report-search --goal "Search reports by title"
 ```
 
-This creates an isolated branch (`runweld/report-search`), worktree (`.runweld/trees/report-search`), and task folder (`.runweld/tasks/<date>-report-search/`). Open your coding agent in that worktree and say:
+This creates an isolated branch (`runweld/report-search`), external worktree (`~/.local/state/runweld/trees/personal/reports/report-search`), and task folder (`~/.local/state/runweld/tasks/personal/reports/<date>-report-search/`). Open your coding agent in that worktree and say:
 
 > Run `runweld next` and follow the workflow.
 
@@ -69,9 +79,9 @@ Runweld guides the agent through 9 ordered stages (`grill` → `prototype` → `
 Monitor or resume from any terminal or fresh agent session:
 
 ```sh
-runweld ui                  # Open the local read-only dashboard (127.0.0.1)
-runweld task list           # List active tasks in this repo
-runweld next report-search  # See current stage and next actions (--details for stage guide)
+runweld ui                  # Start/open the global multi-project dashboard (127.0.0.1:7340)
+runweld task list           # List active tasks (project-scoped in repo, global outside)
+runweld next report-search  # See current stage and next actions (--details for knowledge + guide)
 ```
 [Start or resume a task](docs/cli.md#start-or-resume-a-task)
 
@@ -103,7 +113,7 @@ As terms settle, the planner records them in the project glossary, `CONTEXT.md`.
 
 ![You approve the spec, then the compiled plan, its summary and the run settings. Plan approval opens Build.](docs/workflow-stages/spec-and-plan.png)
 
-1. **Set the terms of the run.** `runweld task start` creates an isolated worktree (`.runweld/trees/<id>`), branch (`runweld/<id>`), and editable `<task>/run.toml` initialized from `.runweld/config.toml`. You settle the model settings, phase and full-project checks, fixtures or accounts needed for verification, and how the branch will be integrated. [Example run file](workflow/run-file/references/example.run.toml)
+1. **Set the terms of the run.** `runweld task start` creates an external worktree (`~/.local/state/runweld/trees/<factory>/<project>/<id>`), branch (`runweld/<id>`), and editable `<task>/run.toml` initialized from your factory + project config. You settle the model settings, phase and full-project checks, fixtures or accounts needed for verification, and how the branch will be integrated. [Example run file](workflow/run-file/references/example.run.toml)
 2. **Author and approve the OpenSpec (`spec`).** Before planning *how* to build, write `<task>/spec.md` with lasting rules to add (`+`), change (`~`), or remove (`-`) and numbered **Done** cases, validate it with `runweld spec check`, and approve it with `runweld spec approve` (or `--none` if no lasting rules change).
 3. **Compile, approve and hand off the plan (`plan`).** Write `<task>/plan.md` assigning each phase its files, checks, and dependencies. Run `runweld plan compile` and `runweld plan review` to inspect the summary alongside `plan.md` and `<task>/run.toml`. Approving with `runweld plan approve` binds all three and the approved spec digest into one revision hash, freezes `run.toml`, and opens `build`. Use `runweld task handoff` to record a separate build session (`herdr`, `native`, `manual`, or `local`).
 
@@ -154,7 +164,7 @@ The planning session and build coordinator use **primary** for decisions that af
 
 ### What survives a handoff
 
-`runweld task start` records the branch, worktree (`.runweld/trees/<id>`), and workflow release. The spec, plan, summary, `run.toml`, `state.json`, briefs, and evidence stay together in a dated task directory under `.runweld/tasks/<date>-<id>/`. The CLI uses those records to render the review page, serve `runweld ui`, and issue the next worker’s brief. The directory survives removal of the worktree.
+`runweld task start` records the branch, external worktree, and workflow release in the machine-local SQLite WAL database (`~/.local/state/runweld/runweld.db`). The spec, plan, summary, `run.toml`, briefs, and evidence stay together in a dated task directory under `~/.local/state/runweld/tasks/<factory>/<project>/<date>-<id>/`. The CLI uses those records to render the review page, serve the global `runweld ui` daemon, and issue the next worker’s brief. The directory survives removal of the worktree.
 
 If a session closes during a full test run, the next coordinator can ask `runweld` about that run. While its test processes are alive, `runweld` tells the coordinator to wait. Once they stop, it can retry the interrupted check or reuse a completed result from the same cycle for the same commit and check commands. If it cannot determine whether the original processes are still running, it asks for that fact before starting another run.
 
@@ -164,13 +174,13 @@ Run `runweld next` in the worktree to see the next action and its owner. For aut
 
 | Feature | What you get |
 | --- | --- |
-| **Isolated tasks** | Each task has a branch (`runweld/<id>`), worktree (`.runweld/trees/<id>`), per-task `run.toml`, and artifact directory (`.runweld/tasks/<date>-<id>`). A project can also allocate a port and data directory per task. |
+| **Zero-footprint target repos** | Target repos never get `runweld.lock`, `.runweld/`, or `.gitignore` edits. Project configs, `AGENTS.md`, and `lessons.md` live in your own git-backed factory repo(s). |
+| **Isolated external tasks** | Each task has a branch (`runweld/<id>`), external worktree, per-task `run.toml`, SQLite WAL state, and artifact directory. A project can also allocate a port and data directory per task. |
 | **Versioned product rules (OpenSpec)** | Each task authors and approves `<task>/spec.md` before planning. Approved changes apply to `docs/spec/` during `review` and travel with the code for the next task’s spec scout. |
 | **Parallel builds** | The planner assigns files and dependencies to each phase. If two phases claim overlapping paths, `runweld` requires a dependency between them. Independent phases can start together. |
-| **Local desktop dashboard** | `runweld ui` starts a loopback-only (`127.0.0.1`) read-only Cockpit UI showing tasks grouped by status, the 9-stage pipeline, task artifacts (including `run.toml`), and an interactive SVG Phase DAG with ETag/304 live polling. |
+| **Global desktop dashboard daemon** | `runweld ui` runs a single loopback-only (`127.0.0.1:7340`) read-only Cockpit daemon across all factories and projects with a global Needs Human banner, 9-stage pipeline, task artifacts, and interactive SVG Phase DAG. |
 | **Verification follows the diff** | A small gate includes full project checks and code review. If the diff reaches beyond the paths assigned or granted to the phases, `runweld` raises the gate to normal. The coordinator then dispatches a verifier for the applicable end-to-end cases. Generated changes under `docs/spec/` are exempt. |
 | **Reviewable commits** | Before reorganizing the working commits, `runweld judge land` creates a backup branch. It compares the resulting Git tree with the checked tree. If a commit hook changes a file, the judge can restore the backup or keep the difference with a reason that appears on the review page. |
-| **Pinned workflow releases** | The project lock (`runweld.lock`) selects the engine and instructions for new tasks. An existing run keeps its release when a teammate updates the project. |
 
 ## Examples
 
@@ -179,20 +189,19 @@ Run `runweld next` in the worktree to see the next action and its owner. For aut
 ```console
 $ runweld task start export-csv --goal "Export filtered reports as CSV"
 […]
-Tree: /Users/alex/src/reports/.runweld/trees/export-csv
-Task: /Users/alex/src/reports/.runweld/tasks/2026-12-01-export-csv
-Run config: /Users/alex/src/reports/.runweld/tasks/2026-12-01-export-csv/run.toml
+  worktree: /Users/alex/.local/state/runweld/trees/personal/reports/export-csv
+  task dir: /Users/alex/.local/state/runweld/tasks/personal/reports/2026-12-01-export-csv
+  run file: /Users/alex/.local/state/runweld/tasks/personal/reports/2026-12-01-export-csv/run.toml
 […]
-Next actions:
-  [ask]   Decide whether to grill or skip for export-csv
+Next: run `runweld next export-csv`
 ```
 
-Open your coding agent in the printed `Tree` and ask it to plan the export. From the project, list tasks, resume by ID, or open the local dashboard:
+Open your coding agent in the printed worktree and ask it to plan the export. From anywhere, list tasks, resume by ID, or open the global dashboard:
 
 ```sh
-runweld task list                 # List active tasks in the project
+runweld task list                 # List active tasks (project-scoped in repo, global outside)
 runweld next export-csv           # Show this task's stage and next actions
-runweld ui export-csv             # Open the read-only local Cockpit dashboard
+runweld ui open export-csv        # Open the global read-only Cockpit dashboard on this task
 ```
 
 ### Read a plan or review guide

@@ -1,5 +1,5 @@
 # Runweld writes [workflow] version and digest from the selected release.
-# Checks and both assigned roles come from .runweld/config.toml.
+# Checks and both assigned roles come from <factory>/projects/<slug>/project.toml (merged with factory.toml).
 # Choose [finish] per run. The dev command, URL and isolation resources are optional.
 # Task entry accepts role-specific overrides such as --secondary-model.
 # [executors.primary]

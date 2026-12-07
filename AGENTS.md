@@ -28,9 +28,3 @@ names are opaque identifiers and effort is optional. A task records each role
 independently. Read both from `runweld admin executor show [TASK_ID]`. Apply the selected
 settings explicitly to each dispatch.
 [SESSIONS.md](references/SESSIONS.md) holds the shared handoff and acceptance rules.
-
-<!-- runweld:begin -->
-
-Start or resume work with `runweld next`.
-
-<!-- runweld:end -->

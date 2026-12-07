@@ -14,7 +14,7 @@ The project's lasting product rules live in `docs/spec/`, one file per area, eac
 
 ## Stage 3: spec before plan
 
-In Runweld v8, `spec` is Stage 3 (after discovery, before `plan`): `<task>/spec.md` defines **what & why**, while `<task>/plan.md` defines **how**.
+In Runweld v9, `spec` is Stage 3 (after discovery, before `plan`): `<task>/spec.md` defines **what & why**, while `<task>/plan.md` defines **how**.
 
 1. **Read existing rules**: run `runweld spec list`, then `runweld spec show <area#rule>` or read touched area files in `docs/spec/`. Identify which rules this task keeps, changes or adds.
 2. **Initialize `<task>/spec.md`**: run `runweld spec start [TASK_ID]` to create the draft in the [task directory](../../references/WORKFLOW-PATHS.md), written in the project's language ([environment-contract.md](../plan/references/environment-contract.md)).

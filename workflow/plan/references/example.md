@@ -4,7 +4,7 @@ A worked example: the territories and commands are made up. It compiles cleanly 
 
 Gate: normal
 Grill: done
-Prototype: `.runweld/tasks/shortcut-rebinding/artifacts/settings-shortcuts.html`, variant B
+Prototype: `$RUNWELD_STATE_DIR/tasks/personal/app/2026-12-07-shortcut-rebinding/artifacts/settings-shortcuts.html`, variant B
 
 ## Result
 

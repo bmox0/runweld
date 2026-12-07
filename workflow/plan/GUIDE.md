@@ -121,7 +121,7 @@ Before showing it:
 - **The gate level** follows [gate.md](../build/references/gate.md) and is set on
   the top-level `Gate: small | normal` line.
 
-Run `runweld plan compile` until validation passes; compilation updates `state.json`
+Run `runweld plan compile` until validation passes; compilation updates task state
 without recording consent.
 Write `<task>/summary.md` in the conversation language (≤350 words).
 Follow [the worked summary](references/resume.example.md), preserving its six

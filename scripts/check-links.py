@@ -184,6 +184,8 @@ def check_r2(path, lineno, line, findings):
         agent_file = AGENTS_DIR / f"{name}.md"
         if name in {
             "help",
+            "factory",
+            "project",
             "onboard",
             "next",
             "task",

@@ -1,23 +1,19 @@
 # The run file
 
-`.runweld/workflow/plans/<slug>.run.toml`, written before the plan: what a run may do, its checks, its isolation and how it ends.
+`<task>/run.toml` under `$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<folder>/`, written before the plan: what a run may do, its checks, its isolation and how it ends.
 
-### starts-from-last — Every new run takes its defaults from current project configuration and records its exact Runweld release
+### starts-from-last — Every new run takes its defaults from current factory + project configuration and records its Runweld release
 
-Why: local history must not override shared project decisions and retro needs the release actually used.
+Why: local history must not override shared factory/project configuration and retro needs the release actually used.
 
-- Initialize once, then start one local run and one merge-request run → the project has no finish method, and each run approves its own method and target. An undecided task may start planning; it must choose both before approval.
-- Change the shared test command and create a run with an older run present → the new run config records the current checks, profiles and exact release. Resume the older run → it uses its approved snapshot.
-- Install releases A and B, start a run on A and call `runweld update --project` → the project lock moves to B, new work uses B, and the active run and its briefs still use A. An unavailable or damaged release gives an actionable error and leaves the prior lock or run intact.
+- Initialize once, then start one local run and one merge-request run → each run approves its own finish method and target in `<task>/run.toml` before `plan approve`.
+- Change the shared test command in `<factory>/projects/<slug>/project.toml` and create a new run with an older run present → the new run config records the updated checks and current release. Resume the older run → it uses its frozen approved snapshot.
 
-### contract-checked — Onboarding validates each role and exposes project commands, sources and unresolved decisions before use
+### contract-checked — Onboarding validates merged factory and project configuration before use without touching the target repository
 
-Why: an operator must see what the agent will run and which inputs are still needed
+Why: an operator must see what the agent will run and which inputs are still needed while keeping target repos zero-footprint
 
-- In an empty Git checkout run `next --json` then the offered preview. Nothing is written. Inspect proposed commands, sources and both roles. Apply the confirmed settings and see a per-path outcome. Repeat and verify byte-identical project files.
-- Commit shared setup and clone it. The clone has the root lock and no local configuration. With both global defaults supplied, a new agent still asks for confirmation. Save one role, stop, and finish from a fresh process. Removing only the managed block or ignore rule offers repair and preserves adjacent user text.
-- Resolve conflicting project and CI checks in chat after seeing both sources. With two mandatory commands, try omitting one before approval, then try a judge waiver after one fails. Both attempts stop before a pass or integration. Fix the failure, rerun at the current head and observe both successes.
-- Confirm GPT primary and Claude secondary. Override just the secondary model for one task. Change global defaults, open a new session and inspect both role briefs. They use the recorded providers, models and efforts. A sibling task uses checkout defaults and a new clone offers the new personal defaults.
+- In an unlinked Git checkout run `runweld project onboard --check --json`. Nothing is written. Inspect discovered commands and merged executor roles. Apply with `runweld project onboard` and verify zero files changed in the target repo.
 
 ### required-to-approve — Build requires one current human approval binding the complete plan and run config
 

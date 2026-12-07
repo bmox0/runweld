@@ -2,9 +2,8 @@
 
 A plan's Checks names the commands each phase runs, the full commands run after
 all phases, and how e2e drives the system. Plan and verify read the run file.
-For standalone `runweld`, checkout checks come from `.runweld/config.toml`.
-`runweld onboard` previews commands from the project's `AGENTS.md` environment
-block and other project sources:
+For standalone `runweld`, project checks live in `<factory>/projects/<slug>/project.toml`.
+`runweld project onboard --check` previews commands from the repository and factory defaults:
 
 ```markdown
 ## Environment

@@ -1,23 +1,28 @@
-# Runweld v8 CLI Reference
+# Runweld v9 CLI Reference
 
-Runweld v8 uses a strict **stage-first tree** (`runweld <base|stage> <action> [subaction]`) with **15 top-level commands** (6 base commands + 9 ordered workflow stages) and zero dual-purpose commands.
+Runweld v9 uses a **Global Factory** model with a strict **stage-first tree** (`runweld <base|stage> <action> [subaction]`) covering **16 top-level commands** (7 base commands + 9 ordered workflow stages) and **zero footprint in target repositories** (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits).
 
-Every task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch (`runweld/<id>`), port, editable `run.toml` (frozen at `plan approve`), and `state.json`, so multiple parallel agent tabs never interfere. Inside a task worktree, `TASK_ID` is auto-detected from `cwd`.
+- **Factory Git repo(s)** (e.g. `~/repos/work-factory`, `~/repos/personal-factory`): store long-lived `factory.toml`, `shared/lessons.md`, and per-project `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
+- **Machine-local runtime** (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`): stores `runweld.db` (SQLite WAL), external task worktrees (`trees/`), task working files (`tasks/`), machine-local test credentials (`local/`), and UI daemon metadata (`daemon.json`).
+- **Target repositories**: remain clean; only product code and product documentation (`docs/spec/`, `CONTEXT.md`, `docs/adr/`) live there.
 
-## Base commands (6)
+Inside a task worktree, both project and `TASK_ID` are auto-detected from `cwd`. From anywhere else, pass `-p/--project <slug|factory/slug>` (and optional `-f/--factory <name>`).
+
+## Base commands (7)
 
 - `runweld help [PATH...]` — uniform terminal help (`help <cmd> [sub]` == `<cmd> [sub] --help`), `help agents`, `help guide <topic>`, `help role <implementer|reviewer|judge>`
-- `runweld onboard check | apply [flags]` — inspect or apply checkout onboarding (`AGENTS.md`, `.gitignore`, `runweld.lock`, `.runweld/config.toml`)
-- `runweld next [TASK_ID] [--details] [--json]` — progressive-disclosure router showing current stage, effective executors, ready parallel actions, and current stage instructions
-- `runweld task start|list|status|setup|path|handoff|complete|cancel` — manage isolated task worktrees, per-task `run.toml`, herdr/session build handoff (`--kind herdr --workspace ID --pane ID`), and early closure
-- `runweld admin update {cli|project} | run {show|check} | executor show` — CLI updates, config validation, and executor inspection
-- `runweld ui [TASK_ID] [--port N] [--no-open]` — open the local read-only desktop dashboard
+- `runweld factory init|add|list|show|remove` — initialize, register, inspect, or unregister git-backed factory knowledge repositories
+- `runweld project onboard|link|unlink|list|show|secrets|lesson` — onboard or link Git checkouts into a factory (zero files written to target repo), manage `0600` local test credentials (`secrets`), and record institutional lessons (`lesson add|list`)
+- `runweld next [TASK_ID] [-p PROJECT] [--details] [--json]` — progressive-disclosure router showing current stage, effective executors, ready parallel actions, factory knowledge (`AGENTS.md`, `lessons.md`), and verbatim stage instructions; outside a repo, summarizes active work globally
+- `runweld task start|list|status|setup|path|handoff|complete|cancel` — manage isolated tasks, external worktrees, per-task `run.toml`, herdr/session build handoff, and early closure
+- `runweld admin update cli | run {show|check} | executor show` — CLI updates, config validation, and executor inspection
+- `runweld ui [start|stop|status|serve|open] [--port N] [--no-open]` — global multi-project read-only dashboard daemon (`127.0.0.1:7340`)
 
 ## Ordered workflow stages (9)
 
 1. **`grill`**: `start | save | done | skip | guide` and bug branch `grill bug {start|save|done|guide}` (no `skip`, requires `--command` and `--artifact`)
 2. **`prototype`**: `start | save | done | skip | guide` (`done` requires an existing `--artifact`)
-3. **`spec`** *(OpenSpec: what & why)*: `list | show | start | check | approve | apply | guide` — separate `<task>/spec.md` approved before planning; `apply` guarded to `review`
+3. **`spec`** *(OpenSpec: what & why)*: `list | show | start | check | approve | apply | guide` — separate `<task>/spec.md` approved before planning; `apply` writes `docs/spec/` inside the target repo during `review`
 4. **`plan`** *(how)*: `start | compile | review | approve | base | guide` — mandatory (no `plan skip`); `plan approve` immediately opens `build`
 5. **`build`**: `start | phase {start|brief|report|done} | owner | grant | decision | round {start|brief|report|done} | guide`
 6. **`review`**: `start | checks record | brief | finding | complete | verify {brief|result|browser} | fix {start|brief|report|done} | guide`
@@ -27,34 +32,27 @@ Every task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch
 
 ## Start or resume a task
 
+- Initialize a factory: `runweld factory init work ~/repos/work-factory --primary-provider ... --primary-model ... --secondary-provider ... --secondary-model ...`
+- Onboard a repo (zero files written to repo): `runweld project onboard --factory work`
 - Start a task: `runweld task start <id> --goal "<goal>" [--bug]`
-- List active tasks: `runweld task list [--all]`
+- List active tasks (project-scoped in a repo, global outside): `runweld task list [--all] [--all-projects]`
 - Inspect what is due next: `runweld next [TASK_ID] [--details] [--json]`
-- Record a build session handoff: `runweld task handoff [TASK_ID] --kind <herdr|native|manual|local> [...]`
-- Open the local dashboard: `runweld ui [TASK_ID] [--port N] [--no-open]`
+- Open the global dashboard: `runweld ui`
 
-## Desktop dashboard
+## Global desktop dashboard daemon
 
-Run `runweld ui` from the project checkout for the task overview. Pass a task ID or launch from its worktree to go straight to the task's current stage. Use `--no-open` to print the loopback URL without opening a browser, and press Ctrl+C to stop the server.
+Run `runweld ui` to start (or connect to) the single loopback daemon on `127.0.0.1:7340` and open the multi-project Cockpit. Manage it with `runweld ui start`, `runweld ui status`, `runweld ui stop`, `runweld ui open [TASK_ID]`, or run it in the foreground with `runweld ui serve --port <N>`.
 
-Browse records by stage without advancing the workflow. The dashboard uses English controls and shows project-authored text as recorded. HTML artifact previews run in a sandbox both inside the dashboard and in a separate tab. Preview scripts can run inside the artifact but cannot access the dashboard or call the local editor.
-
-Select a recorded commit SHA to read its Git patch. **Download .patch** saves the same patch. On macOS with Ghostty, **Open in Git editor** sends a temporary copy outside the project to the configured Git editor. It runs only when you click it. If the editor or launcher is unavailable, keep reading the patch in the dashboard or download it.
+The dashboard reads `runweld.db` across all factories and projects without mutating state or repositories, surfaces **Needs Human** items globally, preserves English UI controls alongside verbatim project-authored artifacts, sandboxes HTML previews, and supports commit patch inspection and download (plus Ghostty Git editor launch on macOS).
 
 ## Workflow actions
 
-`runweld next [TASK_ID] --json` returns the exact routing state so a fresh agent or automation client can resume deterministically. For a task (`scope: "task"`), the JSON payload includes:
-
-- `scope`, `id`, `status`, `stage`
-- `task_dir`, `worktree`, `branch`
-- `executors` (`primary`, `secondary`)
-- `actions`: array of typed items, each with `kind` (`run`, `work`, `ask`, or `wait`), `summary`, and optional `command`, `role`, and `checkpoint`
-- plus task metadata (`bug`, `build_handoff`, `guide_source`, and `guide` when `--details` is passed)
-
-Outside a task, `scope` is `"project"` (with `project`, `tasks` or `stage: "onboard"`, and `actions`) or `"none"` outside a Git repository.
+`runweld next [TASK_ID] --json` returns deterministic routing state:
+- `scope: "task"` — includes `project`, `id`, `status`, `stage`, `task_dir`, `worktree`, `branch`, `executors`, `actions`, `knowledge`, and `guide` (with `--details`)
+- `scope: "project"` — active task inventory or onboarding prompt for the current repository
+- `scope: "global"` — active tasks across all registered factories and projects when invoked outside a repository
 
 ## Update the CLI
 
 - Update to the latest published stable release: `runweld admin update cli`
-- Update the repository lock (`runweld.lock`) to the installed or specified version: `runweld admin update project [VERSION]`
 - Install from a local Runweld source checkout: `./scripts/install-runweld`

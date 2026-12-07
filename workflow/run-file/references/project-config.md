@@ -1,33 +1,23 @@
 # Checkout configuration
 
-Run `runweld onboard` in a Git checkout. It previews both executor roles,
-project commands and their sources without writing files or running commands.
-Ask for missing decisions in chat. Save only confirmed inputs with `--apply`.
-Repeat the preview after a partial save.
+Initialize a git-backed factory repository with `runweld factory init <name> <path>`.
+Its `factory.toml` stores default `[executors.primary]` and `[executors.secondary]`
+roles (`provider`, `model`, optional `effort`) and default `[route]` settings.
 
-Personal defaults live in `$XDG_CONFIG_HOME/runweld/config.toml` or
-`~/.config/runweld/config.toml`. Each of `[executors.primary]` and
-`[executors.secondary]` holds `provider`, `model` and optional `effort`.
-Use `--confirm-primary` or `--confirm-secondary` for offered defaults, or
-supply role fields, for example:
+Run `runweld project onboard --check` inside a Git checkout to preview checks and
+executor defaults without writing files or running commands. Apply with:
 
 ```sh
-runweld onboard --apply --primary-provider GPT --primary-model PRIMARY \
-  --secondary-provider Claude --secondary-model SECONDARY --no-setup
+runweld project onboard --factory work --no-setup
 ```
 
-In `AGENTS.md` under Environment, list commands in backticks. Phase checks
-and Full checks override inferred commands. Required checks names the mandatory
-ones. CI workflow identifies a workflow file. CI checks names its required
-commands when they are not simple `run:` steps. Resolve conflicting lists in
-chat and repeat `--required-check COMMAND` for each selected command.
+On another machine, run `runweld project link --factory work` to bind the checkout
+to an existing `projects/<slug>/project.toml` (auto-matched by `git remote`).
 
-Build, Dev server, Dev URL and Worktree setup describe optional commands.
-An executable `scripts/setup` supplies a bootstrap if the project does not
-declare one. Use `--setup COMMAND` or `--no-setup` if the preview asks.
-
-Commit `runweld.lock`, `AGENTS.md` and `.gitignore`. Each clone confirms
-its own roles and saves them to the ignored `.runweld/config.toml`.
-`runweld update --project` changes the release for new tasks.
+Target repositories stay zero-footprint: Runweld never creates `runweld.lock`,
+`.runweld/`, or edits `.gitignore`. Project config, `AGENTS.md`, and `lessons.md`
+live in `<factory>/projects/<slug>/`. Machine-local test credentials live in
+`$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml` (mode `0600`, never committed)
+via `runweld project secrets --init`.
 
 See [worktree setup](../../../references/WORKFLOW-PATHS.md) for the bootstrap environment.

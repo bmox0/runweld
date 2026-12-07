@@ -18,19 +18,18 @@ Why: a fresh session needs the next authorized action in context
 - Open a checkout with similarly titled tasks, select one by ID, and recover from its linked worktree. Read the next action before history. On an approved plan a separate start is still required. Inspect detailed output and execute a permitted JSON action in its declared cwd. For an unknown ID, follow the displayed recovery command.
 - Starting with only the README chat prompt, complete onboarding and follow a disposable task through approval, verification, human acceptance and local finish. A fresh agent can identify outstanding checks, recorded decisions and the next owner after interruption.
 
-### project-lock — The project lock selects an exact verified release for new work and existing runs retain their release
+### factory-knowledge — Factory repositories own project configuration, agent instructions, and lessons outside target repositories
 
-Why: release contents already carry their integrity metadata and task changes must stay local
+Why: evolving the pipeline or running multiple projects must not pollute product repositories with lockfiles or workflow boilerplate
 
-- Update a project after changing only the grill interview. Only the release ID and `guides.grill` change in the lock. Verify package files against the release manifest and resume existing runs on their pinned engine.
-- Configure two runs from one project to take different optional stages. Resume each in a fresh process and follow its selected route; compare project config and lock byte for byte before and after. Existing runs with no preference keep working.
+- Initialize a factory repo with `runweld factory init` and onboard a target repo with `runweld project onboard`. Verify zero files are created or modified inside the target repository (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits).
+- Clone the same factory repo on another machine and bind a checkout via `runweld project link` (auto-matching by `git remote`). Verify effective config merges `factory.toml` defaults with `projects/<slug>/project.toml`.
 
-### local-workflow — The root release lock and entry instructions are shared while each checkout owns its configuration and workflow records
+### zero-footprint-worktrees — Task worktrees, SQLite WAL state, and local secrets live under `$RUNWELD_STATE_DIR`
 
-Why: teammates share project requirements and choose their own executors
+Why: parallel tasks across multiple projects need concurrent state storage without leaving untracked directories in product checkouts
 
-- In an empty Git checkout run `next --json` then the offered preview. Nothing is written. Inspect proposed commands, sources and both roles. Apply the confirmed settings and see a per-path outcome. Repeat and verify byte-identical project files.
-- Commit shared setup and clone it. The clone has the root lock and no local configuration. With both global defaults supplied, a new agent still asks for confirmation. Save one role, stop, and finish from a fresh process. Removing only the managed block or ignore rule offers repair and preserves adjacent user text.
+- Start tasks in two linked projects across two factories. Verify worktrees live under `$RUNWELD_STATE_DIR/trees/<factory>/<slug>/<id>`, state persists in `$RUNWELD_STATE_DIR/runweld.db` (SQLite WAL), and factory `AGENTS.md` is invisibly symlinked via `.git/info/exclude` only when untracked in the repo.
 
 ### task-artifacts — Each new task keeps its plan and execution records in one dated task directory
 
