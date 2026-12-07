@@ -16,22 +16,23 @@ from runweld.guides.loader import (
 )
 from runweld.state.schema import STAGES
 
-ROOT_HELP = """Runweld {version} — stage-first workflow CLI for parallel AI agents
+ROOT_HELP = """Runweld {version} — Global Factory & stage-first workflow CLI for parallel AI agents
 
 Usage:
   runweld <command> [subcommand...] [args...]
   runweld help [command [subcommand...]]
 
 Start here:
-  runweld next [TASK_ID] [--details] [--json]   See current stage, actions, and instructions
+  runweld next [TASK_ID] [-p PROJECT] [--details] [--json]   See current stage, actions, and instructions
 
-Base commands (6):
+Base commands (7):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
-  onboard      Check or apply repository onboarding (`check`, `apply`)
-  next         Route to what is due next (auto-detects task inside a worktree)
+  factory      Manage git-backed factory knowledge repos (`init`, `add`, `list`, `show`, `remove`)
+  project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
+  next         Route to what is due next (auto-detects task in worktree or summarizes globally)
   task         Manage tasks (`start`, `list`, `status`, `setup`, `path`, `handoff`, `complete`, `cancel`)
-  admin        CLI/project settings (`update cli|project`, `run show|check`, `executor show`)
-  ui           Open local read-only desktop dashboard (`runweld ui [TASK_ID] [--port N] [--no-open]`)
+  admin        CLI & config tools (`update cli`, `run show|check`, `executor show`)
+  ui           Global multi-project desktop dashboard daemon (`ui [start|stop|status|serve|open]`)
 
 Workflow stages (9, strictly ordered by State Machine):
   grill        Stage 1: feature interview (`start|save|done|skip|guide`) or bug repro (`bug start|save|done|guide`)
@@ -45,26 +46,28 @@ Workflow stages (9, strictly ordered by State Machine):
   finish       Stage 9: merge / PR & cleanup (`apply|link|confirm|cleanup|guide`)
 
 Examples:
-  runweld onboard check
+  runweld factory init personal ~/repos/personal-factory
+  runweld project onboard --factory personal
   runweld task start report-search --goal "Find reports by title"
   runweld next report-search --details
+  runweld ui
   runweld help plan approve
-  runweld help guide tdd
-  runweld help role reviewer
 """
 
-AGENT_HELP = """# Runweld v8 Agent Guide
+AGENT_HELP = """# Runweld v9 Agent Guide
 
 1. Always start or resume with `runweld next [TASK_ID] [--details] [--json]`.
-2. Each task runs in its own isolated git worktree (`.runweld/trees/<id>`), branch (`runweld/<id>`), port, and `state.json`.
-   You can run multiple tabs/agents in parallel on different tasks without interference.
+2. Target repositories stay zero-footprint (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits).
+   - Project configs, `AGENTS.md`, and `lessons.md` live in your git-backed Factory repository.
+   - Isolated task worktrees, artifacts, local secrets, and SQLite WAL state live under `$RUNWELD_STATE_DIR` (`~/.local/state/runweld`).
+   - Product specs (`docs/spec/`), `CONTEXT.md`, and ADRs stay inside the target repository with the code.
 3. Stages are strictly enforced in order:
    {stages}
 4. Separation of concerns:
    - `spec` defines **what & why** (`spec.md` -> `docs/spec/`).
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs checks, code review, and E2E verify **in parallel**; record every check via `runweld review checks record`.
-5. Human checkpoints: `onboard`, `grill` / `grill bug`, `prototype`, `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
+5. Human checkpoints: `project onboard`, `grill` / `grill bug`, `prototype`, `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
 6. Available guides (`runweld help guide <topic>`): {guides}
 7. Available roles (`runweld help role <name>`): {roles}
 """

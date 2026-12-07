@@ -1,10 +1,9 @@
-"""Progressive-disclosure `runweld next` router ("rails" with parallel assignments & human stops)."""
+"""Progressive-disclosure `runweld next` router (Runweld v9 Global Factory)."""
 
 from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 from typing import Any
 
 from runweld.cli.commands.build_review import (
@@ -16,23 +15,26 @@ from runweld.cli.commands.build_review import (
     open_defects_and_failures,
 )
 from runweld.errors import RunweldError
+from runweld.factory.config import load_effective_project_config, load_project_knowledge
+from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import (
     has_head_commit,
     head_sha,
     project_root,
 )
-from runweld.guides.loader import load_stage_guide, read_guide_file
+from runweld.guides.loader import read_guide_file
+from runweld.state import db
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     effective_task_run,
-    find_task_dir,
     infer_task_from_cwd,
-    list_task_dirs,
+    list_project_tasks,
     load_state,
-    read_project_config,
-    read_project_lock,
     read_task_text,
+    resolve_project_ref,
+    resolve_task_ref,
     sha256_text,
+    task_worktree_path,
 )
 
 
@@ -56,7 +58,9 @@ def _fmt_exec(ec: dict[str, Any] | None) -> str:
     return " / ".join(parts)
 
 
-def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
+def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
+    tdir = task_ref.task_dir
+    tree = task_worktree_path(task_ref, st)
     tid = st["id"]
     stage = st["stage"]
     status = st["status"]
@@ -72,6 +76,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
     executors = eff_run.get("executors") or (st.get("run") or {}).get("executors") or {}
     prim_label = _fmt_exec(executors.get("primary"))
     sec_label = _fmt_exec(executors.get("secondary"))
+    knowledge = load_project_knowledge(task_ref.project)
 
     # Terminal / cleanup states
     if status == "merged":
@@ -80,28 +85,32 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
             actions.append(_act("run", f"Remove leftover ignored files ({', '.join(pending)}) and finish cleanup", command=f"runweld finish cleanup {tid}"))
         return {
             "scope": "task",
+            "project": task_ref.project.key,
             "id": tid,
             "status": status,
             "stage": stage,
             "task_dir": str(tdir),
-            "worktree": str(project / st["worktree"]),
+            "worktree": str(tree),
             "branch": st["branch"],
             "executors": {"primary": prim_label, "secondary": sec_label},
             "actions": actions,
             "guide": None,
+            "knowledge": knowledge,
         }
     if status in ("completed", "cancelled"):
         return {
             "scope": "task",
+            "project": task_ref.project.key,
             "id": tid,
             "status": status,
             "stage": stage,
             "task_dir": str(tdir),
-            "worktree": str(project / st["worktree"]),
+            "worktree": str(tree),
             "branch": st["branch"],
             "executors": {"primary": prim_label, "secondary": sec_label},
             "actions": [],
             "guide": None,
+            "knowledge": knowledge,
         }
 
     # Stage 1: grill (feature or bug)
@@ -110,7 +119,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
             b = st["discovery"]["bug"]
             guide_ref = "workflow/bug/GUIDE.md"
             if b["status"] == "pending":
-                actions.append(_act("work", "Read the bug reproduction guide", command=f"runweld grill bug guide", role="coordinator"))
+                actions.append(_act("work", "Read the bug reproduction guide", command="runweld grill bug guide", role="coordinator"))
                 actions.append(_act("run", "Start bug reproduction on base commit", command=f"runweld grill bug start {tid}"))
             else:
                 if b["questions"]:
@@ -184,7 +193,7 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
             if run_error:
                 actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld admin run check {tid}", role="coordinator"))
             elif pl.get("compiled_digest") != cur_digest:
-                actions.append(_act("run", "Validate and compile `plan.md` into `state.json`", command=f"runweld plan compile {tid}"))
+                actions.append(_act("run", "Validate and compile `plan.md` into task state", command=f"runweld plan compile {tid}"))
             elif not summary_file.is_file():
                 actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="primary"))
             else:
@@ -205,7 +214,6 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
         handoff = st.get("build_handoff")
         herdr_ws = os.environ.get("HERDR_WORKSPACE_ID")
         herdr_pane = os.environ.get("HERDR_PANE_ID")
-        tree = project / st["worktree"]
         if handoff and handoff.get("kind") == "herdr" and herdr_pane and handoff.get("pane") and herdr_pane != handoff["pane"]:
             actions.append(
                 _act(
@@ -269,13 +277,12 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
     elif stage == "review":
         guide_ref = "workflow/build/references/gate.md"
         cycle = st["review"]["cycles"][-1]
-        tree = project / st["worktree"]
         cur_head = review_head = head_sha(tree)
         fix = _open_fix(cycle)
         if fix:
             if not fix.get("report"):
                 actions.append(_act("run", f"Generate brief for Fix {fix['n']}", command=f"runweld review fix brief {tid}", role="secondary"))
-                actions.append(_act("work", f"Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="secondary"))
+                actions.append(_act("work", "Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="secondary"))
             else:
                 actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
         else:
@@ -286,7 +293,6 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
             rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
             missing_cases = [n for n in auto_cases if n not in rec_cases]
 
-            # Expose ALL ready parallel verification tracks simultaneously!
             for cmd_str in missing_chk:
                 actions.append(
                     _act(
@@ -303,7 +309,6 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
                 actions.append(_act("run", f"Generate verify brief for Done case(s) {missing_cases}", command=f"runweld review verify brief {tid}", role="secondary"))
                 actions.append(_act("work", f"Run E2E verify for case(s) {missing_cases} and record results", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {missing_cases[0]} --outcome passed --capture <path>", role="secondary"))
 
-            # Only propose fix start AFTER checks, review, AND verify are all recorded (fixes 7.3 early-fix bug!)
             if all_chk and reviewed and not missing_cases:
                 open_items = open_defects_and_failures(st, cycle, cur_head)
                 if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
@@ -311,7 +316,6 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
                 elif failed_req:
                     actions.append(_act("work", f"Mandatory check(s) failed ({', '.join(failed_req)}) — fix and re-record checks"))
                 else:
-                    # Check if an unanswered pending_question exists from an earlier combined round+question!
                     pq = st["judge"].get("pending_question")
                     if pq and not pq.get("answer"):
                         actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
@@ -376,12 +380,13 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
 
     return {
         "scope": "task",
+        "project": task_ref.project.key,
         "id": tid,
         "status": status,
         "stage": stage,
         "bug": st["bug"],
         "task_dir": str(tdir),
-        "worktree": str(project / st["worktree"]),
+        "worktree": str(tree),
         "branch": st["branch"],
         "executors": {"primary": prim_label, "secondary": sec_label},
         "review_head": review_head,
@@ -389,61 +394,95 @@ def _route_task(project: Path, tdir: Path, st: dict[str, Any], *, direct: bool =
         "actions": actions,
         "guide_source": guide_ref,
         "guide": guide_text,
+        "knowledge": knowledge,
     }
 
 
 def cmd_next(args: Any) -> int:
-    project = project_root()
-    if project is None:
-        payload = {
-            "scope": "none",
-            "actions": [_act("ask", "Open a Git repository or run `git init`", checkpoint="git-repo")],
-        }
+    factory_arg = getattr(args, "factory", None)
+    project_arg = getattr(args, "project", None)
+
+    # 1. Explicit task ID or cwd inside a known task worktree
+    if args.id or infer_task_from_cwd() is not None:
+        if args.id or not project_arg:
+            tref = resolve_task_ref(factory_name=factory_arg, project_slug=project_arg, task_id=args.id)
+            st = load_state(tref)
+            payload = _route_task(tref, st)
+            return _print_next(payload, as_json=args.json, details=args.details)
+
+    # 2. Explicit project or cwd inside a Git repo
+    pref = resolve_project_ref(factory_name=factory_arg, project_slug=project_arg, required=bool(project_arg))
+    if pref is None:
+        repo = project_root()
+        if repo is not None:
+            factories = db.list_factories()
+            actions: list[dict[str, Any]] = []
+            if not factories:
+                actions.append(_act("run", "Initialize a factory repository first", command="runweld factory init <name> <path>"))
+            else:
+                actions.append(_act("run", "Inspect onboarding requirements for this repository", command="runweld project onboard --check"))
+                actions.append(_act("ask", "Onboard or link this repository into a factory (zero files written to repo)", command="runweld project onboard", checkpoint="onboard"))
+            payload = {"scope": "project", "project": str(repo), "stage": "onboard", "actions": actions}
+            return _print_next(payload, as_json=args.json, details=args.details)
+
+        # Global scope outside any Git repository
+        factories = db.list_factories()
+        if not factories:
+            payload = {
+                "scope": "global",
+                "factories": [],
+                "tasks": [],
+                "actions": [_act("run", "Initialize your first Runweld factory repository", command="runweld factory init personal ~/repos/personal-factory")],
+            }
+            return _print_next(payload, as_json=args.json, details=args.details)
+
+        open_tasks = []
+        actions = []
+        for tref, st in list_project_tasks(factory_name=factory_arg):
+            if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending")):
+                open_tasks.append({"project": tref.project.key, "id": tref.task_id, "stage": st["stage"], "status": st["status"], "goal": st["goal"]})
+                actions.append(_act("run", f"Resume `{tref.project.key}:{tref.task_id}` (stage: {st['stage']}) — {st['goal']}", command=f"runweld next -p {tref.project.key} {tref.task_id}"))
+        if not actions:
+            actions.append(_act("ask", "Open a linked repository and start a task, or open the global UI", command="runweld ui", checkpoint="new-task"))
+        payload = {"scope": "global", "factories": [f.name for f in factories], "tasks": open_tasks, "actions": actions}
         return _print_next(payload, as_json=args.json, details=args.details)
 
-    # Check onboarding first
-    lock = read_project_lock(project)
-    cfg = read_project_config(project, required=False)
-    if lock is None or cfg is None:
+    # 3. Linked project root: verify config & head commit, then list active tasks
+    cfg = load_effective_project_config(pref, required=False)
+    if cfg is None:
         payload = {
             "scope": "project",
-            "project": str(project),
+            "project": pref.key,
             "stage": "onboard",
             "actions": [
-                _act("run", "Inspect onboarding requirements for this repository", command="runweld onboard check"),
-                _act("ask", "Confirm primary/secondary models & checks, then apply onboarding", command="runweld onboard apply ...", checkpoint="onboard"),
+                _act("run", f"Restore or create `{pref.config_path}`", command=f"runweld project onboard --factory {pref.factory.name} --slug {pref.slug}"),
             ],
         }
         return _print_next(payload, as_json=args.json, details=args.details)
 
-    if not has_head_commit(project):
+    if not has_head_commit(pref.checkout):
         payload = {
             "scope": "project",
-            "project": str(project),
+            "project": pref.key,
             "actions": [_act("ask", "Create an initial Git commit before starting tasks", checkpoint="initial-commit")],
         }
         return _print_next(payload, as_json=args.json, details=args.details)
 
-    # Task selection: explicit ID > cwd inside worktree > project inventory
-    selected_id = args.id or infer_task_from_cwd(project)
-    if selected_id:
-        tdir = find_task_dir(project, selected_id)
-        if tdir is None:
-            raise RunweldError("no-task", f"no task named {selected_id!r}", "run `runweld task list` or `runweld task start <id> --goal \"...\"`")
-        st = load_state(tdir)
-        payload = _route_task(project, tdir, st)
-        return _print_next(payload, as_json=args.json, details=args.details)
-
-    # Project root: list all active parallel tasks + offer starting a new task
     open_tasks = []
-    actions: list[dict[str, Any]] = []
-    for tid, tdir in list_task_dirs(project):
-        st = load_state(tdir)
+    actions = []
+    for tref, st in list_project_tasks(pref):
         if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending")):
-            open_tasks.append({"id": tid, "stage": st["stage"], "status": st["status"], "goal": st["goal"]})
-            actions.append(_act("run", f"Resume `{tid}` (stage: {st['stage']}) — {st['goal']}", command=f"runweld next {tid}"))
+            open_tasks.append({"id": tref.task_id, "stage": st["stage"], "status": st["status"], "goal": st["goal"]})
+            actions.append(_act("run", f"Resume `{tref.task_id}` (stage: {st['stage']}) — {st['goal']}", command=f"runweld next {tref.task_id}"))
     actions.append(_act("ask", "Start a new parallel task in its own worktree", command='runweld task start <id> --goal "<goal>" [--bug]', checkpoint="new-task"))
-    payload = {"scope": "project", "project": str(project), "tasks": open_tasks, "actions": actions}
+    payload = {
+        "scope": "project",
+        "project": pref.key,
+        "checkout": str(pref.checkout),
+        "tasks": open_tasks,
+        "actions": actions,
+        "knowledge": load_project_knowledge(pref),
+    }
     return _print_next(payload, as_json=args.json, details=args.details)
 
 
@@ -452,11 +491,16 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
         out = dict(payload)
         if not details:
             out.pop("guide", None)
+            if isinstance(out.get("knowledge"), dict):
+                out["knowledge"] = {
+                    k: v for k, v in out["knowledge"].items() if not k.endswith("_md")
+                }
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
     if payload["scope"] == "task":
-        print(f"Task: {payload['id']} · Status: {payload['status']} · Stage: {payload['stage']}")
+        proj_tag = f" · Project: {payload['project']}" if payload.get("project") else ""
+        print(f"Task: {payload['id']} · Status: {payload['status']} · Stage: {payload['stage']}{proj_tag}")
         wt = payload.get("worktree")
         br = payload.get("branch")
         if wt and br:
@@ -470,6 +514,9 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
             print(f"Executors: primary={ex.get('primary', '-')} · secondary={ex.get('secondary', '-')}")
     elif payload["scope"] == "project":
         print(f"Project: {payload['project']}")
+    elif payload["scope"] == "global":
+        facs = ", ".join(payload.get("factories") or []) or "(none)"
+        print(f"Runweld Global Factory (factories: {facs})")
     else:
         print("Outside Git repository")
 
@@ -485,9 +532,23 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
             if a.get("command"):
                 print(f"          $ {a['command']}")
 
-    if details and payload.get("guide"):
-        print("\n--- Current stage instructions ---\n")
-        print(payload["guide"], end="")
+    if details:
+        kn = payload.get("knowledge")
+        if isinstance(kn, dict) and any(kn.get(k) for k in ("agents_md", "lessons_md", "shared_lessons_md", "local_secrets_path")):
+            print("\n--- Project knowledge (from factory) ---\n")
+            if kn.get("agents_md"):
+                print(f"[AGENTS.md: {kn['agents_path']}]\n{kn['agents_md']}\n")
+            if kn.get("shared_lessons_md"):
+                print(f"[Shared lessons: {kn['shared_lessons_path']}]\n{kn['shared_lessons_md']}\n")
+            if kn.get("lessons_md"):
+                print(f"[Project lessons: {kn['lessons_path']}]\n{kn['lessons_md']}\n")
+            if kn.get("local_secrets_path"):
+                keys = ", ".join(kn.get("local_secret_env_keys") or []) or "(none)"
+                accts = ", ".join(kn.get("local_secret_account_keys") or []) or "(none)"
+                print(f"[Local secrets (machine-only): {kn['local_secrets_path']} — env={keys}; accounts={accts}]\n")
+        if payload.get("guide"):
+            print("\n--- Current stage instructions ---\n")
+            print(payload["guide"], end="")
     elif payload.get("guide_source"):
         print(f"\nTip: pass `--details` to print verbatim stage instructions ({payload['guide_source']}).")
     return 0

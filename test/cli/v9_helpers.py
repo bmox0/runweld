@@ -1,4 +1,4 @@
-"""Shared helpers for Runweld v8 CLI tests."""
+"""Shared helpers for Runweld v9 Global Factory CLI tests."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BIN_RUNWELD = REPO_ROOT / "bin" / "runweld"
 
 
-def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+def clean_env(extra: dict[str, str] | None = None, *, state_dir: Path | None = None) -> dict[str, str]:
     env = {
         **os.environ,
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -24,6 +24,8 @@ def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     for k in list(env):
         if k.startswith("HERDR_"):
             env.pop(k, None)
+    if state_dir is not None:
+        env["RUNWELD_STATE_DIR"] = str(state_dir)
     if extra:
         env.update(extra)
     return env
@@ -36,11 +38,12 @@ def run_cli(
     binary: Path = BIN_RUNWELD,
     check: bool = False,
     env: dict[str, str] | None = None,
+    state_dir: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         [str(binary), *args],
         cwd=str(cwd),
-        env=clean_env(env),
+        env=clean_env(env, state_dir=state_dir),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -65,6 +68,13 @@ def git_run(args: list[str], *, cwd: Path) -> str:
     return proc.stdout.strip()
 
 
+def init_state_env(tmp: Path) -> Path:
+    sdir = (tmp / "runweld-state").resolve()
+    sdir.mkdir(parents=True, exist_ok=True)
+    os.environ["RUNWELD_STATE_DIR"] = str(sdir)
+    return sdir
+
+
 def make_repo(tmp: Path, name: str = "project") -> Path:
     repo = tmp / name
     repo.mkdir()
@@ -82,11 +92,20 @@ def make_repo(tmp: Path, name: str = "project") -> Path:
     return repo
 
 
-def onboard_repo(repo: Path, *, binary: Path = BIN_RUNWELD, finish_how: str = "ff-only") -> None:
+def init_factory(
+    tmp: Path,
+    name: str = "work",
+    *,
+    binary: Path = BIN_RUNWELD,
+    state_dir: Path | None = None,
+) -> Path:
+    fdir = (tmp / f"{name}-factory").resolve()
     run_cli(
         [
-            "onboard",
-            "apply",
+            "factory",
+            "init",
+            name,
+            str(fdir),
             "--primary-provider",
             "openai",
             "--primary-model",
@@ -95,17 +114,47 @@ def onboard_repo(repo: Path, *, binary: Path = BIN_RUNWELD, finish_how: str = "f
             "openai",
             "--secondary-model",
             "gpt-5-mini",
-            "--port",
-            "--data-dir",
-            "--finish-how",
-            finish_how,
-            "--finish-target",
-            "main",
-            "--delete-backups",
         ],
-        cwd=repo,
+        cwd=tmp,
         binary=binary,
+        state_dir=state_dir,
         check=True,
     )
-    git_run(["add", "AGENTS.md", ".gitignore", "runweld.lock"], cwd=repo)
-    git_run(["commit", "-m", "chore: onboard runweld"], cwd=repo)
+    return fdir
+
+
+def onboard_repo(
+    repo: Path,
+    *,
+    factory_name: str = "work",
+    slug: str | None = None,
+    binary: Path = BIN_RUNWELD,
+    finish_how: str = "ff-only",
+    state_dir: Path | None = None,
+) -> Path:
+    """Ensure a factory exists and onboard `repo` with ZERO files written inside `repo`."""
+    tmp = repo.parent
+    fdir = (tmp / f"{factory_name}-factory").resolve()
+    if not (fdir / "factory.toml").is_file():
+        init_factory(tmp, factory_name, binary=binary, state_dir=state_dir)
+    cmd = [
+        "project",
+        "onboard",
+        "--factory",
+        factory_name,
+        "--port",
+        "--data-dir",
+        "--finish-how",
+        finish_how,
+        "--finish-target",
+        "main",
+        "--delete-backups",
+    ]
+    if slug:
+        cmd.extend(["--slug", slug])
+    run_cli(cmd, cwd=repo, binary=binary, state_dir=state_dir, check=True)
+    # Zero-footprint invariant: target repo MUST remain completely untouched!
+    assert git_run(["status", "--porcelain"], cwd=repo) == ""
+    assert not (repo / "runweld.lock").exists()
+    assert not (repo / ".runweld").exists()
+    return fdir

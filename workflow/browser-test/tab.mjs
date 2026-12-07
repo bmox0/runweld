@@ -11,21 +11,24 @@ const HERE = fileURLToPath(import.meta.url)
 function artifactDirectory() {
   const artifacts = process.env.RUNWELD_ARTIFACTS
   if (artifacts) return path.join(artifacts, "browser-test")
+  const fallbackBase = process.env.RUNWELD_STATE_DIR || path.join(homedir(), ".local", "state", "runweld")
+  const fallback = path.join(fallbackBase, "browser-test")
   const bundle = path.resolve(path.dirname(HERE), "../..")
-  if (!existsSync(path.join(bundle, "release.json"))) return path.resolve(".runweld", "workflow", "browser-test")
   try {
     const branch = execFileSync("git", ["branch", "--show-current"], {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim()
     const task = branch.match(/^runweld\/([a-z0-9][a-z0-9-]*)$/)?.[1]
-    const cli = path.resolve(bundle, "../../../../bin/runweld")
+    const cli = existsSync(path.join(bundle, "bin", "runweld"))
+      ? path.join(bundle, "bin", "runweld")
+      : "runweld"
     const resolve = args => execFileSync(cli, args, {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim()
     if (task) {
       try {
         return resolve(["task", "path", task, "browser-test"])
       } catch {}
     }
-    return resolve(["path", "browser-test"])
+    return resolve(["task", "path", "browser-test"])
   } catch {
-    return path.resolve(".runweld", "workflow", "browser-test")
+    return fallback
   }
 }
 

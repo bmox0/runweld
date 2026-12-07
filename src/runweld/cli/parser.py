@@ -1,4 +1,4 @@
-"""Strict 15-branch CLI parser (6 base + 9 stages, 0 dual-purpose commands)."""
+"""Strict 16-branch CLI parser (7 base + 9 stages, Runweld v9 Global Factory)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 from typing import Any
 
 from runweld import __version__
-from runweld.cli.commands import base, build_review, discovery, judge_finish, spec_plan
+from runweld.cli.commands import base, build_review, discovery, factory, judge_finish, spec_plan
 from runweld.cli.help import TreeParser, cmd_help
 from runweld.engine.next_router import cmd_next
 from runweld.ui.server import cmd_ui
@@ -25,8 +25,14 @@ def _add_json(p: argparse.ArgumentParser) -> None:
     p.add_argument("--json", action="store_true", help="emit machine-readable JSON")
 
 
+def _add_project_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("-f", "--factory", help="factory name (disambiguates project slug)")
+    p.add_argument("-p", "--project", help="project slug or <factory>/<slug> (auto-detected from cwd)")
+
+
 def _add_opt_id(p: argparse.ArgumentParser) -> None:
-    p.add_argument("id", nargs="?", metavar="TASK_ID", help="task ID (auto-detected inside a task worktree)")
+    p.add_argument("id", nargs="?", metavar="TASK_ID", help="task ID (or <project>/<task_id>; auto-detected in worktree)")
+    _add_project_flags(p)
 
 
 def _add_executor_flags(p: argparse.ArgumentParser) -> None:
@@ -44,7 +50,7 @@ def build_parser() -> TreeParser:
     top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
 
     # =========================================================================
-    # 6 BASE COMMANDS: help, onboard, next, task, admin, ui
+    # 7 BASE COMMANDS: help, factory, project, next, task, admin, ui
     # =========================================================================
 
     # 1. help
@@ -52,49 +58,131 @@ def build_parser() -> TreeParser:
     p_help.add_argument("path", nargs="*", metavar="PATH", help="command path, `agents`, `guide <topic>`, or `role <name>`")
     p_help.set_defaults(handler=lambda a: cmd_help(root, a))
 
-    # 2. onboard {check|apply}
-    p_onb = top.add_parser("onboard", help="inspect or apply repository onboarding")
-    s_onb = p_onb.add_subparsers(dest="l2", metavar="ACTION", required=True)
+    # 2. factory {init|add|list|show|remove}
+    p_fac = top.add_parser("factory", help="manage git-backed factory knowledge repositories")
+    s_fac = p_fac.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
-    p_onb_chk = s_onb.add_parser("check", help="read-only onboarding diagnostic")
-    _add_json(p_onb_chk)
-    p_onb_chk.set_defaults(handler=base.cmd_onboard_check)
+    p_fac_init = s_fac.add_parser("init", help="initialize a factory repository directory and register it")
+    p_fac_init.add_argument("name", metavar="NAME", help="lowercase factory name (e.g. work, personal)")
+    p_fac_init.add_argument("path", metavar="PATH", help="path to the factory repository directory")
+    _add_executor_flags(p_fac_init)
+    p_fac_init.add_argument("--grill-route", choices=ROUTE_VALUES, help="default grill route (ask|take|skip)")
+    p_fac_init.add_argument("--prototype-route", choices=ROUTE_VALUES, help="default prototype route (ask|take|skip)")
+    _add_json(p_fac_init)
+    p_fac_init.set_defaults(handler=factory.cmd_factory_init)
 
-    p_onb_app = s_onb.add_parser("apply", help="write runweld.lock, .runweld/config.toml, .gitignore, AGENTS.md")
-    _add_json(p_onb_app)
-    _add_executor_flags(p_onb_app)
-    p_onb_app.add_argument("--phase-check", action="append", help="check command run per phase (repeatable)")
-    p_onb_app.add_argument("--full-check", action="append", help="full verification check command (repeatable)")
-    req_g = p_onb_app.add_mutually_exclusive_group()
+    p_fac_add = s_fac.add_parser("add", help="register an existing factory repository clone on this machine")
+    p_fac_add.add_argument("name", metavar="NAME", help="lowercase factory name")
+    p_fac_add.add_argument("path", metavar="PATH", help="path to existing factory repo containing factory.toml")
+    _add_json(p_fac_add)
+    p_fac_add.set_defaults(handler=factory.cmd_factory_add)
+
+    p_fac_list = s_fac.add_parser("list", help="list registered factories")
+    _add_json(p_fac_list)
+    p_fac_list.set_defaults(handler=factory.cmd_factory_list)
+
+    p_fac_show = s_fac.add_parser("show", help="show factory config and projects")
+    p_fac_show.add_argument("name", nargs="?", metavar="NAME", help="factory name (optional if only one registered)")
+    _add_json(p_fac_show)
+    p_fac_show.set_defaults(handler=factory.cmd_factory_show)
+
+    p_fac_rm = s_fac.add_parser("remove", help="unregister a factory on this machine (keeps repo files on disk)")
+    p_fac_rm.add_argument("name", metavar="NAME", help="factory name to unregister")
+    p_fac_rm.add_argument("--force", action="store_true", help="also unlink all projects belonging to this factory")
+    _add_json(p_fac_rm)
+    p_fac_rm.set_defaults(handler=factory.cmd_factory_remove)
+
+    # 3. project {onboard|link|unlink|list|show|secrets|lesson}
+    p_prj = top.add_parser("project", help="onboard, link, inspect projects, secrets, and lessons (zero target-repo footprint)")
+    s_prj = p_prj.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_prj_onb = s_prj.add_parser("onboard", help="inspect (--check) or onboard current Git repo into a factory")
+    p_prj_onb.add_argument("-f", "--factory", help="target factory name (auto-selected if only one registered)")
+    p_prj_onb.add_argument("--slug", help="project slug inside factory (default: repository directory name)")
+    p_prj_onb.add_argument("--check", action="store_true", help="read-only onboarding diagnostic")
+    _add_json(p_prj_onb)
+    _add_executor_flags(p_prj_onb)
+    p_prj_onb.add_argument("--phase-check", action="append", help="check command run per phase (repeatable)")
+    p_prj_onb.add_argument("--full-check", action="append", help="full verification check command (repeatable)")
+    req_g = p_prj_onb.add_mutually_exclusive_group()
     req_g.add_argument("--required-check", action="append", help="mandatory check command (repeatable)")
     req_g.add_argument("--no-required-checks", action="store_true", help="mark no checks mandatory")
-    p_onb_app.add_argument("--build", help="optional build command")
-    p_onb_app.add_argument("--port", action=argparse.BooleanOptionalAction, default=None, help="allocate a local port per task")
-    p_onb_app.add_argument("--data-dir", action=argparse.BooleanOptionalAction, default=None, help="allocate an isolated data_dir per task")
-    p_onb_app.add_argument("--dev", help="optional dev server command")
-    p_onb_app.add_argument("--url", help="optional dev server URL")
-    setup_g = p_onb_app.add_mutually_exclusive_group()
+    p_prj_onb.add_argument("--build", help="optional build command")
+    p_prj_onb.add_argument("--port", action=argparse.BooleanOptionalAction, default=None, help="allocate a local port per task")
+    p_prj_onb.add_argument("--data-dir", action=argparse.BooleanOptionalAction, default=None, help="allocate an isolated data_dir per task")
+    p_prj_onb.add_argument("--dev", help="optional dev server command")
+    p_prj_onb.add_argument("--url", help="optional dev server URL")
+    setup_g = p_prj_onb.add_mutually_exclusive_group()
     setup_g.add_argument("--setup", help="worktree setup command")
     setup_g.add_argument("--no-setup", action="store_true", help="disable worktree setup command")
-    p_onb_app.add_argument("--finish-how", choices=FINISH_MODES, help="default finish strategy")
-    p_onb_app.add_argument("--finish-target", help="default target branch (e.g. main)")
-    p_onb_app.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None, help="delete backup branches after merge")
-    p_onb_app.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None, help="delete merged task branch after cleanup")
-    p_onb_app.set_defaults(handler=base.cmd_onboard_apply)
+    p_prj_onb.add_argument("--finish-how", choices=FINISH_MODES, help="default finish strategy")
+    p_prj_onb.add_argument("--finish-target", help="default target branch (e.g. main)")
+    p_prj_onb.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None, help="delete backup branches after merge")
+    p_prj_onb.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None, help="delete merged task branch after cleanup")
+    p_prj_onb.set_defaults(handler=factory.cmd_project_onboard)
 
-    # 3. next
+    p_prj_link = s_prj.add_parser("link", help="link current Git checkout to an existing project.toml in a factory")
+    p_prj_link.add_argument("-f", "--factory", help="factory name")
+    p_prj_link.add_argument("--slug", help="project slug (auto-matched by git remote or repo name if omitted)")
+    _add_json(p_prj_link)
+    p_prj_link.set_defaults(handler=factory.cmd_project_link)
+
+    p_prj_unlink = s_prj.add_parser("unlink", help="unlink a project checkout from this machine (keeps factory files)")
+    p_prj_unlink.add_argument("slug", nargs="?", metavar="PROJECT", help="project slug or <factory>/<slug> (default: cwd)")
+    p_prj_unlink.add_argument("-f", "--factory", help="factory name")
+    _add_json(p_prj_unlink)
+    p_prj_unlink.set_defaults(handler=factory.cmd_project_unlink)
+
+    p_prj_list = s_prj.add_parser("list", help="list linked projects across factories")
+    p_prj_list.add_argument("-f", "--factory", help="filter by factory name")
+    _add_json(p_prj_list)
+    p_prj_list.set_defaults(handler=factory.cmd_project_list)
+
+    p_prj_show = s_prj.add_parser("show", help="show merged project config and factory knowledge paths")
+    p_prj_show.add_argument("slug", nargs="?", metavar="PROJECT", help="project slug or <factory>/<slug> (default: cwd)")
+    p_prj_show.add_argument("-f", "--factory", help="factory name")
+    _add_json(p_prj_show)
+    p_prj_show.set_defaults(handler=factory.cmd_project_show)
+
+    p_prj_sec = s_prj.add_parser("secrets", help="inspect or initialize machine-local test credentials file (mode 0600)")
+    p_prj_sec.add_argument("slug", nargs="?", metavar="PROJECT", help="project slug or <factory>/<slug> (default: cwd)")
+    p_prj_sec.add_argument("-f", "--factory", help="factory name")
+    p_prj_sec.add_argument("--init", action="store_true", help="create a 0600 template file if missing")
+    _add_json(p_prj_sec)
+    p_prj_sec.set_defaults(handler=factory.cmd_project_secrets)
+
+    p_prj_lsn = s_prj.add_parser("lesson", help="record or view institutional lessons in factory repo")
+    s_prj_lsn = p_prj_lsn.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_lsn_add = s_prj_lsn.add_parser("add", help="append a lesson to project or shared factory lessons.md")
+    p_lsn_add.add_argument("slug", nargs="?", metavar="PROJECT", help="project slug (default: cwd)")
+    p_lsn_add.add_argument("-f", "--factory", help="factory name")
+    p_lsn_add.add_argument("--text", required=True, help="lesson description")
+    p_lsn_add.add_argument("--role", default="all", help="target role (all, implementer, reviewer, judge, planner)")
+    p_lsn_add.add_argument("--shared", action="store_true", help="record in factory-wide shared/lessons.md")
+    _add_json(p_lsn_add)
+    p_lsn_add.set_defaults(handler=factory.cmd_project_lesson_add)
+
+    p_lsn_list = s_prj_lsn.add_parser("list", help="print project and shared factory lessons")
+    p_lsn_list.add_argument("slug", nargs="?", metavar="PROJECT", help="project slug (default: cwd)")
+    p_lsn_list.add_argument("-f", "--factory", help="factory name")
+    _add_json(p_lsn_list)
+    p_lsn_list.set_defaults(handler=factory.cmd_project_lesson_list)
+
+    # 4. next
     p_next = top.add_parser("next", help="show current stage, next actions, and progressive instructions")
     _add_opt_id(p_next)
-    p_next.add_argument("--details", action="store_true", help="include verbatim stage instructions")
+    p_next.add_argument("--details", action="store_true", help="include project knowledge and verbatim stage instructions")
     _add_json(p_next)
     p_next.set_defaults(handler=cmd_next)
 
-    # 4. task {start|list|status|setup|path|handoff|complete|cancel}
-    p_task = top.add_parser("task", help="manage isolated tasks and worktrees")
+    # 5. task {start|list|status|setup|path|handoff|complete|cancel}
+    p_task = top.add_parser("task", help="manage isolated tasks and external worktrees")
     s_task = p_task.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
-    p_ts = s_task.add_parser("start", help="create a new task with its own branch, worktree, and state")
+    p_ts = s_task.add_parser("start", help="create a new task with its own branch, external worktree, and state")
     p_ts.add_argument("id", metavar="TASK_ID", help="lowercase task slug (e.g. report-search)")
+    _add_project_flags(p_ts)
     p_ts.add_argument("--goal", required=True, help="clear description of what the task achieves")
     p_ts.add_argument("--bug", action="store_true", help="start as a bug-reproduction task (`grill bug`)")
     p_ts.add_argument("--base", help="base Git commit/ref (default: HEAD)")
@@ -108,8 +196,10 @@ def build_parser() -> TreeParser:
     _add_json(p_ts)
     p_ts.set_defaults(handler=base.cmd_task_start)
 
-    p_tl = s_task.add_parser("list", help="list active tasks (use --all to include closed/merged)")
+    p_tl = s_task.add_parser("list", help="list active tasks (global outside a repo, project-scoped inside one)")
+    _add_project_flags(p_tl)
     p_tl.add_argument("--all", action="store_true", help="include completed, cancelled, and merged tasks")
+    p_tl.add_argument("--all-projects", action="store_true", help="list across all projects even when inside a repo")
     _add_json(p_tl)
     p_tl.set_defaults(handler=base.cmd_task_list)
 
@@ -149,17 +239,14 @@ def build_parser() -> TreeParser:
         kind = "completed" if outcome_cmd == "complete" else "cancelled"
         p_tc.set_defaults(handler=lambda a, k=kind: base.cmd_task_close(a, outcome_kind=k))
 
-    # 5. admin {update|run|executor}
+    # 6. admin {update|run|executor}
     p_adm = top.add_parser("admin", help="CLI updates, run config checks, and executor inspection")
     s_adm = p_adm.add_subparsers(dest="l2", metavar="GROUP", required=True)
 
-    p_au = s_adm.add_parser("update", help="update the installed CLI or project lock")
+    p_au = s_adm.add_parser("update", help="update the installed CLI")
     s_au = p_au.add_subparsers(dest="target", metavar="TARGET", required=True)
     p_au_cli = s_au.add_parser("cli", help="update installed Runweld CLI")
     p_au_cli.set_defaults(handler=base.cmd_admin_update)
-    p_au_prj = s_au.add_parser("project", help="update runweld.lock to current or specified version")
-    p_au_prj.add_argument("version", nargs="?", help="optional target version")
-    p_au_prj.set_defaults(handler=base.cmd_admin_update)
 
     p_ar = s_adm.add_parser("run", help="inspect or validate run configuration")
     s_ar = p_ar.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -176,12 +263,38 @@ def build_parser() -> TreeParser:
     _add_json(p_aes)
     p_aes.set_defaults(handler=base.cmd_admin_executor_show)
 
-    # 6. ui (desktop read-only dashboard)
-    p_ui = top.add_parser("ui", help="open local read-only desktop dashboard (127.0.0.1)")
-    _add_opt_id(p_ui)
-    p_ui.add_argument("--port", type=int, help="local loopback port (default: auto-selected free port)")
-    p_ui.add_argument("--no-open", action="store_true", help="start server without opening a browser window")
-    p_ui.set_defaults(handler=cmd_ui)
+    # 7. ui (global multi-project desktop dashboard daemon)
+    p_ui = top.add_parser("ui", help="global multi-project read-only dashboard daemon (127.0.0.1)")
+    p_ui.add_argument("--port", type=int, help="local loopback port (default: 7340)")
+    p_ui.add_argument("--no-open", action="store_true", help="do not open a browser window")
+    _add_project_flags(p_ui)
+    _add_json(p_ui)
+    p_ui.set_defaults(handler=cmd_ui, ui_action=None)
+    s_ui = p_ui.add_subparsers(dest="ui_action", metavar="ACTION", required=False)
+
+    p_ui_st = s_ui.add_parser("start", help="start the global UI daemon in the background")
+    p_ui_st.add_argument("--port", type=int, help="local loopback port (default: 7340)")
+    _add_json(p_ui_st)
+    p_ui_st.set_defaults(handler=cmd_ui)
+
+    p_ui_sp = s_ui.add_parser("stop", help="stop the running global UI daemon")
+    _add_json(p_ui_sp)
+    p_ui_sp.set_defaults(handler=cmd_ui)
+
+    p_ui_su = s_ui.add_parser("status", help="show global UI daemon status")
+    _add_json(p_ui_su)
+    p_ui_su.set_defaults(handler=cmd_ui)
+
+    p_ui_sv = s_ui.add_parser("serve", help="run the global UI HTTP server in the foreground")
+    p_ui_sv.add_argument("--port", type=int, help="local loopback port (default: 7340; pass 0 for ephemeral)")
+    p_ui_sv.set_defaults(handler=cmd_ui)
+
+    p_ui_op = s_ui.add_parser("open", help="open the global UI (optionally focused on a project/task)")
+    _add_opt_id(p_ui_op)
+    p_ui_op.add_argument("--port", type=int, help="local loopback port (default: 7340)")
+    p_ui_op.add_argument("--no-open", action="store_true", help="print URL without opening browser")
+    _add_json(p_ui_op)
+    p_ui_op.set_defaults(handler=cmd_ui)
 
     # =========================================================================
     # 9 WORKFLOW STAGES: grill, prototype, spec, plan, build, review, judge, human-gate, finish
@@ -289,11 +402,13 @@ def build_parser() -> TreeParser:
     s_sp = p_sp.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_sp_l = s_sp.add_parser("list", help="list all product rules in docs/spec/")
+    _add_project_flags(p_sp_l)
     _add_json(p_sp_l)
     p_sp_l.set_defaults(handler=spec_plan.cmd_spec_list)
 
     p_sp_sh = s_sp.add_parser("show", help="show a single rule `area#rule` and its archive history")
     p_sp_sh.add_argument("rule_id", metavar="AREA#RULE")
+    _add_project_flags(p_sp_sh)
     _add_json(p_sp_sh)
     p_sp_sh.set_defaults(handler=spec_plan.cmd_spec_show)
 

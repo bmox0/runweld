@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -11,15 +12,19 @@ from runweld.cli.commands.build_review import (
     _open_fix,
     checks_satisfied,
     open_defects_and_failures,
+    project_knowledge_lines,
+    project_knowledge_summary,
     require_cycle_evidence_ready,
 )
 from runweld.engine.machine import (
     record_history,
-    require_onboarded,
+    require_registered,
     require_stage,
     transition,
 )
 from runweld.errors import RunweldError
+from runweld.factory.config import load_project_knowledge
+from runweld.factory.models import TaskRef
 from runweld.git_ops.land_finish import (
     create_land_backup,
     delete_merged_branch,
@@ -32,7 +37,6 @@ from runweld.git_ops.verify import (
     head_sha,
     require_clean_tree,
     require_on_branch,
-    require_project_root,
 )
 from runweld.git_ops.worktree import cleanup_task_worktree
 from runweld.guides.loader import load_role_guide, load_stage_guide
@@ -46,10 +50,19 @@ from runweld.state.store import (
     atomic_write_text,
     load_state,
     mutate_state,
-    resolve_task_dir,
+    resolve_task_ref,
+    task_worktree_path,
 )
 
 MAX_CONSECUTIVE_JUDGE_ROUNDS = 3
+
+
+def _resolve_task(args: argparse.Namespace) -> TaskRef:
+    return resolve_task_ref(
+        factory_name=getattr(args, "factory", None),
+        project_slug=getattr(args, "project", None),
+        task_id=getattr(args, "id", None),
+    )
 
 
 def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str]) -> int:
@@ -75,13 +88,14 @@ def cmd_judge_guide(_args: Any) -> int:
 
 
 def cmd_judge_brief(args: Any) -> int:
-    """STRICTLY read-only judge brief generator (NEVER silently mutates state.json!)."""
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    st = load_state(tdir)
+    """STRICTLY read-only judge brief generator (NEVER silently mutates task state!)."""
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
+    st = load_state(task_ref)
     require_stage(st, "review", "judge")
-    tree = project / st["worktree"]
+    tree = task_worktree_path(task_ref, st)
     require_on_branch(tree, st["branch"])
     cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(args.note))
 
@@ -94,6 +108,8 @@ def cmd_judge_brief(args: Any) -> int:
         )
 
     prim = st["run"]["executors"]["primary"]
+    knowledge = load_project_knowledge(task_ref.project)
+    knowledge_lines = project_knowledge_lines(knowledge)
     open_items = open_defects_and_failures(st, cycle, cur_head)
     brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
     content = "\n".join(
@@ -105,6 +121,7 @@ def cmd_judge_brief(args: Any) -> int:
             f"- **Gate level:** {cycle['gate_level']}",
             f"- **Spec file:** `{tdir / 'spec.md'}`",
             f"- **Plan file:** `{tdir / 'plan.md'}`",
+            *knowledge_lines,
             *(["- **Human answer to question:** " + pq["answer"]] if pq and pq.get("answer") else []),
             *(["- **Evidence note:** " + args.note] if args.note else []),
             "",
@@ -125,7 +142,14 @@ def cmd_judge_brief(args: Any) -> int:
     )
     atomic_write_text(brief_path, content)
     return _emit(
-        {"id": tid, "cycle": cycle["id"], "head": cur_head, "brief": str(brief_path), "executor": prim},
+        {
+            "id": tid,
+            "cycle": cycle["id"],
+            "head": cur_head,
+            "brief": str(brief_path),
+            "executor": prim,
+            "project_knowledge": project_knowledge_summary(knowledge),
+        },
         as_json=args.json,
         lines=[f"Wrote judge brief (primary): {brief_path}"],
     )
@@ -133,11 +157,11 @@ def cmd_judge_brief(args: Any) -> int:
 
 def cmd_judge_answer(args: Any) -> int:
     """Explicitly record the human's answer to a pending judge question."""
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     ans = require_nonempty(args.text, "--text")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "judge", "review")
         pq = st["judge"].get("pending_question")
         if not pq:
@@ -156,14 +180,15 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
     Fixes 7.3.0 Regression #4: a `round` verdict can ALSO carry `--question`, stored
     independently in `judge.pending_question` so the question is NEVER dropped after the round!
     """
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     report = require_nonempty(args.report, "--report")
 
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "review", "judge")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         cycle = _current_cycle(st)
         cur_head = head_sha(tree)
@@ -330,13 +355,14 @@ def _current_land_backup(st: dict[str, Any], verdict: dict[str, Any]) -> dict[st
 
 
 def cmd_judge_land_backup(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    project = task_ref.project.checkout
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "judge")
         last = _require_judge_passed(st)
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         cur_head = head_sha(tree)
         if cur_head != last["head"]:
@@ -362,10 +388,10 @@ def cmd_judge_land_backup(args: Any) -> int:
 
 
 def cmd_judge_land_verify(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "judge")
         last = _require_judge_passed(st)
         backup = _current_land_backup(st, last)
@@ -375,7 +401,7 @@ def cmd_judge_land_verify(args: Any) -> int:
                 f"create a backup for current verdict (cycle {last['cycle']}, HEAD {last['head'][:12]}) before verifying land",
                 f"run `runweld judge land backup {tid}`",
             )
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         matches, info = verify_land_tree(tree, st["branch"], backup)
         if not matches:
             st["judge"]["land"]["stops"].append({"kind": "tree-diff", **info})
@@ -397,11 +423,11 @@ def cmd_judge_land_verify(args: Any) -> int:
 
 
 def cmd_judge_land_accept_diff(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     note = require_nonempty(args.note, "--note")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "judge")
         last = _require_judge_passed(st)
         backup = _current_land_backup(st, last)
@@ -411,7 +437,7 @@ def cmd_judge_land_accept_diff(args: Any) -> int:
                 f"no backup exists for current verdict (cycle {last['cycle']}, HEAD {last['head'][:12]})",
                 f"run `runweld judge land backup {tid}`",
             )
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         _matches, info = verify_land_tree(tree, st["branch"], backup)
         st["judge"]["land"]["verified"] = {**info, "diff_accepted_note": note}
         transition(st, "human-gate", action="judge.land.accept-diff", detail=note)
@@ -424,10 +450,10 @@ def cmd_judge_land_accept_diff(args: Any) -> int:
 
 def cmd_judge_land_revert(args: Any) -> int:
     """Strictly allowed ONLY in `judge` or `human-gate` — NEVER after `finish`/`merged` (closes 7.3 Hole #15!)."""
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "judge", "human-gate")
         backups = st["judge"]["land"]["backups"]
         if not backups:
@@ -439,7 +465,7 @@ def cmd_judge_land_revert(args: Any) -> int:
             target_backup = _current_land_backup(st, last)
         if target_backup is None:
             target_backup = backups[-1]
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         restored = revert_land_backup(tree, st["branch"], target_backup)
         st["judge"]["land"]["verified"] = None
         st["human_gate"]["page"] = None
@@ -462,9 +488,10 @@ def cmd_human_gate_guide(_args: Any) -> int:
 
 
 def cmd_human_gate_page_write(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     if args.guide_file:
         p = Path(args.guide_file)
         if not p.is_file():
@@ -473,12 +500,12 @@ def cmd_human_gate_page_write(args: Any) -> int:
     else:
         guide_text = require_nonempty(args.guide or "", "--guide")
 
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "human-gate")
         land_v = st["judge"]["land"].get("verified")
         if not land_v:
             raise RunweldError("no-land", "verify land before publishing human-gate page", f"run `runweld judge land verify {tid}`")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         require_clean_tree(tree)
         cur_head = head_sha(tree)
@@ -502,9 +529,9 @@ def cmd_human_gate_page_write(args: Any) -> int:
 
 
 def cmd_human_gate_page_show(args: Any) -> int:
-    project = require_project_root()
-    tid, tdir = resolve_task_dir(project, args.id)
-    st = load_state(tdir)
+    task_ref = _resolve_task(args)
+    tid = task_ref.task_id
+    st = load_state(task_ref)
     page = st["human_gate"].get("page")
     if not page:
         raise RunweldError("no-page", f"no human-gate page published yet for `{tid}`")
@@ -517,12 +544,13 @@ def cmd_human_gate_page_show(args: Any) -> int:
 
 def cmd_human_gate_note_add(args: Any) -> int:
     """Strictly disallowed in draft/discovery/merged (closes 7.3 Hole #10!)."""
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     if args.cause not in NOTE_CAUSES:
         raise RunweldError("bad-cause", f"invalid cause {args.cause!r}")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "build", "review", "judge", "human-gate")
         n = len(st["notes"]) + 1
         note = {
@@ -542,10 +570,10 @@ def cmd_human_gate_note_add(args: Any) -> int:
 
 
 def cmd_human_gate_note_edit(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tdir = task_ref.task_dir
+    with mutate_state(task_ref) as st:
         require_stage(st, "build", "review", "judge", "human-gate")
         note = next((x for x in st["notes"] if x["n"] == args.n), None)
         if not note:
@@ -568,10 +596,10 @@ def cmd_human_gate_note_edit(args: Any) -> int:
 
 
 def cmd_human_gate_note_drop(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tdir = task_ref.task_dir
+    with mutate_state(task_ref) as st:
         require_stage(st, "build", "review", "judge", "human-gate")
         note = next((x for x in st["notes"] if x["n"] == args.n), None)
         if not note:
@@ -593,18 +621,18 @@ def _write_notes_md(tdir: Path, st: dict[str, Any]) -> None:
 
 
 def cmd_human_gate_accept(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     by = require_single_line(args.by, "--by")
     words = require_nonempty(args.words, "--words")
 
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "human-gate")
         page = st["human_gate"].get("page")
         if not page:
             raise RunweldError("no-page", "publish the human-gate page before accepting", f"run `runweld human-gate page write {tid} ...`")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         require_clean_tree(tree)
         cur_head = head_sha(tree)
@@ -647,12 +675,12 @@ def _finalize_branches(project: Path, st: dict[str, Any]) -> tuple[list[str], bo
     return deleted_backups, deleted_branch
 
 
-def _complete_merge_and_cleanup(project: Path, tdir: Path, st: dict[str, Any]) -> dict[str, Any]:
-    leftovers = cleanup_task_worktree(project, tdir, st)
+def _complete_merge_and_cleanup(task_ref: TaskRef, st: dict[str, Any]) -> dict[str, Any]:
+    leftovers = cleanup_task_worktree(task_ref, st)
     deleted_backups: list[str] = []
     deleted_branch = False
     if not leftovers:
-        deleted_backups, deleted_branch = _finalize_branches(project, st)
+        deleted_backups, deleted_branch = _finalize_branches(task_ref.project.checkout, st)
     st["status"] = "merged"
     st["finish"]["merged_at"] = utc_now()
     st["finish"]["cleanup_pending"] = leftovers
@@ -661,15 +689,16 @@ def _complete_merge_and_cleanup(project: Path, tdir: Path, st: dict[str, Any]) -
 
 
 def cmd_finish_apply(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    project = task_ref.project.checkout
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "finish")
         acc = st["human_gate"].get("acceptance")
         if not acc:
             raise RunweldError("not-accepted", "human acceptance is required before finish")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         require_clean_tree(tree)
         if head_sha(tree) != acc["head"]:
@@ -690,7 +719,7 @@ def cmd_finish_apply(args: Any) -> int:
 
         msg = (st["human_gate"].get("page") or {}).get("message")
         merge_info = local_merge(project, branch=st["branch"], target=fin["target"], how=how, message=msg)
-        cleanup = _complete_merge_and_cleanup(project, tdir, st)
+        cleanup = _complete_merge_and_cleanup(task_ref, st)
         payload = {"id": tid, "status": "merged", **merge_info, **cleanup}
 
     lines = [f"Merged `{st['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
@@ -703,13 +732,13 @@ def cmd_finish_apply(args: Any) -> int:
 
 
 def cmd_finish_link(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     url = require_single_line(args.url, "URL")
     if not url.startswith(("http://", "https://")):
         raise RunweldError("bad-url", f"expected an http(s) PR/MR URL, got {url!r}")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "finish")
         if not st["human_gate"].get("acceptance"):
             raise RunweldError("not-accepted", "human acceptance is required before linking a PR/MR")
@@ -723,14 +752,14 @@ def cmd_finish_link(args: Any) -> int:
 
 
 def cmd_finish_confirm(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "finish")
         if not st["finish"].get("request_url"):
             raise RunweldError("no-request-url", "link the PR/MR URL before confirming merge", f"run `runweld finish link {tid} <URL>`")
-        cleanup = _complete_merge_and_cleanup(project, tdir, st)
+        cleanup = _complete_merge_and_cleanup(task_ref, st)
     lines = [f"Confirmed merge of `{tid}` ({st['finish']['request_url']})."]
     if cleanup["cleanup_pending"]:
         lines.append(f"Cleanup pending: {', '.join(cleanup['cleanup_pending'])}. Run `runweld finish cleanup {tid}`.")
@@ -739,14 +768,15 @@ def cmd_finish_confirm(args: Any) -> int:
 
 def cmd_finish_cleanup(args: Any) -> int:
     """Retry cleanup ONLY when status == merged and cleanup_pending is non-empty."""
-    project = require_project_root()
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    project = task_ref.project.checkout
+    tid = task_ref.task_id
     deleted_backups: list[str] = []
     deleted_branch = False
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         if st["status"] != "merged":
             raise RunweldError("not-merged", f"task `{tid}` is `{st['status']}`, not `merged`")
-        leftovers = cleanup_task_worktree(project, tdir, st)
+        leftovers = cleanup_task_worktree(task_ref, st)
         st["finish"]["cleanup_pending"] = leftovers
         if not leftovers:
             deleted_backups, deleted_branch = _finalize_branches(project, st)

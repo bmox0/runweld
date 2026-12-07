@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -9,15 +10,24 @@ from typing import Any
 from runweld.engine.machine import (
     has_open_questions,
     record_history,
-    require_onboarded,
+    require_registered,
     require_stage,
     transition,
 )
 from runweld.errors import RunweldError
-from runweld.git_ops.verify import head_sha, require_on_branch, require_project_root
+from runweld.factory.models import TaskRef
+from runweld.git_ops.verify import head_sha, require_on_branch
 from runweld.guides.loader import load_stage_guide
 from runweld.state.schema import require_nonempty
-from runweld.state.store import mutate_state, resolve_task_dir
+from runweld.state.store import mutate_state, resolve_task_ref, task_worktree_path
+
+
+def _resolve_task(args: argparse.Namespace) -> TaskRef:
+    return resolve_task_ref(
+        factory_name=getattr(args, "factory", None),
+        project_slug=getattr(args, "project", None),
+        task_id=getattr(args, "id", None),
+    )
 
 
 def _emit(payload: dict[str, Any], *, as_json: bool, msg: str) -> int:
@@ -28,11 +38,12 @@ def _emit(payload: dict[str, Any], *, as_json: bool, msg: str) -> int:
     return 0
 
 
-def _resolve_artifact(project: Path, task_dir: Path, raw_path: str) -> str:
+def _resolve_artifact(task_ref: TaskRef, raw_path: str) -> str:
     p = Path(raw_path)
+    task_dir = task_ref.task_dir
     if not p.is_absolute():
-        # Check relative to task_dir/artifacts, task_dir, or cwd
-        for base in (task_dir / "artifacts", task_dir, Path.cwd(), project):
+        # Check relative to task_dir/artifacts, task_dir, cwd, worktree, or project checkout
+        for base in (task_dir / "artifacts", task_dir, Path.cwd(), task_ref.worktree, task_ref.project.checkout):
             cand = (base / p).resolve()
             if cand.is_file():
                 p = cand
@@ -56,10 +67,10 @@ def cmd_grill_guide(_args: Any) -> int:
 
 
 def cmd_grill_start(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if st["bug"]:
             raise RunweldError(
@@ -76,10 +87,10 @@ def cmd_grill_start(args: Any) -> int:
 
 
 def cmd_grill_save(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if st["bug"]:
             raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld grill bug save {tid}`")
@@ -100,11 +111,11 @@ def cmd_grill_save(args: Any) -> int:
 
 
 def cmd_grill_done(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if st["bug"]:
             raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld grill bug done {tid}`")
@@ -131,11 +142,11 @@ def cmd_grill_done(args: Any) -> int:
 
 
 def cmd_grill_skip(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     reason = require_nonempty(args.reason, "--reason")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if st["bug"]:
             raise RunweldError("cannot-skip-bug", "bug reproduction cannot be skipped", f"use `runweld grill bug start {tid}`")
@@ -165,8 +176,8 @@ def cmd_grill_bug_guide(_args: Any) -> int:
     return 0
 
 
-def _require_bug_base(project: Path, st: dict[str, Any]) -> None:
-    tree = project / st["worktree"]
+def _require_bug_base(task_ref: TaskRef, st: dict[str, Any]) -> None:
+    tree = task_worktree_path(task_ref, st)
     require_on_branch(tree, st["branch"])
     if head_sha(tree) != st["base"]:
         raise RunweldError(
@@ -177,14 +188,14 @@ def _require_bug_base(project: Path, st: dict[str, Any]) -> None:
 
 
 def cmd_grill_bug_start(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if not st["bug"]:
             raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill start {tid}`")
-        _require_bug_base(project, st)
+        _require_bug_base(task_ref, st)
         bucket = st["discovery"]["bug"]
         if bucket["status"] == "active":
             return _emit(bucket, as_json=args.json, msg=f"Bug reproduction already active for `{tid}`.")
@@ -194,14 +205,14 @@ def cmd_grill_bug_start(args: Any) -> int:
 
 
 def cmd_grill_bug_save(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if not st["bug"]:
             raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill save {tid}`")
-        _require_bug_base(project, st)
+        _require_bug_base(task_ref, st)
         bucket = st["discovery"]["bug"]
         if bucket["status"] != "active":
             raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld grill bug start {tid}` first")
@@ -219,17 +230,17 @@ def cmd_grill_bug_save(args: Any) -> int:
 
 
 def cmd_grill_bug_done(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
     command = require_nonempty(args.command, "--command")
-    artifact = _resolve_artifact(project, tdir, require_nonempty(args.artifact, "--artifact"))
-    with mutate_state(tdir) as st:
+    artifact = _resolve_artifact(task_ref, require_nonempty(args.artifact, "--artifact"))
+    with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if not st["bug"]:
             raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill done {tid}`")
-        _require_bug_base(project, st)
+        _require_bug_base(task_ref, st)
         bucket = st["discovery"]["bug"]
         if bucket["status"] != "active":
             raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld grill bug start {tid}` first")
@@ -259,10 +270,10 @@ def cmd_prototype_guide(_args: Any) -> int:
 
 
 def cmd_prototype_start(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
         bucket = st["discovery"]["prototype"]
         if bucket["status"] == "active":
@@ -273,10 +284,10 @@ def cmd_prototype_start(args: Any) -> int:
 
 
 def cmd_prototype_save(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
         bucket = st["discovery"]["prototype"]
         if bucket["status"] != "active":
@@ -284,7 +295,7 @@ def cmd_prototype_save(args: Any) -> int:
         if args.result is not None:
             bucket["result"] = require_nonempty(args.result, "--result")
         if args.artifact is not None:
-            bucket["artifact"] = _resolve_artifact(project, tdir, args.artifact)
+            bucket["artifact"] = _resolve_artifact(task_ref, args.artifact)
         if args.clear_questions:
             bucket["questions"] = []
         if args.question:
@@ -297,11 +308,11 @@ def cmd_prototype_save(args: Any) -> int:
 
 
 def cmd_prototype_done(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
         bucket = st["discovery"]["prototype"]
         if bucket["status"] != "active":
@@ -311,7 +322,7 @@ def cmd_prototype_done(args: Any) -> int:
             raise RunweldError("open-questions", f"{len(open_qs)} open question(s) remain", "resolve and clear questions before completing")
         artifact = bucket.get("artifact")
         if args.artifact:
-            artifact = _resolve_artifact(project, tdir, args.artifact)
+            artifact = _resolve_artifact(task_ref, args.artifact)
         # FIXES 7.3.0 REGRESSION #2: required prototype MUST have an existing artifact!
         if not artifact:
             raise RunweldError(
@@ -331,11 +342,11 @@ def cmd_prototype_done(args: Any) -> int:
 
 
 def cmd_prototype_skip(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
     reason = require_nonempty(args.reason, "--reason")
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
         if st["route"]["prototype"] == "take":
             raise RunweldError("route-required", "prototype is required by task route (`take`) and cannot be skipped", f"run `runweld prototype start {tid}`")

@@ -42,11 +42,11 @@ ROLE_GUIDES: dict[str, str] = {
     "judge": "agents/judge.md",
 }
 
-V8_SPEC_ADDENDUM = """
+SPEC_STAGE_ADDENDUM = """
 ---
-### Runweld v8 Stage Contract (`spec` before `plan`)
-In Runweld v8, specification is its own stage **before** planning (OpenSpec-style):
-- `spec.md` defines **what & why** (product rules, invariants, Done scenarios).
+### Runweld v9 Stage Contract (`spec` before `plan`)
+In Runweld v9, specification is its own stage **before** planning (OpenSpec-style):
+- `spec.md` defines **what & why** (product rules, invariants, Done scenarios; applied to `docs/spec/` inside the target repo at `review`).
 - `plan.md` defines **how** to implement the approved spec (phases, territories, checks).
 Commands:
   runweld spec start [TASK_ID]
@@ -95,7 +95,7 @@ def load_stage_guide(stage: str) -> str:
         raise RunweldError("unknown-stage", f"no guide for stage {stage!r}", f"available: {', '.join(STAGE_GUIDES)}")
     parts = [read_guide_file(rel) for rel in STAGE_GUIDES[stage]]
     if stage == "spec":
-        parts.append(V8_SPEC_ADDENDUM)
+        parts.append(SPEC_STAGE_ADDENDUM)
     return "\n\n---\n\n".join(p.strip() for p in parts) + "\n"
 
 

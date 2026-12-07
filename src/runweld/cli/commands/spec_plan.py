@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -10,11 +11,12 @@ from typing import Any
 
 from runweld.engine.machine import (
     record_history,
-    require_onboarded,
+    require_registered,
     require_stage,
     transition,
 )
 from runweld.errors import RunweldError
+from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import (
     current_checkout_root,
     git,
@@ -22,7 +24,6 @@ from runweld.git_ops.verify import (
     norm_rel,
     paths_overlap,
     require_on_branch,
-    require_project_root,
     resolve_commit,
 )
 from runweld.guides.loader import load_stage_guide
@@ -41,15 +42,39 @@ from runweld.state.store import (
     load_state,
     mutate_state,
     read_task_run_toml,
-    resolve_task_dir,
+    resolve_project_ref,
+    resolve_task_ref,
     sha256_json,
     sha256_text,
+    task_worktree_path,
 )
 
 PHASE_HEAD_RE = re.compile(r"^###\s+Phase\s+(\d+)\s*[:—-]\s*(.+)$")
 DONE_ITEM_RE = re.compile(r"^\s*(\d+)\.\s+(.+)$")
 GATE_RE = re.compile(r"^Gate\s*:\s*(small|normal)\b", re.IGNORECASE)
 SUMMARY_MAX_WORDS = 350
+
+
+def _resolve_task(args: argparse.Namespace) -> TaskRef:
+    return resolve_task_ref(
+        factory_name=getattr(args, "factory", None),
+        project_slug=getattr(args, "project", None),
+        task_id=getattr(args, "id", None),
+    )
+
+
+def _resolve_spec_checkout(args: argparse.Namespace) -> Path:
+    factory_name = getattr(args, "factory", None)
+    project_slug = getattr(args, "project", None)
+    if factory_name or project_slug:
+        proj = resolve_project_ref(
+            factory_name=factory_name,
+            project_slug=project_slug,
+            required=True,
+        )
+        assert proj is not None
+        return proj.checkout
+    return current_checkout_root()
 
 
 def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str]) -> int:
@@ -71,14 +96,14 @@ def cmd_spec_guide(_args: Any) -> int:
 
 
 def cmd_spec_list(args: Any) -> int:
-    checkout = current_checkout_root()
+    checkout = _resolve_spec_checkout(args)
     items = list_specs(checkout)
     lines = [f"{i['id']:<32} {i['summary']}" for i in items] or ["No product rules in docs/spec/ yet."]
     return _emit(items, as_json=args.json, lines=lines)
 
 
 def cmd_spec_show(args: Any) -> int:
-    checkout = current_checkout_root()
+    checkout = _resolve_spec_checkout(args)
     item = show_spec(checkout, args.rule_id)
     lines = [f"# {item['id']}"]
     if item.get("about"):
@@ -94,11 +119,12 @@ def cmd_spec_show(args: Any) -> int:
 
 
 def cmd_spec_start(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "spec")
         if not spec_file.exists():
             atomic_write_text(spec_file, SPEC_DRAFT_TEMPLATE.format(title=st["goal"]))
@@ -115,13 +141,14 @@ def cmd_spec_start(args: Any) -> int:
 
 
 def cmd_spec_check(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "spec", "plan")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         base = resolve_commit(tree, args.base) if args.base else st["base"]
         checked = check_spec_draft(tree, spec_file, base)
         st["spec"]["checked_digest"] = checked["digest"]
@@ -142,16 +169,17 @@ def cmd_spec_check(args: Any) -> int:
 
 
 def cmd_spec_approve(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     by = require_single_line(args.by, "--by")
     words = require_nonempty(args.words, "--words")
     spec_file = tdir / "spec.md"
 
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "spec", "plan")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         if args.none:
             reason = require_nonempty(args.reason or "", "--reason (required with --none)")
             if not spec_file.exists():
@@ -187,15 +215,16 @@ def cmd_spec_approve(args: Any) -> int:
 
 def cmd_spec_apply(args: Any) -> int:
     """Apply approved spec draft to docs/spec/ — STRICTLY guarded (closes 7.3 Hole #5!)."""
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "review")
         if not st["spec"].get("approved"):
             raise RunweldError("spec-unapproved", "spec has not been approved", "approve spec first")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         verify_approved_spec_digest(st, spec_file)
         res = apply_spec_draft(tree, spec_file, st["base"], st["folder"])
@@ -435,12 +464,13 @@ def cmd_plan_guide(_args: Any) -> int:
 
 
 def cmd_plan_start(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     plan_file = tdir / "plan.md"
     summary_file = tdir / "summary.md"
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "plan")
         if not st["spec"].get("approved"):
             raise RunweldError("spec-unapproved", "spec must be approved before planning", f"run `runweld spec approve {tid}`")
@@ -460,16 +490,17 @@ def cmd_plan_start(args: Any) -> int:
 
 
 def cmd_plan_compile(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     plan_file = tdir / "plan.md"
     if not plan_file.is_file():
         raise RunweldError("no-plan", f"{plan_file} does not exist", f"run `runweld plan start {tid}` first")
     text = plan_file.read_text(encoding="utf-8")
     parsed = parse_plan_markdown(text)
 
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         # Allowed in `plan` (or during `build` for controlled plan revision, NEVER `merged`!)
         require_stage(st, "plan", "build")
         if not st["spec"].get("approved"):
@@ -520,10 +551,11 @@ def cmd_plan_compile(args: Any) -> int:
 
 
 def cmd_plan_review(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    st = load_state(tdir)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
+    st = load_state(task_ref)
     require_stage(st, "plan", "build")
     verify_approved_spec_digest(st, tdir / "spec.md")
     if not st["plan"].get("compiled_digest"):
@@ -574,15 +606,16 @@ def cmd_plan_review(args: Any) -> int:
 
 def cmd_plan_approve(args: Any) -> int:
     """Record explicit human approval of the plan AND immediately open `build` (1 human stop!)."""
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
     by = require_single_line(args.by, "--by")
     words = require_nonempty(args.words, "--words")
     if args.acceptor and not args.authority:
         raise RunweldError("no-authority", "--acceptor requires --authority", "provide --authority explaining the delegation")
 
-    with mutate_state(tdir) as st:
+    with mutate_state(task_ref) as st:
         require_stage(st, "plan", "build")
         if not st["spec"].get("approved"):
             raise RunweldError("spec-unapproved", "spec must be approved before plan approval", f"run `runweld spec approve {tid}`")
@@ -602,7 +635,7 @@ def cmd_plan_approve(args: Any) -> int:
                 f"rerun `runweld plan review {tid}` and approve the current revision",
             )
 
-        # Freeze validated run.toml snapshot into state.json on approval
+        # Freeze validated run.toml snapshot into SQLite state on approval
         st["run"] = live_run
         st["plan"]["revision"] = expected_rev
         st["plan"]["status"] = "approved"
@@ -617,7 +650,7 @@ def cmd_plan_approve(args: Any) -> int:
         }
         # Decision A3: plan approve immediately opens `build` — no second human stop!
         transition(st, "build", action="plan.approve", detail=f"rev={expected_rev} by {by}")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         prim = _fmt_exec(live_run["executors"]["primary"])
         sec = _fmt_exec(live_run["executors"]["secondary"])
 
@@ -653,13 +686,13 @@ def cmd_plan_approve(args: Any) -> int:
 
 
 def cmd_plan_base(args: Any) -> int:
-    project = require_project_root()
-    require_onboarded(project)
-    tid, tdir = resolve_task_dir(project, args.id)
-    with mutate_state(tdir) as st:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
         # Strictly disallowed once finished/merged/closed!
         require_stage(st, "plan", "build", "review")
-        tree = project / st["worktree"]
+        tree = task_worktree_path(task_ref, st)
         new_base = resolve_commit(tree, args.ref)
         old_base = st["base"]
         st["base"] = new_base
