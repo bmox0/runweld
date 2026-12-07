@@ -91,6 +91,13 @@ with tempfile.TemporaryDirectory() as td:
         assert 'lang="en"' in html_text, "ui#english-interface: the dashboard declares English"
         assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped copy is English"
         assert "vue.global.prod.js" in html_text and "cdn.tailwindcss.com" in html_text
+        drawer_style = re.search(r"\.task-dialog\s*\{([^}]*)\}", html_text)
+        assert drawer_style, "ui#stage-workspace: the dashboard defines a task drawer"
+        drawer = {key.strip(): value.strip() for key, value in
+                  (rule.split(":", 1) for rule in drawer_style[1].split(";") if rule.strip())}
+        assert (drawer.get("position"), drawer.get("top"), drawer.get("right"), drawer.get("height")) == (
+            "fixed", "0", "0", "100%",
+        ), "ui#stage-workspace: the task drawer docks on the right at full height"
 
         st, _h, hz = http_get(f"{base_url}/healthz")
         assert st == 200 and json.loads(hz)["ok"] is True
@@ -322,12 +329,12 @@ assert.deepEqual(commit.commitRequests, [], 'ui#commit-inspection: dashboard pol
 const sha = build.plan.phases[0].report.commits[0];
 const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
 commit.ui.taskDialog.value = dialog;
-commit.ui.inspectCommit(sha);
+await commit.ui.inspectCommit(sha);
 assert.equal(commit.ui.selectedCommit.value, sha);
 assert.ok(dialog.open);
 commit.ui.closePanel();
 assert.equal(commit.ui.panel.value, null, 'ui#commit-inspection: closing clears the visible panel immediately');
-commit.ui.inspectCommit(sha);
+await commit.ui.inspectCommit(sha);
 assert.equal(commit.ui.panel.value, 'commit');
 const drawer = await commit.openCommit({ projectKey: 'work/project', taskId: build.id, sha });
 assert.equal(drawer.patch.value, patch, 'ui#commit-inspection: the view shows the recorded Git patch verbatim');
@@ -345,6 +352,40 @@ const failures = [];
 function regression(name, check) {
   try { check(); } catch (error) { failures.push(name + ': ' + error.message); }
 }
+await commit.ui.togglePanel('run');
+assert.equal(commit.ui.manifestStatus.value, 'frozen', 'ui#stage-workspace: approved plans freeze the manifest');
+const bounds = { getBoundingClientRect: () => ({ left: 500 }) };
+commit.ui.closeOnBackdrop({ clientX: 500, currentTarget: bounds });
+assert.ok(dialog.open, 'ui#stage-workspace: clicking the inside edge keeps the drawer open');
+commit.ui.closeOnBackdrop({ clientX: 499, currentTarget: bounds });
+assert.ok(!dialog.open, 'ui#stage-workspace: clicking outside dismisses the drawer');
+assert.equal(commit.ui.panel.value, null);
+ui.selectTask('work/project', 'feat-spec');
+assert.equal(ui.manifestStatus.value, 'editable', 'ui#stage-workspace: an unapproved manifest stays editable');
+regression('ui#stage-workspace: the run manifest highlights TOML without changing the source', () => {
+  const manifestView = commit.document({ item: commit.ui.manifest.value });
+  assert.equal(manifestView.isToml?.value, true);
+  const text = '[checks] # <note>\r\nphase = ["check #1 & <script>", true, 8]';
+  manifestView.content.value = text;
+  const tokens = Array.from(manifestView.tomlTokens?.value || []);
+  assert.equal(tokens.map(token => token.text).join(''), text);
+  assert.deepEqual(tokens.filter(token => token.kind).map(token => [token.kind, token.text]), [
+    ['section', '[checks]'], ['comment', '# <note>'], ['key', 'phase'],
+    ['string', '"check #1 & <script>"'], ['literal', 'true'], ['literal', '8'],
+  ]);
+});
+regression('ui#stage-evidence: rendered Markdown keeps inline code inside emphasis and link labels', () => {
+  const markdownView = commit.document({ item: { type: 'markdown' } });
+  const source = '**`Gate: normal`** and *`a*b`* with [`bin/runweld ] <tag>`](https://example.test)';
+  markdownView.content.value = source;
+  assert.equal(markdownView.rendered.value, '<p><strong><code>Gate: normal</code></strong> and <em><code>a*b</code></em> with '
+    + '<a target="_blank" rel="noopener noreferrer" href="https://example.test"><code>bin/runweld ] &lt;tag&gt;</code></a></p>');
+  assert.equal(markdownView.content.value, source, 'rendering leaves the text used for Copy and Source intact');
+  markdownView.content.value = '[Outer [inner `cmd`](https://inner.test)](https://outer.test)';
+  assert.equal((markdownView.rendered.value.match(/<a /g) || []).length, 1, 'link brackets cannot make nested anchors');
+  markdownView.content.value = '[`<cmd>`](javascript:alert)';
+  assert.equal(markdownView.rendered.value, '<p>[`&lt;cmd&gt;`](javascript:alert)</p>');
+});
 const body = {};
 const heading = {};
 let focused = heading;

@@ -194,10 +194,21 @@
     .text-link { color: var(--bl); text-decoration: underline; text-underline-offset: .18em; text-align: left; overflow-wrap: anywhere; }
     .brief-button { margin-left: auto; }
 
-    .task-dialog { padding: 0; width: min(860px, 84vw); max-height: 82vh; margin: auto; color: var(--c); }
+    .task-dialog {
+      position: fixed; top: 0; right: 0; left: auto; width: min(560px, 94vw); height: 100%;
+      max-width: none; max-height: none; margin: 0; padding: 0; border-width: 0 0 0 1px; border-radius: 0;
+      color: var(--c); box-shadow: 0 0 36px rgb(0 0 0 / .35);
+    }
+    .task-dialog.wide { width: min(860px, 94vw); }
     .task-dialog[open] { display: flex; flex-direction: column; }
-    .task-dialog::backdrop { background: rgb(0 0 0 / .66); }
+    .task-dialog::backdrop { background: rgb(0 0 0 / .56); backdrop-filter: blur(4px); }
+    .task-dialog > :is(.document-card,.commit-body,.event-list) { flex: 1; }
     .task-dialog > .document-card { border: 0; border-radius: 0; }
+    .task-dialog .card-head { flex: none; min-height: 58px; padding-inline: 20px; }
+    .task-dialog .card-head h2 { min-width: 0; overflow-wrap: anywhere; }
+    .task-dialog .document-card .card-head h2 { flex: none; font-family: var(--mono); }
+    .task-dialog .card-head .document-actions { margin-left: auto; }
+    .task-dialog .drawer-close { flex: none; width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; }
     .task-dialog .event-row { grid-template-columns: 115px minmax(0, 1fr); }
     .commit-body { display: flex; flex-direction: column; min-height: 0; }
     .commit-body > .document-actions { padding: 8px 14px; border-bottom: 1px solid var(--line); }
@@ -210,6 +221,23 @@
     .document-body > img { display: block; margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
     .document-preview { width: 100%; height: 100%; min-height: 160px; flex: 1; border: 0; background: #fff; }
     .source-text { margin: 0; padding: 14px 16px; min-width: max-content; font-size: 12px; }
+    .toml-source {
+      margin: 16px 20px; min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px;
+      background: var(--b2); line-height: 1.65;
+    }
+    .toml-title, .toml-copy { display: inline-flex; align-items: center; gap: 6px; }
+    .toml-title svg, .toml-copy svg { flex: none; }
+    .toml-frozen { --manifest-ink: var(--bl); }
+    .toml-editable { --manifest-ink: var(--wn); }
+    .small-tag:is(.toml-frozen,.toml-editable) {
+      color: var(--manifest-ink); background: color-mix(in oklch, var(--manifest-ink) 10%, transparent);
+      border: 1px solid color-mix(in oklch, var(--manifest-ink) 30%, var(--line));
+    }
+    .toml-section { color: var(--ac); font-weight: 650; }
+    .toml-key { color: var(--in); }
+    .toml-string { color: var(--ok); }
+    .toml-literal { color: oklch(75% .14 308); }
+    .toml-comment { color: var(--muted); font-style: italic; }
     .source-lines { margin: 0; padding: 10px 0; font-size: 12px; width: max-content; min-width: 100%; }
     .source-line { display: flex; padding-inline: 10px 16px; }
     .source-line[aria-current="location"] { background: color-mix(in oklch, var(--bl) 17%, var(--b1)); }
@@ -225,9 +253,14 @@
     .markdown ol { list-style: decimal; }
     .markdown ul { list-style: disc; }
     .markdown :is(ol,ul) { padding-left: 22px; }
-    .markdown code, .markdown pre { background: var(--b3); padding: 1px 4px; border-radius: 4px; }
-    .markdown pre { padding: 9px 12px; overflow: auto; }
-    .markdown pre code { padding: 0; }
+    .markdown :not(pre) > code {
+      background: var(--b2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px;
+      color: var(--ac); font-size: 12.2px;
+    }
+    .markdown pre {
+      background: var(--b2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+      overflow-x: auto; font-size: 12.2px; line-height: 1.55;
+    }
     .markdown blockquote { padding-left: 12px; border-left: 1px solid var(--line); color: var(--muted); }
     .markdown :is(th,td) { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
     .markdown a { color: var(--bl); text-decoration: underline; }
@@ -894,16 +927,23 @@
           </aside>
         </div>
 
-        <dialog ref="taskDialog" class="task-dialog stage-card" aria-labelledby="task-dialog-title" @cancel.prevent="closePanel">
-          <header class="card-head">
-            <h2 id="task-dialog-title">{{ panel === 'run' ? 'Run manifest' : panel === 'commit' ? 'Commit ' + selectedCommit : 'Task history' }}</h2>
-            <button class="ui-button ml-auto" autofocus @click="closePanel">Close</button>
-          </header>
-          <document-view v-if="panel === 'run'" :project-key="task.project_key" :task-id="task.id" :item="manifest" title="run.toml"
+        <dialog ref="taskDialog" class="task-dialog stage-card" :class="{ wide: panel === 'commit' }"
+          aria-labelledby="task-dialog-title" @cancel.prevent="closePanel" @click.self="closeOnBackdrop">
+          <document-view v-if="panel === 'run'" :project-key="task.project_key" :task-id="task.id" :item="manifest"
+            title="run.toml" heading-id="task-dialog-title" :status="manifestStatus"
             :version="documentVersion(manifest)" :refresh="evidenceRefresh" @copy="copyCmd" :copy-result="copyResult">
+            <template #actions>
+              <button class="ui-button drawer-close" type="button" aria-label="Close" autofocus @click="closePanel">×</button>
+            </template>
           </document-view>
-          <commit-view v-else-if="panel === 'commit'" :key="(task.uid || task.id) + ':' + selectedCommit" :project-key="task.project_key" :task-id="task.id" :sha="selectedCommit"></commit-view>
-          <history-list v-else :events="task.history"></history-list>
+          <template v-else-if="panel">
+            <header class="card-head">
+              <h2 id="task-dialog-title">{{ panel === 'commit' ? 'Commit ' + selectedCommit : 'Task history' }}</h2>
+              <button class="ui-button drawer-close ml-auto" type="button" aria-label="Close" autofocus @click="closePanel">×</button>
+            </header>
+            <commit-view v-if="panel === 'commit'" :key="(task.uid || task.id) + ':' + selectedCommit" :project-key="task.project_key" :task-id="task.id" :sha="selectedCommit"></commit-view>
+            <history-list v-else :events="task.history"></history-list>
+          </template>
         </dialog>
       </div>
     </main>
@@ -1004,18 +1044,46 @@
     const htmlEscape = (value) => String(value).replace(/[&<>"']/g, c =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+    const tomlPattern = new RegExp([
+      /(?<section>^[\t ]*\[{1,2}[^#\r\n]+\]{1,2}(?=[\t ]*(?:#|$)))/,
+      /(?<key>(?<![\w-])[\w-]+(?=[\t ]*=))/,
+      /(?<string>"""(?:\\[\s\S]|(?!"""|\\)[\s\S])*"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')/,
+      /(?<comment>#[^\r\n]*)/,
+      /(?<literal>(?<![\w.])(?:true|false|[+-]?\d[\d_]*(?:\.[\d_]+)?)(?![\w.]))/,
+    ].map(pattern => pattern.source).join('|'), 'gm');
+    function highlightToml(text) {
+      const tokens = [];
+      let end = 0;
+      for (const match of text.matchAll(tomlPattern)) {
+        if (match.index > end) tokens.push({ text: text.slice(end, match.index) });
+        tokens.push({ kind: Object.keys(match.groups).find(kind => match.groups[kind] !== undefined), text: match[0] });
+        end = match.index + match[0].length;
+      }
+      if (end < text.length) tokens.push({ text: text.slice(end) });
+      return tokens;
+    }
+
+    const codeOrTick = /`(?:[^`]+`|(?![^`]+`))/.source;
+    const emphasisText = '(?:' + codeOrTick + '|[^*`])+';
+    const linkText = '(?:' + codeOrTick + '|[^\\[\\]`])+';
+    const markdownTokens = new RegExp([
+      /`([^`]+)`/.source,
+      '\\*\\*(' + emphasisText + ')\\*\\*',
+      '\\*(' + emphasisText + ')\\*',
+      '\\[(' + linkText + ')\\]\\(([^)\\s]+)\\)',
+    ].join('|'), 'g');
+
     // Workflow documents are untrusted text. Only generated tags reach v-html.
     function markdown(text) {
-      const inline = (line) => {
-        const tokens = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+      const inline = (line, links = true) => {
         let out = '', end = 0;
-        for (const match of line.matchAll(tokens)) {
+        for (const match of line.matchAll(markdownTokens)) {
           const [whole, code, bold, italic, label, url] = match;
           out += htmlEscape(line.slice(end, match.index));
           if (code) out += '<code>' + htmlEscape(code) + '</code>';
-          else if (bold) out += '<strong>' + htmlEscape(bold) + '</strong>';
-          else if (italic) out += '<em>' + htmlEscape(italic) + '</em>';
-          else if (safeWebUrl(url)) out += '<a target="_blank" rel="noopener noreferrer" href="' + htmlEscape(url) + '">' + htmlEscape(label) + '</a>';
+          else if (bold) out += '<strong>' + inline(bold, links) + '</strong>';
+          else if (italic) out += '<em>' + inline(italic, links) + '</em>';
+          else if (links && safeWebUrl(url)) out += '<a target="_blank" rel="noopener noreferrer" href="' + htmlEscape(url) + '">' + inline(label, false) + '</a>';
           else out += htmlEscape(whole);
           end = match.index + whole.length;
         }
@@ -1164,7 +1232,7 @@
     };
 
     const DocumentView = {
-      props: ['projectKey', 'taskId', 'item', 'title', 'status', 'version', 'refresh', 'copyResult'],
+      props: ['projectKey', 'taskId', 'item', 'title', 'headingId', 'status', 'version', 'refresh', 'copyResult'],
       emits: ['copy'],
       setup(props) {
         const root = ref(null);
@@ -1175,10 +1243,12 @@
         const isHtml = computed(() => props.item?.type === 'html');
         const isImage = computed(() => props.item?.type === 'image');
         const isMarkdown = computed(() => props.item?.type === 'markdown');
+        const isToml = computed(() => props.item?.id === 'plan:run.toml');
         const showingPreview = computed(() => isHtml.value && mode.value === 'rendered');
         const previewUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'preview', props.refresh));
         const imageUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'image', props.refresh));
         const rendered = computed(() => markdown(content.value || ''));
+        const tomlTokens = computed(() => highlightToml(content.value || ''));
         const numbered = computed(() => (content.value || '').split(/\r\n|\r|\n/));
         const unavailable = computed(() => !props.item || props.item.available === false);
         const hasModes = computed(() => isHtml.value || isMarkdown.value);
@@ -1213,25 +1283,38 @@
               if (!request.signal.aborted) error.value = 'Could not load this evidence. Refresh to try again.';
             }
           }, { immediate: true });
-        return { root, body, content, mode, error, isImage, showingPreview, previewUrl, imageUrl, hasModes, isMarkdown, rendered,
+        return { root, body, content, mode, error, isImage, showingPreview, previewUrl, imageUrl, hasModes, isMarkdown, isToml, rendered, tomlTokens,
           numbered, unavailable, copyLabel, statusClass, statusLabel, ...useFullscreen(root) };
       },
       template: `
         <section class="stage-card document-card" ref="root" @fullscreenchange="trackFullscreen">
           <header class="card-head">
-            <h2>{{ title }}</h2>
-            <span v-if="status" class="small-tag" :class="statusClass(status)">{{ statusLabel(status) }}</span>
+            <h2 :id="headingId" :class="{ 'toml-title': isToml }">
+              <svg v-if="isToml" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6m-10 5-2 2 2 2m4 0 2-2-2-2"/>
+              </svg>{{ title }}
+            </h2>
+            <span v-if="status" class="small-tag" :class="isToml ? 'toml-' + status : statusClass(status)">{{ statusLabel(status) }}</span>
             <span v-if="item?.type === 'source'" class="small-tag mono">Line {{ item.line }}</span>
-            <div class="document-actions" v-if="!unavailable">
-              <template v-if="hasModes">
-                <button class="ui-button" :aria-pressed="mode === 'rendered'" @click="mode = 'rendered'">{{ isMarkdown ? 'Rendered' : 'Preview' }}</button>
-                <button class="ui-button" :aria-pressed="mode === 'raw'" @click="mode = 'raw'">Source</button>
+            <div class="document-actions" v-if="!unavailable || $slots.actions">
+              <template v-if="!unavailable">
+                <template v-if="hasModes">
+                  <button class="ui-button" :aria-pressed="mode === 'rendered'" @click="mode = 'rendered'">{{ isMarkdown ? 'Rendered' : 'Preview' }}</button>
+                  <button class="ui-button" :aria-pressed="mode === 'raw'" @click="mode = 'raw'">Source</button>
+                </template>
+                <template v-if="showingPreview">
+                  <button class="ui-button" @click="toggleFullscreen">{{ fullscreen ? 'Exit fullscreen' : 'Fullscreen' }}</button>
+                  <a class="ui-button" :href="previewUrl" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
+                </template>
+                <button v-else-if="!isImage && content !== null && !error" class="ui-button" :class="{ 'toml-copy': isToml }" @click="$emit('copy', content)">
+                  <svg v-if="isToml" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/>
+                  </svg>{{ copyLabel }}
+                </button>
               </template>
-              <template v-if="showingPreview">
-                <button class="ui-button" @click="toggleFullscreen">{{ fullscreen ? 'Exit fullscreen' : 'Fullscreen' }}</button>
-                <a class="ui-button" :href="previewUrl" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
-              </template>
-              <button v-else-if="!isImage && content !== null && !error" class="ui-button" @click="$emit('copy', content)">{{ copyLabel }}</button>
+              <slot name="actions"></slot>
             </div>
           </header>
           <p v-if="fullscreenError" class="empty-copy" role="status">{{ fullscreenError }}</p>
@@ -1243,6 +1326,8 @@
             <p v-else-if="content === null" class="card-body ink-muted" role="status">Loading evidence…</p>
             <p v-else-if="!content" class="card-body ink-muted">This file is empty.</p>
             <div v-else-if="isMarkdown && mode === 'rendered'" class="markdown" v-html="rendered"></div>
+            <pre v-else-if="isToml" class="source-text toml-source"><code><span v-for="(token, index) in tomlTokens"
+              :key="index" :class="token.kind && 'toml-' + token.kind" v-text="token.text"></span></code></pre>
             <pre v-else-if="item.type === 'source'" class="source-lines"><code><span v-for="(line, index) in numbered" :key="index" class="source-line"
               :aria-current="index + 1 === item.line ? 'location' : null"><span class="line-number" aria-hidden="true">{{ index + 1 }}</span><span>{{ line || ' ' }}</span></span></code></pre>
             <pre v-else class="source-text"><code v-text="content"></code></pre>
@@ -1618,6 +1703,7 @@
           .map(index => task.value.history[index]).filter(Boolean));
         const grill = computed(() => task.value?.discovery?.[task.value.bug ? 'bug' : 'grill'] || {});
         const manifest = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:run.toml'));
+        const manifestStatus = computed(() => task.value?.plan?.approved ? 'frozen' : 'editable');
         const gateGuide = computed(() => stageFiles.value.find(file => file.id === 'human-gate:guide.md'));
         const activePhaseObj = computed(() => {
           const phases = task.value?.plan?.phases || [];
@@ -1855,18 +1941,23 @@
           historyOpen.value = true;
           rememberSelection();
         }
-        function togglePanel(id) {
+        async function togglePanel(id) {
           panel.value = id;
-          if (!taskDialog.value.open) taskDialog.value.showModal();
+          await nextTick();
+          const dialog = taskDialog.value;
+          if (panel.value === id && dialog && !dialog.open) dialog.showModal();
         }
         function closePanel() {
           taskDialog.value?.close();
           panel.value = null;
         }
+        function closeOnBackdrop(event) {
+          if (event.clientX < event.currentTarget.getBoundingClientRect().left) closePanel();
+        }
         function inspectCommit(sha) {
           setArtifactGroupOpen('diffs', true);
           selectedCommit.value = sha;
-          togglePanel('commit');
+          return togglePanel('commit');
         }
         function toggleArchive() { archiveOverride.value = !showArchive.value; }
         function toggleRefresh() {
@@ -1891,10 +1982,10 @@
           tasks, waitingTasks, runningTasks, archiveTasks, taskGroups, showArchive, toggleArchive,
           task, sidebarMini, autoRefresh, toggleRefresh, projectHref, taskHref, selectProject, selectTask, followProject, followTask,
           projectDotColor, taskBadge, taskStatusLabel,
-          taskStages, viewedStage, currentViewState, panel, taskDialog, togglePanel, closePanel,
+          taskStages, viewedStage, currentViewState, panel, taskDialog, togglePanel, closePanel, closeOnBackdrop,
           selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
-          artifact, artifactLabel, selectArtifact, stageHistory, grill, manifest, gateGuide, evidenceRefresh,
+          artifact, artifactLabel, selectArtifact, stageHistory, grill, manifest, manifestStatus, gateGuide, evidenceRefresh,
           selectedPhase, activePhaseObj, phaseBrief, phaseDecisions, phaseIds, dag, dagLayout, documentVersion,
           reviewCycles, reviewCycle, reviewCycleId, findingFilter, findingFilters, visibleFindings, reviewChecks, checkHistory, reviewCounts, findingFile, captureFile,
           verdicts, roundNotes, roundBrief,

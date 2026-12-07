@@ -25,6 +25,7 @@ Done: Open a project with a checkpoint, a running build, and a completed task. E
 Each task shows its goal, branch, primary and secondary executors, manifest, task history, and copyable next command. The timeline distinguishes completed, waiting for a person, running, future and skipped stages. Rounds appears only when a round exists. Selecting a stage changes the view while preserving the actual workflow stage. The A3 workspace puts selectable stage artifacts on the left, the selected content in the center, and stage history on the right. Widgets scroll independently with thin scrollbars. Missing or future records have explicit empty states.
 Why: The operator can investigate an earlier stage without advancing the task or losing context.
 Done: Inspect an earlier stage and a future stage, then return to the active stage. Open the manifest and both history views. Scrolling a long document leaves the timeline, stage history and page in place.
+Done: On tasks before and after plan approval, open `run.toml` in a full-height right drawer with one header, the matching Editable or Frozen badge, highlighted TOML also visible in the Plan viewer, and Copy that preserves the source verbatim.
 Done: On standard and wide desktops, buttons are pill-shaped except for Stage artifacts list choices, which have 6 px corners and a subtle fill without a visible border on hover or when selected. Status backgrounds have a subtle matching tint near 10% opacity, and completed and adjacent arrows are legible. Green means completed, orange means waiting for a person, and blue means running. Keyboard focus is visible within the shape of the control.
 
 ## stage-evidence
@@ -34,6 +35,7 @@ Stage artifacts puts the stage overview shortcut first, when present. Mixed or l
 Why: The main evidence and its context can be read together without duplicate status panels.
 Done: Switch between two HTML artifacts, expand and restore the preview, then open it separately. Read a spec and switch among all three plan documents. Selecting a file only changes the central content; unavailable files have an explanatory state.
 Done: Open a Review with images, briefs, source-line findings and patches. Collapse Images with the keyboard and let the dashboard poll without losing focus or the selected item. Follow a capture or finding link into a closed group and check that it opens the exact artifact. Open a recorded commit in the drawer and a patch file in the file viewer.
+Done: In Rendered Markdown, check that inline code is orange and bordered even inside emphasis and link labels, fenced code stays in a separate bordered block, and Source and Copy preserve the original text.
 
 ## phase-board
 
