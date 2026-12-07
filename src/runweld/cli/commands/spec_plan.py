@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from runweld.engine.machine import (
+    herdr_handoff_commands,
     record_history,
     require_registered,
     require_stage,
@@ -662,11 +663,20 @@ def cmd_plan_approve(args: Any) -> int:
         f"Build is now open (`stage = build`).",
     ]
     if herdr_ws:
+        cmds = herdr_handoff_commands(
+            tid,
+            tree,
+            tdir / "briefs" / "build-handoff.md",
+            herdr_ws,
+            live_run["executors"]["primary"],
+        )
         lines.extend(
             [
-                "Handoff build to a fresh herdr tab using the approved executors:",
-                f'  herdr tab create --workspace "{herdr_ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus',
-                f"  runweld task handoff {tid} --kind herdr --workspace {herdr_ws} --pane <NEW_PANE>",
+                "Handoff build to a fresh herdr tab using the approved executors (do NOT run build/review/judge in this tab):",
+                f"  1. {cmds['tab_create']}",
+                f"  2. {cmds['record']}",
+                f"  3. {cmds['agent_start']}",
+                f"  4. {cmds['agent_prompt']}",
             ]
         )
     else:

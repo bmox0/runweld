@@ -72,9 +72,13 @@ AGENT_HELP = """# Runweld v9 Agent Guide
    - `spec` defines **what & why** (`spec.md` -> `docs/spec/`).
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs checks, code review, and E2E verify **in parallel**; record every check via `runweld review checks record`.
-6. Human checkpoints: `project onboard`, `grill` / `grill bug`, `prototype`, `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
-7. Available guides (`runweld help guide <topic>`): {guides}
-8. Available roles (`runweld help role <name>`): {roles}
+6. Build-session isolation inside Herdr (`HERDR_WORKSPACE_ID` set):
+   - After `plan approve`, NEVER run `build`, `review`, or `judge` commands in the planning/orchestrator tab.
+   - Always launch a dedicated build tab: `herdr tab create` -> `runweld task handoff <id> --kind herdr --workspace <WS> --pane <PANE> --agent build-<id>` -> `herdr agent start` -> `herdr agent prompt`.
+   - Any non-`herdr` override (`local`/`native`/`manual`) inside Herdr requires explicit human approval (`--by`, `--words`, `--note`). Replacing an existing handoff requires `--force`.
+7. Human checkpoints: `project onboard`, `grill` / `grill bug`, `prototype`, `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
+8. Available guides (`runweld help guide <topic>`): {guides}
+9. Available roles (`runweld help role <name>`): {roles}
 """
 
 

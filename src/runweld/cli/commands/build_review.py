@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 from typing import Any
 
 from runweld.engine.machine import (
     record_history,
+    require_build_handoff_in_herdr,
     require_registered,
     require_stage,
     transition,
@@ -237,33 +237,6 @@ def _fmt_exec(ec: dict[str, Any]) -> str:
     return " / ".join(parts)
 
 
-def _require_build_handoff_in_herdr(task_ref: TaskRef, st: dict[str, Any]) -> None:
-    """When running inside a Herdr workspace, enforce recorded build tab handoff and pane ownership."""
-    ws = os.environ.get("HERDR_WORKSPACE_ID")
-    if not ws:
-        return
-    tid = st["id"]
-    tree = task_worktree_path(task_ref, st)
-    handoff = st.get("build_handoff")
-    if not handoff:
-        raise RunweldError(
-            "handoff-required",
-            f"herdr workspace `{ws}` detected, but no build session handoff is recorded for `{tid}`",
-            (
-                f'open a new herdr tab (`herdr tab create --workspace "{ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus`), '
-                f"record it via `runweld task handoff {tid} --kind herdr --workspace {ws} --pane <NEW_PANE>`, "
-                f"or obtain explicit human approval for same-tab build via `runweld task handoff {tid} --kind local --by <Human> --words <Approval> --note \"<reason>\"`"
-            ),
-        )
-    cur_pane = os.environ.get("HERDR_PANE_ID")
-    if handoff.get("kind") == "herdr" and cur_pane and handoff.get("pane") and cur_pane != handoff["pane"]:
-        raise RunweldError(
-            "wrong-herdr-pane",
-            f"current herdr pane `{cur_pane}` does not match the recorded build pane `{handoff['pane']}` for `{tid}`",
-            f"run build commands inside herdr pane `{handoff['pane']}` (or update handoff via `runweld task handoff {tid} ...`)",
-        )
-
-
 def cmd_build_guide(_args: Any) -> int:
     print(load_stage_guide("build"), end="")
     return 0
@@ -277,7 +250,7 @@ def cmd_build_start(args: Any) -> int:
     require_stage(st_snap, "build")
     if not st_snap["plan"].get("approved"):
         raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
-    _require_build_handoff_in_herdr(task_ref, st_snap)
+    require_build_handoff_in_herdr(task_ref, st_snap)
     tree = task_worktree_path(task_ref, st_snap)
     require_on_branch(tree, st_snap["branch"])
     # Run setup outside mutate_state to avoid nested SQLite BEGIN IMMEDIATE lock on port allocation
@@ -287,6 +260,7 @@ def cmd_build_start(args: Any) -> int:
         require_stage(st, "build")
         if not st["plan"].get("approved"):
             raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
+        require_build_handoff_in_herdr(task_ref, st)
         st["alloc"] = st_snap["alloc"]
         record_history(st, "build.start", f"port={info['port']}")
         prim = _fmt_exec(st["run"]["executors"]["primary"])
@@ -313,7 +287,7 @@ def cmd_build_phase_start(args: Any) -> int:
     require_stage(st_snap, "build")
     if _open_round(st_snap):
         raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
-    _require_build_handoff_in_herdr(task_ref, st_snap)
+    require_build_handoff_in_herdr(task_ref, st_snap)
     tree = task_worktree_path(task_ref, st_snap)
     require_on_branch(tree, st_snap["branch"])
     ph_check = _phase_by_n(st_snap, args.n)
@@ -338,7 +312,7 @@ def cmd_build_phase_start(args: Any) -> int:
         require_stage(st, "build")
         if _open_round(st):
             raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
-        _require_build_handoff_in_herdr(task_ref, st)
+        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         ph = _phase_by_n(st, args.n)
@@ -376,6 +350,7 @@ def cmd_build_phase_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "build")
+    require_build_handoff_in_herdr(task_ref, st)
     ph = _phase_by_n(st, args.n)
     if ph["status"] != "in progress":
         raise RunweldError(
@@ -433,6 +408,7 @@ def cmd_build_phase_report(args: Any) -> int:
 
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_build_handoff_in_herdr(task_ref, st)
         ph = _phase_by_n(st, args.n)
         if ph["status"] != "in progress":
             raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`", f"start Phase {args.n} first")
@@ -466,6 +442,7 @@ def cmd_build_phase_done(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         ph = _phase_by_n(st, args.n)
@@ -542,6 +519,7 @@ def cmd_build_grant(args: Any) -> int:
         raise RunweldError("outside-tree", f"grant path {args.path!r} must be relative inside the worktree")
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_build_handoff_in_herdr(task_ref, st)
         ph = _phase_by_n(st, args.n)
         if ph["status"] != "in progress":
             raise RunweldError(
@@ -570,6 +548,7 @@ def cmd_build_decision(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build", "review")
+        require_build_handoff_in_herdr(task_ref, st)
         if args.phase is not None:
             _phase_by_n(st, args.phase)
         entry = {
@@ -599,6 +578,7 @@ def cmd_build_round_start(args: Any) -> int:
     with mutate_state(task_ref) as st:
         # Allowed from judge (verdict round), human-gate (human notes), or finish (--conflict)
         require_stage(st, "judge", "human-gate", "finish")
+        require_build_handoff_in_herdr(task_ref, st)
         if _open_round(st):
             raise RunweldError("round-open", "a feedback round is already open")
         tree = task_worktree_path(task_ref, st)
@@ -658,6 +638,7 @@ def cmd_build_round_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "build")
+    require_build_handoff_in_herdr(task_ref, st)
     rnd = _open_round(st)
     if not rnd:
         raise RunweldError("no-open-round", "no open round to brief", f"run `runweld build round start {tid}` first")
@@ -706,6 +687,7 @@ def cmd_build_round_report(args: Any) -> int:
     became = require_nonempty(args.became, "--became")
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_build_handoff_in_herdr(task_ref, st)
         rnd = _open_round(st)
         if not rnd:
             raise RunweldError("no-open-round", "no open round to report")
@@ -724,6 +706,7 @@ def cmd_build_round_done(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_build_handoff_in_herdr(task_ref, st)
         rnd = _open_round(st)
         if not rnd:
             raise RunweldError("no-open-round", "no open round to finish")
@@ -794,6 +777,7 @@ def cmd_review_start(args: Any) -> int:
     tdir = task_ref.task_dir
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_build_handoff_in_herdr(task_ref, st)
         if _open_round(st):
             raise RunweldError("round-open", "close the open round via `runweld build round done` before starting review")
         if not _all_phases_done(st) and not args.note:
@@ -864,6 +848,7 @@ def cmd_review_checks_record(args: Any) -> int:
     cmd_str = require_nonempty(args.cmd, "--cmd")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
+        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot record cycle checks while a fix is still open", f"close the fix via `runweld review fix done {tid}` first")
@@ -905,6 +890,7 @@ def cmd_review_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review")
+    require_build_handoff_in_herdr(task_ref, st)
     cycle = _current_cycle(st)
     tree = task_worktree_path(task_ref, st)
     cur_head = head_sha(tree)
@@ -961,6 +947,7 @@ def cmd_review_finding(args: Any) -> int:
         raise RunweldError("missing-where", "defects require `--where FILE:LINE`")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
+        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot record findings while a fix is open")
@@ -999,6 +986,7 @@ def cmd_review_complete(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
+        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot complete review while a fix is open")
@@ -1024,6 +1012,7 @@ def cmd_review_verify_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review")
+    require_build_handoff_in_herdr(task_ref, st)
     cycle = _current_cycle(st)
     tree = task_worktree_path(task_ref, st)
     cur_head = head_sha(tree)
@@ -1099,6 +1088,7 @@ def cmd_review_verify_result(args: Any) -> int:
 
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
+        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot record verify results while a fix is open")
@@ -1146,6 +1136,7 @@ def cmd_review_fix_start(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
+        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         cycle, cur_head = require_cycle_evidence_ready(st, tree)
@@ -1178,6 +1169,7 @@ def cmd_review_fix_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review")
+    require_build_handoff_in_herdr(task_ref, st)
     cycle = _current_cycle(st)
     fix = _open_fix(cycle)
     if not fix:
@@ -1221,6 +1213,7 @@ def cmd_review_fix_report(args: Any) -> int:
     became = require_nonempty(args.became, "--became")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
+        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         fix = _open_fix(cycle)
         if not fix:
@@ -1236,6 +1229,7 @@ def cmd_review_fix_done(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
+        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         fix = _open_fix(cycle)
         if not fix:

@@ -8,7 +8,12 @@ import subprocess
 from typing import Any
 
 from runweld import __version__
-from runweld.engine.machine import record_history, require_active_task, require_registered
+from runweld.engine.machine import (
+    herdr_handoff_commands,
+    record_history,
+    require_active_task,
+    require_registered,
+)
 from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge
 from runweld.factory.models import state_dir
@@ -290,7 +295,18 @@ def cmd_task_handoff(args: Any) -> int:
     require_registered(tref.project)
     tid = tref.task_id
     tdir = tref.task_dir
-    recording = any([args.kind, args.workspace, args.pane, args.agent, args.note, getattr(args, "by", None), getattr(args, "words", None)])
+    recording = any(
+        [
+            args.kind,
+            args.workspace,
+            args.pane,
+            args.agent,
+            args.note,
+            getattr(args, "by", None),
+            getattr(args, "words", None),
+            getattr(args, "force", False),
+        ]
+    )
 
     if not recording:
         st = load_state(tref)
@@ -300,8 +316,8 @@ def cmd_task_handoff(args: Any) -> int:
         prim = _fmt_executor(run_cfg["executors"]["primary"])
         sec = _fmt_executor(run_cfg["executors"]["secondary"])
         herdr_ws = os.environ.get("HERDR_WORKSPACE_ID") or "$HERDR_WORKSPACE_ID"
-        create_cmd = f'herdr tab create --workspace "{herdr_ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus'
-        record_cmd = f"runweld task handoff {tid} --kind herdr --workspace <WS> --pane <PANE> [--agent <NAME>]"
+        brief_path = tdir / "briefs" / "build-handoff.md"
+        cmds = herdr_handoff_commands(tid, tree, brief_path, herdr_ws, run_cfg["executors"]["primary"])
         payload = {
             "project": tref.project.key,
             "task_id": tid,
@@ -311,24 +327,28 @@ def cmd_task_handoff(args: Any) -> int:
             "run_file": str(tdir / TASK_RUN_FILENAME),
             "executors": run_cfg["executors"],
             "build_handoff": st.get("build_handoff"),
-            "herdr_create_command": create_cmd,
-            "record_command": record_cmd,
+            "herdr_create_command": cmds["tab_create"],
+            "record_command": cmds["record"],
+            "herdr_agent_start_command": cmds["agent_start"],
+            "herdr_agent_prompt_command": cmds["agent_prompt"],
             "resume_command": f"runweld next {tid}",
         }
         lines = [
             f"Handoff coordinates for `{tid}` ({tref.project.key}, stage: {st['stage']})",
-            f"  worktree:  {tree} (branch {st['branch']})",
-            f"  run file:  {tdir / TASK_RUN_FILENAME}",
-            f"  primary:   {prim} (coordinator, first review, judge)",
-            f"  secondary: {sec} (implementer, fixes, verify, re-review)",
-            f"  herdr tab: {create_cmd}",
-            f"  record:    {record_cmd}",
-            f"  resume:    cd {tree} && runweld next {tid}",
+            f"  worktree:     {tree} (branch {st['branch']})",
+            f"  run file:     {tdir / TASK_RUN_FILENAME}",
+            f"  primary:      {prim} (coordinator, first review, judge)",
+            f"  secondary:    {sec} (implementer, fixes, verify, re-review)",
+            f"  1. herdr tab: {cmds['tab_create']}",
+            f"  2. record:    {cmds['record']}",
+            f"  3. start:     {cmds['agent_start']}",
+            f"  4. prompt:    {cmds['agent_prompt']}",
+            f"  resume:       cd {tree} && runweld next {tid}",
         ]
         if st.get("build_handoff"):
             bh = st["build_handoff"]
             lines.append(
-                f"  recorded:  kind={bh['kind']} workspace={bh.get('workspace') or '-'} pane={bh.get('pane') or '-'} agent={bh.get('agent') or '-'}"
+                f"  recorded:     kind={bh['kind']} workspace={bh.get('workspace') or '-'} pane={bh.get('pane') or '-'} agent={bh.get('agent') or '-'}"
             )
         return _emit(payload, as_json=args.json, lines=lines)
 
@@ -345,6 +365,8 @@ def cmd_task_handoff(args: Any) -> int:
     note = require_nonempty(args.note, "--note") if args.note else None
     approved_by = require_single_line(args.by, "--by") if getattr(args, "by", None) else None
     approval_words = require_nonempty(args.words, "--words") if getattr(args, "words", None) else None
+    herdr_ws = os.environ.get("HERDR_WORKSPACE_ID")
+    force = bool(getattr(args, "force", False))
 
     if kind == "herdr":
         if not workspace or not pane:
@@ -373,10 +395,40 @@ def cmd_task_handoff(args: Any) -> int:
                 "`--kind local` requires `--note TEXT` explaining why build stays in the current session",
                 "pass `--note \"user requested same-session build\"` alongside `--by` and `--words`",
             )
+    elif herdr_ws:
+        if not approved_by or not approval_words:
+            raise RunweldError(
+                "herdr-override-approval-required",
+                f"`--kind {kind}` inside herdr workspace `{herdr_ws}` requires explicit human approval (`--by <Human>` and `--words <Approval>`)",
+                "open a fresh herdr build tab (`herdr tab create ...`) and record `--kind herdr`, or ask the human before overriding with `--by`, `--words`, and `--note`",
+            )
+        if not note:
+            raise RunweldError(
+                "missing-override-note",
+                f"`--kind {kind}` inside herdr workspace `{herdr_ws}` requires `--note TEXT` explaining why a separate herdr tab is not used",
+                "pass `--note \"<reason>\"` alongside `--by` and `--words`",
+            )
 
     kn = load_project_knowledge(tref.project)
     with mutate_state(tref) as st:
         require_active_task(st)
+        prev = st.get("build_handoff")
+        if prev:
+            same_herdr_target = (
+                prev.get("kind") == "herdr"
+                and kind == "herdr"
+                and prev.get("workspace") == workspace
+                and prev.get("pane") == pane
+            )
+            if not same_herdr_target and not force:
+                raise RunweldError(
+                    "handoff-exists",
+                    f"build handoff is already recorded for `{tid}` (kind={prev.get('kind')}, pane={prev.get('pane') or '-'})",
+                    f"pass `--force` only to replace a dead/closed build session (or pass the same `--workspace` and `--pane` to update `--agent`/`--note`)",
+                )
+            if same_herdr_target:
+                agent = agent or prev.get("agent")
+                note = note or prev.get("note")
         run_cfg, _src, _drifted = effective_task_run(tdir, st)
         tree = task_worktree_path(tref, st)
         handoff = {
@@ -428,17 +480,32 @@ def cmd_task_handoff(args: Any) -> int:
         record_history(st, "task.handoff", f"kind={kind}" + (f" pane={pane}" if pane else ""))
 
     payload = {"project": tref.project.key, "task_id": tid, "build_handoff": handoff, "brief": str(brief_path)}
-    return _emit(
-        payload,
-        as_json=args.json,
-        lines=[
-            f"Recorded `{kind}` build handoff for `{tid}`.",
-            f"  brief:     {brief_path}",
-            f"  primary:   {prim}",
-            f"  secondary: {sec}",
-            f"Next in the build session: `cd {tree} && runweld build start {tid} && runweld next {tid}`",
-        ],
-    )
+    out_lines = [
+        f"Recorded `{kind}` build handoff for `{tid}`.",
+        f"  brief:     {brief_path}",
+        f"  primary:   {prim}",
+        f"  secondary: {sec}",
+    ]
+    if kind == "herdr" and workspace and pane:
+        cmds = herdr_handoff_commands(
+            tid,
+            tree,
+            brief_path,
+            workspace,
+            run_cfg["executors"]["primary"],
+            pane=pane,
+            agent_name=agent,
+        )
+        out_lines.extend(
+            [
+                f"Launch the build coordinator in pane `{pane}` (do NOT run build/review/judge in this tab):",
+                f"  start:     {cmds['agent_start']}",
+                f"  prompt:    {cmds['agent_prompt']}",
+            ]
+        )
+    else:
+        out_lines.append(f"Next in the build session: `cd {tree} && runweld build start {tid} && runweld next {tid}`")
+    return _emit(payload, as_json=args.json, lines=out_lines)
 
 
 def cmd_task_close(args: Any, *, outcome_kind: str) -> int:

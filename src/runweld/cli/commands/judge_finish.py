@@ -18,6 +18,7 @@ from runweld.cli.commands.build_review import (
 )
 from runweld.engine.machine import (
     record_history,
+    require_build_handoff_in_herdr,
     require_registered,
     require_stage,
     transition,
@@ -95,6 +96,7 @@ def cmd_judge_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review", "judge")
+    require_build_handoff_in_herdr(task_ref, st)
     tree = task_worktree_path(task_ref, st)
     require_on_branch(tree, st["branch"])
     cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(args.note))
@@ -188,6 +190,7 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
 
     with mutate_state(task_ref) as st:
         require_stage(st, "review", "judge")
+        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         cycle = _current_cycle(st)
@@ -361,6 +364,7 @@ def cmd_judge_land_backup(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
+        require_build_handoff_in_herdr(task_ref, st)
         last = _require_judge_passed(st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
@@ -393,6 +397,7 @@ def cmd_judge_land_verify(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
+        require_build_handoff_in_herdr(task_ref, st)
         last = _require_judge_passed(st)
         backup = _current_land_backup(st, last)
         if not backup:
@@ -429,6 +434,7 @@ def cmd_judge_land_accept_diff(args: Any) -> int:
     note = require_nonempty(args.note, "--note")
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
+        require_build_handoff_in_herdr(task_ref, st)
         last = _require_judge_passed(st)
         backup = _current_land_backup(st, last)
         if not backup:
@@ -455,6 +461,7 @@ def cmd_judge_land_revert(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge", "human-gate")
+        require_build_handoff_in_herdr(task_ref, st)
         backups = st["judge"]["land"]["backups"]
         if not backups:
             raise RunweldError("no-backup", "no land backup to revert to")

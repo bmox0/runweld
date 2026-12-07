@@ -14,6 +14,7 @@ from runweld.cli.commands.build_review import (
     checks_satisfied,
     open_defects_and_failures,
 )
+from runweld.engine.machine import herdr_handoff_commands
 from runweld.errors import RunweldError
 from runweld.factory.config import load_effective_project_config, load_project_knowledge
 from runweld.factory.models import TaskRef
@@ -214,29 +215,64 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         handoff = st.get("build_handoff")
         herdr_ws = os.environ.get("HERDR_WORKSPACE_ID")
         herdr_pane = os.environ.get("HERDR_PANE_ID")
+        needs_herdr_handoff = bool(
+            herdr_ws
+            and (
+                not handoff
+                or (
+                    handoff.get("kind") != "herdr"
+                    and not (handoff.get("approved_by") and handoff.get("approval_words"))
+                )
+            )
+        )
         if handoff and handoff.get("kind") == "herdr" and herdr_pane and handoff.get("pane") and herdr_pane != handoff["pane"]:
+            target_agent = handoff.get("agent") or handoff["pane"]
             actions.append(
                 _act(
                     "wait",
-                    f"Build is handed off to herdr pane `{handoff['pane']}` (primary={prim_label}, secondary={sec_label}) — watch that tab until `human-gate`",
-                    command=f"herdr agent get {handoff['pane']}",
+                    f"Build is handed off to herdr pane `{handoff['pane']}` (primary={prim_label}, secondary={sec_label}) — do NOT run build/review/judge here; watch that tab until `human-gate`",
+                    command=f"herdr agent get {target_agent}",
                     role="coordinator",
                 )
             )
-        elif herdr_ws and not handoff and not rnd:
+        elif needs_herdr_handoff:
+            cmds = herdr_handoff_commands(
+                tid,
+                tree,
+                tdir / "briefs" / "build-handoff.md",
+                herdr_ws or "$HERDR_WORKSPACE_ID",
+                executors.get("primary") or {},
+            )
+            record_cmd = cmds["record"] + (" --force" if handoff else "")
             actions.append(
                 _act(
                     "work",
-                    f"Open a fresh herdr tab for build using approved executors (primary={prim_label}, secondary={sec_label})",
-                    command=f'herdr tab create --workspace "{herdr_ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus',
+                    f"Open a fresh herdr tab for build using approved executors (primary={prim_label}, secondary={sec_label}) — never run build/review/judge in this orchestrator tab",
+                    command=cmds["tab_create"],
                     role="coordinator",
                 )
             )
             actions.append(
                 _act(
                     "run",
-                    "Record the new herdr build tab handoff (same-tab `--kind local` requires explicit human `--by` and `--words`)",
-                    command=f"runweld task handoff {tid} --kind herdr --workspace {herdr_ws} --pane <NEW_PANE>",
+                    "Record the new herdr build tab handoff (any non-herdr override inside herdr requires explicit human `--by`, `--words`, and `--note`)",
+                    command=record_cmd,
+                    role="coordinator",
+                )
+            )
+            actions.append(
+                _act(
+                    "work",
+                    f"Start the build coordinator agent in the new herdr pane with approved primary executor ({prim_label})",
+                    command=cmds["agent_start"],
+                    role="coordinator",
+                )
+            )
+            actions.append(
+                _act(
+                    "work",
+                    "Prompt the build coordinator to read the handoff brief and run build/review/judge in that tab",
+                    command=cmds["agent_prompt"],
                     role="coordinator",
                 )
             )
@@ -280,49 +316,69 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         guide_ref = "workflow/build/references/gate.md"
         cycle = st["review"]["cycles"][-1]
         cur_head = review_head = head_sha(tree)
-        fix = _open_fix(cycle)
-        if fix:
-            if not fix.get("report"):
-                actions.append(_act("run", f"Generate brief for Fix {fix['n']}", command=f"runweld review fix brief {tid}", role="secondary"))
-                actions.append(_act("work", "Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="secondary"))
-            else:
-                actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
-        else:
-            all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
-            exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
-            reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
-            auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
-            rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
-            missing_cases = [n for n in auto_cases if n not in rec_cases]
-
-            for cmd_str in missing_chk:
-                actions.append(
-                    _act(
-                        "work",
-                        f"Run project check `{cmd_str}` and record outcome at {cur_head[:12]}",
-                        command=f"runweld review checks record {tid} --cmd \"{cmd_str}\" --exit 0 --head {cur_head}",
-                        role="coordinator",
-                    )
+        handoff = st.get("build_handoff")
+        herdr_pane = os.environ.get("HERDR_PANE_ID")
+        pq = st["judge"].get("pending_question")
+        if (
+            handoff
+            and handoff.get("kind") == "herdr"
+            and herdr_pane
+            and handoff.get("pane")
+            and herdr_pane != handoff["pane"]
+            and not (pq and not pq.get("answer"))
+        ):
+            target_agent = handoff.get("agent") or handoff["pane"]
+            actions.append(
+                _act(
+                    "wait",
+                    f"Review is running in herdr build pane `{handoff['pane']}` — do NOT run review/judge commands here; watch that tab until `human-gate`",
+                    command=f"herdr agent get {target_agent}",
+                    role="coordinator",
                 )
-            if not reviewed:
-                actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="primary" if cycle["id"] == 1 else "secondary"))
-                actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="primary" if cycle["id"] == 1 else "secondary"))
-            if missing_cases:
-                actions.append(_act("run", f"Generate verify brief for Done case(s) {missing_cases}", command=f"runweld review verify brief {tid}", role="secondary"))
-                actions.append(_act("work", f"Run E2E verify for case(s) {missing_cases} and record results", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {missing_cases[0]} --outcome passed --capture <path>", role="secondary"))
-
-            if all_chk and reviewed and not missing_cases:
-                open_items = open_defects_and_failures(st, cycle, cur_head)
-                if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
-                    actions.append(_act("run", f"Open Fix {len(cycle['fixes']) + 1} for {len(open_items)} open item(s)", command=f"runweld review fix start {tid}"))
-                elif failed_req:
-                    actions.append(_act("work", f"Mandatory check(s) failed ({', '.join(failed_req)}) — fix and re-record checks"))
+            )
+        else:
+            fix = _open_fix(cycle)
+            if fix:
+                if not fix.get("report"):
+                    actions.append(_act("run", f"Generate brief for Fix {fix['n']}", command=f"runweld review fix brief {tid}", role="secondary"))
+                    actions.append(_act("work", "Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="secondary"))
                 else:
-                    pq = st["judge"].get("pending_question")
-                    if pq and not pq.get("answer"):
-                        actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
+                    actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
+            else:
+                all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
+                exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+                reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
+                auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
+                rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
+                missing_cases = [n for n in auto_cases if n not in rec_cases]
+
+                for cmd_str in missing_chk:
+                    actions.append(
+                        _act(
+                            "work",
+                            f"Run project check `{cmd_str}` and record outcome at {cur_head[:12]}",
+                            command=f"runweld review checks record {tid} --cmd \"{cmd_str}\" --exit 0 --head {cur_head}",
+                            role="coordinator",
+                        )
+                    )
+                if not reviewed:
+                    actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="primary" if cycle["id"] == 1 else "secondary"))
+                    actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="primary" if cycle["id"] == 1 else "secondary"))
+                if missing_cases:
+                    actions.append(_act("run", f"Generate verify brief for Done case(s) {missing_cases}", command=f"runweld review verify brief {tid}", role="secondary"))
+                    actions.append(_act("work", f"Run E2E verify for case(s) {missing_cases} and record results", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {missing_cases[0]} --outcome passed --capture <path>", role="secondary"))
+
+                if all_chk and reviewed and not missing_cases:
+                    open_items = open_defects_and_failures(st, cycle, cur_head)
+                    if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
+                        actions.append(_act("run", f"Open Fix {len(cycle['fixes']) + 1} for {len(open_items)} open item(s)", command=f"runweld review fix start {tid}"))
+                    elif failed_req:
+                        actions.append(_act("work", f"Mandatory check(s) failed ({', '.join(failed_req)}) — fix and re-record checks"))
                     else:
-                        actions.append(_act("run", "All verification evidence ready — brief fresh primary Judge", command=f"runweld judge brief {tid}", role="primary"))
+                        if pq and not pq.get("answer"):
+                            actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
+                        else:
+                            actions.append(_act("run", "All verification evidence ready — brief fresh primary Judge", command=f"runweld judge brief {tid}", role="primary"))
 
     # Stage 7: judge (verdict + hybrid land)
     elif stage == "judge":
@@ -330,8 +386,20 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         pq = st["judge"].get("pending_question")
         verdicts = st["judge"].get("verdicts", [])
         last = verdicts[-1] if verdicts else None
+        handoff = st.get("build_handoff")
+        herdr_pane = os.environ.get("HERDR_PANE_ID")
         if pq and not pq.get("answer"):
             actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
+        elif handoff and handoff.get("kind") == "herdr" and herdr_pane and handoff.get("pane") and herdr_pane != handoff["pane"]:
+            target_agent = handoff.get("agent") or handoff["pane"]
+            actions.append(
+                _act(
+                    "wait",
+                    f"Judge & land are running in herdr build pane `{handoff['pane']}` — do NOT run judge commands here; watch that tab until `human-gate`",
+                    command=f"herdr agent get {target_agent}",
+                    role="coordinator",
+                )
+            )
         elif last and last["kind"] == "round" and not last.get("stopped"):
             actions.append(_act("run", "Judge ordered a round — start round", command=f"runweld build round start {tid}"))
         elif last and (last["kind"] == "pass" or last.get("stopped")):
