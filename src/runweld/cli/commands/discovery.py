@@ -86,6 +86,17 @@ def cmd_grill_start(args: Any) -> int:
     return _emit(bucket, as_json=args.json, msg=f"Started grill for `{tid}`.")
 
 
+def _archive_cleared_questions(bucket: dict[str, Any], *, answer: str | None) -> None:
+    """Preserve cleared questions and their settled answer in `bucket['qa']` for UI/audit history."""
+    prior = [q for q in (bucket.get("questions") or []) if isinstance(q, str) and q.strip()]
+    if prior:
+        qa = bucket.setdefault("qa", [])
+        settled = (answer or bucket.get("result") or "").strip()
+        for q in prior:
+            qa.append({"question": q, "answer": settled})
+    bucket["questions"] = []
+
+
 def cmd_grill_save(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
@@ -99,8 +110,9 @@ def cmd_grill_save(args: Any) -> int:
             raise RunweldError("not-started", "grill has not been started yet", f"run `runweld grill start {tid}` first")
         if args.result is not None:
             bucket["result"] = require_nonempty(args.result, "--result")
+        answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
         if args.clear_questions:
-            bucket["questions"] = []
+            _archive_cleared_questions(bucket, answer=answer)
         if args.question:
             for q in args.question:
                 q_clean = require_nonempty(q, "--question")
@@ -218,8 +230,9 @@ def cmd_grill_bug_save(args: Any) -> int:
             raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld grill bug start {tid}` first")
         if args.result is not None:
             bucket["result"] = require_nonempty(args.result, "--result")
+        answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
         if args.clear_questions:
-            bucket["questions"] = []
+            _archive_cleared_questions(bucket, answer=answer)
         if args.question:
             for q in args.question:
                 q_clean = require_nonempty(q, "--question")
@@ -296,8 +309,9 @@ def cmd_prototype_save(args: Any) -> int:
             bucket["result"] = require_nonempty(args.result, "--result")
         if args.artifact is not None:
             bucket["artifact"] = _resolve_artifact(task_ref, args.artifact)
+        answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
         if args.clear_questions:
-            bucket["questions"] = []
+            _archive_cleared_questions(bucket, answer=answer)
         if args.question:
             for q in args.question:
                 q_clean = require_nonempty(q, "--question")

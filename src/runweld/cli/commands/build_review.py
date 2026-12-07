@@ -252,7 +252,7 @@ def _require_build_handoff_in_herdr(task_ref: TaskRef, st: dict[str, Any]) -> No
             (
                 f'open a new herdr tab (`herdr tab create --workspace "{ws}" --cwd "{tree}" --label "Build: {tid}" --no-focus`), '
                 f"record it via `runweld task handoff {tid} --kind herdr --workspace {ws} --pane <NEW_PANE>`, "
-                f"or opt into same-tab build with `runweld task handoff {tid} --kind local --note \"<reason>\"`"
+                f"or obtain explicit human approval for same-tab build via `runweld task handoff {tid} --kind local --by <Human> --words <Approval> --note \"<reason>\"`"
             ),
         )
     cur_pane = os.environ.get("HERDR_PANE_ID")

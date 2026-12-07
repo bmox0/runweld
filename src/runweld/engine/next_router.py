@@ -235,14 +235,15 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             actions.append(
                 _act(
                     "run",
-                    "Record the new herdr build tab handoff (or `--kind local --note \"...\"` if staying in this tab)",
+                    "Record the new herdr build tab handoff (same-tab `--kind local` requires explicit human `--by` and `--words`)",
                     command=f"runweld task handoff {tid} --kind herdr --workspace {herdr_ws} --pane <NEW_PANE>",
                     role="coordinator",
                 )
             )
         elif rnd:
             if not rnd.get("report"):
-                actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role=f"secondary: {sec_label}"))
+                if not (tdir / "briefs" / f"round-{rnd['n']}.md").is_file():
+                    actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role=f"secondary: {sec_label}"))
                 actions.append(_act("work", f"Implement Round {rnd['n']} changes and report", command=f"runweld build round report {tid} --became \"...\" --commit <sha>", role=f"secondary: {sec_label}"))
             else:
                 missing_src = [
@@ -265,7 +266,8 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     if ph.get("report"):
                         actions.append(_act("run", f"Verify territory & close Phase {ph['n']} ({ph['title']})", command=f"runweld build phase done {ph['n']} {tid}"))
                     else:
-                        actions.append(_act("run", f"Generate implementer brief for Phase {ph['n']}", command=f"runweld build phase brief {ph['n']} {tid}", role=f"secondary: {sec_label}"))
+                        if not (tdir / "briefs" / f"phase-{ph['n']}.md").is_file():
+                            actions.append(_act("run", f"Generate implementer brief for Phase {ph['n']}", command=f"runweld build phase brief {ph['n']} {tid}", role=f"secondary: {sec_label}"))
                         actions.append(_act("work", f"Implement Phase {ph['n']} and report commits", command=f"runweld build phase report {ph['n']} {tid} --became \"...\" --commit <sha>", role=f"secondary: {sec_label}"))
                 elif ph["status"] == "waiting":
                     if all(w in done_nums for w in ph["waits"]):

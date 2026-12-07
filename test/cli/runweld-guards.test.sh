@@ -82,12 +82,13 @@ with tempfile.TemporaryDirectory() as td:
         res = run_cli(cmd, cwd=tree, state_dir=sdir)
         assert res.returncode != 0 and "wrong-stage" in res.stderr, f"expected wrong-stage for {cmd}: {res.stderr}"
 
-    # Regression #1: grill done cannot wipe open questions
+    # Regression #1: grill done cannot wipe open questions; clearing preserves Q&A history
     run_cli(["grill", "start"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["grill", "save", "--question", "Whose orders are visible?"], cwd=tree, state_dir=sdir, check=True)
     res = run_cli(["grill", "done", "--result", "Discussed"], cwd=tree, state_dir=sdir)
     assert res.returncode != 0 and "open-questions" in res.stderr
-    run_cli(["grill", "save", "--clear-questions", "--result", "Own orders only"], cwd=tree, state_dir=sdir, check=True)
+    saved_g = json.loads(run_cli(["grill", "save", "--clear-questions", "--result", "Own orders only", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
+    assert saved_g["questions"] == [] and saved_g["qa"] == [{"question": "Whose orders are visible?", "answer": "Own orders only"}], saved_g
     run_cli(["grill", "done", "--result", "Own orders only"], cwd=tree, state_dir=sdir, check=True)
 
     # Regression #2: prototype done requires existing artifact
@@ -147,11 +148,13 @@ with tempfile.TemporaryDirectory() as td:
     ex_frozen = json.loads(run_cli(["admin", "executor", "show", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert ex_frozen["executors"]["secondary"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
 
-    # Herdr handoff enforcement
+    # Herdr handoff enforcement & --kind local explicit human-approval guard
     herdr_orch = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p1"}
     herdr_build = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p2"}
     res = run_cli(["build", "phase", "start", "1"], cwd=tree, env=herdr_orch, state_dir=sdir)
     assert res.returncode != 0 and "handoff-required" in res.stderr
+    res = run_cli(["task", "handoff", "--kind", "local", "--note", "self-approved"], cwd=tree, env=herdr_orch, state_dir=sdir)
+    assert res.returncode != 0 and "local-approval-required" in res.stderr
     res = run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p1"], cwd=tree, env=herdr_orch, state_dir=sdir)
     assert res.returncode != 0 and "same-herdr-pane" in res.stderr
     ho = json.loads(run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p2", "--agent", "codex", "--json"], cwd=tree, env=herdr_orch, state_dir=sdir, check=True).stdout)

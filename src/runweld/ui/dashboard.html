@@ -647,13 +647,17 @@
               <header class="card-head"><h2>{{ task.bug ? 'Bug reproduction' : 'Discovery interview' }}</h2></header>
               <div class="card-body record-list">
                 <p v-if="grill.command"><span class="field-label">Reproduction command</span><code>{{ grill.command }}</code></p>
-                <article v-for="(q, index) in grill.questions || []" :key="index" class="record">
+                <article v-for="(q, index) in [...(grill.qa || []), ...(grill.questions || [])]" :key="index" class="record">
                   <span class="field-label">Question {{ index + 1 }}</span>
                   <p class="record-text">{{ q.question || q.text || q }}</p>
                   <p v-if="q.answer || q.decision" class="record-text"><span class="field-label">Answer</span>{{ q.answer || q.decision }}</p>
                   <p v-else class="ink-muted">No answer recorded.</p>
                 </article>
-                <p v-if="!grill.questions?.length" class="ink-muted">No individual questions and answers are recorded.</p>
+                <article v-if="!(grill.qa?.length || grill.questions?.length) && grill.result" class="record">
+                  <span class="field-label">Settled decisions</span>
+                  <p class="record-text">{{ grill.result }}</p>
+                </article>
+                <p v-else-if="!(grill.qa?.length || grill.questions?.length)" class="ink-muted">No individual questions and answers are recorded.</p>
               </div>
             </section>
 

@@ -290,7 +290,7 @@ def cmd_task_handoff(args: Any) -> int:
     require_registered(tref.project)
     tid = tref.task_id
     tdir = tref.task_dir
-    recording = any([args.kind, args.workspace, args.pane, args.agent, args.note])
+    recording = any([args.kind, args.workspace, args.pane, args.agent, args.note, getattr(args, "by", None), getattr(args, "words", None)])
 
     if not recording:
         st = load_state(tref)
@@ -343,6 +343,8 @@ def cmd_task_handoff(args: Any) -> int:
     pane = require_single_line(args.pane, "--pane") if args.pane else None
     agent = require_single_line(args.agent, "--agent") if args.agent else None
     note = require_nonempty(args.note, "--note") if args.note else None
+    approved_by = require_single_line(args.by, "--by") if getattr(args, "by", None) else None
+    approval_words = require_nonempty(args.words, "--words") if getattr(args, "words", None) else None
 
     if kind == "herdr":
         if not workspace or not pane:
@@ -356,14 +358,21 @@ def cmd_task_handoff(args: Any) -> int:
             raise RunweldError(
                 "same-herdr-pane",
                 f"--pane `{pane}` is the current orchestrator pane (`HERDR_PANE_ID={cur_pane}`)",
-                "open a fresh herdr tab for build, or explicitly opt in to same-tab build with `--kind local --note \"...\"`",
+                "open a fresh herdr tab for build, or obtain explicit human approval for `--kind local --by <Human> --words <Approval> --note \"...\"`",
             )
-    elif kind == "local" and not note:
-        raise RunweldError(
-            "missing-local-note",
-            "`--kind local` requires `--note TEXT` explaining why build stays in the current session",
-            "pass `--kind local --note \"user requested same-session build\"`",
-        )
+    elif kind == "local":
+        if not approved_by or not approval_words:
+            raise RunweldError(
+                "local-approval-required",
+                "`--kind local` requires explicit human approval (`--by <Human>` and `--words <Approval>`)",
+                "open a fresh build tab (`herdr tab create ...`) instead, or ask the human before passing `--by` and `--words`",
+            )
+        if not note:
+            raise RunweldError(
+                "missing-local-note",
+                "`--kind local` requires `--note TEXT` explaining why build stays in the current session",
+                "pass `--note \"user requested same-session build\"` alongside `--by` and `--words`",
+            )
 
     kn = load_project_knowledge(tref.project)
     with mutate_state(tref) as st:
@@ -376,6 +385,8 @@ def cmd_task_handoff(args: Any) -> int:
             "pane": pane,
             "agent": agent,
             "note": note,
+            "approved_by": approved_by,
+            "approval_words": approval_words,
             "orchestrator_pane": os.environ.get("HERDR_PANE_ID"),
             "executors": run_cfg["executors"],
             "at": utc_now(),
