@@ -36,6 +36,7 @@ Why: The main evidence and its context can be read together without duplicate st
 Done: Switch between two HTML artifacts, expand and restore the preview, then open it separately. Read a spec and switch among all three plan documents. Selecting a file only changes the central content; unavailable files have an explanatory state.
 Done: Open a Review with images, briefs, source-line findings and patches. Collapse Images with the keyboard and let the dashboard poll without losing focus or the selected item. Follow a capture or finding link into a closed group and check that it opens the exact artifact. Open a recorded commit in the drawer and a patch file in the file viewer.
 Done: In Rendered Markdown, check that inline code is orange and bordered even inside emphasis and link labels, fenced code stays in a separate bordered block, and Source and Copy preserve the original text.
+Done: Open a patch artifact and a Markdown code fence labeled diff or patch, then check that additions are green, deletions red, headers distinct from context, and Copy preserves the source verbatim.
 
 ## phase-board
 
@@ -52,8 +53,9 @@ Done: Filter a review to defects, follow a file-and-line link, inspect a judge d
 ## commit-inspection
 
 A recorded commit opens its actual read-only diff for the task repository. The operator can explicitly open that diff in the configured Git editor on a supported local host or download a patch. An unavailable commit or editor produces an English explanation. Reading the dashboard and refreshing it never launches an editor. Previewing an artifact cannot trigger a host action or modify workflow state, files in the project, or Git history.
+The commit drawer shows the subject and full SHA, an independently scrollable changed-file list with additions and deletions, and the selected file's hunks. The keyboard-operable file list becomes a picker on narrow screens. Unified and Side by side show independent old and new line numbers, preserve the selected file when switching, and mark additions and deletions. Source shows the original whole patch without restructuring it, including when the patch format cannot be shown in the review views. Binary and metadata-only changes stay identifiable without invented line changes.
 Why: A phase report can be checked against the change that produced it, including on hosts where native editor launch is unavailable.
-Done: Select a real phase commit and compare the displayed and downloaded diff with Git. Explicitly open it using a test editor. Try an unavailable commit and an unavailable editor; the user can continue inspecting the task.
+Done: Select a real phase commit, move among changed files and hunks, and compare its numbered Unified and Side by side views. Compare Source and the downloaded patch with Git. Explicitly open it using a test editor. Try an unavailable commit and an unavailable editor; the user can continue inspecting the task.
 
 ## english-interface
 

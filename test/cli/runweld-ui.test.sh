@@ -213,8 +213,8 @@ function dashboard(search = '', document = {}) {
   const location = new URL('http://127.0.0.1/' + search);
   const navigate = (_, __, url) => { location.href = url; };
   const window = { addEventListener() {} };
-  runInNewContext(script, {
-    URL, URLSearchParams, document, location, window, history: { pushState: navigate, replaceState: navigate },
+  const splitRows = runInNewContext(script + '\n;typeof splitCommitRows === "function" ? splitCommitRows : null;', {
+    URL, URLSearchParams, TextDecoder, document, location, window, history: { pushState: navigate, replaceState: navigate },
     setInterval: (fn) => { tick = fn; },
     fetch: async (path, options) => {
       if (path !== '/api/state') {
@@ -244,13 +244,14 @@ function dashboard(search = '', document = {}) {
   });
   mounted();
   return {
-    ui, location, requests, commitRequests, tick: () => tick(),
+    ui, location, requests, commitRequests, splitRows, tick: () => tick(),
     holdStateRequest() {
       let release;
       heldStateRequest = new Promise(resolve => { release = resolve; });
       return release;
     },
     document(props) { return components.DocumentView.setup(props); },
+    diffCode(text) { return components.DocumentView.components.DiffCode.setup({ text }).lines.value; },
     openCommit(props) {
       assert.ok(components.CommitView, 'ui#commit-inspection: recorded commits open a patch view');
       const drawer = components.CommitView.setup(props);
@@ -338,6 +339,10 @@ await commit.ui.inspectCommit(sha);
 assert.equal(commit.ui.panel.value, 'commit');
 const drawer = await commit.openCommit({ projectKey: 'work/project', taskId: build.id, sha });
 assert.equal(drawer.patch.value, patch, 'ui#commit-inspection: the view shows the recorded Git patch verbatim');
+assert.equal(drawer.review.value.sha, sha);
+assert.equal(drawer.review.value.subject, '原文: Record the greeting');
+assert.equal(drawer.selectedFile.value.path, 'src/app.py');
+assert.equal(drawer.mode.value, 'unified');
 assert.deepEqual(commit.commitRequests.map(([, method]) => method), ['GET']);
 assert.ok(commit.commitRequests[0][0].includes('project=work%2Fproject'));
 const download = await fetch(baseUrl + drawer.downloadUrl);
@@ -347,6 +352,92 @@ await drawer.openEditor();
 assert.equal(commit.commitRequests.at(-1)[1], 'POST');
 assert.match(drawer.editorMessage.value, /editor is unavailable.*Download the patch/i);
 assert.equal(drawer.patch.value, patch, 'ui#commit-inspection: an unavailable editor leaves the patch readable');
+
+drawer.patch.value = String.raw`commit ${sha}
+Author: Test <test@example.dev>
+Date:   Mon Dec 7 01:02:03 2026 +0000
+
+    Longer subject
+    continues on another line
+
+    Not part of the subject.
+
+diff --git a/src/path with b/ bits.txt b/src/path with b/ bits.txt
+--- a/src/path with b/ bits.txt
++++ b/src/path with b/ bits.txt
+@@ -2,2 +2,3 @@
+ keep
+--- removed text
++++ added text
++extra
+@@ -10 +11 @@
+-last old
++last new
+diff --git "a/old \303\251.txt" b/new name.txt
+similarity index 100%
+rename from "old \303\251.txt"
+rename to new name.txt
+diff --git a/new.txt b/new.txt
+new file mode 100644
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++new
+diff --git a/deleted.txt b/deleted.txt
+deleted file mode 100644
+--- a/deleted.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git a/asset.bin b/asset.bin
+GIT binary patch
+literal 5
+bytestream
+diff --git scripts/task scripts/task
+old mode 100644
+new mode 100755
+`;
+const parsed = drawer.review.value;
+assert.equal(parsed.unsupported, false);
+assert.equal(parsed.subject, 'Longer subject continues on another line');
+assert.deepEqual(Array.from(parsed.files, file => [file.path, file.status, file.added, file.removed]), [
+  ['src/path with b/ bits.txt', 'Modified', 3, 2], ['new name.txt', 'Renamed', 0, 0],
+  ['new.txt', 'Added', 1, 0], ['deleted.txt', 'Deleted', 0, 1], ['asset.bin', 'Binary', 0, 0],
+  ['scripts/task', 'Mode changed', 0, 0],
+]);
+assert.equal(parsed.files[1].from, 'old é.txt');
+assert.equal(parsed.files[4].rows.length, 0, 'binary payload belongs in Source');
+assert.deepEqual(Array.from(parsed.files[0].rows, row => [row.old, row.next, row.text]), [
+  [undefined, undefined, '@@ -2,2 +2,3 @@'], [2, 2, 'keep'], [3, undefined, '-- removed text'],
+  [undefined, 3, '++ added text'], [undefined, 4, 'extra'], [undefined, undefined, '@@ -10 +11 @@'],
+  [10, undefined, 'last old'], [undefined, 11, 'last new'],
+]);
+const pane = {
+  scrollTop: 0, clientHeight: 100, scrollHeight: 320, getBoundingClientRect: () => ({ top: 100 }),
+  querySelector: selector => selector === 'thead' ? { offsetHeight: 20 } : hunkRows[Number(selector.match(/\d/)[0])],
+  querySelectorAll: () => hunkRows,
+};
+const hunkRows = [120, 230].map((top, hunk) => ({ dataset: { hunk }, getBoundingClientRect: () => ({ top: top - pane.scrollTop }) }));
+drawer.scroller.value = pane;
+drawer.jumpHunk(1);
+assert.equal(pane.scrollTop, 110);
+pane.scrollTop = 0;
+drawer.followHunk();
+assert.equal(drawer.selectedHunk.value, 0);
+pane.scrollTop = 112;
+drawer.followHunk();
+assert.equal(drawer.selectedHunk.value, 1);
+await drawer.selectMode('split');
+assert.equal(pane.scrollTop, 110, 'switching view returns to the current hunk');
+await drawer.selectFile(2);
+assert.equal(drawer.selectedFile.value.path, 'new.txt');
+assert.equal(drawer.splitRows.value[1].right.next, 1);
+await drawer.selectMode('source');
+assert.equal(drawer.patch.value.includes('bytestream'), true, 'Source includes the entire original patch');
+drawer.patch.value = `commit ${sha}\n\ndiff --cc unsupported.txt\n`;
+assert.equal(drawer.review.value.unsupported, true);
+const missing = await commit.openCommit({ projectKey: 'work/project', taskId: build.id, sha: '0000000' });
+assert.match(missing.error.value, /recorded commit is unavailable/i);
 
 const failures = [];
 function regression(name, check) {
@@ -385,6 +476,50 @@ regression('ui#stage-evidence: rendered Markdown keeps inline code inside emphas
   assert.equal((markdownView.rendered.value.match(/<a /g) || []).length, 1, 'link brackets cannot make nested anchors');
   markdownView.content.value = '[`<cmd>`](javascript:alert)';
   assert.equal(markdownView.rendered.value, '<p>[`&lt;cmd&gt;`](javascript:alert)</p>');
+});
+regression('ui#stage-evidence: a Markdown diff snippet distinguishes removed and added lines', () => {
+  const markdownView = commit.document({ item: { type: 'markdown' } });
+  markdownView.content.value = '```diff\n-old\n+<new>\n```';
+  assert.equal(markdownView.rendered.value, '<pre><code><span class="diff-delete">-old\n</span><span class="diff-add">+&lt;new&gt;</span></code></pre>');
+});
+regression('ui#stage-evidence: patch coloring keeps commit messages, hunk content and raw text distinct', () => {
+  for (const name of ['review.DIFF', 'change.PATCH']) {
+    assert.equal(commit.document({ item: { name, type: 'text' } }).isDiff.value, true);
+    assert.equal(commit.document({ item: { name, type: 'source' } }).isDiff.value, false);
+  }
+  const lines = [
+    ['commit deadbeef', undefined], ['+subject', undefined], ['-body', undefined], ['', undefined],
+    ['diff --git a/first b/first', 'diff-file'], ['index 123..456 100644', 'diff-meta'],
+    ['--- a/first', 'diff-file'], ['+++ b/first', 'diff-file'], ['@@ -1,2 +1,2 @@', 'diff-hunk'],
+    ['--- removed', 'diff-delete'], ['+++ <added> ', 'diff-add'], ['  context', undefined],
+    ['@@ -10 +10 @@ section', 'diff-hunk'], ['-old\rcontent', 'diff-delete'], ['+new', 'diff-add'],
+    ['\\ No newline at end of file', 'diff-meta'],
+    ['--- /dev/null', 'diff-file'], ['+++ b/second', 'diff-file'], ['@@ -0,0 +1 @@', 'diff-hunk'],
+    ['+second', 'diff-add'], ['-- ', undefined],
+  ];
+  const patchText = lines.map(([line]) => line).join('\r\n');
+  const colored = Array.from(commit.diffCode(patchText));
+  assert.equal(colored.map(line => line.text).join(''), patchText);
+  assert.deepEqual(colored.map(line => line.kind), lines.map(([, kind]) => kind));
+});
+regression('ui#commit-inspection: side-by-side patches align changes only within a continuous run', () => {
+  const rows = [
+    { text: '@@ first', kind: 'diff-hunk' },
+    { text: 'removed A', old: 4, kind: 'diff-delete', hunk: 1 },
+    { text: 'removed B', old: 5, kind: 'diff-delete', hunk: 1 },
+    { text: 'added C', next: 4, kind: 'diff-add', hunk: 1 },
+    { text: 'context', old: 6, next: 5, hunk: 1 },
+    { text: 'added D', next: 6, kind: 'diff-add', hunk: 1 },
+    { text: 'removed E', old: 20, kind: 'diff-delete', hunk: 2 },
+    { text: '\\ No newline at end of file', kind: 'diff-meta', hunk: 2 },
+    { text: 'added F', next: 21, kind: 'diff-add', hunk: 2 },
+  ];
+  const aligned = Array.from(commit.splitRows?.(rows) || [], ({ left, right, row }) =>
+    [left?.text ?? null, right?.text ?? null, row?.text ?? null]);
+  assert.deepEqual(aligned, [
+    [null, null, '@@ first'], ['removed A', 'added C', null], ['removed B', null, null], ['context', 'context', null],
+    [null, 'added D', null], ['removed E', null, null], [null, null, '\\ No newline at end of file'], [null, 'added F', null],
+  ]);
 });
 const body = {};
 const heading = {};

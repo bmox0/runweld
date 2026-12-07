@@ -199,7 +199,7 @@
       max-width: none; max-height: none; margin: 0; padding: 0; border-width: 0 0 0 1px; border-radius: 0;
       color: var(--c); box-shadow: 0 0 36px rgb(0 0 0 / .35);
     }
-    .task-dialog.wide { width: min(860px, 94vw); }
+    .task-dialog.wide { width: min(1480px, 96vw); }
     .task-dialog[open] { display: flex; flex-direction: column; }
     .task-dialog::backdrop { background: rgb(0 0 0 / .56); backdrop-filter: blur(4px); }
     .task-dialog > :is(.document-card,.commit-body,.event-list) { flex: 1; }
@@ -210,8 +210,63 @@
     .task-dialog .card-head .document-actions { margin-left: auto; }
     .task-dialog .drawer-close { flex: none; width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; }
     .task-dialog .event-row { grid-template-columns: 115px minmax(0, 1fr); }
-    .commit-body { display: flex; flex-direction: column; min-height: 0; }
-    .commit-body > .document-actions { padding: 8px 14px; border-bottom: 1px solid var(--line); }
+    .commit-body { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+    .commit-head { justify-content: space-between; align-items: flex-start; padding-block: 15px; }
+    .commit-head h2 { font-size: 19px; margin-block: 2px 5px; }
+    .commit-meta, .commit-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+    .commit-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .commit-meta code { color: var(--c); }
+    .commit-toolbar { flex: none; justify-content: space-between; padding: 8px 20px; border-bottom: 1px solid var(--line); }
+    .commit-totals, .commit-counts { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; white-space: nowrap; }
+    .commit-editor-status { border-bottom: 1px solid var(--line); padding: 7px 20px; font-size: 12px; }
+    .commit-review { display: flex; flex: 1; min-height: 0; }
+    .commit-files { display: flex; flex-direction: column; flex: 0 0 clamp(205px, 24%, 300px); min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+    .commit-files h3, .commit-file-head { padding: 10px 14px; font-size: 12px; font-weight: 650; border-bottom: 1px solid var(--line); }
+    .commit-file-list { overflow-y: auto; padding: 5px; }
+    .commit-file-choice {
+      display: flex; align-items: center; gap: 8px; width: 100%; min-height: 46px; padding: 5px 8px;
+      border-radius: 6px !important; text-align: left;
+    }
+    .commit-file-choice:hover, .commit-file-choice[aria-selected="true"] { background: var(--b3); }
+    .commit-file-choice[aria-selected="true"] { box-shadow: inset 2px 0 var(--in); }
+    .commit-file-icon { flex: none; color: var(--muted); font: 11px var(--mono); }
+    .commit-file-name { min-width: 0; flex: 1; }
+    .commit-file-name > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .commit-file-name > span:first-child { font-size: 12px; font-weight: 600; }
+    .commit-file-name > span + span, .commit-file-choice .commit-counts { font-size: 11px; }
+    .commit-file-picker { display: none; }
+    .commit-file { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+    .commit-file-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+    .commit-file-path { min-width: 0; overflow-wrap: anywhere; }
+    .commit-file-status { margin-left: 8px; font-weight: 400; }
+    .commit-hunk-nav { display: inline-flex; flex: none; align-items: center; gap: 6px; font-size: 11px; font-weight: 400; }
+    .commit-hunk-nav button { width: 24px; height: 24px; }
+    .commit-hunk-nav button[aria-disabled="true"] { color: var(--faint); }
+    .commit-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--b1); }
+    .commit-scroll:focus-visible, .commit-file-picker select:focus-visible { outline: 2px solid var(--c); outline-offset: -2px; }
+    .commit-diff { width: 100%; font: 12px/1.65 var(--mono); white-space: pre; tab-size: 4; }
+    .commit-diff th { position: sticky; top: 0; z-index: 1; background: var(--b2); text-align: left; font-weight: 500; }
+    .commit-diff :is(th,td) { padding-inline: 10px; }
+    .commit-diff .commit-line-number { width: 7ch; min-width: 5ch; text-align: right; user-select: none; }
+    .commit-diff .commit-line-number:not(.diff-add,.diff-delete) { color: var(--muted); }
+    .commit-diff .commit-column-edge { border-right: 1px solid var(--line); }
+    .commit-diff :is(tr, td).diff-add { background: color-mix(in srgb, var(--ok) 10%, var(--b1)); }
+    .commit-diff :is(tr, td).diff-delete { background: color-mix(in srgb, oklch(74% .17 23) 11%, var(--b1)); }
+    .commit-diff tr.diff-hunk { background: color-mix(in srgb, var(--bl) 10%, var(--b1)); }
+    .commit-diff .commit-mark { display: inline-block; width: 2ch; user-select: none; }
+    .commit-diff-split { min-width: 620px; table-layout: fixed; }
+    .commit-diff-split td { vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .commit-diff-split .commit-empty-side { background: var(--b2); }
+    @media (max-width: 720px) {
+      .task-dialog.wide { width: 100vw; }
+      .task-dialog .commit-head, .commit-toolbar { padding-inline: 12px; }
+      .commit-head h2 { font-size: 16px; }
+      .commit-review { flex-direction: column; }
+      .commit-files { display: none; }
+      .commit-file-picker { display: flex; align-items: center; flex: none; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+      .commit-file-picker select { min-width: 0; flex: 1; border: 1px solid var(--line); border-radius: 6px; background: var(--b1); padding: 4px; color: var(--c); text-overflow: ellipsis; }
+      .commit-diff :is(th,td) { padding-inline: 5px; }
+    }
     .document-card > header { flex-wrap: wrap; }
     .document-card .card-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .document-card .card-head .small-tag { margin-left: 0; }
@@ -221,6 +276,11 @@
     .document-body > img { display: block; margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
     .document-preview { width: 100%; height: 100%; min-height: 160px; flex: 1; border: 0; background: #fff; }
     .source-text { margin: 0; padding: 14px 16px; min-width: max-content; font-size: 12px; }
+    .diff-add { color: var(--ok); }
+    .diff-delete { color: oklch(74% .17 23); }
+    .diff-file { color: var(--in); font-weight: 650; }
+    .diff-hunk { color: var(--bl); }
+    .diff-meta { color: var(--muted); }
     .toml-source {
       margin: 16px 20px; min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px;
       background: var(--b2); line-height: 1.65;
@@ -940,13 +1000,14 @@
               <button class="ui-button drawer-close" type="button" aria-label="Close" autofocus @click="closePanel">×</button>
             </template>
           </document-view>
+          <commit-view v-else-if="panel === 'commit'" :key="(task.uid || task.id) + ':' + selectedCommit"
+            :project-key="task.project_key" :task-id="task.id" :sha="selectedCommit" @close="closePanel"></commit-view>
           <template v-else-if="panel">
             <header class="card-head">
-              <h2 id="task-dialog-title">{{ panel === 'commit' ? 'Commit ' + selectedCommit : 'Task history' }}</h2>
+              <h2 id="task-dialog-title">Task history</h2>
               <button class="ui-button drawer-close ml-auto" type="button" aria-label="Close" autofocus @click="closePanel">×</button>
             </header>
-            <commit-view v-if="panel === 'commit'" :key="(task.uid || task.id) + ':' + selectedCommit" :project-key="task.project_key" :task-id="task.id" :sha="selectedCommit"></commit-view>
-            <history-list v-else :events="task.history"></history-list>
+            <history-list :events="task.history"></history-list>
           </template>
         </dialog>
       </div>
@@ -1011,9 +1072,10 @@
     const artifactGroupLabels = {
       previews: 'HTML previews', diffs: 'Diffs', documents: 'Documents & briefs', source: 'Source & other files', images: 'Images',
     };
+    const hasDiffExtension = name => /\.(diff|patch)$/i.test(name);
     function artifactGroup(file) {
       if (file.type === 'source') return 'source';
-      if (file.sha || /\.(diff|patch)$/i.test(file.name)) return 'diffs';
+      if (file.sha || hasDiffExtension(file.name)) return 'diffs';
       if (file.type === 'html') return 'previews';
       if (file.type === 'image') return 'images';
       if (file.type === 'markdown' || file.id === 'plan:run.toml' || /\.txt$/i.test(file.name)) return 'documents';
@@ -1047,6 +1109,61 @@
     };
     const htmlEscape = (value) => String(value).replace(/[&<>"']/g, c =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+    function diffLines(source, snippet = false) {
+      const lines = source.match(/[^\n]*\n|[^\n]+/g) || [];
+      const abbreviated = snippet && !lines.some(line => /^(?:@@ |diff |commit )/.test(line));
+      const fromFile = /^--- /, toFile = /^\+\+\+ /;
+      let oldLeft = 0, newLeft = 0;
+      return lines.map((text, i) => {
+        const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(text);
+        if (hunk) {
+          oldLeft = Number(hunk[1] ?? 1);
+          newLeft = Number(hunk[2] ?? 1);
+          return { text, kind: 'diff-hunk' };
+        }
+        if (text.startsWith('\\ ')) return { text, kind: 'diff-meta' };
+        // Hunk counts distinguish changed lines starting with --- or +++ from file headers.
+        if (text[0] === '-' && oldLeft) { oldLeft--; return { text, kind: 'diff-delete' }; }
+        if (text[0] === '+' && newLeft) { newLeft--; return { text, kind: 'diff-add' }; }
+        if (text[0] === ' ' && oldLeft && newLeft) { oldLeft--; newLeft--; return { text }; }
+        oldLeft = newLeft = 0;
+        if (/^(?:diff |Index: )/.test(text) || (fromFile.test(text) && toFile.test(lines[i + 1]))
+            || (toFile.test(text) && fromFile.test(lines[i - 1]))) return { text, kind: 'diff-file' };
+        if (/^(?:index |(?:old|new) mode |(?:new|deleted) file mode |(?:rename|copy) (?:from|to) |(?:dis)?similarity index |Binary files |GIT binary patch)/.test(text)) {
+          return { text, kind: 'diff-meta' };
+        }
+        if (abbreviated && text[0] === '-') return { text, kind: 'diff-delete' };
+        if (abbreviated && text[0] === '+') return { text, kind: 'diff-add' };
+        return { text };
+      });
+    }
+
+    function splitCommitRows(rows) {
+      const split = [], left = [], right = [];
+      const flush = () => {
+        for (let i = 0; i < Math.max(left.length, right.length); i++) {
+          split.push({ left: left[i] ?? null, right: right[i] ?? null });
+        }
+        left.length = right.length = 0;
+      };
+      let hunk;
+      for (const row of rows) {
+        if (row.hunk !== hunk) {
+          flush();
+          hunk = row.hunk;
+        }
+        const hasOld = row.old != null, hasNew = row.next != null;
+        if (hasOld && !hasNew) left.push(row);
+        else if (hasNew && !hasOld) right.push(row);
+        else {
+          flush();
+          split.push(hasOld ? { left: row, right: row } : { row });
+        }
+      }
+      flush();
+      return split;
+    }
 
     const tomlPattern = new RegExp([
       /(?<section>^[\t ]*\[{1,2}[^#\r\n]+\]{1,2}(?=[\t ]*(?:#|$)))/,
@@ -1110,7 +1227,11 @@
           const content = [];
           while (i < lines.length && !lines[i].trim().startsWith(fence[0])) content.push(lines[i++]);
           i++;
-          out.push('<pre><code>' + htmlEscape(content.join('\n')) + '</code></pre>');
+          const code = content.join('\n');
+          const isDiff = /^(?:diff|patch)(?:\s|$)/i.test(line.slice(fence[0].length).trim());
+          const rendered = isDiff ? diffLines(code, true).map(({ text, kind }) =>
+            kind ? '<span class="' + kind + '">' + htmlEscape(text) + '</span>' : htmlEscape(text)).join('') : htmlEscape(code);
+          out.push('<pre><code>' + rendered + '</code></pre>');
         } else if (heading) {
           const tag = 'h' + Math.min(6, heading[1].length + 2);
           out.push('<' + tag + '>' + inline(heading[2]) + '</' + tag + '>');
@@ -1177,8 +1298,111 @@
         <p v-else class="ink-muted">No commits recorded.</p>`,
     };
 
+    const DiffCode = {
+      props: ['text'],
+      setup: (props) => ({ lines: computed(() => diffLines(props.text)) }),
+      template: `
+        <pre class="source-text"><code><span v-for="(line, index) in lines"
+          :key="index" :class="line.kind" v-text="line.text"></span></code></pre>`,
+    };
+
+    const withoutEol = (line) => line.replace(/\r?\n$/, '');
+
+    function decodeGitPath(path) {
+      if (!path.startsWith('"') || !path.endsWith('"')) return path;
+      const escapes = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '"': '"', '\\': '\\' };
+      return path.slice(1, -1).replace(/((?:\\[0-7]{3})+)|\\([abfnrtv"\\])/g, (_, octals, escape) => {
+        if (!octals) return escapes[escape];
+        try {
+          return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(
+            octals.match(/\d{3}/g), digits => parseInt(digits, 8)));
+        } catch (_err) {
+          return octals;
+        }
+      });
+    }
+
+    function unchangedGitPath(header) {
+      // With the same path twice, the default and mnemonic prefixes leave the separator in the middle.
+      const middle = (header.length - 1) / 2;
+      if (header[middle] !== ' ') return '';
+      const before = decodeGitPath(header.slice(0, middle)), after = decodeGitPath(header.slice(middle + 1));
+      if (before === after) return after;
+      return /^[a-z]\//.test(before) && /^[a-z]\//.test(after) && before.slice(2) === after.slice(2) ? after.slice(2) : '';
+    }
+
+    const displayedGitPath = (path) => /[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path;
+    const fileStatusMark = { Added: 'A', Deleted: 'D', Renamed: 'R', Copied: 'C', Modified: 'M', Binary: 'B', 'Mode changed': 'M' };
+
+    function commitPatch(source) {
+      const preface = [], sections = [];
+      let section, unsupported = false;
+      for (const line of diffLines(source)) {
+        if (line.kind === 'diff-file' && line.text.startsWith('diff --git ')) {
+          section = { header: withoutEol(line.text).slice(11), lines: [] };
+          sections.push(section);
+        } else {
+          if (line.kind === 'diff-file' && (!section || /^(?:diff |Index: )/.test(line.text))
+              || !section && line.kind === 'diff-hunk') unsupported = true;
+          (section ? section.lines : preface).push(line);
+        }
+      }
+      const header = preface.map(line => withoutEol(line.text));
+      const sha = /^commit ([a-f0-9]{40}|[a-f0-9]{64})(?:\s|$)/.exec(header[0])?.[1];
+      const author = header.find(line => line.startsWith('Author: '))?.slice(8).replace(/ <[^>]*>$/, '');
+      const date = header.find(line => line.startsWith('Date: '))?.slice(6).trim();
+      const subject = [], subjectStart = header.findIndex(line => line.startsWith('    '));
+      for (const line of subjectStart < 0 ? [] : header.slice(subjectStart)) {
+        if (!line.startsWith('    ') || !line.trim()) break;
+        subject.push(line.trim());
+      }
+      const files = sections.map(({ header, lines }) => {
+        const file = { status: 'Modified', added: 0, removed: 0, rows: [], hunks: 0 };
+        let from, to, old, next;
+        for (const line of lines) {
+          const text = withoutEol(line.text), kind = line.kind;
+          if (kind === 'diff-hunk') {
+            const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+            old = Number(range[1]); next = Number(range[2]);
+            file.rows.push({ text, kind, hunk: file.hunks++ });
+          } else if (kind === 'diff-add') {
+            file.rows.push({ text: text.slice(1), kind, next: next++ });
+            file.added++;
+          } else if (kind === 'diff-delete') {
+            file.rows.push({ text: text.slice(1), kind, old: old++ });
+            file.removed++;
+          } else if (!kind && file.hunks && text.startsWith(' ')) {
+            file.rows.push({ text: text.slice(1), old: old++, next: next++ });
+          } else if (kind === 'diff-meta') {
+            const renamed = /^(rename|copy) (from|to) (.*)$/.exec(text);
+            if (renamed) {
+              file.status = renamed[1] === 'rename' ? 'Renamed' : 'Copied';
+              if (renamed[2] === 'from') from = decodeGitPath(renamed[3]);
+              else to = decodeGitPath(renamed[3]);
+            } else if (text.startsWith('new file mode ')) file.status = 'Added';
+            else if (text.startsWith('deleted file mode ')) file.status = 'Deleted';
+            else if (/^(?:Binary files |GIT binary patch)/.test(text)) file.binary = true;
+            else if (/^(?:old mode |new mode |\\ )/.test(text)) file.rows.push({ text, kind });
+          }
+        }
+        const path = to || unchangedGitPath(header);
+        const slash = path.lastIndexOf('/');
+        if (file.binary && file.status === 'Modified') file.status = 'Binary';
+        if (file.status === 'Modified' && !file.hunks && file.rows.length) file.status = 'Mode changed';
+        return { ...file, path: displayedGitPath(path), from: from && from !== path ? displayedGitPath(from) : '',
+          name: displayedGitPath(path.slice(slash + 1)), directory: displayedGitPath(path.slice(0, slash + 1)) };
+      });
+      unsupported ||= !sha || files.some(file => !file.path);
+      return { sha, author, date, subject: subject.join(' '), unsupported, files,
+        added: files.reduce((sum, file) => sum + file.added, 0), removed: files.reduce((sum, file) => sum + file.removed, 0) };
+    }
+
+    const diffMark = (kind) => kind === 'diff-add' ? '+' : kind === 'diff-delete' ? '−' : '';
+
     const CommitView = {
+      components: { DiffCode },
       props: ['projectKey', 'taskId', 'sha'],
+      emits: ['close'],
       setup(props) {
         const makeQuery = (view) => {
           const params = new URLSearchParams();
@@ -1195,11 +1419,22 @@
         const error = ref('');
         const opening = ref(false);
         const editorMessage = ref('');
+        const mode = ref('unified');
+        const selectedIndex = ref(0);
+        const selectedHunk = ref(0);
+        const scroller = ref(null);
+        let requestedScrollTop;
+        const review = computed(() => patch.value === null ? null : commitPatch(patch.value));
+        const selectedFile = computed(() => review.value?.files[selectedIndex.value]);
+        const splitRows = computed(() => selectedFile.value ? splitCommitRows(selectedFile.value.rows) : []);
 
         onMounted(async () => {
           try {
             const response = await fetch(patchUrl);
-            if (response.ok) patch.value = await response.text();
+            if (response.ok) {
+              patch.value = await response.text();
+              if (review.value.unsupported) mode.value = 'source';
+            }
             else if (response.status === 404) error.value = 'This recorded commit is unavailable.';
             else throw new Error();
           } catch (_err) {
@@ -1221,21 +1456,153 @@
             opening.value = false;
           }
         }
-        return { patch, error, downloadUrl, opening, editorMessage, openEditor };
+        async function selectFile(index) {
+          if (index === selectedIndex.value) return;
+          selectedIndex.value = index;
+          selectedHunk.value = 0;
+          requestedScrollTop = undefined;
+          await nextTick();
+          if (scroller.value) scroller.value.scrollTop = scroller.value.scrollLeft = 0;
+        }
+        function moveFile(event, index) {
+          const count = review.value.files.length;
+          const dest = { ArrowUp: (index + count - 1) % count, ArrowDown: (index + 1) % count, Home: 0, End: count - 1 }[event.key];
+          if (dest === undefined) return;
+          event.preventDefault();
+          selectFile(dest);
+          event.currentTarget.querySelectorAll('[role="tab"]')[dest]?.focus();
+        }
+        function jumpHunk(index) {
+          if (index < 0 || index >= selectedFile.value?.hunks || !scroller.value) return;
+          const target = scroller.value.querySelector('[data-hunk="' + index + '"]');
+          if (!target) return;
+          const head = scroller.value.querySelector('thead');
+          scroller.value.scrollTop += target.getBoundingClientRect().top - scroller.value.getBoundingClientRect().top - head.offsetHeight;
+          requestedScrollTop = scroller.value.scrollTop;
+          selectedHunk.value = index;
+        }
+        function followHunk() {
+          const pane = scroller.value, count = selectedFile.value?.hunks;
+          if (!pane || count < 2 || pane.scrollTop === requestedScrollTop) return;
+          requestedScrollTop = undefined;
+          if (pane.scrollTop > 0 && pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1) {
+            selectedHunk.value = count - 1;
+            return;
+          }
+          const edge = pane.getBoundingClientRect().top + pane.querySelector('thead').offsetHeight + 1;
+          let active = 0;
+          for (const row of pane.querySelectorAll('[data-hunk]')) {
+            if (row.getBoundingClientRect().top > edge) break;
+            active = Number(row.dataset.hunk);
+          }
+          selectedHunk.value = active;
+        }
+        async function selectMode(value) {
+          if (mode.value === value) return;
+          mode.value = value;
+          await nextTick();
+          if (mode.value !== 'source') jumpHunk(selectedHunk.value);
+        }
+        return { patch, error, downloadUrl, opening, editorMessage, openEditor, review, selectedFile, selectedIndex,
+          splitRows, mode, selectedHunk, scroller, fileStatusMark, diffMark, selectFile, moveFile, jumpHunk, followHunk, selectMode };
       },
       template: `
         <div class="commit-body">
-          <div v-if="patch !== null" class="document-actions">
-            <button class="ui-button" type="button" :disabled="opening" @click="openEditor">{{ opening ? 'Opening editor…' : 'Open in Git editor' }}</button>
-            <a class="ui-button" :href="downloadUrl">Download .patch</a>
-            <span class="ink-muted" role="status">{{ editorMessage }}</span>
+          <header class="card-head commit-head">
+            <div class="min-w-0">
+              <h2 id="task-dialog-title">{{ review?.subject || 'Commit' }}</h2>
+              <p class="commit-meta"><code>{{ review?.sha || sha }}</code><span v-if="review?.author">{{ review.author }}</span><span v-if="review?.date">{{ review.date }}</span></p>
+            </div>
+            <button class="ui-button drawer-close" type="button" aria-label="Close" autofocus @click="$emit('close')">×</button>
+          </header>
+          <div v-if="review" class="commit-toolbar">
+            <span v-if="!review.unsupported" class="commit-totals">
+              <span>{{ review.files.length }} {{ review.files.length === 1 ? 'file' : 'files' }} changed</span>
+              <span class="diff-add mono" :aria-label="review.added + ' additions'">+{{ review.added }}</span>
+              <span class="diff-delete mono" :aria-label="review.removed + ' deletions'">−{{ review.removed }}</span>
+            </span>
+            <span v-else class="ink-muted text-xs">This patch format is only available as source.</span>
+            <div class="document-actions" role="group" aria-label="Patch view">
+              <template v-if="!review.unsupported">
+                <button class="ui-button" type="button" :aria-pressed="mode === 'unified'" @click="selectMode('unified')">Unified</button>
+                <button class="ui-button" type="button" :aria-pressed="mode === 'split'" @click="selectMode('split')">Side by side</button>
+              </template>
+              <button class="ui-button" type="button" :aria-pressed="mode === 'source'" @click="selectMode('source')">Source</button>
+            </div>
+            <div class="document-actions">
+              <button class="ui-button" type="button" :aria-disabled="opening" @click="openEditor">{{ opening ? 'Opening editor…' : 'Open in Git editor' }}</button>
+              <a class="ui-button" :href="downloadUrl">Download .patch</a>
+            </div>
           </div>
-          <p v-if="patch === null" class="card-body ink-muted" role="status">{{ error || 'Loading patch…' }}</p>
-          <div v-else class="document-body scroll-thin"><pre class="source-text"><code v-text="patch"></code></pre></div>
+          <p v-show="editorMessage" class="commit-editor-status ink-muted" role="status">{{ editorMessage }}</p>
+          <p v-if="!review" class="card-body ink-muted" role="status">{{ error || 'Loading patch…' }}</p>
+          <div v-else-if="mode === 'source'" class="commit-scroll scroll-thin" role="region" aria-label="Raw patch" tabindex="0"><diff-code :text="patch"></diff-code></div>
+          <p v-else-if="!selectedFile" class="card-body ink-muted">This commit has no file changes.</p>
+          <div v-else class="commit-review">
+            <div class="commit-files">
+              <h3>Changed files</h3>
+              <div class="commit-file-list scroll-thin" role="tablist" aria-label="Changed files" aria-orientation="vertical" @keydown="moveFile($event, selectedIndex)">
+                <button v-for="(file, index) in review.files" :key="index" class="commit-file-choice" type="button" role="tab"
+                  :tabindex="selectedIndex === index ? 0 : -1" :aria-selected="selectedIndex === index" aria-controls="commit-file-diff"
+                  :aria-label="file.path + ', ' + file.status + ', ' + file.added + ' additions, ' + file.removed + ' deletions'"
+                  :title="file.path" @click="selectFile(index)">
+                  <span class="commit-file-icon" aria-hidden="true">{{ fileStatusMark[file.status] }}</span>
+                  <span class="commit-file-name"><span>{{ file.name }}</span><span v-if="file.directory" class="ink-muted">{{ file.directory }}</span></span>
+                  <span class="commit-counts mono" aria-hidden="true"><span class="diff-add">+{{ file.added }}</span><span class="diff-delete">−{{ file.removed }}</span></span>
+                </button>
+              </div>
+            </div>
+            <label class="commit-file-picker">Changed file
+              <select :value="selectedIndex" @change="selectFile(Number($event.target.value))">
+                <option v-for="(file, index) in review.files" :key="index" :value="index">{{ file.name }} · {{ file.path }} · +{{ file.added }} −{{ file.removed }}</option>
+              </select>
+            </label>
+            <section id="commit-file-diff" class="commit-file" role="tabpanel" aria-label="Selected file diff">
+              <header class="commit-file-head">
+                <h3 class="commit-file-path"><code v-if="selectedFile.from">{{ selectedFile.from }} → </code><code>{{ selectedFile.path }}</code><span class="commit-file-status ink-muted">{{ selectedFile.status }}</span></h3>
+                <div v-if="selectedFile.hunks > 1" class="commit-hunk-nav" role="group" aria-label="Hunk navigation">
+                  <button class="ui-button" type="button" aria-label="Previous hunk" :aria-disabled="selectedHunk === 0" @click="jumpHunk(selectedHunk - 1)">↑</button>
+                  <span aria-live="polite">Hunk {{ selectedHunk + 1 }} of {{ selectedFile.hunks }}</span>
+                  <button class="ui-button" type="button" aria-label="Next hunk" :aria-disabled="selectedHunk === selectedFile.hunks - 1" @click="jumpHunk(selectedHunk + 1)">↓</button>
+                </div>
+              </header>
+              <div ref="scroller" class="commit-scroll scroll-thin" role="region" aria-label="Diff lines" tabindex="0" @scroll.passive="followHunk">
+                <p v-if="selectedFile.binary" class="card-body ink-muted">Binary file. A line-by-line diff is unavailable.</p>
+                <p v-else-if="!selectedFile.hunks" class="card-body ink-muted">No line changes.</p>
+                <table v-if="selectedFile.rows.length && mode === 'unified'" class="commit-diff" aria-label="Unified diff">
+                  <thead><tr><th class="commit-line-number" scope="col">Old</th><th class="commit-line-number commit-column-edge" scope="col">New</th><th scope="col">Change</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(row, index) in selectedFile.rows" :key="index" :class="row.kind" :data-hunk="row.hunk">
+                      <td v-if="row.old === undefined && row.next === undefined" colspan="3" v-text="row.text"></td>
+                      <template v-else>
+                        <td class="commit-line-number">{{ row.old }}</td><td class="commit-line-number commit-column-edge">{{ row.next }}</td>
+                        <td><span class="commit-mark">{{ diffMark(row.kind) }}</span><code v-text="row.text"></code></td>
+                      </template>
+                    </tr>
+                  </tbody>
+                </table>
+                <table v-else-if="selectedFile.rows.length" class="commit-diff commit-diff-split" aria-label="Side-by-side diff">
+                  <thead><tr><th class="commit-line-number" scope="col">Old</th><th class="commit-column-edge" scope="col">Before</th><th class="commit-line-number" scope="col">New</th><th scope="col">After</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(line, index) in splitRows" :key="index" :class="line.row?.kind" :data-hunk="line.row?.hunk">
+                      <td v-if="line.row" colspan="4" v-text="line.row.text"></td>
+                      <template v-else>
+                        <td class="commit-line-number" :class="line.left?.kind || (!line.left && 'commit-empty-side')">{{ line.left?.old }}</td>
+                        <td class="commit-column-edge" :class="line.left?.kind || (!line.left && 'commit-empty-side')"><span class="commit-mark">{{ diffMark(line.left?.kind) }}</span><code v-text="line.left?.text"></code></td>
+                        <td class="commit-line-number" :class="line.right?.kind || (!line.right && 'commit-empty-side')">{{ line.right?.next }}</td>
+                        <td :class="line.right?.kind || (!line.right && 'commit-empty-side')"><span class="commit-mark">{{ diffMark(line.right?.kind) }}</span><code v-text="line.right?.text"></code></td>
+                      </template>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
         </div>`,
     };
 
     const DocumentView = {
+      components: { DiffCode },
       props: ['projectKey', 'taskId', 'item', 'title', 'headingId', 'status', 'version', 'refresh', 'copyResult'],
       emits: ['copy'],
       setup(props) {
@@ -1248,6 +1615,7 @@
         const isImage = computed(() => props.item?.type === 'image');
         const isMarkdown = computed(() => props.item?.type === 'markdown');
         const isToml = computed(() => props.item?.id === 'plan:run.toml');
+        const isDiff = computed(() => props.item?.type !== 'source' && hasDiffExtension(props.item?.name));
         const showingPreview = computed(() => isHtml.value && mode.value === 'rendered');
         const previewUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'preview', props.refresh));
         const imageUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'image', props.refresh));
@@ -1287,7 +1655,7 @@
               if (!request.signal.aborted) error.value = 'Could not load this evidence. Refresh to try again.';
             }
           }, { immediate: true });
-        return { root, body, content, mode, error, isImage, showingPreview, previewUrl, imageUrl, hasModes, isMarkdown, isToml, rendered, tomlTokens,
+        return { root, body, content, mode, error, isImage, showingPreview, previewUrl, imageUrl, hasModes, isMarkdown, isToml, isDiff, rendered, tomlTokens,
           numbered, unavailable, copyLabel, statusClass, statusLabel, ...useFullscreen(root) };
       },
       template: `
@@ -1334,6 +1702,7 @@
               :key="index" :class="token.kind && 'toml-' + token.kind" v-text="token.text"></span></code></pre>
             <pre v-else-if="item.type === 'source'" class="source-lines"><code><span v-for="(line, index) in numbered" :key="index" class="source-line"
               :aria-current="index + 1 === item.line ? 'location' : null"><span class="line-number" aria-hidden="true">{{ index + 1 }}</span><span>{{ line || ' ' }}</span></span></code></pre>
+            <diff-code v-else-if="isDiff" :text="content"></diff-code>
             <pre v-else class="source-text"><code v-text="content"></code></pre>
           </div>
         </section>`,
