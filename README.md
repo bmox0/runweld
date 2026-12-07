@@ -87,6 +87,12 @@ runweld next report-search  # See current stage and next actions (--details for 
 
 ## How it works
 
+A factory keeps shared defaults and lessons in Git alongside each project's own settings and agent instructions. Every task follows the same nine-stage workflow in its own worktree. Open the global Cockpit with `runweld ui` to see which tasks across your projects need a decision.
+
+![One factory links the Reports and Accounts projects. The CSV export is in Build while passkey sign-in awaits spec approval. The global Cockpit shows both tasks.](docs/factory-overview.png)
+
+### From task to merge
+
 You describe a task in your coding agent. Runweld gives it a worktree. While the planner discusses open questions with you, the code researcher traces current behavior and the spec scout checks applicable rules against the request, the code and existing architecture decisions. A question can proceed as soon as the facts it depends on are known.
 
 ![Runweld workflow from discovery through spec and plan approval, parallel build and review, human acceptance and merge.](docs/workflow-board.png)
@@ -97,7 +103,7 @@ The planner assigns each phase its files, checks and dependencies. The two phase
 
 ## Workflow stages
 
-Run `runweld help` to see all 6 base commands and 9 ordered stages. During a task, `runweld next` shows the current stage, who owns the next action and what they can do.
+Run `runweld help` to see all 7 base commands and 9 ordered stages. During a task, `runweld next` shows the current stage, who owns the next action and what they can do.
 
 [Grill and prototype](#grill-and-prototype) · [Spec and plan](#spec-and-plan) · [Build by phase](#build) · [Review and judge](#review-and-judge) · [Human gate and finish](#human-gate-and-finish)
 
@@ -111,7 +117,7 @@ As terms settle, the planner records them in the project glossary, `CONTEXT.md`.
 
 ### Spec and Plan
 
-![You approve the spec, then the compiled plan, its summary and the run settings. Plan approval opens Build.](docs/workflow-stages/spec-and-plan.png)
+![Factory defaults and project settings initialize the task’s run.toml. You approve the spec first. Approving the plan, summary and run settings opens Build.](docs/workflow-stages/spec-and-plan.png)
 
 1. **Set the terms of the run.** `runweld task start` creates an external worktree (`~/.local/state/runweld/trees/<factory>/<project>/<id>`), branch (`runweld/<id>`), and editable `<task>/run.toml` initialized from your factory + project config. You settle the model settings, phase and full-project checks, fixtures or accounts needed for verification, and how the branch will be integrated. [Example run file](workflow/run-file/references/example.run.toml)
 2. **Author and approve the OpenSpec (`spec`).** Before planning *how* to build, write `<task>/spec.md` with lasting rules to add (`+`), change (`~`), or remove (`-`) and numbered **Done** cases, validate it with `runweld spec check`, and approve it with `runweld spec approve` (or `--none` if no lasting rules change).
