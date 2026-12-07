@@ -41,16 +41,31 @@
     button { border-radius: 999px !important; }
     :is(button, a):focus-visible { outline: 2px solid var(--c); outline-offset: -3px; }
 
-    .sidebar { width: 232px; flex: none; background: var(--b1); border-right: 1px solid var(--line); }
+    .sidebar { width: 248px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--b1); border-right: 1px solid var(--line); }
     .sidebar.mini { width: 64px; }
+    .sidebar-nav { flex: 1; min-height: 0; overflow-y: auto; }
     .sidebar-head, .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; padding-inline: 16px; border-bottom: 1px solid var(--line); }
     .brand { display: flex; align-items: center; gap: 8px; color: #f7e5c6; padding: 4px; border-radius: 8px; font: italic 27px/1 Georgia, serif; letter-spacing: -1px; }
     .sidebar.mini .sidebar-head { flex-direction: column; gap: 6px; padding: 10px 0; }
     .sidebar.mini .sidebar-label { display: none; }
+    .sidebar-mini-only { display: none; }
+    .sidebar.mini .sidebar-mini-only { display: inline-flex; }
     .sidebar-link { display: flex; align-items: center; gap: 8px; position: relative; min-height: 38px; padding: 0 10px; border-radius: 999px; }
     .sidebar.mini .sidebar-link { justify-content: center; padding: 0; }
     .sidebar-link:hover, .sidebar-link[aria-current], .ui-button:hover, .ui-button[aria-pressed="true"]:not([aria-label="Auto-refresh"]) { background: var(--b3); }
-    .queue-badge { margin-left: auto; border-radius: 999px; min-width: 16px; padding-inline: 3px; text-align: center; }
+    .factory-group + .factory-group { margin-top: 10px; }
+    .factory-heading { display: flex; align-items: center; gap: 6px; padding: 2px 10px 4px; font-size: 11px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+    .project-link { border-radius: 12px; min-height: 44px; padding: 6px 10px; align-items: center; }
+    .sidebar.mini .project-link { border-radius: 999px; min-height: 38px; padding: 0; }
+    .project-info { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; }
+    .project-slug { font-size: 13px; font-weight: 550; }
+    .project-branch { font: 11px/1.3 var(--mono); color: var(--muted); }
+    .project-counts { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+    .project-active-count { font: 11px/1.2 var(--mono); color: var(--muted); background: var(--b2); border: 1px solid var(--line); border-radius: 999px; padding: 1px 6px; }
+    .project-mini-badge { position: relative; width: 32px; height: 32px; border-radius: 999px; align-items: center; justify-content: center; font: 11px/1 var(--mono); text-transform: uppercase; color: var(--c); background: var(--b2); border: 1px solid var(--line); }
+    .project-mini-dot { position: absolute; right: -1px; top: -1px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--b1); }
+    .dot-human { background: var(--ac); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ac) 22%, transparent); }
+    .queue-badge { margin-left: auto; border-radius: 999px; min-width: 18px; padding: 1px 6px; font-size: 11px; text-align: center; }
     .sidebar.mini .queue-badge { position: absolute; right: -4px; top: -2px; background: var(--b3); }
     .topbar { flex: none; background: var(--b2); }
     .ui-button, .status-count { border: 1px solid var(--line); border-radius: 999px; }
@@ -59,6 +74,15 @@
     .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
     .queue-count { padding: 2px 8px; border-radius: 999px; }
     .overview-wrap, .task-workspace { max-width: 1860px; margin-inline: auto; }
+    .needs-human-banner { background: color-mix(in srgb, var(--ac) 6%, var(--b1)); border: 1px solid color-mix(in srgb, var(--ac) 34%, var(--line)); border-radius: 16px; padding: 16px; }
+    .needs-human-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    @media (max-width: 1080px) { .needs-human-grid { grid-template-columns: minmax(0, 1fr); } }
+    .needs-human-card { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--b1); overflow-wrap: anywhere; }
+    .needs-human-card:hover { border-color: var(--ac); }
+    .needs-human-card .task-card-link::after { border-radius: 12px; }
+    .needs-human-card .copy-next { position: relative; z-index: 1; max-width: 100%; min-width: 0; flex: 1; font-size: 12px; }
+    .needs-human-actions { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 2px; }
+    .project-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--b1); }
     .group-heading { display: inline-flex; align-items: center; gap: 9px; padding: 4px 8px; font-size: 13px; font-weight: 650; }
     button.group-heading:hover { background: var(--b3); }
     .task-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
@@ -267,7 +291,7 @@
   <div id="app" class="h-full flex" v-cloak>
     <aside class="sidebar" :class="{ mini: sidebarMini }">
       <div class="sidebar-head">
-        <a href="/" class="brand" aria-label="Runweld task overview" @click.prevent="selectTask('')">
+        <a :href="projectHref('')" class="brand" aria-label="Runweld global overview" @click="followProject($event, '')">
           <svg aria-hidden="true" width="27" height="26" viewBox="0 4 146 120" fill="currentColor">
             <path d="M8 14C35 24 62 39 82 61c8 8 12 15 15 20 8-7 17-7 24 2l13 3-14 5c-7 0-11 2-17 9-11 13-26 15-43 10l-36 16 22-23-36 8 41-25C38 66 21 39 8 14Zm103 69a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 0 0 0-4.2Z" fill-rule="evenodd"/>
             <path d="M60 22c19 14 34 31 39 53l-2 1c-5-9-12-18-20-26-4-10-10-19-17-28Zm63 69 5-2 4 11 5-2 2 5-15 6-2-5 5-2Z"/>
@@ -282,32 +306,74 @@
           </svg>
         </button>
       </div>
-      <nav id="sidebar-nav" aria-label="Sidebar" class="px-3 py-4 space-y-3">
-        <a href="/" class="sidebar-link" aria-label="Tasks" title="Tasks" :aria-current="!task ? 'page' : null" @click.prevent="selectTask('')">
+      <nav id="sidebar-nav" aria-label="Sidebar" class="sidebar-nav scroll-thin px-3 py-4 space-y-3">
+        <a :href="projectHref('')" class="sidebar-link" aria-label="All Projects overview" title="All Projects"
+          :aria-current="!task && !selectedProjectKey ? 'page' : null" @click="followProject($event, '')">
           <svg class="shrink-0" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
             <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
           </svg>
-          <span class="sidebar-label">Tasks</span>
-          <span v-if="waitingTasks.length" class="queue-badge tag-ac">{{ waitingTasks.length }}</span>
+          <span class="sidebar-label">All Projects</span>
+          <span v-if="allNeedsHuman.length" class="queue-badge tag-ac" :title="allNeedsHuman.length + ' waiting on you across all projects'">{{ allNeedsHuman.length }}</span>
         </a>
         <div class="border-t bdr pt-3">
-          <div class="sidebar-label ink-muted text-[12px] px-3 mb-1">Projects</div>
-          <a href="/" class="sidebar-link" :aria-label="project.name + ' project overview'" :title="project.name" @click.prevent="selectTask('')">
-            <span class="status-dot" style="background:var(--ok)" aria-hidden="true"></span>
-            <span class="sidebar-label truncate">{{ project.name }}</span>
-          </a>
+          <div class="sidebar-label ink-muted text-[12px] px-2.5 mb-2">Projects</div>
+          <p v-if="!factoryGroups.length" class="sidebar-label ink-muted text-[12px] px-2.5">No linked projects</p>
+          <div v-for="group in factoryGroups" :key="group.name" class="factory-group">
+            <div class="sidebar-label factory-heading" :title="group.path || group.name">
+              <span class="truncate">{{ group.name }}</span>
+              <span v-if="group.exists === false" class="small-tag tag-wn">Missing</span>
+            </div>
+            <div class="space-y-1">
+              <a v-for="p in group.projects" :key="p.key" :href="projectHref(p.key)" class="sidebar-link project-link"
+                :aria-current="!task && selectedProjectKey === p.key ? 'page' : null"
+                :aria-label="p.factory + ' / ' + p.slug + ' (' + p.branch + ')'"
+                :title="p.factory + ' / ' + p.slug + ' · ' + p.branch + (p.active_count ? ' · ' + p.active_count + ' active' : '') + (p.needs_human_count ? ' · ' + p.needs_human_count + ' waiting on you' : '')"
+                @click="followProject($event, p.key)">
+                <span class="sidebar-label status-dot" :class="{ 'dot-human': p.needs_human_count > 0 }"
+                  :style="p.needs_human_count > 0 ? null : { background: projectDotColor(p) }" aria-hidden="true"></span>
+                <span class="sidebar-mini-only project-mini-badge" aria-hidden="true">
+                  {{ p.slug.slice(0, 2) }}
+                  <span class="project-mini-dot" :class="{ 'dot-human': p.needs_human_count > 0 }"
+                    :style="p.needs_human_count > 0 ? null : { background: projectDotColor(p) }"></span>
+                </span>
+                <span class="sidebar-label project-info">
+                  <span class="project-slug truncate">{{ p.slug }}</span>
+                  <span class="project-branch truncate">{{ p.branch }}</span>
+                </span>
+                <span v-if="p.active_count > 0 || p.needs_human_count > 0" class="sidebar-label project-counts">
+                  <span v-if="p.active_count > 0" class="project-active-count" :title="p.active_count + ' active'">{{ p.active_count }}</span>
+                </span>
+              </a>
+            </div>
+          </div>
         </div>
       </nav>
     </aside>
 
     <main class="flex-1 min-w-0 min-h-0 flex flex-col">
       <header class="topbar">
-        <nav aria-label="Breadcrumb" class="flex items-center gap-3 min-w-0">
-          <a href="/" class="ui-button px-3 py-1 truncate" :title="project.path" @click.prevent="selectTask('')">{{ project.name }}</a>
+        <nav aria-label="Breadcrumb" class="flex items-center gap-2.5 min-w-0">
           <template v-if="task">
+            <a :href="projectHref('')" class="ui-button px-3 py-1 truncate" :title="'All Projects · ' + task.factory"
+              @click="followProject($event, '')">{{ task.factory || 'All Projects' }}</a>
             <span class="ink-muted" aria-hidden="true">/</span>
-            <span class="truncate" aria-current="page">{{ task.plan.title || task.id }}</span>
+            <a :href="projectHref(task.project_key)" class="ui-button px-3 py-1 truncate" :title="activeProject?.path || task.project_key"
+              @click="followProject($event, task.project_key)">{{ task.project_slug || task.project_key }}</a>
+            <span class="ink-muted" aria-hidden="true">/</span>
+            <span class="truncate" aria-current="page" :title="task.id">{{ task.plan?.title || task.id }}</span>
+          </template>
+          <template v-else-if="selectedProject">
+            <a :href="projectHref('')" class="ui-button px-3 py-1 shrink-0" @click="followProject($event, '')">All Projects</a>
+            <span class="ink-muted" aria-hidden="true">/</span>
+            <span class="ink-muted truncate">{{ selectedProject.factory }}</span>
+            <span class="ink-muted" aria-hidden="true">/</span>
+            <span class="truncate font-medium" aria-current="page" :title="selectedProject.path">{{ selectedProject.slug }}</span>
+            <span class="status-count mono hidden sm:inline-flex">{{ selectedProject.branch }}</span>
+          </template>
+          <template v-else>
+            <a :href="projectHref('')" class="ui-button px-3 py-1 truncate" aria-current="page" @click="followProject($event, '')">All Projects</a>
+            <span v-if="projects.length" class="status-count mono">{{ projects.length }} {{ projects.length === 1 ? 'project' : 'projects' }}</span>
           </template>
         </nav>
         <div class="flex shrink-0 items-center gap-4 text-[12px]">
@@ -324,11 +390,78 @@
 
       <div v-if="!task" class="flex-1 min-h-0 overflow-y-auto scroll-thin">
         <div class="overview-wrap px-6 py-5 space-y-6">
-          <h1 class="sr-only">Task overview</h1>
+          <h1 class="sr-only">{{ selectedProject ? selectedProject.factory + ' / ' + selectedProject.slug + ' overview' : 'All projects task overview' }}</h1>
           <p v-if="loading" role="status" class="ink-muted">Loading tasks…</p>
           <template v-else>
-            <p v-if="selectedId && connected" role="status" class="ink-muted">Task not found: {{ selectedId }}</p>
-            <p v-if="!connected && !tasks.length" role="status" class="ink-muted">Could not load tasks. Check that Runweld is running, then refresh.</p>
+            <section v-if="selectedProject" class="project-banner" aria-label="Project details">
+              <div class="flex items-center gap-2.5 flex-wrap min-w-0">
+                <span class="status-dot" :class="{ 'dot-human': selectedProject.needs_human_count > 0 }"
+                  :style="selectedProject.needs_human_count > 0 ? null : { background: projectDotColor(selectedProject) }" aria-hidden="true"></span>
+                <span class="font-semibold text-[15px]">{{ selectedProject.factory }} / {{ selectedProject.slug }}</span>
+                <span class="status-count mono">{{ selectedProject.branch }}</span>
+                <span v-if="!selectedProject.checkout_exists" class="status-count tag-wn">Checkout missing</span>
+              </div>
+              <span v-if="selectedProject.path" class="mono text-[12px] ink-muted truncate" :title="selectedProject.path">{{ selectedProject.path }}</span>
+            </section>
+
+            <section v-if="ambiguousTaskMatches.length && connected" role="status" class="surface-1 border bdr rounded-2xl p-4 space-y-2">
+              <p class="font-semibold">Multiple projects have a task named <code>{{ selectedTaskId }}</code></p>
+              <p class="ink-muted text-[13px]">Choose which project's task to open:</p>
+              <div class="flex flex-wrap gap-2">
+                <a v-for="match in ambiguousTaskMatches" :key="match.uid" :href="taskHref(match.project_key, match.id)"
+                  class="ui-button px-3 py-1 text-[12px] mono" @click="followTask($event, match.project_key, match.id)">
+                  {{ match.factory }} / {{ match.project_slug }} · {{ match.id }}
+                </a>
+              </div>
+            </section>
+            <p v-else-if="selectedTaskId && connected" role="status" class="ink-muted">
+              Task not found: {{ selectedProjectKey ? selectedProjectKey + ' / ' + selectedTaskId : selectedTaskId }}
+            </p>
+            <p v-else-if="selectedProjectKey && !selectedProject && connected" role="status" class="ink-muted">
+              Project not found: {{ selectedProjectKey }}
+            </p>
+
+            <section v-if="visibleNeedsHuman.length" class="needs-human-banner" aria-labelledby="needs-human-heading">
+              <div class="flex items-center gap-2.5 flex-wrap">
+                <span class="status-dot dot-human" aria-hidden="true"></span>
+                <h2 id="needs-human-heading" class="font-semibold text-[15px]">
+                  {{ selectedProject ? 'Needs Human · ' + selectedProject.slug : 'Needs Human Across All Projects' }}
+                </h2>
+                <span class="status-count tag-ac mono">{{ visibleNeedsHuman.length }}</span>
+              </div>
+              <div class="needs-human-grid">
+                <article v-for="item in visibleNeedsHuman" :key="item.uid" class="needs-human-card">
+                  <div class="flex flex-wrap items-center gap-1.5 text-[12px]">
+                    <span class="status-count mono">{{ item.factory }} / {{ item.project_slug }}</span>
+                    <span class="status-count">{{ stageLabel(item.stage) }}</span>
+                    <span class="status-count tag-ac">{{ checkpointLabel(item) }}</span>
+                  </div>
+                  <div>
+                    <h3 class="font-semibold text-[15px]">
+                      <a :href="taskHref(item.project_key, item.task_id)" class="task-card-link"
+                        @click="followTask($event, item.project_key, item.task_id)">{{ needsHumanTitle(item) }}</a>
+                    </h3>
+                    <div v-if="needsHumanTitle(item) !== item.task_id" class="mono text-[12px] ink-muted">{{ item.task_id }}</div>
+                    <p v-if="item.human_prompt" class="text-[13px] ink-muted line-clamp-2 mt-1">{{ item.human_prompt }}</p>
+                  </div>
+                  <div class="needs-human-actions">
+                    <button v-if="item.next_command" type="button" class="ui-button copy-next" aria-label="Copy next command"
+                      :title="item.next_command" @click="copyCmd(item.next_command)">
+                      <code class="truncate">{{ item.next_command }}</code>
+                      <span role="status" class="shrink-0">{{ copyLabel(item.next_command) }}</span>
+                    </button>
+                    <span class="shrink-0 text-[12px] ml-auto" aria-hidden="true">Open →</span>
+                  </div>
+                </article>
+              </div>
+            </section>
+
+            <p v-if="!connected && !allTasks.length" role="status" class="ink-muted">Could not load tasks. Check that Runweld is running, then refresh.</p>
+            <div v-else-if="!projects.length" class="surface-1 border bdr rounded-2xl p-5">
+              <h2 class="font-semibold text-[17px]">No linked Runweld projects yet</h2>
+              <p class="ink-muted mt-1 mb-3">Link a repository to a factory in the terminal to see its tasks here.</p>
+              <code>runweld factory link /path/to/repo</code>
+            </div>
             <div v-else-if="!tasks.length" class="surface-1 border bdr rounded-2xl p-5">
               <h2 class="font-semibold text-[17px]">No Runweld tasks yet</h2>
               <p class="ink-muted mt-1 mb-3">Start a task in the terminal to see it here.</p>
@@ -348,17 +481,18 @@
               </h2>
               <div v-show="group.id !== 'completed' || showArchive" :id="'cards-' + group.id">
                 <div v-if="group.items.length" class="task-grid">
-                  <article v-for="t in group.items" :key="t.id" class="task-card">
+                  <article v-for="t in group.items" :key="t.uid || t.id" class="task-card">
                     <div class="flex flex-wrap gap-1.5 text-[12px]">
+                      <span v-if="!selectedProjectKey && t.project_key" class="status-count mono" :title="t.project_key">{{ t.factory ? t.factory + ' / ' + t.project_slug : t.project_key }}</span>
                       <span class="status-count" :class="taskBadge(t)">{{ taskStatusLabel(t) }}</span>
                       <span class="status-count">{{ stageLabel(t.stage) }}</span>
                       <span v-if="t.bug" class="status-count">Bug</span>
                     </div>
                     <div>
                       <h3 class="font-semibold text-[16px]">
-                        <a :href="taskHref(t.id)" class="task-card-link" @click="followTask($event, t.id)">{{ t.plan.title || t.id }}</a>
+                        <a :href="taskHref(t.project_key, t.id)" class="task-card-link" @click="followTask($event, t.project_key, t.id)">{{ t.plan?.title || t.id }}</a>
                       </h3>
-                      <div v-if="t.plan.title" class="mono text-[12px] ink-muted">{{ t.id }}</div>
+                      <div v-if="t.plan?.title" class="mono text-[12px] ink-muted">{{ t.id }}</div>
                       <p v-if="t.goal" class="line-clamp-2 ink-muted mt-1">{{ t.goal }}</p>
                     </div>
                     <div v-if="t.needs_human" class="surface-2 px-3 py-2 rounded-lg text-[12.5px]">
@@ -377,7 +511,7 @@
         </div>
       </div>
 
-      <div v-else :key="task.id" class="task-workspace flex-1 min-h-0 w-full flex flex-col gap-2.5 px-6 py-4">
+      <div v-else :key="task.uid || task.id" class="task-workspace flex-1 min-h-0 w-full flex flex-col gap-2.5 px-6 py-4">
         <section class="shrink-0 space-y-2" aria-label="Task details">
           <div class="flex items-center gap-2.5 flex-wrap">
             <h1 class="text-[22px] font-semibold tracking-tight leading-tight">{{ task.plan.title || task.id }}</h1>
@@ -470,7 +604,7 @@
               <button v-if="task.stage !== viewedStage" class="ui-button" @click="onStageClick(task.stage)">Go to active stage ({{ stageLabel(task.stage) }}) →</button>
             </section>
 
-            <document-view v-else-if="artifact" :key="artifact.id" :task-id="task.id" :item="artifact" :title="artifactLabel(artifact)"
+            <document-view v-else-if="artifact" :key="(task.uid || task.id) + ':' + artifact.id" :project-key="task.project_key" :task-id="task.id" :item="artifact" :title="artifactLabel(artifact)"
               :status="viewedStage === 'spec' ? task.spec?.status : null"
               :version="documentVersion(artifact)" :refresh="evidenceRefresh"
               @copy="copyCmd" :copy-result="copyResult">
@@ -667,7 +801,7 @@
             </section>
 
             <template v-else-if="viewedStage === 'human-gate'">
-              <document-view v-if="gateGuide" :task-id="task.id" :item="gateGuide" title="Acceptance guide"
+              <document-view v-if="gateGuide" :project-key="task.project_key" :task-id="task.id" :item="gateGuide" title="Acceptance guide"
                 :version="documentVersion(gateGuide)" :refresh="evidenceRefresh" @copy="copyCmd" :copy-result="copyResult">
               </document-view>
               <p v-else class="stage-card card-body ink-muted">No acceptance guide is recorded.</p>
@@ -765,10 +899,10 @@
             <h2 id="task-dialog-title">{{ panel === 'run' ? 'Run manifest' : panel === 'commit' ? 'Commit ' + selectedCommit : 'Task history' }}</h2>
             <button class="ui-button ml-auto" autofocus @click="closePanel">Close</button>
           </header>
-          <document-view v-if="panel === 'run'" :task-id="task.id" :item="manifest" title="run.toml"
+          <document-view v-if="panel === 'run'" :project-key="task.project_key" :task-id="task.id" :item="manifest" title="run.toml"
             :version="documentVersion(manifest)" :refresh="evidenceRefresh" @copy="copyCmd" :copy-result="copyResult">
           </document-view>
-          <commit-view v-else-if="panel === 'commit'" :key="selectedCommit" :task-id="task.id" :sha="selectedCommit"></commit-view>
+          <commit-view v-else-if="panel === 'commit'" :key="(task.uid || task.id) + ':' + selectedCommit" :project-key="task.project_key" :task-id="task.id" :sha="selectedCommit"></commit-view>
           <history-list v-else :events="task.history"></history-list>
         </dialog>
       </div>
@@ -809,7 +943,13 @@
       'mr-merge': 'Confirm the merge',
     };
     const stageLabel = (id) => STAGES.find(s => s.id === id)?.label || 'Unknown stage';
-    const checkpointLabel = (t) => checkpointLabels[t.checkpoint] || stageLabel(t.stage);
+    const checkpointLabel = (t) => checkpointLabels[t.checkpoint || t.checkpoint_label] || stageLabel(t.stage);
+    const projectDotColor = (p) => {
+      if (!p?.checkout_exists) return 'var(--muted)';
+      if (p.needs_human_count > 0) return 'var(--ac)';
+      if (p.active_count > 0) return 'var(--bl)';
+      return 'var(--ok)';
+    };
     const taskStatusLabel = (t) => t.status === 'active'
       ? stageStateLabel[t.needs_human ? 'human' : 'current']
       : ({ merged: 'Merged', completed: 'Completed', cancelled: 'Cancelled' })[t.status] || 'Closed';
@@ -852,7 +992,15 @@
     };
     const checkStatus = (check) => check.outcome || (check.exit_code === 0 ? 'passed' : Number.isInteger(check.exit_code) ? 'failed' : null);
     const safeWebUrl = (url) => typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url);
-    const evidenceUrl = (task, id, view, refresh) => '/api/evidence?' + new URLSearchParams(view ? { task, id, view, refresh } : { task, id });
+    const evidenceUrl = (project, task, id, view, refresh) => {
+      const params = new URLSearchParams();
+      if (project) params.set('project', project);
+      params.set('task', task);
+      params.set('id', id);
+      params.set('view', view || 'text');
+      if (view && refresh !== undefined) params.set('refresh', String(refresh));
+      return '/api/evidence?' + params;
+    };
     const htmlEscape = (value) => String(value).replace(/[&<>"']/g, c =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -958,11 +1106,19 @@
     };
 
     const CommitView = {
-      props: ['taskId', 'sha'],
+      props: ['projectKey', 'taskId', 'sha'],
       setup(props) {
-        const query = new URLSearchParams({ task: props.taskId, sha: props.sha });
-        const patchUrl = '/api/commit?' + query;
-        const downloadUrl = patchUrl + '&view=download';
+        const makeQuery = (view) => {
+          const params = new URLSearchParams();
+          if (props.projectKey) params.set('project', props.projectKey);
+          params.set('task', props.taskId);
+          params.set('sha', props.sha);
+          if (view) params.set('view', view);
+          return params;
+        };
+        const patchUrl = '/api/commit?' + makeQuery('text');
+        const downloadUrl = '/api/commit?' + makeQuery('download');
+        const editorUrl = '/api/commit/editor?' + makeQuery();
         const patch = ref(null);
         const error = ref('');
         const opening = ref(false);
@@ -984,7 +1140,7 @@
           opening.value = true;
           editorMessage.value = '';
           try {
-            const response = await fetch('/api/commit/editor?' + query, { method: 'POST' });
+            const response = await fetch(editorUrl, { method: 'POST' });
             if (response.status !== 204) throw new Error();
             editorMessage.value = 'Patch sent to your Git editor.';
           } catch (_err) {
@@ -1008,7 +1164,7 @@
     };
 
     const DocumentView = {
-      props: ['taskId', 'item', 'title', 'status', 'version', 'refresh', 'copyResult'],
+      props: ['projectKey', 'taskId', 'item', 'title', 'status', 'version', 'refresh', 'copyResult'],
       emits: ['copy'],
       setup(props) {
         const root = ref(null);
@@ -1020,16 +1176,16 @@
         const isImage = computed(() => props.item?.type === 'image');
         const isMarkdown = computed(() => props.item?.type === 'markdown');
         const showingPreview = computed(() => isHtml.value && mode.value === 'rendered');
-        const previewUrl = computed(() => evidenceUrl(props.taskId, props.item?.id, 'preview', props.refresh));
-        const imageUrl = computed(() => evidenceUrl(props.taskId, props.item?.id, 'image', props.refresh));
+        const previewUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'preview', props.refresh));
+        const imageUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'image', props.refresh));
         const rendered = computed(() => markdown(content.value || ''));
         const numbered = computed(() => (content.value || '').split(/\r\n|\r|\n/));
         const unavailable = computed(() => !props.item || props.item.available === false);
         const hasModes = computed(() => isHtml.value || isMarkdown.value);
         const copyLabel = computed(() => props.copyResult?.text === content.value ? props.copyResult.label : 'Copy');
-        watch(() => [props.taskId, props.item?.id, props.item?.available, props.item?.revision, props.version, props.refresh, showingPreview.value],
-          async ([task, id, available], previous, onCleanup) => {
-            if (previous && (task !== previous[0] || id !== previous[1])) {
+        watch(() => [props.projectKey, props.taskId, props.item?.id, props.item?.available, props.item?.revision, props.version, props.refresh, showingPreview.value],
+          async ([project, task, id, available], previous, onCleanup) => {
+            if (previous && (project !== previous[0] || task !== previous[1] || id !== previous[2])) {
               content.value = null;
               mode.value = 'rendered';
             }
@@ -1038,14 +1194,14 @@
             const request = new AbortController();
             onCleanup(() => request.abort());
             try {
-              const response = await fetch(evidenceUrl(task, id), { signal: request.signal, cache: 'no-store' });
+              const response = await fetch(evidenceUrl(project, task, id, 'text'), { signal: request.signal, cache: 'no-store' });
               const data = await response.json();
               if (request.signal.aborted) return;
               if (!response.ok) {
                 error.value = data.message || 'This evidence is unavailable.';
                 return;
               }
-              const firstRead = content.value === null || (previous && props.item.revision !== previous[3]);
+              const firstRead = content.value === null || (previous && props.item.revision !== previous[4]);
               content.value = data.text;
               if (firstRead && data.line) {
                 await nextTick();
@@ -1265,11 +1421,21 @@
       setup() {
         const loading = ref(true);
         const connected = ref(true);
-        const project = ref({ name: 'runweld', path: '', branch: '' });
-        const tasks = ref([]);
-        const taskFromUrl = () => new URLSearchParams(location.search).get('task') || '';
-        const selectedId = ref(taskFromUrl());
-        const sidebarMini = ref(Boolean(selectedId.value));
+        const factories = ref([]);
+        const projects = ref([]);
+        const needsHuman = ref(null);
+        const locationParams = () => {
+          const params = new URLSearchParams(location.search);
+          return {
+            project: params.get('project') || '',
+            task: params.get('task') || '',
+          };
+        };
+        const initial = locationParams();
+        const selectedProjectKey = ref(initial.project);
+        const selectedTaskId = ref(initial.task);
+        const selectedTaskUid = ref(initial.project && initial.task ? `${initial.project}:${initial.task}` : '');
+        const sidebarMini = ref(Boolean(selectedTaskId.value));
         const autoRefresh = ref(true);
         const archiveOverride = ref(null);
         const selectedStage = ref(null);
@@ -1292,6 +1458,64 @@
         let timer = null;
         let copyTimer = null;
 
+        const factoryGroups = computed(() => {
+          const byFactory = new Map();
+          for (const f of factories.value) {
+            byFactory.set(f.name, { name: f.name, path: f.path || '', exists: f.exists !== false, projects: [] });
+          }
+          for (const p of projects.value) {
+            const fname = p.factory || '';
+            if (!byFactory.has(fname)) {
+              byFactory.set(fname, { name: fname, path: '', exists: true, projects: [] });
+            }
+            byFactory.get(fname).projects.push(p);
+          }
+          return Array.from(byFactory.values()).filter(g => g.projects.length > 0);
+        });
+        const allTasks = computed(() =>
+          projects.value.flatMap(p => (p.tasks || []).map(t => (t.project_key && t.uid) ? t : {
+            ...t,
+            project_key: t.project_key || p.key || '',
+            factory: t.factory || p.factory || '',
+            project_slug: t.project_slug || p.slug || '',
+            uid: t.uid || ((t.project_key || p.key) ? `${t.project_key || p.key}:${t.id}` : t.id),
+          }))
+        );
+        const taskByUid = computed(() => new Map(allTasks.value.map(t => [t.uid, t])));
+        const allNeedsHuman = computed(() => {
+          if (Array.isArray(needsHuman.value)) return needsHuman.value;
+          return allTasks.value
+            .filter(t => t.status === 'active' && t.needs_human)
+            .map(t => ({
+              uid: t.uid,
+              project_key: t.project_key,
+              factory: t.factory,
+              project_slug: t.project_slug,
+              task_id: t.id,
+              goal: t.goal,
+              stage: t.stage,
+              checkpoint: t.checkpoint,
+              checkpoint_label: t.checkpoint_label,
+              human_prompt: t.human_prompt,
+              next_command: t.next_command,
+            }));
+        });
+        const visibleNeedsHuman = computed(() =>
+          selectedProjectKey.value
+            ? allNeedsHuman.value.filter(item => item.project_key === selectedProjectKey.value)
+            : allNeedsHuman.value
+        );
+        const needsHumanTitle = (item) => taskByUid.value.get(item.uid)?.plan?.title || item.task_id;
+        const selectedProject = computed(() =>
+          selectedProjectKey.value
+            ? projects.value.find(p => p.key === selectedProjectKey.value) || null
+            : null
+        );
+        const tasks = computed(() =>
+          selectedProjectKey.value
+            ? allTasks.value.filter(t => t.project_key === selectedProjectKey.value)
+            : allTasks.value
+        );
         const waitingTasks = computed(() => tasks.value.filter(t => t.status === 'active' && t.needs_human));
         const runningTasks = computed(() => tasks.value.filter(t => t.status === 'active' && !t.needs_human));
         const archiveTasks = computed(() => tasks.value.filter(t => t.status !== 'active'));
@@ -1301,7 +1525,32 @@
           { id: 'completed', label: 'Completed', color: 'var(--ok)', items: archiveTasks.value, empty: 'No completed tasks yet.' },
         ]);
         const showArchive = computed(() => archiveOverride.value ?? !(waitingTasks.value.length || runningTasks.value.length));
-        const task = computed(() => tasks.value.find(t => t.id === selectedId.value) || null);
+        const matchingTasksById = computed(() =>
+          selectedTaskId.value ? allTasks.value.filter(t => t.id === selectedTaskId.value) : []
+        );
+        const task = computed(() => {
+          if (!selectedTaskId.value) return null;
+          if (selectedTaskUid.value) {
+            const byUid = taskByUid.value.get(selectedTaskUid.value);
+            if (byUid) return byUid;
+          }
+          if (selectedProjectKey.value) {
+            return allTasks.value.find(
+              t => t.project_key === selectedProjectKey.value && t.id === selectedTaskId.value
+            ) || null;
+          }
+          return matchingTasksById.value.length === 1 ? matchingTasksById.value[0] : null;
+        });
+        const ambiguousTaskMatches = computed(() =>
+          selectedTaskId.value && !selectedProjectKey.value && matchingTasksById.value.length > 1
+            ? matchingTasksById.value
+            : []
+        );
+        const activeProject = computed(() =>
+          task.value
+            ? projects.value.find(p => p.key === task.value.project_key) || selectedProject.value
+            : selectedProject.value
+        );
         const taskStages = computed(() => STAGES.flatMap(stage => stage.id !== 'rounds' ? [stage]
           : task.value?.rounds_count ? [{ ...stage, count: task.value.rounds_count }] : []));
         const viewedStage = computed(() => selectedStage.value || task.value?.stage);
@@ -1325,7 +1574,7 @@
           if (viewedStage.value === 'prototype') return [...files].sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
           return files;
         });
-        const artifactKey = computed(() => JSON.stringify([task.value?.id, viewedStage.value]));
+        const artifactKey = computed(() => JSON.stringify([task.value?.uid || task.value?.id, viewedStage.value]));
         const stageArtifacts = computed(() => {
           const t = task.value;
           const records = ({
@@ -1460,8 +1709,14 @@
               const list = stageArtifactList.value;
               const focusedGroup = list?.querySelector('.artifact-group-toggle:focus');
               lastEtag = res.headers.get('ETag') || '';
-              project.value = data.project || project.value;
-              tasks.value = data.tasks || [];
+              factories.value = data.factories || [];
+              projects.value = data.projects || [];
+              needsHuman.value = Array.isArray(data.needs_human) ? data.needs_human : null;
+              if (selectedTaskId.value && !selectedProjectKey.value && task.value) {
+                selectedProjectKey.value = task.value.project_key;
+                selectedTaskUid.value = task.value.uid;
+                history.replaceState(null, '', taskHref(task.value.project_key, task.value.id));
+              }
               selectedStage.value ??= task.value?.stage;
               rememberSelection();
               if (focusedGroup && !showArtifactGroups.value) {
@@ -1486,41 +1741,97 @@
         onMounted(() => {
           pollState(true);
           timer = setInterval(() => autoRefresh.value && pollState(), 1500);
-          window.addEventListener('popstate', readTaskLocation);
+          window.addEventListener('popstate', readLocation);
         });
         onUnmounted(() => {
           clearInterval(timer);
           clearTimeout(copyTimer);
-          window.removeEventListener('popstate', readTaskLocation);
+          window.removeEventListener('popstate', readLocation);
         });
 
-        function openTask(id) {
-          if (selectedId.value === id) return;
+        function openSelection(projectKey, taskId) {
+          const nextProject = projectKey || '';
+          const nextTask = taskId || '';
+          const nextUid = nextProject && nextTask ? `${nextProject}:${nextTask}` : '';
+          if (selectedProjectKey.value === nextProject && selectedTaskId.value === nextTask && selectedTaskUid.value === nextUid) {
+            return;
+          }
+          const projectChanged = selectedProjectKey.value !== nextProject;
           closePanel();
-          selectedId.value = id;
-          sidebarMini.value = Boolean(id);
-          selectedStage.value = task.value?.stage;
+          selectedProjectKey.value = nextProject;
+          selectedTaskId.value = nextTask;
+          selectedTaskUid.value = nextUid;
+          sidebarMini.value = Boolean(nextTask);
+          if (projectChanged && !nextTask) archiveOverride.value = null;
+          selectedStage.value = task.value?.stage || null;
           selectedPhase.value = null;
           reviewCycleId.value = dag.value = null;
           findingFilter.value = 'all';
           historyOpen.value = true;
           rememberSelection();
         }
-        function readTaskLocation() { openTask(taskFromUrl()); }
-        function taskHref(id) {
+        function readLocation() {
+          const params = locationParams();
+          openSelection(params.project, params.task);
+        }
+        function buildHref(projectKey, taskId) {
           const url = new URL(location.href);
-          if (id) url.searchParams.set('task', id);
+          if (projectKey) url.searchParams.set('project', projectKey);
+          else url.searchParams.delete('project');
+          if (taskId) url.searchParams.set('task', taskId);
           else url.searchParams.delete('task');
           return url.href;
         }
-        function selectTask(id) {
-          if (id !== selectedId.value) history.pushState(null, '', taskHref(id));
-          openTask(id);
+        function projectHref(projectKey) { return buildHref(projectKey || '', ''); }
+        function taskHref(projectKey, taskId) {
+          if (arguments.length === 1) return buildHref(selectedProjectKey.value, projectKey || '');
+          return buildHref(projectKey || '', taskId || '');
         }
-        function followTask(event, id) {
+        function selectProject(projectKey = '') {
+          const nextProject = projectKey || '';
+          if (nextProject !== selectedProjectKey.value || selectedTaskId.value) {
+            history.pushState(null, '', projectHref(nextProject));
+          }
+          openSelection(nextProject, '');
+        }
+        function selectTask(projectOrTask, maybeTaskId) {
+          let projectKey = '';
+          let taskId = '';
+          if (arguments.length >= 2) {
+            projectKey = projectOrTask || '';
+            taskId = maybeTaskId || '';
+          } else if (projectOrTask && typeof projectOrTask === 'object') {
+            projectKey = projectOrTask.project_key || '';
+            taskId = projectOrTask.task_id || projectOrTask.id || '';
+          } else if (typeof projectOrTask === 'string' && projectOrTask) {
+            const byUid = taskByUid.value.get(projectOrTask);
+            if (byUid) {
+              projectKey = byUid.project_key;
+              taskId = byUid.id;
+            } else {
+              const matches = allTasks.value.filter(t => t.id === projectOrTask);
+              projectKey = selectedProjectKey.value || (matches.length === 1 ? matches[0].project_key : '');
+              taskId = projectOrTask;
+            }
+          } else {
+            projectKey = selectedProjectKey.value;
+            taskId = '';
+          }
+          if (projectKey !== selectedProjectKey.value || taskId !== selectedTaskId.value) {
+            history.pushState(null, '', buildHref(projectKey, taskId));
+          }
+          openSelection(projectKey, taskId);
+        }
+        function followProject(event, projectKey) {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
-          selectTask(id);
+          selectProject(projectKey);
+        }
+        function followTask(event, projectKey, taskId) {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          if (arguments.length >= 3) selectTask(projectKey, taskId);
+          else selectTask(projectKey);
         }
         function stageState(t, id) {
           if (t.skipped_stages.includes(id)) return 'skipped';
@@ -1575,8 +1886,11 @@
           copyTimer = setTimeout(() => { copyResult.value = null; }, 1500);
         }
         return {
-          loading, connected, project, tasks, waitingTasks, runningTasks, archiveTasks, taskGroups, showArchive, toggleArchive,
-          selectedId, task, sidebarMini, autoRefresh, toggleRefresh, taskHref, followTask, taskBadge, taskStatusLabel,
+          loading, connected, factories, projects, factoryGroups, allTasks, allNeedsHuman, visibleNeedsHuman, needsHumanTitle,
+          selectedProjectKey, selectedTaskId, selectedTaskUid, selectedProject, activeProject, ambiguousTaskMatches,
+          tasks, waitingTasks, runningTasks, archiveTasks, taskGroups, showArchive, toggleArchive,
+          task, sidebarMini, autoRefresh, toggleRefresh, projectHref, taskHref, selectProject, selectTask, followProject, followTask,
+          projectDotColor, taskBadge, taskStatusLabel,
           taskStages, viewedStage, currentViewState, panel, taskDialog, togglePanel, closePanel,
           selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
@@ -1584,7 +1898,7 @@
           selectedPhase, activePhaseObj, phaseBrief, phaseDecisions, phaseIds, dag, dagLayout, documentVersion,
           reviewCycles, reviewCycle, reviewCycleId, findingFilter, findingFilters, visibleFindings, reviewChecks, checkHistory, reviewCounts, findingFile, captureFile,
           verdicts, roundNotes, roundBrief,
-          pollState, selectTask, stageState, stageLabel, stageStateLabel, stageSymbol, checkpointLabel,
+          pollState, stageState, stageLabel, stageStateLabel, stageSymbol, checkpointLabel,
           onStageClick, formatTime, statusLabel, phaseCheckLabel, statusClass, checkStatus, shortSha, safeWebUrl,
           copyCmd, copyLabel, copyResult,
         };

@@ -1,4 +1,4 @@
-"""Strictly read-only state and artifact snapshot builder for `runweld ui`."""
+"""Strictly read-only global multi-project state & artifact snapshot builder for `runweld ui` (v9)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,11 @@ from typing import Any
 from runweld import __version__
 from runweld.engine.next_router import _route_task
 from runweld.errors import RunweldError
+from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import current_branch, head_sha
+from runweld.state import db
 from runweld.state.schema import STAGES
-from runweld.state.store import effective_task_run, list_task_dirs, read_direct_bytes, sha256_json
+from runweld.state.store import effective_task_run, read_direct_bytes, sha256_json, task_worktree_path
 from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
 
 
@@ -40,13 +42,15 @@ def _format_executor(ec: dict[str, Any] | None) -> str:
     return " · ".join(parts)
 
 
-def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, Any]:
-    st = load_ui_task(task_dir)
+def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
+    task_dir = task_ref.task_dir
+    st = load_ui_task(task_ref)
+    tree = task_worktree_path(task_ref, st)
     review_head = None
     try:
         if not all(is_direct_path(task_dir / name) for name in ("run.toml", "spec.md", "plan.md")):
             raise RunweldError("unavailable-document", "A task document is unavailable.")
-        routed = _route_task(project, task_dir, st, direct=True)
+        routed = _route_task(task_ref, st, direct=True)
         next_actions = routed.get("actions") or []
         review_head = routed.get("review_head")
     except (RunweldError, OSError) as exc:
@@ -56,9 +60,9 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
     except (KeyError, UnicodeError):
         next_actions = [{"kind": "wait", "summary": "The task's workflow records are incomplete."}]
 
-    if review_head is None and st.get("status") == "active" and st.get("stage") == "review" and st.get("worktree"):
+    if review_head is None and st.get("status") == "active" and st.get("stage") == "review" and tree.is_dir():
         try:
-            review_head = head_sha(project / st["worktree"])
+            review_head = head_sha(tree)
         except (RunweldError, OSError, UnicodeError):
             pass
 
@@ -80,14 +84,20 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
     checks = run.get("checks") or {}
 
     evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
-    entries, capture_ids = index_evidence(project, task_dir, st)
+    entries, capture_ids = index_evidence(task_ref, st)
     for item in entries.values():
         evidence[item.descriptor["stage"]].append(item.descriptor)
     cycles = [
-        {**cycle, "results": [
-            {**result, "capture_id": capture_ids.get(capture) if isinstance(capture := result.get("capture"), str) else None}
-            for result in (cycle.get("results") or [])
-        ]}
+        {
+            **cycle,
+            "results": [
+                {
+                    **result,
+                    "capture_id": capture_ids.get(capture) if isinstance(capture := result.get("capture"), str) else None,
+                }
+                for result in (cycle.get("results") or [])
+            ],
+        }
         for cycle in ((st.get("review") or {}).get("cycles") or [])
     ]
 
@@ -101,7 +111,11 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
                 stage_history[stage].append(index)
 
     return {
-        "id": task_id,
+        "uid": task_ref.full_id,
+        "project_key": task_ref.project.key,
+        "factory": task_ref.project.factory.name,
+        "project_slug": task_ref.project.slug,
+        "id": task_ref.task_id,
         "folder": st.get("folder"),
         "goal": st.get("goal", ""),
         "bug": bool(st.get("bug", False)),
@@ -110,7 +124,7 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
         "created_at": st.get("created_at"),
         "branch": st.get("branch", ""),
         "base": (st.get("base") or "")[:12],
-        "worktree": str(project / st["worktree"]) if st.get("worktree") else "",
+        "worktree": str(tree),
         "port": (st.get("alloc") or {}).get("port"),
         "executors": {
             "primary": _format_executor(executors.get("primary")),
@@ -121,9 +135,8 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
         "checkpoint": first_ask.get("checkpoint") if first_ask else None,
         "checkpoint_label": (first_ask.get("checkpoint") or st.get("stage")) if first_ask else None,
         "human_prompt": first_ask.get("summary") if first_ask else None,
-        "next_command": (first_ask or {}).get("command") or next(
-            (action["command"] for action in next_actions if action.get("command")), None
-        ),
+        "next_command": (first_ask or {}).get("command")
+        or next((action["command"] for action in next_actions if action.get("command")), None),
         "next_actions": next_actions,
         "skipped_stages": _skipped_stages(st),
         "rounds_count": len(st.get("rounds") or []),
@@ -165,36 +178,74 @@ def _summarize_task(project: Path, task_id: str, task_dir: Path) -> dict[str, An
     }
 
 
-def build_state_snapshot(project: Path) -> tuple[dict[str, Any], str]:
-    """Build a strictly read-only JSON snapshot of all tasks in `project` plus its ETag hash."""
-    tasks: list[dict[str, Any]] = []
-    for tid, tdir in list_task_dirs(project):
-        try:
-            tasks.append(_summarize_task(project, tid, tdir))
-        except (RunweldError, UnicodeError):
-            continue
+def _task_sort_key(t: dict[str, Any]) -> tuple[int, str, str]:
+    if t["status"] == "active" and t["needs_human"]:
+        bucket = 0
+    elif t["status"] == "active":
+        bucket = 1
+    else:
+        bucket = 2
+    return (bucket, t.get("project_key", ""), t.get("id", ""))
 
-    # Sort: Waiting on Human first, then Active/Running, then Archive (alphabetical by id inside each)
-    def _sort_key(t: dict[str, Any]) -> tuple[int, str]:
-        if t["status"] == "active" and t["needs_human"]:
-            bucket = 0
-        elif t["status"] == "active":
-            bucket = 1
-        else:
-            bucket = 2
-        return (bucket, t.get("id", ""))
 
-    tasks.sort(key=_sort_key)
+def build_global_snapshot() -> tuple[dict[str, Any], str]:
+    """Build a strictly read-only global JSON snapshot across all factories & projects plus ETag."""
+    factories_payload = [
+        {"name": f.name, "path": str(f.root), "exists": f.root.is_dir()}
+        for f in db.list_factories()
+    ]
+    projects_payload: list[dict[str, Any]] = []
+    needs_human_payload: list[dict[str, Any]] = []
+
+    for pref in db.list_projects():
+        tasks: list[dict[str, Any]] = []
+        for tref, _st in db.list_tasks(project_id=pref.id):
+            try:
+                summary = _summarize_task(tref)
+            except (RunweldError, UnicodeError):
+                continue
+            tasks.append(summary)
+            if summary["needs_human"]:
+                needs_human_payload.append(
+                    {
+                        "uid": summary["uid"],
+                        "project_key": pref.key,
+                        "factory": pref.factory.name,
+                        "project_slug": pref.slug,
+                        "task_id": summary["id"],
+                        "goal": summary["goal"],
+                        "stage": summary["stage"],
+                        "checkpoint_label": summary["checkpoint_label"],
+                        "human_prompt": summary["human_prompt"],
+                        "next_command": summary["next_command"],
+                    }
+                )
+        tasks.sort(key=_task_sort_key)
+        checkout_exists = pref.checkout.is_dir()
+        branch = (current_branch(pref.checkout) or "detached") if checkout_exists else "missing"
+        projects_payload.append(
+            {
+                "key": pref.key,
+                "factory": pref.factory.name,
+                "slug": pref.slug,
+                "name": pref.slug,
+                "path": str(pref.checkout),
+                "branch": branch,
+                "checkout_exists": checkout_exists,
+                "active_count": sum(1 for t in tasks if t["status"] == "active"),
+                "needs_human_count": sum(1 for t in tasks if t["needs_human"]),
+                "tasks": tasks,
+            }
+        )
+
+    needs_human_payload.sort(key=lambda item: (item["project_key"], item["task_id"]))
 
     payload: dict[str, Any] = {
         "version": __version__,
-        "project": {
-            "name": project.name,
-            "path": str(project),
-            "branch": current_branch(project) or "detached",
-        },
         "stages": list(STAGES),
-        "tasks": tasks,
+        "factories": factories_payload,
+        "projects": projects_payload,
+        "needs_human": needs_human_payload,
     }
     etag = sha256_json(payload)[:16]
     return payload, etag

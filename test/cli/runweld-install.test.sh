@@ -12,14 +12,15 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v8_helpers import REPO_ROOT, clean_env, make_repo, onboard_repo, run_cli
+from v9_helpers import REPO_ROOT, clean_env, init_state_env, make_repo, onboard_repo, run_cli
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
+    sdir = init_state_env(tmp)
     prefix = tmp / "prefix"
     subprocess.run(
         [str(REPO_ROOT / "scripts" / "install-runweld"), "--prefix", str(prefix)],
-        env=clean_env(),
+        env=clean_env(state_dir=sdir),
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -27,8 +28,6 @@ with tempfile.TemporaryDirectory() as td:
     installed = prefix / "bin" / "runweld"
     assert installed.is_file()
 
-    # Verify package_repo_root() / "install.sh" resolves to an existing install.sh
-    # both in the source checkout AND inside the installed release under --prefix
     probe = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
         "from runweld.guides.loader import package_repo_root; "
@@ -37,7 +36,7 @@ with tempfile.TemporaryDirectory() as td:
     src_installer = Path(
         subprocess.run(
             [sys.executable, "-B", "-c", probe, str(REPO_ROOT / "src")],
-            env=clean_env(),
+            env=clean_env(state_dir=sdir),
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -51,7 +50,7 @@ with tempfile.TemporaryDirectory() as td:
     inst_installer = Path(
         subprocess.run(
             [sys.executable, "-B", "-c", probe, str(rel_root / "src")],
-            env=clean_env(),
+            env=clean_env(state_dir=sdir),
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -60,45 +59,46 @@ with tempfile.TemporaryDirectory() as td:
     )
     assert inst_installer.is_file() and inst_installer.resolve() == (rel_root / "install.sh").resolve()
 
-    # Run outside repo: --version, help, help guide, help role, next
+    # Run outside repo: --version, help, help guide, help role, global next
     version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    ver = run_cli(["--version"], cwd=tmp, binary=installed, check=True)
+    ver = run_cli(["--version"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert ver.stdout.strip() == f"runweld {version}", ver.stdout
-    h = run_cli(["help"], cwd=tmp, binary=installed, check=True)
-    assert "Base commands (6):" in h.stdout and "Workflow stages (9" in h.stdout
-    g = run_cli(["help", "guide", "tdd"], cwd=tmp, binary=installed, check=True)
+    h = run_cli(["help"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
+    assert "Base commands (7):" in h.stdout and "Workflow stages (9" in h.stdout
+    g = run_cli(["help", "guide", "tdd"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert len(g.stdout) > 100
-    r = run_cli(["help", "role", "implementer"], cwd=tmp, binary=installed, check=True)
+    r = run_cli(["help", "role", "implementer"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert len(r.stdout) > 100
-    out_next = json.loads(run_cli(["next", "--json"], cwd=tmp, binary=installed, check=True).stdout)
-    assert out_next["scope"] == "none"
+    out_next = json.loads(run_cli(["next", "--json"], cwd=tmp, binary=installed, state_dir=sdir, check=True).stdout)
+    assert out_next["scope"] == "global"
 
     # Browser helper passthrough via installed release assets
-    br = run_cli(["review", "verify", "browser", "help"], cwd=tmp, binary=installed, check=True)
+    br = run_cli(["review", "verify", "browser", "help"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert "goto" in br.stdout or "up" in br.stdout
 
-    # [ui#english-interface] The installed dashboard reads real tasks without translating their evidence.
+    # [ui#english-interface] The installed global dashboard reads real tasks without translating their evidence.
     repo = make_repo(tmp)
-    onboard_repo(repo, binary=installed)
+    onboard_repo(repo, binary=installed, state_dir=sdir)
     empty = subprocess.Popen(
-        [str(installed), "ui", "--no-open"], cwd=repo, env=clean_env(),
+        [str(installed), "ui", "serve", "--port", "0"], cwd=tmp, env=clean_env(state_dir=sdir),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     try:
         url = empty.stdout.readline().strip().split()[-1]
         assert urlsplit(url).hostname == "127.0.0.1"
         with urlopen(url + "/api/state", timeout=5) as response:
-            assert json.load(response)["tasks"] == []
+            snap = json.load(response)
+            assert [t for p in snap["projects"] for t in p["tasks"]] == []
     finally:
         empty.send_signal(signal.SIGINT)
         assert empty.wait(timeout=5) == 0
 
     goal = "Créer un rapport"
     started = json.loads(
-        run_cli(["task", "start", "hello-v8", "--goal", goal, "--json"], cwd=repo, binary=installed, check=True).stdout
+        run_cli(["task", "start", "hello-v9", "--goal", goal, "--json"], cwd=repo, binary=installed, state_dir=sdir, check=True).stdout
     )
     assert started["stage"] == "grill"
-    nxt = run_cli(["next", "hello-v8", "--details"], cwd=repo, binary=installed, check=True)
+    nxt = run_cli(["next", "hello-v9", "--details"], cwd=repo, binary=installed, state_dir=sdir, check=True)
     assert "Current stage instructions" in nxt.stdout
     assert "# Grill" in nxt.stdout
     spec = "# Recorded specification\r\n\r\nИсходный текст.\r\n"
@@ -107,14 +107,14 @@ with tempfile.TemporaryDirectory() as td:
     preview = b"<!doctype html><button>Fixture preview</button>"
     (task_dir / "artifacts" / "preview.html").write_bytes(preview)
 
-    populated = subprocess.Popen(
-        [str(installed), "ui", "hello-v8", "--no-open"], cwd=repo, env=clean_env(),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    # Start installed daemon and deep-link via `ui open`
+    opened = json.loads(
+        run_cli(["ui", "open", "hello-v9", "--port", "0", "--no-open", "--json"], cwd=repo, binary=installed, state_dir=sdir, check=True).stdout
     )
     try:
-        url = populated.stdout.readline().strip().split()[-1]
+        url = opened["target_url"]
         parts = urlsplit(url)
-        assert parse_qs(parts.query) == {"task": ["hello-v8"]}
+        assert parse_qs(parts.query) == {"project": ["work/project"], "task": ["hello-v9"]}
         base = f"{parts.scheme}://{parts.netloc}"
         with urlopen(url, timeout=5) as response:
             html = response.read()
@@ -122,21 +122,21 @@ with tempfile.TemporaryDirectory() as td:
         assert b'lang="en"' in html and b"Waiting on you" in html
         assert not re.search(r"[\u0400-\u04ff]", html.decode())
         with urlopen(base + "/api/state", timeout=5) as response:
-            task, = json.load(response)["tasks"]
-        assert (task["id"], task["goal"], task["stage"]) == ("hello-v8", goal, "grill")
+            snap = json.load(response)
+            task, = [t for p in snap["projects"] for t in p["tasks"]]
+        assert (task["id"], task["goal"], task["stage"]) == ("hello-v9", goal, "grill")
         spec_item = next(item for item in task["evidence"]["spec"] if item["name"] == "spec.md")
-        params = urlencode({"task": task["id"], "id": spec_item["id"]})
+        params = urlencode({"project": "work/project", "task": task["id"], "id": spec_item["id"]})
         with urlopen(base + "/api/evidence?" + params, timeout=5) as response:
             assert json.load(response)["text"] == spec
         preview_item, = task["evidence"]["prototype"]
-        params = urlencode({"task": task["id"], "id": preview_item["id"], "view": "preview"})
+        params = urlencode({"project": "work/project", "task": task["id"], "id": preview_item["id"], "view": "preview"})
         with urlopen(base + "/api/evidence?" + params, timeout=5) as response:
             assert response.read() == preview
             assert "sandbox allow-scripts" in response.headers["Content-Security-Policy"]
             assert "allow-same-origin" not in response.headers["Content-Security-Policy"]
     finally:
-        populated.send_signal(signal.SIGINT)
-        assert populated.wait(timeout=5) == 0
+        run_cli(["ui", "stop"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
 
 print("ok")
 PY

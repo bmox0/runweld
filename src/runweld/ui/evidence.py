@@ -1,4 +1,4 @@
-"""Stage evidence indexed from a task's records, never from requested paths."""
+"""Stage evidence indexed from a task's records, never from requested paths (Runweld v9)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ import subprocess
 from typing import Any
 
 from runweld.errors import RunweldError
+from runweld.factory.models import TaskRef
 from runweld.state.schema import STAGES
-from runweld.state.store import TREES_REL, load_state, read_direct_bytes
+from runweld.state.store import load_state, read_direct_bytes, task_worktree_path
 
 DOCUMENTS = {
     "run.toml": "plan",
@@ -38,7 +39,9 @@ OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
 def _git_read(project: Path, *args: str) -> bytes:
     proc = subprocess.run(
         ["git", "--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
-        cwd=project, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd=project,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
     )
     if proc.returncode:
@@ -68,9 +71,20 @@ def read_commit_patch(project: Path, state: dict[str, Any], sha: str) -> bytes:
     if _git_read(project, "cat-file", "-t", commit).strip() != b"commit":
         raise FileNotFoundError
     return _git_read(
-        project, "show", "--format=medium", "--encoding=UTF-8", "--patch", "--binary", "--no-color",
-        "--no-ext-diff", "--no-textconv", "--no-show-signature", "--submodule=short", "--diff-merges=first-parent",
-        commit, "--",
+        project,
+        "show",
+        "--format=medium",
+        "--encoding=UTF-8",
+        "--patch",
+        "--binary",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-show-signature",
+        "--submodule=short",
+        "--diff-merges=first-parent",
+        commit,
+        "--",
     )
 
 
@@ -82,10 +96,10 @@ def is_direct_path(path: Path) -> bool:
         return False
 
 
-def load_ui_task(task_dir: Path) -> dict[str, Any]:
-    if not is_direct_path(task_dir / "state.json"):
-        raise RunweldError("unavailable-task", "The task record is unavailable.")
-    return load_state(task_dir, direct=True)
+def load_ui_task(task_ref: TaskRef) -> dict[str, Any]:
+    if not is_direct_path(task_ref.task_dir):
+        raise RunweldError("unavailable-task", "The task directory is unavailable.")
+    return load_state(task_ref)
 
 
 def _available(path: Path) -> bool:
@@ -125,7 +139,7 @@ class Evidence:
         return _git_read(project, "cat-file", "blob", f"{revision}:{name}")
 
 
-def _finding_source(project: Path, state: dict[str, Any], cycle: dict[str, Any], finding: dict[str, Any]) -> Evidence | None:
+def _finding_source(task_ref: TaskRef, state: dict[str, Any], cycle: dict[str, Any], finding: dict[str, Any]) -> Evidence | None:
     raw = finding.get("where")
     if not isinstance(raw, str):
         return None
@@ -136,11 +150,12 @@ def _finding_source(project: Path, state: dict[str, Any], cycle: dict[str, Any],
     if ".." in path.parts:
         return None
     if path.is_absolute():
-        tree = project / TREES_REL / state["id"]
+        tree = task_worktree_path(task_ref, state)
+        checkout = task_ref.project.checkout
         if path.is_relative_to(tree):
             path = path.relative_to(tree)
-        elif path.is_relative_to(project) and not path.is_relative_to(project / ".runweld"):
-            path = path.relative_to(project)
+        elif path.is_relative_to(checkout):
+            path = path.relative_to(checkout)
         else:
             return None
     if not path.parts:
@@ -149,20 +164,23 @@ def _finding_source(project: Path, state: dict[str, Any], cycle: dict[str, Any],
     revision = span.rsplit("..", 1)[-1] if isinstance(span, str) and span else finding.get("head") or cycle.get("head")
     if not isinstance(revision, str) or not OBJECT_ID.fullmatch(revision):
         revision = None
-    return Evidence({
-        "id": f"review:finding:{cycle.get('id')}:{finding.get('id')}",
-        "stage": "review",
-        "name": path.as_posix(),
-        "type": "source",
-        "available": None if revision else False,
-        "cycle": cycle.get("id"),
-        "finding": finding.get("id"),
-        "line": int(line),
-        "revision": revision,
-    })
+    return Evidence(
+        {
+            "id": f"review:finding:{cycle.get('id')}:{finding.get('id')}",
+            "stage": "review",
+            "name": path.as_posix(),
+            "type": "source",
+            "available": None if revision else False,
+            "cycle": cycle.get("id"),
+            "finding": finding.get("id"),
+            "line": int(line),
+            "revision": revision,
+        }
+    )
 
 
-def index_evidence(project: Path, task_dir: Path, state: dict[str, Any]) -> tuple[dict[str, Evidence], dict[str, str]]:
+def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, Evidence], dict[str, str]]:
+    task_dir = task_ref.task_dir
     entries: dict[str, Evidence] = {}
 
     def add(stage: str, path: Path, *, primary: bool = False) -> str:
@@ -171,14 +189,21 @@ def index_evidence(project: Path, task_dir: Path, state: dict[str, Any]) -> tupl
         item_id = f"{stage}:{key}"
         suffix = path.suffix.lower()
         kind = (
-            "image" if suffix in IMAGE_TYPES
-            else "html" if suffix in (".html", ".htm")
-            else "markdown" if suffix in (".md", ".markdown")
+            "image"
+            if suffix in IMAGE_TYPES
+            else "html"
+            if suffix in (".html", ".htm")
+            else "markdown"
+            if suffix in (".md", ".markdown")
             else "text"
         )
         descriptor = {
-            "id": item_id, "stage": stage, "name": path.name, "path": relative,
-            "type": kind, "available": _available(path),
+            "id": item_id,
+            "stage": stage,
+            "name": path.name,
+            "path": relative,
+            "type": kind,
+            "available": _available(path),
         }
         if primary:
             descriptor["primary"] = True
@@ -239,7 +264,7 @@ def index_evidence(project: Path, task_dir: Path, state: dict[str, Any]) -> tupl
             if isinstance(assignment, str) and re.fullmatch(r"[a-zA-Z0-9-]+", assignment):
                 add("review", briefs / f"reviewer-{assignment}.md")
         for finding in cycle.get("findings") or []:
-            source = _finding_source(project, state, cycle, finding)
+            source = _finding_source(task_ref, state, cycle, finding)
             if source is not None:
                 entries[source.descriptor["id"]] = source
 

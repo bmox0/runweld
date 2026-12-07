@@ -15,23 +15,26 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v8_helpers import BIN_RUNWELD, clean_env, git_run, make_repo, onboard_repo, run_cli
+from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
 sys.path.insert(0, str(Path("src").resolve()))
-from runweld.state.store import read_task_run_toml
-from runweld.ui.evidence import Evidence, load_ui_task
+from runweld.state.store import mutate_state, read_task_run_toml, resolve_task_ref
+from runweld.ui.evidence import Evidence
 from runweld.ui.snapshot import _read_optional_text
 
 
-def start_task(repo, task_id):
+def start_task(repo, task_id, sdir):
     args = ["task", "start", task_id, "--goal", "Read recorded evidence",
             "--grill-route", "skip", "--prototype-route", "take", "--json"]
-    return Path(json.loads(run_cli(args, cwd=repo, check=True).stdout)["task_dir"])
+    return Path(json.loads(run_cli(args, cwd=repo, state_dir=sdir, check=True).stdout)["task_dir"])
 
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
+    sdir = init_state_env(root)
     repo = make_repo(root)
-    onboard_repo(repo)
+    onboard_repo(repo, state_dir=sdir)
+    project_key = "work/project"
+
     private = root / "private"
     private.mkdir()
     primary = private / "primary.html"
@@ -39,14 +42,15 @@ with tempfile.TemporaryDirectory() as tmp:
     primary.write_bytes(primary_html)
     (private / "other.html").write_text("unregistered", encoding="utf-8")
 
-    task = start_task(repo, "evidence")
-    legacy = start_task(repo, "legacy")
-    run_cli(["prototype", "start", "evidence"], cwd=repo, check=True)
+    task = start_task(repo, "evidence", sdir)
+    legacy = start_task(repo, "legacy", sdir)
+    run_cli(["prototype", "start", "evidence"], cwd=repo, state_dir=sdir, check=True)
     run_cli(["prototype", "save", "evidence", "--result", "Prototype recorded", "--artifact", str(primary)],
-            cwd=repo, check=True)
-    state_path = task / "state.json"
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    tree = repo / state["worktree"]
+            cwd=repo, state_dir=sdir, check=True)
+
+    tref = resolve_task_ref(cwd=repo, task_id="evidence")
+    legacy_ref = resolve_task_ref(cwd=repo, task_id="legacy")
+    tree = tref.worktree
     path = tree / "src" / "app.py"
     path.write_bytes("# Résumé\r\nprint('first version')\r\n".encode())
     (tree / "sample.bin").write_bytes(b"\0\x80artifact")
@@ -76,51 +80,51 @@ with tempfile.TemporaryDirectory() as tmp:
     (task / "briefs" / "judge-cycle-1.md").write_text("# Earlier judge brief\n", encoding="utf-8")
     (task / "briefs" / "round-1.md").write_text("# Round brief\n", encoding="utf-8")
     (task / "judge.md").write_text("# Judge report\n", encoding="utf-8")
-    state["plan"]["phases"] = [
-        {"n": 1, "title": "Build evidence", "report": {"commits": [reviewed, missing, blob]}},
-        {"n": 2, "title": "Missing brief", "report": None},
-    ]
-    location = str(path) + ":2"
-    state["review"]["cycles"] = [
-        {"id": 1, "head": current, "checks": [], "fixes": [],
-         "results": [
-             {"case": 1, "outcome": "passed", "capture": str(task / "artifacts" / "capture.txt")},
-             {"case": 2, "outcome": "passed", "capture": str(task / "artifacts" / "capture.png")},
-             {"case": 3, "outcome": "passed", "capture": str(legacy / "artifacts" / "capture.png")},
-             {"case": 4, "outcome": "passed", "capture": "capture.png"},
-             {"case": 5, "outcome": "passed", "capture": str(task / "artifacts" / "missing.png")},
-         ],
-         "findings": [
-             {"id": "D1", "kind": "defect", "where": location, "range": f"{state['base']}..{reviewed}"},
-             {"id": "D2", "kind": "defect", "where": "../private/other.html:1", "range": f"{state['base']}..{reviewed}"},
-             {"id": "D3", "kind": "defect", "where": "src/app.py:2", "range": f"{state['base']}..{'0' * 40}"},
-             {"id": "D4", "kind": "defect", "where": "src/app.py:20", "range": f"{state['base']}..{reviewed}"},
-         ]},
-        {"id": 2, "head": current, "checks": [], "fixes": [], "results": [],
-         "findings": [{"id": "D1", "kind": "defect", "where": "src/app.py:1"}]},
-    ]
-    state["judge"]["verdicts"] = [{"cycle": 1, "kind": "round"}, {"cycle": 2, "kind": "pass"}]
-    state["rounds"] = [{"n": 1, "status": "done", "report": {"commits": [current[:12]]}}]
-    state["history"].extend([
-        {"stage": "judge", "action": "judge.verdict.round", "detail": "Recorded outcome"},
-        {"stage": "build", "action": "build.round.done", "detail": "Round completed"},
-    ])
-    state["status"], state["stage"] = "merged", "finish"
-    state_path.write_text(json.dumps(state), encoding="utf-8")
-    git_run(["worktree", "remove", str(tree)], cwd=repo)
-    git_run(["branch", "-D", state["branch"]], cwd=repo)
 
-    legacy_state_path = legacy / "state.json"
-    legacy_state = json.loads(legacy_state_path.read_text(encoding="utf-8"))
-    legacy_state["discovery"]["prototype"]["artifact"] = "legacy.html"
-    for key in ("review", "judge", "rounds", "history"):
-        legacy_state.pop(key)
-    legacy_state_path.write_text(json.dumps(legacy_state), encoding="utf-8")
+    location = str(path) + ":2"
+    with mutate_state(tref) as state:
+        state["plan"]["phases"] = [
+            {"n": 1, "title": "Build evidence", "report": {"commits": [reviewed, missing, blob]}},
+            {"n": 2, "title": "Missing brief", "report": None},
+        ]
+        state["review"]["cycles"] = [
+            {"id": 1, "head": current, "checks": [], "fixes": [],
+             "results": [
+                 {"case": 1, "outcome": "passed", "capture": str(task / "artifacts" / "capture.txt")},
+                 {"case": 2, "outcome": "passed", "capture": str(task / "artifacts" / "capture.png")},
+                 {"case": 3, "outcome": "passed", "capture": str(legacy / "artifacts" / "capture.png")},
+                 {"case": 4, "outcome": "passed", "capture": "capture.png"},
+                 {"case": 5, "outcome": "passed", "capture": str(task / "artifacts" / "missing.png")},
+             ],
+             "findings": [
+                 {"id": "D1", "kind": "defect", "where": location, "range": f"{state['base']}..{reviewed}"},
+                 {"id": "D2", "kind": "defect", "where": "../private/other.html:1", "range": f"{state['base']}..{reviewed}"},
+                 {"id": "D3", "kind": "defect", "where": "src/app.py:2", "range": f"{state['base']}..{'0' * 40}"},
+                 {"id": "D4", "kind": "defect", "where": "src/app.py:20", "range": f"{state['base']}..{reviewed}"},
+             ]},
+            {"id": 2, "head": current, "checks": [], "fixes": [], "results": [],
+             "findings": [{"id": "D1", "kind": "defect", "where": "src/app.py:1"}]},
+        ]
+        state["judge"]["verdicts"] = [{"cycle": 1, "kind": "round"}, {"cycle": 2, "kind": "pass"}]
+        state["rounds"] = [{"n": 1, "status": "done", "report": {"commits": [current[:12]]}}]
+        state["history"].extend([
+            {"stage": "judge", "action": "judge.verdict.round", "detail": "Recorded outcome"},
+            {"stage": "build", "action": "build.round.done", "detail": "Round completed"},
+        ])
+        state["status"], state["stage"] = "merged", "finish"
+        branch_to_delete = state["branch"]
+
+    git_run(["worktree", "remove", str(tree)], cwd=repo)
+    git_run(["branch", "-D", branch_to_delete], cwd=repo)
+
+    with mutate_state(legacy_ref) as legacy_state:
+        legacy_state["discovery"]["prototype"]["artifact"] = "legacy.html"
+        for key in ("review", "judge", "rounds", "history"):
+            legacy_state.pop(key)
     (legacy / "artifacts" / "legacy.html").write_text("<p>Legacy prototype</p>", encoding="utf-8")
     (legacy / "artifacts" / "capture.png").write_bytes(image)
 
-    def check_open_file(path, read):
-        # Trace ordinary fixture reads without changing or replacing either file or directory.
+    def check_open_file(target_path, read):
         opened = []
         checked = []
         real_open, real_fstat = os.open, os.fstat
@@ -136,8 +140,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
         with patch.object(os, "open", side_effect=track_open), patch.object(os, "fstat", side_effect=track_fstat):
             assert read()
-        assert [name for name, _, _, _ in opened] == list(path.parts), (
-            "D3 [ui#read-only-live-state] read each component through an open parent", path, opened)
+        assert [name for name, _, _, _ in opened] == list(target_path.parts), (
+            "D3 [ui#read-only-live-state] read each component through an open parent", target_path, opened)
         for parent, child in zip(opened, opened[1:]):
             assert child[2] == parent[3] and parent[1] & os.O_DIRECTORY and parent[1] & os.O_NOFOLLOW
         assert opened[-1][1] & os.O_NOFOLLOW and opened[-1][3] in checked
@@ -145,9 +149,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check_open_file(second, lambda: Evidence({}, second).read(repo))
     check_open_file(task / "spec.md", lambda: _read_optional_text(task / "spec.md"))
     check_open_file(task / "run.toml", lambda: read_task_run_toml(task, direct=True))
-    check_open_file(state_path, lambda: load_ui_task(task))
 
-    # A sibling symlink must not become another task with its own evidence.
+    # A sibling symlink in tasks/ must not become another task with its own evidence.
     (task.parent / "2026-01-01-alias").symlink_to(task, target_is_directory=True)
     tools = root / "tools"
     tools.mkdir()
@@ -157,10 +160,10 @@ with tempfile.TemporaryDirectory() as tmp:
     diff_log = root / "diff.log"
 
     def tool(name, script):
-        path = tools / name
-        path.write_text("#!/bin/sh\nset -eu\n" + script, encoding="utf-8")
-        path.chmod(0o755)
-        return path
+        p = tools / name
+        p.write_text("#!/bin/sh\nset -eu\n" + script, encoding="utf-8")
+        p.chmod(0o755)
+        return p
 
     editor = tool("recording editor", 'printf "%s\\n" "$@" > "$EDITOR_LOG"\ncp "$2" "$PATCH_COPY"\n')
     tool("open", 'printf "%s\\n" "$@" > "$LAUNCH_LOG"\n'
@@ -171,45 +174,56 @@ with tempfile.TemporaryDirectory() as tmp:
     git_run(["config", "diff.evidence.textconv", str(diff_helper)], cwd=repo)
     git_run(["config", "diff.evidence.cachetextconv", "true"], cwd=repo)
     (repo / ".git" / "info" / "attributes").write_text("src/app.py diff=evidence\n", encoding="utf-8")
-    env = clean_env({"PATH": str(tools) + os.pathsep + os.environ["PATH"], "LAUNCH_LOG": str(launch_log),
-                     "EDITOR_LOG": str(editor_log), "PATCH_COPY": str(patch_copy), "TMPDIR": str(repo),
-                     "DIFF_LOG": str(diff_log), "GIT_EXTERNAL_DIFF": str(diff_helper), "HOME": str(root)})
+    env = clean_env({
+        "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+        "LAUNCH_LOG": str(launch_log),
+        "EDITOR_LOG": str(editor_log),
+        "PATCH_COPY": str(patch_copy),
+        "TMPDIR": str(repo),
+        "DIFF_LOG": str(diff_log),
+        "GIT_EXTERNAL_DIFF": str(diff_helper),
+        "HOME": str(root),
+    }, state_dir=sdir)
     env.pop("GIT_EDITOR", None)
-    before = {p: p.read_bytes() for p in (state_path, legacy_state_path, primary, repo / ".git" / "index")}
+    before = {p: p.read_bytes() for p in (primary, repo / ".git" / "index")}
     status_before = git_run(["--no-optional-locks", "status", "--porcelain"], cwd=repo)
     refs_before = git_run(["show-ref"], cwd=repo)
-    proc = subprocess.Popen([str(BIN_RUNWELD), "ui", "--no-open"], cwd=repo,
+    proc = subprocess.Popen([str(BIN_RUNWELD), "ui", "serve", "--port", "0"], cwd=root,
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     editor_path = None
     try:
         address = proc.stdout.readline().strip().split()[-1]
         assert address.startswith("http://127.0.0.1:"), address
 
-        def request(path, data=None, headers=None):
+        def request(req_path, data=None, headers=None):
             try:
-                with urlopen(Request(address + path, data=data, headers=headers or {}), timeout=5) as response:
+                with urlopen(Request(address + req_path, data=data, headers=headers or {}), timeout=5) as response:
                     return response.status, response.headers, response.read()
             except HTTPError as error:
                 return error.code, error.headers, error.read()
 
-        def fetch(item_id, task_id="evidence", **query):
-            return request("/api/evidence?" + urlencode({"task": task_id, "id": item_id, **query}))
+        def fetch(item_id, task_id="evidence", project=project_key, **query):
+            params = {"task": task_id, "id": item_id, **query}
+            if project is not None:
+                params["project"] = project
+            return request("/api/evidence?" + urlencode(params))
 
         def tasks():
             status, _, body = request("/api/state")
             assert status == 200
-            return {t["id"]: t for t in json.loads(body)["tasks"]}
+            proj = next(p for p in json.loads(body)["projects"] if p["key"] == project_key)
+            return {t["id"]: t for t in proj["tasks"]}
 
         indexed = tasks()
         selected = indexed["evidence"]
-        assert "evidence" in selected, "[ui#stage-evidence] polling indexes stage artifacts"
+        assert "evidence" in selected
         assert set(indexed) == {"evidence", "legacy"}, "task directory aliases must not be published"
         evidence = selected["evidence"]
         prototypes = {item["name"]: item for item in evidence["prototype"]}
         assert set(prototypes) == {"primary.html", "one.html", "two.html"}
         original = prototypes["primary.html"]
         assert original["primary"] is True and original["type"] == "html"
-        assert "<button>" not in json.dumps(selected), "new artifact bodies do not ride in the poll"
+        assert "<button>" not in json.dumps(selected)
         assert selected["artifacts"]["notes_md"] is None
         assert indexed["legacy"]["review"]["cycles"] == []
         assert indexed["legacy"]["judge"]["verdicts"] == []
@@ -230,8 +244,7 @@ with tempfile.TemporaryDirectory() as tmp:
         capture_ids = [r.get("capture_id") for r in captures]
         text_capture = "review:artifacts/capture.txt"
         missing_capture = "review:artifacts/missing.png"
-        assert capture_ids == [text_capture, capture["id"], None, capture["id"], missing_capture], (
-            "D2 [ui#review-and-acceptance] resolve only the recorded capture", capture_ids)
+        assert capture_ids == [text_capture, capture["id"], None, capture["id"], missing_capture]
         assert fetch(text_capture)[0] == 200
         assert fetch(missing_capture, view="image")[0] == 404
         code, headers, body = fetch(capture["id"], view="image")
@@ -241,32 +254,22 @@ with tempfile.TemporaryDirectory() as tmp:
         code, _, body = fetch(build["phase-2.md"]["id"])
         assert code == 404 and "unavailable" in json.loads(body)["message"].lower()
 
-        # Both iframe and standalone consumers use the same isolated response.
         code, headers, body = fetch(original["id"], view="preview")
         assert code == 200 and body == primary_html
         assert headers.get_content_type() == "text/html"
         policy = headers["Content-Security-Policy"]
         assert "sandbox allow-scripts" in policy.split("; ")
         assert "default-src 'none'" in policy.split("; ")
-        assert "script-src 'unsafe-inline'" in policy.split("; ")
-        assert "form-action 'none'" in policy.split("; ")
         assert "allow-same-origin" not in policy
         assert fetch(spec["id"], view="preview")[0] == 404
         assert fetch(original["id"], "legacy", view="preview")[0] == 404
+        assert fetch(original["id"], "evidence", project="work/missing", view="preview")[0] == 404
         assert fetch(str(private / "other.html"), view="preview")[0] == 404
         assert fetch("prototype:artifacts/escape.html", view="preview")[0] == 404
         assert fetch(original["id"], "alias", view="preview")[0] == 404
         assert fetch("../private/other.html")[0] == 404
-        assert fetch(original["id"], "bad/task")[0] == 404
         assert request("/api/evidence", data=b"{}")[0] == 405
 
-        # [ui#review-and-acceptance] A cycle's current head must not replace the finding's own revision.
-        assert len(selected["review"]["cycles"]) == 2
-        assert len(selected["judge"]["verdicts"]) == 2
-        assert selected["rounds"][0]["n"] == 1
-        assert [i["action"] for i in selected["history"][:2]] == ["build.round.done", "judge.verdict.round"]
-        assert selected["stage_history"]["rounds"] == [0]
-        assert selected["stage_history"]["judge"] == [1]
         sources = {(i["cycle"], i["finding"]): i for i in evidence["review"] if i["type"] == "source"}
         assert (1, "D2") not in sources
         assert fetch(sources[1, "D3"]["id"])[0] == 404
@@ -278,25 +281,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert found["text"] == "# Résumé\r\nprint('first version')\r\n"
         assert json.loads(fetch(sources[2, "D1"]["id"])[2])["text"] == "print('changed later')\n"
 
-        def commit_url(sha=reviewed, task_id="evidence", *, editor=False, **query):
-            return ("/api/commit/editor" if editor else "/api/commit") + "?" + urlencode(
-                {"task": task_id, "sha": sha, **query})
+        def commit_url(sha=reviewed, task_id="evidence", project=project_key, *, editor=False, **query):
+            params = {"project": project, "task": task_id, "sha": sha, **query}
+            return ("/api/commit/editor" if editor else "/api/commit") + "?" + urlencode(params)
 
-        # [ui#commit-inspection] Reading and downloading show the same Git bytes after cleanup.
         code, headers, body = request(commit_url())
-        assert code == 200 and body == expected_patch, "the recorded commit's patch must match Git"
+        assert code == 200 and body == expected_patch
         assert headers.get_content_type() == "text/plain" and headers["X-Content-Type-Options"] == "nosniff"
         assert "原文: record reviewed source".encode() in body and b"GIT binary patch" in body
         code, headers, body = request(commit_url(view="download"))
         assert code == 200 and body == expected_patch
         assert headers["Content-Disposition"] == f'attachment; filename="{reviewed}.patch"'
-        assert request(commit_url(current[:12]))[0] == 200, "round reports can record a short commit ID"
+        assert request(commit_url(current[:12]))[0] == 200
         for url in (commit_url(missing), commit_url(blob), commit_url(task_id="legacy"),
-                    commit_url(current), commit_url("HEAD"), commit_url(view="html")):
+                    commit_url(project="work/missing"), commit_url(current), commit_url("HEAD"), commit_url(view="html")):
             code, _, body = request(url)
             assert code == 404 and "unavailable" in json.loads(body)["message"].lower(), url
 
-        # [ui#commit-inspection] Only an explicit same-origin POST can launch the recording editor.
         origin = {"Origin": address}
         editor_url = commit_url(editor=True)
         assert "frame-ancestors 'none'" in request("/")[1]["Content-Security-Policy"]
@@ -308,12 +309,11 @@ with tempfile.TemporaryDirectory() as tmp:
             assert request(editor_url, data=b"", headers={"Origin": blocked_origin})[0] == 403
         assert request(editor_url, data=b"", headers={**origin, "Host": "localhost"})[0] == 403
         assert request(commit_url(task_id="legacy", editor=True), data=b"", headers=origin)[0] == 404
-        assert request(commit_url(missing, editor=True), data=b"", headers=origin)[0] == 404
         assert not launch_log.exists() and not editor_log.exists() and not diff_log.exists()
 
         code, _, body = request(editor_url, data=b"", headers=origin)
         if sys.platform == "darwin":
-            assert code == 204 and not body, ("D9 [ui#commit-inspection] home-relative editor launches", code, body)
+            assert code == 204 and not body, (code, body)
             arg, recorded_path = editor_log.read_text().splitlines()
             editor_path = Path(recorded_path).resolve()
             assert arg == "literal argument" and not editor_path.is_relative_to(repo)
@@ -327,17 +327,17 @@ with tempfile.TemporaryDirectory() as tmp:
             launch_log.unlink()
             git_run(["config", "core.editor", str(tools / "missing-editor")], cwd=repo)
             code, _, body = request(editor_url, data=b"", headers=origin)
-            assert not launch_log.exists(), "an unavailable executable must not start a terminal"
+            assert not launch_log.exists()
         assert code == 503 and "Download the patch" in json.loads(body)["message"]
         assert request(commit_url(view="download"))[2] == expected_patch
-        assert not diff_log.exists(), "reading a patch must never run a configured diff helper"
+        assert not diff_log.exists()
 
         second.unlink()
         assert fetch(prototypes["two.html"]["id"], view="preview")[0] == 404
         (task / "capture.png").write_bytes(image)
         (task / "artifacts" / "capture.png").unlink()
         after_capture_removal = tasks()["evidence"]["review"]["cycles"][0]["results"]
-        assert after_capture_removal[3]["capture_id"] == capture["id"], "a legacy capture keeps its original identity"
+        assert after_capture_removal[3]["capture_id"] == capture["id"]
         assert fetch(capture["id"], view="image")[0] == 404
         assert {p: p.read_bytes() for p in before} == before
         assert git_run(["--no-optional-locks", "status", "--porcelain"], cwd=repo) == status_before

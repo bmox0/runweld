@@ -1,25 +1,28 @@
-"""Local loopback-only stdlib HTTP server for `runweld ui`."""
+"""Global loopback-only stdlib HTTP server and daemon CLI for `runweld ui` (v9)."""
 
 from __future__ import annotations
 
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import signal
 import subprocess
 import threading
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 import webbrowser
 
 from runweld.errors import RunweldError
-from runweld.git_ops.verify import require_project_root
-from runweld.state.store import find_task_dir, infer_task_from_cwd
+from runweld.factory.models import DEFAULT_UI_PORT, TaskRef
+from runweld.state import db
+from runweld.state.store import infer_task_from_cwd, resolve_project_ref, resolve_task_ref
+from runweld.ui.daemon import clear_daemon_meta, daemon_status, start_daemon, stop_daemon, write_daemon_meta
 from runweld.ui.editor import PatchEditor
 from runweld.ui.evidence import IMAGE_TYPES, index_evidence, load_ui_task, read_commit_patch
-from runweld.ui.snapshot import build_state_snapshot
+from runweld.ui.snapshot import build_global_snapshot
 
 DASHBOARD_HTML_PATH = Path(__file__).with_name("dashboard.html")
 LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
@@ -54,19 +57,39 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
     return False
 
 
-def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTPServer:
-    """Create a ThreadingHTTPServer bound strictly to 127.0.0.1."""
-    if port is not None and not (1 <= port <= 65535):
+def _resolve_api_task(project_key: str | None, task_id: str) -> TaskRef:
+    if project_key:
+        if "/" not in project_key:
+            raise FileNotFoundError
+        fname, slug = project_key.split("/", 1)
+        pref = db.get_project_by_key(fname, slug)
+        if pref is None:
+            raise FileNotFoundError
+        found = db.get_task(pref.id, task_id)
+        if found is None:
+            raise FileNotFoundError
+        return found[0]
+    # Fallback when `project` param is omitted: succeed only if task_id is unambiguous globally.
+    matches = [tref for tref, _st in db.list_tasks() if tref.task_id == task_id]
+    if len(matches) != 1:
+        raise FileNotFoundError
+    return matches[0]
+
+
+def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
+    """Create a global multi-project ThreadingHTTPServer bound strictly to 127.0.0.1."""
+    if port is not None and not (0 <= port <= 65535):
         raise RunweldError(
             "bad-port",
-            f"invalid port {port} (expected 1..65535)",
-            "pass a port between 1 and 65535 or omit `--port` for auto-selection",
+            f"invalid port {port} (expected 0..65535)",
+            "pass a port between 0 and 65535 or omit `--port` for default",
         )
-    bind_port = 0 if port is None else port
-    editor = PatchEditor(project)
+    bind_port = DEFAULT_UI_PORT if port is None else port
+    editor = PatchEditor()
 
     class Server(ThreadingHTTPServer):
         daemon_threads = True
+        allow_reuse_address = True
 
         def server_close(self) -> None:
             super().server_close()
@@ -106,18 +129,18 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
 
         def _send_evidence(self, query: str) -> None:
             try:
-                params = parse_qs(query, max_num_fields=4)
+                params = parse_qs(query, max_num_fields=5)
                 task_id, = params["task"]
                 item_id, = params["id"]
                 view, = params.get("view", ["text"])
-                task_dir = find_task_dir(project, task_id)
-                if task_dir is None:
-                    raise FileNotFoundError
-                entries, _ = index_evidence(project, task_dir, load_ui_task(task_dir))
+                project_key = params["project"][0] if "project" in params and len(params["project"]) == 1 else None
+                task_ref = _resolve_api_task(project_key, task_id)
+                entries, _ = index_evidence(task_ref, load_ui_task(task_ref))
                 item = entries[item_id]
                 kind = item.descriptor["type"]
+                checkout = task_ref.project.checkout
                 if view == "preview" and kind == "html":
-                    body = item.read(project)
+                    body = item.read(checkout)
                     content_type = "text/html; charset=utf-8"
                     headers = {
                         "Content-Security-Policy": PREVIEW_POLICY,
@@ -125,11 +148,11 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
                         "X-Content-Type-Options": "nosniff",
                     }
                 elif view == "image" and kind == "image" and item.path is not None:
-                    body = item.read(project)
+                    body = item.read(checkout)
                     content_type = IMAGE_TYPES[item.path.suffix.lower()]
                     headers = {"X-Content-Type-Options": "nosniff"}
                 elif view == "text" and kind != "image":
-                    content = item.read(project).decode("utf-8")
+                    content = item.read(checkout).decode("utf-8")
                     if "\0" in content:
                         raise ValueError
                     if kind == "source" and item.descriptor["line"] > len(content.splitlines()):
@@ -151,16 +174,15 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
 
         def _send_commit(self, query: str, *, launch: bool = False) -> None:
             try:
-                params = parse_qs(query, max_num_fields=2 if launch else 3)
+                params = parse_qs(query, max_num_fields=3 if launch else 4)
                 task_id, = params["task"]
                 sha, = params["sha"]
                 view, = params.get("view", ["text"])
                 if view not in ("text", "download"):
                     raise FileNotFoundError
-                task_dir = find_task_dir(project, task_id)
-                if task_dir is None:
-                    raise FileNotFoundError
-                patch = read_commit_patch(project, load_ui_task(task_dir), sha)
+                project_key = params["project"][0] if "project" in params and len(params["project"]) == 1 else None
+                task_ref = _resolve_api_task(project_key, task_id)
+                patch = read_commit_patch(task_ref.project.checkout, load_ui_task(task_ref), sha)
             except (AttributeError, KeyError, OSError, RunweldError, TypeError, ValueError):
                 self._send_bytes(
                     HTTPStatus.NOT_FOUND,
@@ -171,7 +193,7 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
 
             if launch:
                 try:
-                    editor.open(sha, patch)
+                    editor.open(task_ref.project.checkout, sha, patch)
                 except (OSError, subprocess.SubprocessError, ValueError):
                     self._send_bytes(
                         HTTPStatus.SERVICE_UNAVAILABLE,
@@ -199,11 +221,16 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
                     self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"dashboard.html missing", "text/plain; charset=utf-8")
                     return
                 html = DASHBOARD_HTML_PATH.read_bytes()
-                self._send_bytes(HTTPStatus.OK, html, "text/html; charset=utf-8", {"Content-Security-Policy": "frame-ancestors 'none'"})
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    html,
+                    "text/html; charset=utf-8",
+                    {"Content-Security-Policy": "frame-ancestors 'none'"},
+                )
                 return
 
             if path == "/api/state":
-                payload, etag = build_state_snapshot(project)
+                payload, etag = build_global_snapshot()
                 quoted = f'"{etag}"'
                 if _etag_matches(self.headers.get("If-None-Match"), etag):
                     self.send_response(HTTPStatus.NOT_MODIFIED)
@@ -270,26 +297,16 @@ def create_ui_server(project: Path, *, port: int | None = None) -> ThreadingHTTP
         raise RunweldError(
             "port-unavailable",
             f"cannot bind 127.0.0.1:{bind_port}: {exc}",
-            "choose another port with `--port N` or omit `--port` for auto-selection",
+            "choose another port with `--port N` or run `runweld ui stop`",
         ) from None
     return server
 
 
-def cmd_ui(args: Any) -> int:
-    project = require_project_root()
-    selected_id = args.id or infer_task_from_cwd(project)
-    if args.id and find_task_dir(project, args.id) is None:
-        raise RunweldError(
-            "no-task",
-            f"no task named {args.id!r}",
-            "run `runweld task list` or omit TASK_ID to open all tasks",
-        )
-
-    server = create_ui_server(project, port=args.port)
+def _serve_foreground(*, port: int | None) -> int:
+    server = create_ui_server(port=port)
     actual_port = server.server_address[1]
+    write_daemon_meta(actual_port)
     url = f"http://127.0.0.1:{actual_port}"
-    if selected_id:
-        url += f"?task={selected_id}"
 
     stop_once = threading.Event()
 
@@ -304,11 +321,84 @@ def cmd_ui(args: Any) -> int:
         signal.signal(signal.SIGINT, _request_shutdown)
         signal.signal(signal.SIGTERM, _request_shutdown)
         print(f"Runweld UI (read-only): {url}", flush=True)
-        if not args.no_open:
-            webbrowser.open(url)
         server.serve_forever(poll_interval=0.2)
     finally:
         server.server_close()
+        clear_daemon_meta(expected_pid=os.getpid())
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
     return 0
+
+
+def _emit(payload: dict[str, Any], *, as_json: bool, lines: list[str]) -> int:
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        for line in lines:
+            print(line, flush=True)
+    return 0
+
+
+def cmd_ui(args: Any) -> int:
+    action = getattr(args, "ui_action", None)
+    as_json = bool(getattr(args, "json", False))
+
+    if action == "serve":
+        return _serve_foreground(port=getattr(args, "port", None))
+
+    if action == "status":
+        st = daemon_status()
+        fp = db.db_fingerprint()
+        payload = {**st, "factories": fp["factories"], "projects": fp["projects"], "tasks": fp["tasks"]}
+        lines = [
+            f"Runweld UI daemon: {'running' if st['running'] else 'stopped'}",
+            *(
+                [f"  url: {st['url']} (pid {st['pid']})"]
+                if st["running"]
+                else [f"  start with: runweld ui start"]
+            ),
+            f"  registry: {fp['factories']} factory(ies), {fp['projects']} project(s), {fp['tasks']} task(s)",
+        ]
+        return _emit(payload, as_json=as_json, lines=lines)
+
+    if action == "start":
+        st = start_daemon(port=getattr(args, "port", None))
+        verb = "already running" if st.get("already_running") else "started"
+        return _emit(st, as_json=as_json, lines=[f"Runweld UI daemon {verb}: {st['url']} (pid {st['pid']})"])
+
+    if action == "stop":
+        res = stop_daemon()
+        msg = f"Stopped Runweld UI daemon (pid {res['pid']})." if res.get("stopped") else "Runweld UI daemon is not running."
+        return _emit(res, as_json=as_json, lines=[msg])
+
+    # Default (`runweld ui`) or `runweld ui open [TASK_ID]`
+    task_arg = getattr(args, "id", None)
+    factory_arg = getattr(args, "factory", None)
+    project_arg = getattr(args, "project", None)
+    target_project: str | None = None
+    target_task: str | None = None
+
+    if task_arg:
+        tref = resolve_task_ref(factory_name=factory_arg, project_slug=project_arg, task_id=task_arg)
+        target_project = tref.project.key
+        target_task = tref.task_id
+    else:
+        inferred = infer_task_from_cwd()
+        if inferred is not None and not project_arg:
+            target_project = inferred.project.key
+            target_task = inferred.task_id
+        else:
+            pref = resolve_project_ref(factory_name=factory_arg, project_slug=project_arg, required=bool(project_arg))
+            if pref is not None:
+                target_project = pref.key
+
+    st = start_daemon(port=getattr(args, "port", None))
+    params: dict[str, str] = {}
+    if target_project:
+        params["project"] = target_project
+    if target_task:
+        params["task"] = target_task
+    url = st["url"] + (f"?{urlencode(params)}" if params else "")
+    if not getattr(args, "no_open", False):
+        webbrowser.open(url)
+    return _emit({**st, "target_url": url}, as_json=as_json, lines=[f"Runweld UI (read-only): {url}"])

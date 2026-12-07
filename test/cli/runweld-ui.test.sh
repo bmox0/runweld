@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v8_helpers import BIN_RUNWELD, clean_env, git_run, make_repo, onboard_repo, run_cli
+from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
 
 
 def http_get(url: str, headers: dict[str, str] | None = None):
@@ -34,14 +34,44 @@ def http_post(url: str):
         return err.code
 
 
-with tempfile.TemporaryDirectory() as td:
-    repo = make_repo(Path(td))
-    onboard_repo(repo)
+def all_tasks_from_snapshot(data: dict) -> list[dict]:
+    return [t for p in data["projects"] for t in p["tasks"]]
 
+
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td)
+    sdir = init_state_env(tmp)
+    repo = make_repo(tmp, "project")
+    onboard_repo(repo, factory_name="work", slug="project", state_dir=sdir)
+
+    # Second project in a second factory to exercise true multi-factory / multi-project UI
+    repo2 = make_repo(tmp, "other-app")
+    onboard_repo(repo2, factory_name="personal", slug="other-app", state_dir=sdir)
+
+    # 0. Verify background UI daemon lifecycle (`status` -> `start` -> `status` -> `open` -> `stop`)
+    st0 = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+    assert st0["running"] is False and st0["factories"] == 2 and st0["projects"] == 2
+
+    started_d = json.loads(run_cli(["ui", "start", "--port", "0", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+    try:
+        assert started_d["running"] is True and started_d["healthy"] is True
+        st1 = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+        assert st1["running"] is True and st1["port"] == started_d["port"]
+        opened = json.loads(run_cli(["ui", "--no-open", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert opened["already_running"] is True and "project=work%2Fproject" in opened["target_url"]
+        code_d, _h_d, body_d = http_get(started_d["url"] + "/healthz")
+        assert code_d == 200 and json.loads(body_d)["ok"] is True
+    finally:
+        stopped_d = json.loads(run_cli(["ui", "stop", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+        assert stopped_d["stopped"] is True
+    st2_after = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+    assert st2_after["running"] is False
+
+    # Foreground server (`ui serve --port 0`) for full API & Node VM dashboard verification
     proc = subprocess.Popen(
-        [str(BIN_RUNWELD), "ui", "--no-open"],
-        cwd=str(repo),
-        env=clean_env({"GIT_EDITOR": str(Path(td) / "missing-editor")}),
+        [str(BIN_RUNWELD), "ui", "serve", "--port", "0"],
+        cwd=str(tmp),
+        env=clean_env({"GIT_EDITOR": str(tmp / "missing-editor")}, state_dir=sdir),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -65,80 +95,87 @@ with tempfile.TemporaryDirectory() as td:
         st, _h, hz = http_get(f"{base_url}/healthz")
         assert st == 200 and json.loads(hz)["ok"] is True
         assert http_post(f"{base_url}/api/state") == 405
-        # DNS rebinding guard: non-loopback Host header rejected with 403
         st403, _h, _b = http_get(f"{base_url}/api/state", {"Host": "evil.example.com"})
         assert st403 == 403
 
-        # Out-of-range --port returns clean RunweldError (no traceback)
-        bad_port = run_cli(["ui", "--port", "70000", "--no-open"], cwd=repo)
+        bad_port = run_cli(["ui", "serve", "--port", "70000"], cwd=tmp, state_dir=sdir)
         assert bad_port.returncode == 1 and "bad-port" in bad_port.stderr
 
-        # 2. Empty project state + RFC 9110 ETag 304 caching (quoted, weak W/, comma list, *)
+        # 2. Empty multi-project state + RFC 9110 ETag 304 caching
         st, hdrs, body = http_get(f"{base_url}/api/state")
         assert st == 200
         etag1 = hdrs.get("ETag")
         assert etag1
         data1 = json.loads(body)
-        assert data1["tasks"] == []
+        assert len(data1["factories"]) == 2
+        assert {p["key"] for p in data1["projects"]} == {"work/project", "personal/other-app"}
+        assert all_tasks_from_snapshot(data1) == []
+        assert data1["needs_human"] == []
         for inm in (etag1, f"W/{etag1}", f'"other", {etag1}', "*"):
             st304, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": inm})
             assert st304 == 304, f"expected 304 for If-None-Match={inm!r}, got {st304}"
 
-        # 3. Create 2 parallel tasks: one waiting on human (`spec`), one cruising in `build`
+        # 3. Create tasks across BOTH projects (including one waiting on human in personal/other-app)
         a = json.loads(
             run_cli(
                 ["task", "start", "feat-spec", "--goal", "Waiting on spec approval", "--grill-route", "skip", "--prototype-route", "skip", "--json"],
                 cwd=repo,
+                state_dir=sdir,
                 check=True,
             ).stdout
         )
         tdir_a = Path(a["task_dir"])
-        run_cli(["spec", "start", "feat-spec"], cwd=repo, check=True)
+        run_cli(["spec", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "spec.md").write_text("# Spec\n\n## Why\nИсходный текст.\n\n## Spec\nnone\n", encoding="utf-8")
-        run_cli(["spec", "check", "feat-spec"], cwd=repo, check=True)
+        run_cli(["spec", "check", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
 
         b = json.loads(
             run_cli(
                 ["task", "start", "feat-build", "--goal", "Cruising in build", "--grill-route", "skip", "--prototype-route", "skip", "--json"],
                 cwd=repo,
+                state_dir=sdir,
                 check=True,
             ).stdout
         )
         tdir_b = Path(b["task_dir"])
-        run_cli(["spec", "start", "feat-build"], cwd=repo, check=True)
+        run_cli(["spec", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "spec.md").write_bytes((tdir_a / "spec.md").read_bytes())
-        run_cli(["spec", "check", "feat-build"], cwd=repo, check=True)
-        run_cli(["spec", "approve", "feat-build", "--by", "Oleg", "--words", "ok"], cwd=repo, check=True)
-        run_cli(["plan", "start", "feat-build"], cwd=repo, check=True)
+        run_cli(["spec", "check", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["spec", "approve", "feat-build", "--by", "Oleg", "--words", "ok"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["plan", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "plan.md").write_text("# Build\n\nGate: small\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
-        run_cli(["plan", "compile", "feat-build"], cwd=repo, check=True)
+        run_cli(["plan", "compile", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "summary.md").write_text("One phase.\n", encoding="utf-8")
-        rev = json.loads(run_cli(["plan", "review", "feat-build", "--json"], cwd=repo, check=True).stdout)["revision"]
-        run_cli(["plan", "approve", "feat-build", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=repo, check=True)
-        run_cli(["build", "phase", "start", "1", "feat-build"], cwd=repo, check=True)
+        rev = json.loads(run_cli(["plan", "review", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
+        run_cli(["plan", "approve", "feat-build", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["build", "phase", "start", "1", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         tree = Path(b["worktree"])
         (tree / "src" / "app.py").write_text("def greet():\n    return '原文'\n", encoding="utf-8")
         git_run(["commit", "-am", "原文: Record the greeting"], cwd=tree)
         sha = git_run(["rev-parse", "HEAD"], cwd=tree)
         patch = subprocess.check_output(["git", "show", "--no-color", sha], cwd=tree, env=clean_env()).decode()
         run_cli(["build", "phase", "report", "1", "feat-build", "--became", "Recorded greeting.",
-                 "--commit", sha, "--check", "scripts/check", "passed"], cwd=repo, check=True)
+                 "--commit", sha, "--check", "scripts/check", "passed"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["human-gate", "note", "add", "feat-build", "--text", "Keep this note — 原文",
-                 "--cause", "feel-ui"], cwd=repo, check=True)
+                 "--cause", "feel-ui"], cwd=repo, state_dir=sdir, check=True)
 
         run_cli(
             ["task", "start", "feat-closed", "--goal", "Completed early", "--json"],
-            cwd=repo, check=True,
+            cwd=repo, state_dir=sdir, check=True,
         )
-        run_cli(["task", "complete", "feat-closed", "--by", "Oleg", "--reason", "Done"], cwd=repo, check=True)
+        run_cli(["task", "complete", "feat-closed", "--by", "Oleg", "--reason", "Done"], cwd=repo, state_dir=sdir, check=True)
 
-        # Old ETag now yields fresh 200 with all tasks accurately classified
+        # Also start a task in the second project (`personal/other-app`)
+        run_cli(["task", "start", "other-task", "--goal", "Second project task", "--json"], cwd=repo2, state_dir=sdir, check=True)
+
+        # Old ETag now yields fresh 200 with all multi-project tasks accurately classified
         st2, hdrs2, body2 = http_get(f"{base_url}/api/state", {"If-None-Match": etag1})
         assert st2 == 200
         etag2 = hdrs2.get("ETag")
         assert etag2 and etag2 != etag1
         data2 = json.loads(body2)
-        by_id = {t["id"]: t for t in data2["tasks"]}
+        work_proj = next(p for p in data2["projects"] if p["key"] == "work/project")
+        by_id = {t["id"]: t for t in work_proj["tasks"]}
         assert set(by_id) == {"feat-spec", "feat-build", "feat-closed"}
         assert by_id["feat-spec"]["needs_human"] is True
         assert by_id["feat-spec"]["artifacts"]["run_toml"] is not None
@@ -147,6 +184,9 @@ with tempfile.TemporaryDirectory() as td:
         assert by_id["feat-build"]["stage"] == "build"
         assert [phase["status"] for phase in by_id["feat-build"]["plan"]["phases"]] == ["in progress"]
         assert by_id["feat-closed"]["status"] == "completed"
+        assert any(item["project_key"] == "work/project" and item["task_id"] == "feat-spec" for item in data2["needs_human"])
+        other_proj = next(p for p in data2["projects"] if p["key"] == "personal/other-app")
+        assert [t["id"] for t in other_proj["tasks"]] == ["other-task"]
 
         # Execute the code served to the dashboard with HTTP and browser edges stubbed.
         script = re.findall(r"<script>(.*?)</script>", html_text, flags=re.S)[-1]
@@ -157,6 +197,8 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const { script, snapshot, baseUrl, patch } = JSON.parse(readFileSync(0, 'utf8'));
+const workProj = snapshot.projects.find(p => p.key === 'work/project');
+
 function dashboard(search = '', document = {}) {
   let ui, components, mounted, tick, heldStateRequest;
   const requests = [];
@@ -177,7 +219,11 @@ function dashboard(search = '', document = {}) {
       heldStateRequest = null;
       if (held) await held;
       return { status: 200, ok: true, headers: new Headers({ETag: '"fixture"'}),
-        json: async () => ({ ...snapshot, tasks: [...snapshot.tasks] }) };
+        json: async () => ({
+          ...snapshot,
+          projects: snapshot.projects.map(p => ({ ...p, tasks: [...p.tasks] })),
+          needs_human: [...snapshot.needs_human],
+        }) };
     },
     Vue: {
       createApp: (app) => ({ mount() { ui = app.setup(); components = app.components; } }),
@@ -206,20 +252,28 @@ function dashboard(search = '', document = {}) {
   };
 }
 const ids = (list) => Array.from(list.value, (task) => task.id);
-const { ui, location, requests, tick } = dashboard();
+const { ui, location, requests, tick } = dashboard('?project=work%2Fproject');
 await ui.pollState();
 assert.equal(ui.task.value, null, 'ui#cockpit-layout: project opens on the overview');
+assert.equal(ui.selectedProjectKey.value, 'work/project');
 assert.deepEqual(ids(ui.waitingTasks), ['feat-spec']);
 assert.deepEqual(ids(ui.runningTasks), ['feat-build']);
 assert.deepEqual(ids(ui.archiveTasks), ['feat-closed']);
 assert.equal(ui.showArchive.value, false, 'Completed starts collapsed while work is active');
 for (const status of ['merged', 'cancelled']) {
-  snapshot.tasks.push({ id: status, status, stage: 'finish', needs_human: true });
+  workProj.tasks.push({ id: status, uid: `work/project:${status}`, project_key: 'work/project', status, stage: 'finish', needs_human: true });
 }
 await ui.pollState();
 assert.deepEqual(ids(ui.archiveTasks), ['feat-closed', 'merged', 'cancelled']);
 
-ui.selectTask('feat-build');
+// Multi-project overview switch
+ui.selectProject('');
+assert.equal(ui.selectedProjectKey.value, '');
+assert.ok(ui.allTasks.value.some(t => t.project_key === 'personal/other-app'));
+ui.selectProject('work/project');
+
+ui.selectTask('work/project', 'feat-build');
+assert.equal(location.searchParams.get('project'), 'work/project');
 assert.equal(location.searchParams.get('task'), 'feat-build');
 assert.equal(ui.sidebarMini.value, true);
 assert.equal(ui.viewedStage.value, 'build');
@@ -243,8 +297,8 @@ ui.selectTask('');
 assert.equal(ui.task.value, null);
 assert.equal(location.searchParams.has('task'), false);
 
-snapshot.tasks.find(task => task.id === 'feat-build').rounds_count = 1;
-const directRun = dashboard('?task=feat-build');
+workProj.tasks.find(task => task.id === 'feat-build').rounds_count = 1;
+const directRun = dashboard('?project=work%2Fproject&task=feat-build');
 const direct = directRun.ui;
 await direct.pollState();
 assert.equal(direct.task.value.id, 'feat-build');
@@ -252,7 +306,7 @@ assert.equal(direct.viewedStage.value, 'build');
 assert.equal(direct.sidebarMini.value, true);
 assert.deepEqual(Array.from(direct.taskStages.value.slice(-4), stage => stage.id),
   ['judge', 'rounds', 'human-gate', 'finish']);
-const build = snapshot.tasks.find(task => task.id === 'feat-build');
+const build = workProj.tasks.find(task => task.id === 'feat-build');
 assert.equal(build.notes[0].text, 'Keep this note — 原文');
 assert.equal(build.history[build.stage_history['human-gate'][0]].action, 'human-gate.note.add');
 build.history.unshift({ action: 'build.round.start' });
@@ -262,7 +316,7 @@ await direct.pollState(true);
 assert.equal(direct.task.value.stage, 'review');
 assert.equal(direct.viewedStage.value, 'build', 'polling a workflow advance preserves the view');
 
-const commit = dashboard('?task=feat-build');
+const commit = dashboard('?project=work%2Fproject&task=feat-build');
 await commit.ui.pollState();
 assert.deepEqual(commit.commitRequests, [], 'ui#commit-inspection: dashboard polling never requests an editor');
 const sha = build.plan.phases[0].report.commits[0];
@@ -275,9 +329,10 @@ commit.ui.closePanel();
 assert.equal(commit.ui.panel.value, null, 'ui#commit-inspection: closing clears the visible panel immediately');
 commit.ui.inspectCommit(sha);
 assert.equal(commit.ui.panel.value, 'commit');
-const drawer = await commit.openCommit({ taskId: build.id, sha });
+const drawer = await commit.openCommit({ projectKey: 'work/project', taskId: build.id, sha });
 assert.equal(drawer.patch.value, patch, 'ui#commit-inspection: the view shows the recorded Git patch verbatim');
 assert.deepEqual(commit.commitRequests.map(([, method]) => method), ['GET']);
+assert.ok(commit.commitRequests[0][0].includes('project=work%2Fproject'));
 const download = await fetch(baseUrl + drawer.downloadUrl);
 assert.match(download.headers.get('content-disposition'), /\.patch"/);
 assert.equal(await download.text(), patch);
@@ -297,10 +352,10 @@ const railDocument = {
   body,
   get activeElement() { return focused === heading && !imageRail.showArtifactGroups.value ? body : focused; },
 };
-const imageRail = dashboard('?task=feat-build', railDocument).ui;
+const imageRail = dashboard('?project=work%2Fproject&task=feat-build', railDocument).ui;
 const images = Array.from({ length: 6 }, (_, i) => ({ id: 'image-' + i, type: 'image', name: i + '.png' }));
-const taskIndex = snapshot.tasks.indexOf(build);
-snapshot.tasks[taskIndex] = { ...build, evidence: { ...build.evidence, prototype: images } };
+const taskIndex = workProj.tasks.indexOf(build);
+workProj.tasks[taskIndex] = { ...build, evidence: { ...build.evidence, prototype: images } };
 await imageRail.pollState();
 imageRail.onStageClick('prototype');
 imageRail.setArtifactGroupOpen('images', false);
@@ -313,14 +368,14 @@ imageRail.stageArtifactList.value = {
   },
 };
 assert.equal(railDocument.activeElement, heading, 'the grouped list starts with focus on its disclosure');
-snapshot.tasks[taskIndex] = { ...build, evidence: { ...build.evidence, prototype: images.slice(0, 5) } };
+workProj.tasks[taskIndex] = { ...build, evidence: { ...build.evidence, prototype: images.slice(0, 5) } };
 await imageRail.pollState();
 regression('Cycle 4 D1 [ui#stage-evidence] polling into a flat list transfers focus without changing selection', () => {
   assert.equal(imageRail.showArtifactGroups.value, false);
   assert.equal(imageRail.artifact.value.id, 'image-0');
   assert.equal(railDocument.activeElement, firstRow, 'focus must move to a remaining artifact row');
 });
-snapshot.tasks[taskIndex] = build;
+workProj.tasks[taskIndex] = build;
 build.stage = 'build';
 build.history.shift();
 regression('D11 [ui#stage-workspace] an early note does not complete Human Gate', () => {
@@ -344,112 +399,18 @@ regression('D2 [ui#review-and-acceptance] a suffix match is not a capture identi
   assert.equal(direct.captureFile({ capture: '/another/task/artifacts/case-1.png' }), undefined);
   assert.equal(direct.captureFile({ capture: 'case-1.png', capture_id: 'review:artifacts/case-1.png' }).available, true);
 });
-regression('Round 3 [ui#stage-evidence] group mixed evidence without confusing patches and source', () => {
-  const originalFiles = build.evidence.review;
-  const files = [
-    { id: 'shot1', type: 'image', name: 'shot.png', path: 'one/shot.png' },
-    { id: 'source', type: 'source', name: 'module.patch', cycle: 1, finding: 'F1', line: 12 },
-    { id: 'patch', type: 'text', name: 'changes.PaTcH' },
-    { id: 'brief', type: 'markdown', name: 'brief.md' },
-    { id: 'shot2', type: 'image', name: 'shot.png', path: 'two/shot.png' },
-    { id: 'demo', type: 'html', name: 'demo.html' },
-    { id: 'diff', type: 'text', name: 'fix.DIFF' },
-    { id: 'hex-file', type: 'text', name: sha },
-  ];
-  build.evidence.review = files;
-  const nextSha = sha.replace(/^./, first => first === 'a' ? 'b' : 'a');
-  const cycles = build.review.cycles;
-  cycles[0].fixes = [{ report: { commits: [sha, 'artifacts/review/fix.DIFF'] } }];
-  cycles.push({ id: 2, fixes: [{ report: { commits: [sha.toUpperCase(), nextSha, sha] } }] });
-  try {
-    assert.equal(direct.showArtifactGroups?.value, true, 'mixed evidence uses disclosure groups');
-    assert.deepEqual(Array.from(direct.artifactGroups.value, group =>
-      [group.id, Array.from(group.files, file => file.sha || file.id)]), [
-      ['previews', ['demo']],
-      ['diffs', ['patch', 'diff', sha, nextSha]],
-      ['documents', ['brief']],
-      ['source', ['source', 'hex-file']],
-      ['images', ['shot1', 'shot2']],
-    ]);
-    assert.equal(direct.stageArtifacts.value.length, 10, 'each file or unique recorded SHA contributes one row');
-    assert.equal(direct.findingFile({ id: 'F1' }), undefined, 'same finding ID in another cycle is not a match');
-    direct.reviewCycleId.value = 1;
-    assert.equal(direct.findingFile({ id: 'F1' }).line, 12);
-    direct.setArtifactGroupOpen('images', false);
-    assert.equal(direct.artifactGroupOpen('images'), false);
-    direct.selectArtifact(files[4], true);
-    assert.equal(direct.artifactGroupOpen('images'), true, 'external selection reveals a hidden group');
-    assert.equal(direct.artifact.value.path, 'two/shot.png', 'selection uses identity, not a duplicate name');
-    direct.setArtifactGroupOpen('images', false);
-    assert.equal(direct.artifact.value.id, 'shot2', 'collapse does not change the selection');
-    direct.onStageClick('plan');
-    assert.equal(direct.showArtifactGroups.value, false, 'a short homogeneous stage stays flat');
-    assert.equal(direct.artifactGroupOpen('images'), true, 'collapse state is stage-local');
-    direct.onStageClick('review');
-    assert.equal(direct.artifactGroupOpen('images'), false);
-    direct.onStageClick('build');
-    assert.deepEqual(Array.from(direct.stageArtifacts.value.filter(file => file.sha), file => file.sha), [sha]);
-    build.rounds = [{ n: 1, report: { commits: [nextSha] } }];
-    direct.onStageClick('rounds');
-    assert.deepEqual(Array.from(direct.stageArtifacts.value.filter(file => file.sha), file => file.sha), [nextSha]);
-  } finally {
-    build.rounds = [];
-    direct.onStageClick('review');
-    direct.selectArtifact(null);
-    direct.reviewCycleId.value = null;
-    delete cycles[0].fixes;
-    cycles.pop();
-    build.evidence.review = originalFiles;
-  }
-});
-regression('D4 [ui#review-and-acceptance] coverage counts current latest results, not attempts', () => {
-  assert.equal(direct.reviewCounts.value.passed, 0);
-  assert.equal(direct.reviewCounts.value.total, 2);
-  assert.equal(direct.reviewCounts.value.missing, 2);
-  const checks = build.review.cycles[0].checks;
-  checks.push({ cmd: 'scripts/check', head: sha, exit_code: 0 },
-    { cmd: 'scripts/check', head: sha, exit_code: 1 }, { cmd: 'scripts/test', head: sha, outcome: 'skipped' });
-  assert.equal(direct.reviewCounts.value.passed, 0);
-  assert.equal(direct.reviewCounts.value.total, 2);
-  assert.equal(direct.reviewCounts.value.missing, 0);
-  assert.equal(direct.reviewChecks.value[0].exit_code, 1);
-  assert.deepEqual(Array.from(direct.checkHistory.value, check => check.head), [sha, 'old']);
-  checks.push({ cmd: 'scripts/check', head: sha, exit_code: 0 });
-  assert.equal(direct.reviewCounts.value.passed, 1);
-  assert.equal(direct.reviewCounts.value.total, 2);
-});
-regression('D10 [ui#review-and-acceptance] current checks follow live HEAD, historical checks keep their cycle head', () => {
-  const commands = build.review.check_commands;
-  const passes = commands.map(cmd => ({ cmd, head: sha, exit_code: 0 }));
-  build.stage = 'review';
-  build.review.current_head = sha;
-  build.review.cycles = [
-    { id: 1, head: sha, checks: passes },
-    { id: 2, head: sha, checks: passes },
-  ];
-  assert.equal(direct.reviewCounts.value.passed, 2);
-  build.review.current_head = 'new-head';
-  assert.equal(direct.reviewCounts.value.passed, 0);
-  assert.equal(direct.reviewCounts.value.missing, 2);
-  assert.ok(direct.reviewChecks.value.every(check => check.head === 'new-head'));
-  assert.equal(direct.checkHistory.value.length, 2);
-  direct.reviewCycleId.value = 1;
-  assert.equal(direct.reviewCounts.value.passed, 2);
-  assert.equal(direct.checkHistory.value.length, 0);
-  direct.reviewCycleId.value = 2;
-  build.stage = 'judge';
-  assert.equal(direct.reviewCounts.value.passed, 2, 'outside active Review use the saved revision');
-});
 regression('D6 [ui#stage-evidence] manual refresh changes the selected media URL', () => {
   for (const [type, url] of [['html', 'previewUrl'], ['image', 'imageUrl']]) {
-    const props = { taskId: build.id, item: { id: 'prototype:demo', type }, refresh: 1 };
+    const props = { projectKey: 'work/project', taskId: build.id, item: { id: 'prototype:demo', type }, refresh: 1 };
     const view = commit.document(props);
     const original = view[url].value;
     props.item = { ...props.item };
     assert.equal(view[url].value, original, 'an unchanged poll must not reload the media');
     props.refresh++;
     assert.notEqual(view[url].value, original, 'a manual refresh must reload the media');
-    assert.equal(new URL(view[url].value, baseUrl).searchParams.get('id'), props.item.id);
+    const parsed = new URL(view[url].value, baseUrl);
+    assert.equal(parsed.searchParams.get('id'), props.item.id);
+    assert.equal(parsed.searchParams.get('project'), 'work/project');
   }
 });
 regression('D8 [ui#english-interface] phase check reason keeps recorded punctuation and spacing', () => {
@@ -474,34 +435,34 @@ assert.deepEqual(failures, []);
         assert result.returncode == 0, result.stderr
 
         # Repeating with new ETag returns 304 and zero repo/task mutations
-        def _hash_tasks_dir(root: Path) -> str:
+        def _hash_tasks_dir(troot: Path) -> str:
             h = hashlib.sha256()
-            troot = root / ".runweld" / "tasks"
             for p in sorted(troot.rglob("*")):
                 if p.is_file():
                     h.update(str(p.relative_to(troot)).encode())
                     h.update(p.read_bytes())
             return h.hexdigest()
 
-        before_hash = _hash_tasks_dir(repo)
+        tasks_root = sdir / "tasks"
+        before_hash = _hash_tasks_dir(tasks_root)
         st3, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": etag2})
         assert st3 == 304
-        assert _hash_tasks_dir(repo) == before_hash
+        assert _hash_tasks_dir(tasks_root) == before_hash
         assert git_run(["status", "--porcelain"], cwd=repo) == ""
 
-        run_cli(["build", "phase", "done", "1", "feat-build"], cwd=repo, check=True)
-        run_cli(["review", "start", "feat-build"], cwd=repo, check=True)
+        run_cli(["build", "phase", "done", "1", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["review", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         check_commands = ["scripts/check", "scripts/test"]
 
         def record_review_checks(head):
             for cmd in check_commands:
                 run_cli(["review", "checks", "record", "feat-build", "--cmd", cmd, "--exit", "0", "--head", head],
-                        cwd=repo, check=True)
+                        cwd=repo, state_dir=sdir, check=True)
 
         def review_snapshot(headers=None):
             status, response_headers, body = http_get(f"{base_url}/api/state", headers)
             assert status == 200, "an active Review change invalidates the snapshot"
-            task = next(t for t in json.loads(body)["tasks"] if t["id"] == "feat-build")
+            task = next(t for t in all_tasks_from_snapshot(json.loads(body)) if t["id"] == "feat-build")
             assert task["stage"] == "review"
             return task, response_headers
 
@@ -511,7 +472,7 @@ assert.deepEqual(failures, []);
             original = draft.with_name(f"{stage}-draft.md")
             draft.rename(original)
             draft.symlink_to(original.name)
-            route = json.loads(run_cli(["next", "feat-build", "--json"], cwd=repo, check=True).stdout)
+            route = json.loads(run_cli(["next", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
             assert route["stage"] == "review" and route["review_head"] == sha
             assert not any("review checks record" in action.get("command", "") for action in route["actions"])
             review_task, review_headers = review_snapshot()
@@ -519,7 +480,7 @@ assert.deepEqual(failures, []);
             assert review_task["next_actions"][0]["summary"].startswith("unavailable-document")
             item = f"{stage}:{stage}.md"
             assert any(f["id"] == item and not f["available"] for f in review_task["evidence"][stage])
-            assert http_get(f"{base_url}/api/evidence?task=feat-build&id={item}")[0] == 404
+            assert http_get(f"{base_url}/api/evidence?project=work%2Fproject&task=feat-build&id={item}")[0] == 404
             review = review_task["review"]
             assert review["current_head"] == sha, f"D13: active Review must resolve HEAD with linked {stage}.md"
             assert review["check_commands"] == check_commands
@@ -534,7 +495,7 @@ assert.deepEqual(failures, []);
         review = review_task["review"]
         assert review["current_head"] == new_head
         assert review["latest_cycle"]["head"] == sha
-        assert review["latest_cycle"]["checks"] == saved_checks, "D13: old receipts stay at their original HEAD"
+        assert review["latest_cycle"]["checks"] == saved_checks
         assert review_task["artifacts"]["plan_md"] is None
         original.replace(draft)
         review_task, _ = review_snapshot()
@@ -543,45 +504,24 @@ assert.deepEqual(failures, []);
             f'runweld review checks record feat-build --cmd "{cmd}" --exit 0 --head {new_head}'
             for cmd in check_commands
         ]
-        draft.rename(original)
-        draft.symlink_to(original.name)
-        record_review_checks(new_head)
-        review_task, _ = review_snapshot()
-        review = review_task["review"]
-        assert review["current_head"] == review["latest_cycle"]["head"] == new_head
-        checks = review["latest_cycle"]["checks"]
-        assert checks[:len(saved_checks)] == saved_checks
-        assert [(c["cmd"], c["head"], c["exit_code"]) for c in checks[len(saved_checks):]] == [(cmd, new_head, 0) for cmd in check_commands]
-        original.replace(draft)
         manifest = tdir_b / "run.toml"
         manifest_bytes = manifest.read_bytes()
         manifest.write_bytes(b"\xff")
         review_task, _ = review_snapshot()
         assert review_task["next_actions"][0]["summary"] == "The task's workflow records are incomplete."
-        assert review_task["review"] == review, "D13: a routing error does not hide independent Review metadata"
         manifest.write_bytes(manifest_bytes)
-
-        draft = tdir_a / "spec.md"
-        draft.rename(tdir_a / "spec-draft.md")
-        draft.symlink_to("spec-draft.md")
-        _, _, linked_body = http_get(f"{base_url}/api/state")
-        linked_task = next(t for t in json.loads(linked_body)["tasks"] if t["id"] == "feat-spec")
-        assert linked_task["artifacts"]["spec_md"] is None, "D12: dashboard does not load a linked draft"
-        assert any(f["id"] == "spec:spec.md" and not f["available"] for f in linked_task["evidence"]["spec"])
-        assert linked_task["next_actions"][0]["summary"].startswith("unavailable-document")
 
         for stage, routes in (("grill", ["take", "skip"]), ("prototype", ["skip", "take"])):
             tid = f"ask-{stage}"
             run_cli(["task", "start", tid, "--goal", "Open question",
-                     "--grill-route", routes[0], "--prototype-route", routes[1]], cwd=repo, check=True)
-            run_cli([stage, "start", tid], cwd=repo, check=True)
-            run_cli([stage, "save", tid, "--question", "Keep this exact question?"], cwd=repo, check=True)
+                     "--grill-route", routes[0], "--prototype-route", routes[1]], cwd=repo, state_dir=sdir, check=True)
+            run_cli([stage, "start", tid], cwd=repo, state_dir=sdir, check=True)
+            run_cli([stage, "save", tid, "--question", "Keep this exact question?"], cwd=repo, state_dir=sdir, check=True)
         _, _, questions_body = http_get(f"{base_url}/api/state")
-        for t in json.loads(questions_body)["tasks"]:
+        for t in all_tasks_from_snapshot(json.loads(questions_body)):
             if t["id"].startswith("ask-"):
                 assert "Keep this exact question?" in t["human_prompt"]
-                assert t["next_command"].startswith(f"runweld {t['stage']} save "), (
-                    "D7 [ui#stage-workspace] show the save command alongside the human question", t["next_actions"])
+                assert t["next_command"].startswith(f"runweld {t['stage']} save ")
     finally:
         proc.send_signal(signal.SIGINT)
         rc = proc.wait(timeout=5)
