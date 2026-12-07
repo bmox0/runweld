@@ -8,7 +8,7 @@ from typing import Any
 
 from runweld.errors import RunweldError
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 STAGES = (
     "grill",
@@ -172,6 +172,7 @@ def initial_task_state(
             "data_dir": None,
             "setup_done": False,
             "setup_files": [],
+            "managed_files": [],
         },
         "discovery": {
             "grill": {

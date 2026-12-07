@@ -1,25 +1,30 @@
-"""Central State Machine and uniform guards (zero guard holes by design)."""
+"""Central State Machine and uniform guards (Runweld v9)."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from runweld.errors import RunweldError
+from runweld.factory.config import load_effective_project_config
+from runweld.factory.models import ProjectRef
 from runweld.state.schema import STAGES, utc_now
-from runweld.state.store import read_project_config, read_project_lock
 
 
-def require_onboarded(project: Path) -> dict[str, Any]:
-    """Enforce BOTH runweld.lock and complete .runweld/config.toml (closes 7.3 Hole #1)."""
-    lock = read_project_lock(project)
-    if lock is None:
+def require_registered(project: ProjectRef) -> dict[str, Any]:
+    """Validate that a linked project's factory & project config exist and are complete."""
+    if not project.factory.root.is_dir():
         raise RunweldError(
-            "not-onboarded",
-            "runweld.lock is missing in this repository",
-            "run `runweld onboard check` then `runweld onboard apply`",
+            "missing-factory",
+            f"factory directory {project.factory.root} does not exist",
+            f"restore {project.factory.root} or update factory registration",
         )
-    cfg = read_project_config(project, required=True)
+    if not project.checkout.is_dir():
+        raise RunweldError(
+            "missing-checkout",
+            f"project checkout {project.checkout} does not exist",
+            f"restore {project.checkout} or re-link with `runweld project link`",
+        )
+    cfg = load_effective_project_config(project, required=True)
     assert cfg is not None
     return cfg
 

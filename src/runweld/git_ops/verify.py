@@ -64,6 +64,16 @@ def has_head_commit(project: Path) -> bool:
     return git("rev-parse", "--verify", "HEAD^{commit}", cwd=project, check=False).returncode == 0
 
 
+def git_remote_url(project: Path, remote: str = "origin") -> str:
+    proc = git("remote", "get-url", remote, cwd=project, check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def is_tracked_in_head(project: Path, relpath: str) -> bool:
+    proc = git("ls-files", "--error-unmatch", relpath, cwd=project, check=False)
+    return proc.returncode == 0
+
+
 def resolve_commit(repo: Path, ref: str) -> str:
     proc = git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=repo, check=False)
     if proc.returncode != 0:

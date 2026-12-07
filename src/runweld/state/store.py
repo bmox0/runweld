@@ -1,4 +1,4 @@
-"""Atomic state persistence, per-task locking, and project/task discovery."""
+"""Runweld v9 persistence facade: SQLite WAL task state, atomic artifact I/O, and context resolution."""
 
 from __future__ import annotations
 
@@ -15,8 +15,10 @@ from typing import Any, Iterator
 
 from runweld import __version__
 from runweld.errors import RunweldError
+from runweld.factory.models import ProjectRef, TaskRef
+from runweld.git_ops.verify import current_checkout_root, project_root
+from runweld.state import db
 from runweld.state.schema import (
-    DATED_FOLDER_RE,
     EXECUTOR_ROLES,
     FINISH_MODES,
     SCHEMA_VERSION,
@@ -25,11 +27,6 @@ from runweld.state.schema import (
     validate_task_id,
 )
 
-LOCK_FILENAME = "runweld.lock"
-RUNWELD_DIR = ".runweld"
-CONFIG_REL = Path(RUNWELD_DIR) / "config.toml"
-TASKS_REL = Path(RUNWELD_DIR) / "tasks"
-TREES_REL = Path(RUNWELD_DIR) / "trees"
 TASK_RUN_FILENAME = "run.toml"
 
 
@@ -102,6 +99,7 @@ def sha256_json(obj: Any) -> str:
 
 @contextlib.contextmanager
 def file_lock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
+    """Process-level advisory file lock (used for target-repo Git integration merges)."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+") as handle:
         flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
@@ -135,60 +133,11 @@ def _toml_val(value: Any) -> str:
     raise TypeError(f"unsupported TOML value: {value!r}")
 
 
-def format_config_toml(cfg: dict[str, Any]) -> str:
-    lines: list[str] = [
-        "# Runweld v8 local checkout configuration (gitignored)",
-        f"schema_version = {SCHEMA_VERSION}",
-        "",
-    ]
-    for role in EXECUTOR_ROLES:
-        ec = cfg.get("executors", {}).get(role, {})
-        lines.append(f"[executors.{role}]")
-        for key in ("provider", "model", "effort"):
-            if key in ec and ec[key] is not None:
-                lines.append(f"{key} = {_toml_val(ec[key])}")
-        lines.append("")
-
-    checks = cfg.get("checks", {})
-    lines.append("[checks]")
-    for key in ("phase", "full", "required"):
-        lines.append(f"{key} = {_toml_val(list(checks.get(key, [])))}")
-    if checks.get("build"):
-        lines.append(f"build = {_toml_val(checks['build'])}")
-    lines.append("")
-
-    runtime = cfg.get("runtime", {})
-    lines.append("[runtime]")
-    lines.append(f"setup = {_toml_val(runtime.get('setup', ''))}")
-    lines.append(f"port = {_toml_val(bool(runtime.get('port', False)))}")
-    lines.append(f"data_dir = {_toml_val(bool(runtime.get('data_dir', False)))}")
-    if runtime.get("dev"):
-        lines.append(f"dev = {_toml_val(runtime['dev'])}")
-    if runtime.get("url"):
-        lines.append(f"url = {_toml_val(runtime['url'])}")
-    lines.append("")
-
-    finish = cfg.get("finish", {})
-    lines.append("[finish]")
-    lines.append(f"how = {_toml_val(finish.get('how', 'ff-only'))}")
-    lines.append(f"target = {_toml_val(finish.get('target', 'main'))}")
-    lines.append(f"delete_backups = {_toml_val(bool(finish.get('delete_backups', True)))}")
-    lines.append(f"delete_branch = {_toml_val(bool(finish.get('delete_branch', True)))}")
-    lines.append("")
-
-    route = cfg.get("route", {"grill": "ask", "prototype": "ask"})
-    lines.append("[route]")
-    lines.append(f"grill = {_toml_val(route.get('grill', 'ask'))}")
-    lines.append(f"prototype = {_toml_val(route.get('prototype', 'ask'))}")
-    lines.append("")
-    return "\n".join(lines)
-
-
 def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> str:
-    """Format editable per-task `<task>/run.toml` (frozen into state.json on `plan approve`)."""
+    """Format editable per-task `<task>/run.toml` (frozen into SQLite state on `plan approve`)."""
     rel = release or cfg.get("release") or __version__
     lines: list[str] = [
-        "# Runweld v8 per-task run configuration (editable until `runweld plan approve`)",
+        "# Runweld v9 per-task run configuration (editable until `runweld plan approve`)",
         f"schema_version = {SCHEMA_VERSION}",
         f"release = {_toml_val(str(rel))}",
         "",
@@ -354,158 +303,186 @@ def effective_task_run(task_dir: Path, state: dict[str, Any], *, direct: bool = 
     return frozen, f"task:{state['id']} (approved)", drifted
 
 
-def read_project_lock(project: Path) -> dict[str, Any] | None:
-    path = project / LOCK_FILENAME
-    if not path.exists():
-        return None
-    if path.is_symlink() or not path.is_file():
-        raise RunweldError("bad-lock", f"{path} must be a regular file", "fix or recreate runweld.lock via `runweld onboard apply`")
+# ---------------------------------------------------------------------------
+# v9 Factory / Project / Task Context Resolution & SQLite State Facade
+# ---------------------------------------------------------------------------
+
+def _split_project_selector(project_arg: str, factory_arg: str | None) -> tuple[str | None, str]:
+    if "/" in project_arg:
+        f_part, slug = project_arg.split("/", 1)
+        if factory_arg and factory_arg != f_part:
+            raise RunweldError(
+                "conflicting-factory",
+                f"--factory {factory_arg!r} conflicts with project selector {project_arg!r}",
+                "omit `--factory` or pass matching factory name",
+            )
+        return f_part, slug
+    return factory_arg, project_arg
+
+
+def infer_task_from_cwd(cwd: Path | None = None) -> TaskRef | None:
+    """If cwd is inside a registered task worktree, return its TaskRef from SQLite."""
+    here = (cwd or Path.cwd()).resolve()
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RunweldError("bad-lock", f"cannot parse {path}: {exc}", "repair runweld.lock or rerun `runweld onboard apply`") from None
-    return data
+        wt_root = current_checkout_root(here)
+    except RunweldError:
+        wt_root = None
+    if wt_root is not None:
+        found = db.get_task_by_worktree(wt_root)
+        if found is not None:
+            return found[0]
+    # Fallback: walk ancestor match against known worktrees if .git is temporarily unavailable.
+    for task_ref, _st in db.list_tasks():
+        try:
+            here.relative_to(task_ref.worktree.resolve())
+            return task_ref
+        except ValueError:
+            continue
+    return None
 
 
-def write_project_lock(project: Path, version: str = __version__) -> Path:
-    path = project / LOCK_FILENAME
-    text = (
-        "# Pinned Runweld project lock\n"
-        f"lock_version = {SCHEMA_VERSION}\n"
-        f"version = {_toml_str(version)}\n"
-    )
-    atomic_write_text(path, text)
-    return path
+def resolve_project_ref(
+    cwd: Path | None = None,
+    *,
+    factory_name: str | None = None,
+    project_slug: str | None = None,
+    required: bool = True,
+) -> ProjectRef | None:
+    """Resolve a registered ProjectRef from explicit flags or the current Git checkout/worktree."""
+    if project_slug:
+        f_name, slug = _split_project_selector(project_slug, factory_name)
+        matches = db.find_projects_by_slug(slug, factory_name=f_name)
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            keys = ", ".join(p.key for p in matches)
+            raise RunweldError(
+                "ambiguous-project",
+                f"project slug {slug!r} matches multiple factories: {keys}",
+                "pass `--factory <name>` or `--project <factory>/<slug>`",
+            )
+        if required:
+            hint = f"run `runweld project list` or `runweld project onboard`"
+            raise RunweldError("no-project", f"project {project_slug!r} is not linked on this machine", hint)
+        return None
 
+    here = (cwd or Path.cwd()).resolve()
+    inferred_task = infer_task_from_cwd(here)
+    if inferred_task is not None:
+        if factory_name and inferred_task.project.factory.name != factory_name:
+            raise RunweldError(
+                "wrong-factory",
+                f"current worktree belongs to factory {inferred_task.project.factory.name!r}, not {factory_name!r}",
+                "omit `--factory` or pass `-p <factory>/<slug>`",
+            )
+        return inferred_task.project
 
-def read_project_config(project: Path, *, required: bool = True) -> dict[str, Any] | None:
-    path = project / CONFIG_REL
-    if not path.exists():
+    root = project_root(here)
+    if root is not None:
+        proj = db.get_project_by_checkout(root)
+        if proj is not None:
+            if factory_name and proj.factory.name != factory_name:
+                raise RunweldError(
+                    "wrong-factory",
+                    f"checkout {root} belongs to factory {proj.factory.name!r}, not {factory_name!r}",
+                    "omit `--factory` or pass `-p <factory>/<slug>`",
+                )
+            return proj
         if required:
             raise RunweldError(
                 "not-onboarded",
-                f"{path} is missing",
-                "run `runweld onboard check` then `runweld onboard apply`",
+                f"repository {root} is not linked to any Runweld factory",
+                "run `runweld project onboard --factory <name>` or `runweld project link`",
             )
         return None
-    if path.is_symlink() or not path.is_file():
-        raise RunweldError("bad-config", f"{path} must be a regular file", "remove the invalid file and run `runweld onboard apply`")
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RunweldError("bad-config", f"cannot parse {path}: {exc}", "fix .runweld/config.toml or rerun `runweld onboard apply`") from None
 
-    problems = validate_executors(data.get("executors"))
-    finish = data.get("finish", {})
-    if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
-        problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
-    if problems and required:
+    if required:
         raise RunweldError(
-            "incomplete-config",
-            "; ".join(problems),
-            "run `runweld onboard apply` with the missing settings",
+            "no-project",
+            "current directory is not inside a linked Runweld repository",
+            "cd into a linked repository or pass `--project <slug>`",
         )
-    data["route"] = validate_route(data.get("route"))
-    data.setdefault("checks", {"phase": [], "full": [], "required": []})
-    data.setdefault("runtime", {"setup": "", "port": False, "data_dir": False})
-    fin = data.setdefault("finish", {"how": "ff-only", "target": "main", "delete_backups": True, "delete_branch": True})
-    if isinstance(fin, dict):
-        fin.setdefault("delete_backups", True)
-        fin.setdefault("delete_branch", True)
-    return data
-
-
-def write_project_config(project: Path, cfg: dict[str, Any]) -> Path:
-    path = project / CONFIG_REL
-    atomic_write_text(path, format_config_toml(cfg))
-    return path
-
-
-def list_task_dirs(project: Path) -> list[tuple[str, Path]]:
-    """Return sorted (task_id, task_dir) pairs under .runweld/tasks/."""
-    base = project / TASKS_REL
-    if not base.is_dir():
-        return []
-    found: list[tuple[str, Path]] = []
-    for entry in sorted(base.iterdir()):
-        if not entry.is_dir():
-            continue
-        m = DATED_FOLDER_RE.match(entry.name)
-        if not m:
-            continue
-        if (entry / "state.json").is_file():
-            found.append((m.group(1), entry))
-    return found
-
-
-def find_task_dir(project: Path, task_id: str) -> Path | None:
-    validate_task_id(task_id)
-    for tid, path in list_task_dirs(project):
-        if tid == task_id:
-            return path
     return None
 
 
-def infer_task_from_cwd(project: Path, cwd: Path | None = None) -> str | None:
-    """If cwd is inside .runweld/trees/<task_id>[/...], return <task_id>."""
-    here = (cwd or Path.cwd()).resolve()
-    trees = (project / TREES_REL).resolve()
-    try:
-        rel = here.relative_to(trees)
-    except ValueError:
-        return None
-    if not rel.parts:
-        return None
-    candidate = rel.parts[0]
-    if find_task_dir(project, candidate) is not None:
-        return candidate
-    return None
+def resolve_task_ref(
+    cwd: Path | None = None,
+    *,
+    factory_name: str | None = None,
+    project_slug: str | None = None,
+    task_id: str | None = None,
+) -> TaskRef:
+    """Resolve a concrete TaskRef from explicit `<task_id>` (or `<slug>/<task_id>`) or cwd worktree."""
+    eff_project = project_slug
+    eff_task = task_id
+    if eff_task and "/" in eff_task and not eff_project:
+        # Support `<slug>/<task_id>` or `<factory>/<slug>/<task_id>` shorthand.
+        parts = eff_task.split("/")
+        if len(parts) == 2:
+            eff_project, eff_task = parts[0], parts[1]
+        elif len(parts) == 3:
+            factory_name = factory_name or parts[0]
+            eff_project, eff_task = parts[1], parts[2]
 
-
-def resolve_task_dir(project: Path, task_id: str | None, cwd: Path | None = None) -> tuple[str, Path]:
-    """Resolve an explicit task_id or auto-detect from cwd inside a task worktree."""
-    if task_id:
-        tdir = find_task_dir(project, task_id)
-        if tdir is None:
+    if eff_task:
+        validate_task_id(eff_task)
+        proj = resolve_project_ref(cwd, factory_name=factory_name, project_slug=eff_project, required=True)
+        assert proj is not None
+        found = db.get_task(proj.id, eff_task)
+        if found is None:
             raise RunweldError(
                 "no-task",
-                f"no task named {task_id!r}",
-                "run `runweld task list` or `runweld task start <id> --goal \"...\"`",
+                f"no task named {eff_task!r} in {proj.key}",
+                f"run `runweld task list -p {proj.key}` or `runweld task start {eff_task} --goal \"...\"`",
             )
-        return task_id, tdir
-    inferred = infer_task_from_cwd(project, cwd)
+        return found[0]
+
+    inferred = infer_task_from_cwd(cwd)
     if inferred is not None:
-        tdir = find_task_dir(project, inferred)
-        if tdir is not None:
-            return inferred, tdir
+        if factory_name and inferred.project.factory.name != factory_name:
+            raise RunweldError(
+                "wrong-factory",
+                f"current worktree belongs to factory {inferred.project.factory.name!r}, not {factory_name!r}",
+            )
+        if eff_project:
+            f_sel, slug_sel = _split_project_selector(eff_project, factory_name)
+            if inferred.project.slug != slug_sel or (f_sel and inferred.project.factory.name != f_sel):
+                raise RunweldError(
+                    "no-task-selected",
+                    f"no task specified for project {eff_project!r}",
+                    f"pass TASK_ID or run `runweld task list -p {eff_project}`",
+                )
+        return inferred
+
     raise RunweldError(
         "no-task-selected",
         "no task specified and current directory is not inside a task worktree",
-        "pass TASK_ID or run this command from inside `.runweld/trees/<id>`",
+        "pass TASK_ID (or `-p <project> TASK_ID`) or run this command inside a task worktree",
     )
 
 
-def load_state(task_dir: Path, *, direct: bool = False) -> dict[str, Any]:
-    path = task_dir / "state.json"
-    if not path.is_file():
-        raise RunweldError("missing-state", f"{path} does not exist", "check the task directory")
-    try:
-        data = json.loads(read_task_text(path, direct=direct))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RunweldError("corrupt-state", f"cannot read {path}: {exc}", "restore state.json") from None
-    if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
-        raise RunweldError(
-            "bad-state-version",
-            f"unsupported state schema in {path} (expected {SCHEMA_VERSION})",
-            "this CLI is Runweld v8",
-        )
-    return data
+def list_project_tasks(
+    project: ProjectRef | None = None,
+    *,
+    factory_name: str | None = None,
+) -> list[tuple[TaskRef, dict[str, Any]]]:
+    if project is not None:
+        return db.list_tasks(project_id=project.id)
+    return db.list_tasks(factory_name=factory_name)
+
+
+def load_state(task_ref: TaskRef) -> dict[str, Any]:
+    return db.load_task_state(task_ref.pk)
 
 
 @contextlib.contextmanager
-def mutate_state(task_dir: Path) -> Iterator[dict[str, Any]]:
-    """Lock state.lock, load state.json, yield dict, and atomically save on clean exit."""
-    with file_lock(task_dir / "state.lock"):
-        state = load_state(task_dir)
+def mutate_state(task_ref: TaskRef) -> Iterator[dict[str, Any]]:
+    with db.mutate_task_state(task_ref.pk) as state:
         yield state
-        atomic_write_json(task_dir / "state.json", state)
+
+
+def task_worktree_path(task_ref: TaskRef, state: dict[str, Any] | None = None) -> Path:
+    if state and state.get("worktree"):
+        raw = Path(str(state["worktree"]))
+        return raw if raw.is_absolute() else (task_ref.project.checkout / raw).resolve()
+    return task_ref.worktree
