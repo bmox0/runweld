@@ -59,7 +59,27 @@ def build_parser() -> TreeParser:
     p_help.set_defaults(handler=lambda a: cmd_help(root, a))
 
     # 2. factory {init|add|list|show|remove}
-    p_fac = top.add_parser("factory", help="manage git-backed factory knowledge repositories")
+    p_fac = top.add_parser(
+        "factory",
+        help="manage git-backed factory knowledge repositories",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Factory repository layout (git-tracked, portable across machines):
+  <factory>/
+    factory.toml                     # default executors & routes
+    shared/lessons.md                # shared lessons for all projects
+    projects/<slug>/project.toml     # remote, checks, runtime, finish, executor overrides
+    projects/<slug>/AGENTS.md        # project agent instructions (zero target-repo footprint)
+    projects/<slug>/lessons.md       # accumulated lessons for this project
+
+Examples:
+  runweld factory init personal ~/repos/personal-factory \\
+    --primary-provider anthropic --primary-model claude-opus-4 \\
+    --secondary-provider anthropic --secondary-model claude-sonnet-4
+  runweld factory add work ~/repos/work-factory
+  runweld factory list
+  runweld factory show personal
+  runweld help guide factory""",
+    )
     s_fac = p_fac.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_fac_init = s_fac.add_parser("init", help="initialize a factory repository directory and register it")
@@ -93,10 +113,38 @@ def build_parser() -> TreeParser:
     p_fac_rm.set_defaults(handler=factory.cmd_factory_remove)
 
     # 3. project {onboard|link|unlink|list|show|secrets|lesson}
-    p_prj = top.add_parser("project", help="onboard, link, inspect projects, secrets, and lessons (zero target-repo footprint)")
+    p_prj = top.add_parser(
+        "project",
+        help="onboard, link, inspect projects, secrets, and lessons (zero target-repo footprint)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  # 1. Inspect checks and factory defaults in a Git checkout (read-only):
+  runweld project onboard --check
+
+  # 2. Onboard the checkout into a factory (writes ONLY to <factory>/projects/<slug>/project.toml):
+  runweld project onboard --factory personal --finish-how ff-only --finish-target main
+
+  # 3. On another machine, link a checkout to an existing project.toml (auto-matches git remote):
+  runweld project link --factory personal
+
+  # 4. Inspect merged config, add lessons, or initialize 0600 machine-local test credentials:
+  runweld project show
+  runweld project lesson add --text "Always run scripts/check before commit" --role implementer
+  runweld project secrets --init
+
+  # Full guide: runweld help guide factory""",
+    )
     s_prj = p_prj.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
-    p_prj_onb = s_prj.add_parser("onboard", help="inspect (--check) or onboard current Git repo into a factory")
+    p_prj_onb = s_prj.add_parser(
+        "onboard",
+        help="inspect (--check) or onboard current Git repo into a factory",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  runweld project onboard --check
+  runweld project onboard --factory work --phase-check "npm run lint" --full-check "npm test"
+  runweld project onboard --factory personal --port --data-dir --finish-how merge-request --finish-target main""",
+    )
     p_prj_onb.add_argument("-f", "--factory", help="target factory name (auto-selected if only one registered)")
     p_prj_onb.add_argument("--slug", help="project slug inside factory (default: repository directory name)")
     p_prj_onb.add_argument("--check", action="store_true", help="read-only onboarding diagnostic")
@@ -264,7 +312,18 @@ def build_parser() -> TreeParser:
     p_aes.set_defaults(handler=base.cmd_admin_executor_show)
 
     # 7. ui (global multi-project desktop dashboard daemon)
-    p_ui = top.add_parser("ui", help="global multi-project read-only dashboard daemon (127.0.0.1)")
+    p_ui = top.add_parser(
+        "ui",
+        help="global multi-project read-only dashboard daemon (127.0.0.1)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  runweld ui                         # start daemon if needed and open global Cockpit
+  runweld ui open my-task            # deep-link to a task in the current or specified project
+  runweld ui start --port 7340       # start background daemon explicitly
+  runweld ui status                  # check daemon URL, PID, and project/task counts
+  runweld ui stop                    # stop background daemon
+  runweld ui serve --port 7340       # run foreground server (e.g. for launchd/systemd)""",
+    )
     p_ui.add_argument("--port", type=int, help="local loopback port (default: 7340)")
     p_ui.add_argument("--no-open", action="store_true", help="do not open a browser window")
     _add_project_flags(p_ui)

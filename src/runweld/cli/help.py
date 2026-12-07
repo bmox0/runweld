@@ -61,15 +61,20 @@ AGENT_HELP = """# Runweld v9 Agent Guide
    - Project configs, `AGENTS.md`, and `lessons.md` live in your git-backed Factory repository.
    - Isolated task worktrees, artifacts, local secrets, and SQLite WAL state live under `$RUNWELD_STATE_DIR` (`~/.local/state/runweld`).
    - Product specs (`docs/spec/`), `CONTEXT.md`, and ADRs stay inside the target repository with the code.
-3. Stages are strictly enforced in order:
+3. First-time setup & project onboarding (`runweld help guide factory`):
+   - Init or register a factory: `runweld factory init <name> <path> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2` (or `runweld factory add <name> <path>`).
+   - Preview onboarding in a repo: `runweld project onboard --check` (read-only; confirm checks & executors with the human).
+   - Apply onboarding: `runweld project onboard --factory <name>` (or `runweld project link --factory <name>` on another machine).
+   - Knowledge & secrets: edit `<factory>/projects/<slug>/AGENTS.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
+4. Stages are strictly enforced in order:
    {stages}
-4. Separation of concerns:
+5. Separation of concerns:
    - `spec` defines **what & why** (`spec.md` -> `docs/spec/`).
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs checks, code review, and E2E verify **in parallel**; record every check via `runweld review checks record`.
-5. Human checkpoints: `project onboard`, `grill` / `grill bug`, `prototype`, `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
-6. Available guides (`runweld help guide <topic>`): {guides}
-7. Available roles (`runweld help role <name>`): {roles}
+6. Human checkpoints: `project onboard`, `grill` / `grill bug`, `prototype`, `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
+7. Available guides (`runweld help guide <topic>`): {guides}
+8. Available roles (`runweld help role <name>`): {roles}
 """
 
 

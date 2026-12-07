@@ -21,6 +21,8 @@ STAGE_GUIDES: dict[str, tuple[str, ...]] = {
 }
 
 TOPIC_GUIDES: dict[str, tuple[str, ...]] = {
+    "factory": ("workflow/run-file/references/project-config.md",),
+    "onboard": ("workflow/run-file/references/project-config.md",),
     "tdd": ("workflow/tdd/GUIDE.md",),
     "epic": ("workflow/epic/GUIDE.md",),
     "domain-modeling": ("workflow/domain-modeling/GUIDE.md",),

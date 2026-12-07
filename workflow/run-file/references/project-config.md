@@ -1,23 +1,26 @@
-# Checkout configuration
+# Factory and project setup
 
-Initialize a git-backed factory repository with `runweld factory init <name> <path>`.
-Its `factory.toml` stores default `[executors.primary]` and `[executors.secondary]`
-roles (`provider`, `model`, optional `effort`) and default `[route]` settings.
+Target repositories stay zero-footprint: never create `runweld.lock`, `.runweld/`,
+or edit `.gitignore` in a product repo.
 
-Run `runweld project onboard --check` inside a Git checkout to preview checks and
-executor defaults without writing files or running commands. Apply with:
+1. **Create or register a factory repo** (one per context, e.g. `work`, `personal`):
+   ```sh
+   runweld factory init personal ~/repos/personal-factory \
+     --primary-provider anthropic --primary-model claude-opus-4 \
+     --secondary-provider anthropic --secondary-model claude-sonnet-4
+   ```
+   On another machine, clone the factory repo and run `runweld factory add personal ~/repos/personal-factory`.
 
-```sh
-runweld project onboard --factory work --no-setup
-```
+2. **Onboard a repository** from its Git checkout:
+   - Run `runweld project onboard --check` (read-only) and show the human the discovered checks and executor defaults.
+   - After confirmation, apply without touching the target repo:
+     ```sh
+     runweld project onboard --factory personal --finish-how ff-only --finish-target main
+     ```
+   - On another machine where `projects/<slug>/project.toml` already exists, run `runweld project link --factory personal` (auto-matches by `git remote`).
 
-On another machine, run `runweld project link --factory work` to bind the checkout
-to an existing `projects/<slug>/project.toml` (auto-matched by `git remote`).
+3. **Project knowledge and local credentials:**
+   - Put long-lived agent rules in `<factory>/projects/<slug>/AGENTS.md` (auto-symlinked invisibly in task worktrees when untracked) and lessons via `runweld project lesson add --text "..."`.
+   - Keep machine-local test accounts in `runweld project secrets --init` (`0600`, never committed).
 
-Target repositories stay zero-footprint: Runweld never creates `runweld.lock`,
-`.runweld/`, or edits `.gitignore`. Project config, `AGENTS.md`, and `lessons.md`
-live in `<factory>/projects/<slug>/`. Machine-local test credentials live in
-`$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml` (mode `0600`, never committed)
-via `runweld project secrets --init`.
-
-See [worktree setup](../../../references/WORKFLOW-PATHS.md) for the bootstrap environment.
+See [worktree paths](../../../references/WORKFLOW-PATHS.md) for runtime layout.

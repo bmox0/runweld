@@ -422,17 +422,36 @@ def cmd_next(args: Any) -> int:
             else:
                 actions.append(_act("run", "Inspect onboarding requirements for this repository", command="runweld project onboard --check"))
                 actions.append(_act("ask", "Onboard or link this repository into a factory (zero files written to repo)", command="runweld project onboard", checkpoint="onboard"))
-            payload = {"scope": "project", "project": str(repo), "stage": "onboard", "actions": actions}
+            onboard_guide_ref = "workflow/run-file/references/project-config.md"
+            try:
+                onboard_guide = read_guide_file(onboard_guide_ref)
+            except RunweldError:
+                onboard_guide = None
+            payload = {
+                "scope": "project",
+                "project": str(repo),
+                "stage": "onboard",
+                "actions": actions,
+                "guide_source": onboard_guide_ref,
+                "guide": onboard_guide,
+            }
             return _print_next(payload, as_json=args.json, details=args.details)
 
         # Global scope outside any Git repository
         factories = db.list_factories()
         if not factories:
+            onboard_guide_ref = "workflow/run-file/references/project-config.md"
+            try:
+                onboard_guide = read_guide_file(onboard_guide_ref)
+            except RunweldError:
+                onboard_guide = None
             payload = {
                 "scope": "global",
                 "factories": [],
                 "tasks": [],
                 "actions": [_act("run", "Initialize your first Runweld factory repository", command="runweld factory init personal ~/repos/personal-factory")],
+                "guide_source": onboard_guide_ref,
+                "guide": onboard_guide,
             }
             return _print_next(payload, as_json=args.json, details=args.details)
 
