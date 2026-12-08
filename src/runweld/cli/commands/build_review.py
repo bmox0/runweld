@@ -10,7 +10,6 @@ from typing import Any
 
 from runweld.engine.machine import (
     record_history,
-    require_build_handoff_in_herdr,
     require_registered,
     require_stage,
     transition,
@@ -34,11 +33,13 @@ from runweld.git_ops.verify import (
 )
 from runweld.git_ops.worktree import run_task_setup
 from runweld.guides.loader import browser_tab_script, load_role_guide, load_stage_guide
+from runweld.prompts import render_prompt
 from runweld.spec.engine import apply_spec_draft, verify_approved_spec_digest
 from runweld.state.schema import (
     FINDING_KINDS,
     VERIFY_OUTCOMES,
     require_nonempty,
+    resolve_role_executor,
     utc_now,
 )
 from runweld.state.store import (
@@ -250,7 +251,6 @@ def cmd_build_start(args: Any) -> int:
     require_stage(st_snap, "build")
     if not st_snap["plan"].get("approved"):
         raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
-    require_build_handoff_in_herdr(task_ref, st_snap)
     tree = task_worktree_path(task_ref, st_snap)
     require_on_branch(tree, st_snap["branch"])
     # Run setup outside mutate_state to avoid nested SQLite BEGIN IMMEDIATE lock on port allocation
@@ -260,7 +260,6 @@ def cmd_build_start(args: Any) -> int:
         require_stage(st, "build")
         if not st["plan"].get("approved"):
             raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
-        require_build_handoff_in_herdr(task_ref, st)
         st["alloc"] = st_snap["alloc"]
         record_history(st, "build.start", f"port={info['port']}")
         prim = _fmt_exec(st["run"]["executors"]["primary"])
@@ -287,7 +286,6 @@ def cmd_build_phase_start(args: Any) -> int:
     require_stage(st_snap, "build")
     if _open_round(st_snap):
         raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
-    require_build_handoff_in_herdr(task_ref, st_snap)
     tree = task_worktree_path(task_ref, st_snap)
     require_on_branch(tree, st_snap["branch"])
     ph_check = _phase_by_n(st_snap, args.n)
@@ -312,7 +310,6 @@ def cmd_build_phase_start(args: Any) -> int:
         require_stage(st, "build")
         if _open_round(st):
             raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
-        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         ph = _phase_by_n(st, args.n)
@@ -350,7 +347,6 @@ def cmd_build_phase_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "build")
-    require_build_handoff_in_herdr(task_ref, st)
     ph = _phase_by_n(st, args.n)
     if ph["status"] != "in progress":
         raise RunweldError(
@@ -359,30 +355,26 @@ def cmd_build_phase_brief(args: Any) -> int:
             f"run `runweld build phase start {tid} {args.n}` first",
         )
     tree = task_worktree_path(task_ref, st)
-    sec = st["run"]["executors"]["secondary"]
+    ec = resolve_role_executor(st["run"], "implementer")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
     brief_path = tdir / "briefs" / f"phase-{args.n}.md"
-    content = "\n".join(
-        [
-            f"# Implementer Brief — Task `{tid}` · Phase {args.n}: {ph['title']}",
-            "",
-            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}" + (f" / {sec['effort']}" if sec.get("effort") else ""),
-            f"- **Worktree:** `{tree}` (branch `{st['branch']}`)",
-            f"- **Territory:** {', '.join(ph['territory'])}",
-            f"- **Grants:** {', '.join(ph['grants']) or 'none'}",
-            f"- **Spec file:** `{tdir / 'spec.md'}`",
-            f"- **Plan file:** `{tdir / 'plan.md'}`",
-            *knowledge_lines,
-            f"- **Phase checks:** {', '.join((st['run'].get('checks') or {}).get('phase') or []) or 'none'}",
-            f"- **Report command:** `runweld build phase report {args.n} {tid} --became \"...\" --commit <sha>`",
-            *(["", f"Note: {args.note}"] if args.note else []),
-            "",
-            "---",
-            "",
-            load_role_guide("implementer").strip(),
-            "",
-        ]
+    content = render_prompt(
+        "implementer-phase",
+        task_id=tid,
+        phase_n=args.n,
+        phase_title=ph["title"],
+        executor=_fmt_exec(ec),
+        worktree=str(tree),
+        branch=st["branch"],
+        territory=", ".join(ph["territory"]),
+        grants=", ".join(ph["grants"]) or "none",
+        spec_file=str(tdir / "spec.md"),
+        plan_file=str(tdir / "plan.md"),
+        knowledge_block="\n".join(knowledge_lines),
+        phase_checks=", ".join((st["run"].get("checks") or {}).get("phase") or []) or "none",
+        note_block=f"Note: {args.note}" if args.note else "",
+        role_guide=load_role_guide("implementer").strip(),
     )
     atomic_write_text(brief_path, content)
     return _emit(
@@ -390,7 +382,7 @@ def cmd_build_phase_brief(args: Any) -> int:
             "id": tid,
             "phase": args.n,
             "brief": str(brief_path),
-            "executor": sec,
+            "executor": ec,
             "project_knowledge": project_knowledge_summary(knowledge),
         },
         as_json=args.json,
@@ -408,7 +400,6 @@ def cmd_build_phase_report(args: Any) -> int:
 
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
-        require_build_handoff_in_herdr(task_ref, st)
         ph = _phase_by_n(st, args.n)
         if ph["status"] != "in progress":
             raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`", f"start Phase {args.n} first")
@@ -442,7 +433,6 @@ def cmd_build_phase_done(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
-        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         ph = _phase_by_n(st, args.n)
@@ -519,7 +509,6 @@ def cmd_build_grant(args: Any) -> int:
         raise RunweldError("outside-tree", f"grant path {args.path!r} must be relative inside the worktree")
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
-        require_build_handoff_in_herdr(task_ref, st)
         ph = _phase_by_n(st, args.n)
         if ph["status"] != "in progress":
             raise RunweldError(
@@ -548,7 +537,6 @@ def cmd_build_decision(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build", "review")
-        require_build_handoff_in_herdr(task_ref, st)
         if args.phase is not None:
             _phase_by_n(st, args.phase)
         entry = {
@@ -578,7 +566,6 @@ def cmd_build_round_start(args: Any) -> int:
     with mutate_state(task_ref) as st:
         # Allowed from judge (verdict round), human-gate (human notes), or finish (--conflict)
         require_stage(st, "judge", "human-gate", "finish")
-        require_build_handoff_in_herdr(task_ref, st)
         if _open_round(st):
             raise RunweldError("round-open", "a feedback round is already open")
         tree = task_worktree_path(task_ref, st)
@@ -638,12 +625,11 @@ def cmd_build_round_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "build")
-    require_build_handoff_in_herdr(task_ref, st)
     rnd = _open_round(st)
     if not rnd:
         raise RunweldError("no-open-round", "no open round to brief", f"run `runweld build round start {tid}` first")
     tree = task_worktree_path(task_ref, st)
-    sec = st["run"]["executors"]["secondary"]
+    ec = resolve_role_executor(st["run"], "implementer")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
     note_lines = [
@@ -652,21 +638,18 @@ def cmd_build_round_brief(args: Any) -> int:
         if n["n"] in rnd["notes"]
     ]
     brief_path = tdir / "briefs" / f"round-{rnd['n']}.md"
-    content = "\n".join(
-        [
-            f"# Round {rnd['n']} Brief ({rnd['kind']}) — Task `{tid}`",
-            "",
-            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}",
-            f"- **Worktree:** `{tree}` (branch `{st['branch']}`)",
-            *knowledge_lines,
-            *(["- **Conflict:** " + rnd["conflict"]] if rnd.get("conflict") else []),
-            "",
-            "## Items to address",
-            *(note_lines or ["- Resolve the merge conflict and verify behavior."]),
-            "",
-            f"Report with: `runweld build round report {tid} --became \"...\" [--commit <sha>]`",
-            "",
-        ]
+    content = render_prompt(
+        "implementer-round",
+        task_id=tid,
+        round_n=rnd["n"],
+        round_kind=rnd["kind"],
+        executor=_fmt_exec(ec),
+        worktree=str(tree),
+        branch=st["branch"],
+        knowledge_block="\n".join(knowledge_lines),
+        conflict_block=f"- **Conflict:** {rnd['conflict']}" if rnd.get("conflict") else "",
+        items_block="\n".join(note_lines or ["- Resolve the merge conflict and verify behavior."]),
+        role_guide=load_role_guide("implementer").strip(),
     )
     atomic_write_text(brief_path, content)
     return _emit(
@@ -674,6 +657,7 @@ def cmd_build_round_brief(args: Any) -> int:
             "id": tid,
             "round": rnd["n"],
             "brief": str(brief_path),
+            "executor": ec,
             "project_knowledge": project_knowledge_summary(knowledge),
         },
         as_json=args.json,
@@ -687,7 +671,6 @@ def cmd_build_round_report(args: Any) -> int:
     became = require_nonempty(args.became, "--became")
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
-        require_build_handoff_in_herdr(task_ref, st)
         rnd = _open_round(st)
         if not rnd:
             raise RunweldError("no-open-round", "no open round to report")
@@ -706,7 +689,6 @@ def cmd_build_round_done(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
-        require_build_handoff_in_herdr(task_ref, st)
         rnd = _open_round(st)
         if not rnd:
             raise RunweldError("no-open-round", "no open round to finish")
@@ -777,7 +759,6 @@ def cmd_review_start(args: Any) -> int:
     tdir = task_ref.task_dir
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
-        require_build_handoff_in_herdr(task_ref, st)
         if _open_round(st):
             raise RunweldError("round-open", "close the open round via `runweld build round done` before starting review")
         if not _all_phases_done(st) and not args.note:
@@ -848,7 +829,6 @@ def cmd_review_checks_record(args: Any) -> int:
     cmd_str = require_nonempty(args.cmd, "--cmd")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot record cycle checks while a fix is still open", f"close the fix via `runweld review fix done {tid}` first")
@@ -890,36 +870,30 @@ def cmd_review_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review")
-    require_build_handoff_in_herdr(task_ref, st)
     cycle = _current_cycle(st)
     tree = task_worktree_path(task_ref, st)
     cur_head = head_sha(tree)
     assignment, commit_range = _review_assignment(st, cycle, cur_head)
-    # First review uses primary executor; follow-up reviews after fix/round use secondary
+    # First review defaults to primary executor; follow-up reviews default to secondary (unless reviewer role overridden)
     is_initial = cycle["id"] == 1 and not [f for f in cycle["fixes"] if f["status"] == "done"]
     tier = "primary" if is_initial else "secondary"
-    ec = st["run"]["executors"][tier]
+    ec = resolve_role_executor(st["run"], "reviewer", cycle_id=cycle["id"], is_initial_review=is_initial)
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
     brief_path = tdir / "briefs" / f"reviewer-{assignment}.md"
-    content = "\n".join(
-        [
-            f"# Reviewer Brief — Task `{tid}` · {assignment}",
-            "",
-            f"- **Executor ({tier}):** {ec['provider']} / {ec['model']}",
-            f"- **Worktree:** `{tree}` (branch `{st['branch']}`)",
-            f"- **Range:** `{commit_range}`",
-            f"- **Spec file:** `{tdir / 'spec.md'}`",
-            f"- **Plan file:** `{tdir / 'plan.md'}`",
-            *knowledge_lines,
-            f"- **Record finding:** `runweld review finding {tid} --assignment {assignment} --range {commit_range} --kind defect|convention|observation --where FILE:LINE --text \"...\"`",
-            f"- **Complete review:** `runweld review complete {tid} --assignment {assignment} --range {commit_range}`",
-            "",
-            "---",
-            "",
-            load_role_guide("reviewer").strip(),
-            "",
-        ]
+    content = render_prompt(
+        "reviewer",
+        task_id=tid,
+        assignment=assignment,
+        tier=tier,
+        executor=_fmt_exec(ec),
+        worktree=str(tree),
+        branch=st["branch"],
+        commit_range=commit_range,
+        spec_file=str(tdir / "spec.md"),
+        plan_file=str(tdir / "plan.md"),
+        knowledge_block="\n".join(knowledge_lines),
+        role_guide=load_role_guide("reviewer").strip(),
     )
     atomic_write_text(brief_path, content)
     return _emit(
@@ -928,6 +902,7 @@ def cmd_review_brief(args: Any) -> int:
             "assignment": assignment,
             "range": commit_range,
             "tier": tier,
+            "executor": ec,
             "brief": str(brief_path),
             "project_knowledge": project_knowledge_summary(knowledge),
         },
@@ -947,7 +922,6 @@ def cmd_review_finding(args: Any) -> int:
         raise RunweldError("missing-where", "defects require `--where FILE:LINE`")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot record findings while a fix is open")
@@ -986,7 +960,6 @@ def cmd_review_complete(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot complete review while a fix is open")
@@ -1012,11 +985,10 @@ def cmd_review_verify_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review")
-    require_build_handoff_in_herdr(task_ref, st)
     cycle = _current_cycle(st)
     tree = task_worktree_path(task_ref, st)
     cur_head = head_sha(tree)
-    sec = st["run"]["executors"]["secondary"]
+    ec = resolve_role_executor(st["run"], "verifier")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
 
@@ -1031,19 +1003,15 @@ def cmd_review_verify_brief(args: Any) -> int:
 
     brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
     case_lines = [f"- Case #{c['n']}: {c['text']}" for c in auto_cases] or ["- (no automated Done cases; all marked manual)"]
-    content = "\n".join(
-        [
-            f"# Verify Brief — Task `{tid}` · Cycle {cycle['id']}",
-            "",
-            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}",
-            f"- **Worktree:** `{tree}` (HEAD `{cur_head}`)",
-            *knowledge_lines,
-            f"- **Record result:** `runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case N --outcome passed|failed|not-reached --capture PATH`",
-            "",
-            "## Cases",
-            *case_lines,
-            "",
-        ]
+    content = render_prompt(
+        "verifier",
+        task_id=tid,
+        cycle_id=cycle["id"],
+        executor=_fmt_exec(ec),
+        worktree=str(tree),
+        head=cur_head,
+        knowledge_block="\n".join(knowledge_lines),
+        cases_block="\n".join(case_lines),
     )
     atomic_write_text(brief_path, content)
     return _emit(
@@ -1052,6 +1020,7 @@ def cmd_review_verify_brief(args: Any) -> int:
             "cycle": cycle["id"],
             "head": cur_head,
             "cases": [c["n"] for c in auto_cases],
+            "executor": ec,
             "brief": str(brief_path),
             "project_knowledge": project_knowledge_summary(knowledge),
         },
@@ -1088,7 +1057,6 @@ def cmd_review_verify_result(args: Any) -> int:
 
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot record verify results while a fix is open")
@@ -1136,7 +1104,6 @@ def cmd_review_fix_start(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         cycle, cur_head = require_cycle_evidence_ready(st, tree)
@@ -1169,36 +1136,33 @@ def cmd_review_fix_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review")
-    require_build_handoff_in_herdr(task_ref, st)
     cycle = _current_cycle(st)
     fix = _open_fix(cycle)
     if not fix:
         raise RunweldError("no-open-fix", "no open fix to brief")
     tree = task_worktree_path(task_ref, st)
-    sec = st["run"]["executors"]["secondary"]
+    ec = resolve_role_executor(st["run"], "implementer")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
     brief_path = tdir / "briefs" / f"fix-c{cycle['id']}-{fix['n']}.md"
-    content = "\n".join(
-        [
-            f"# Fix Brief — Task `{tid}` · Cycle {cycle['id']} · Fix {fix['n']}",
-            "",
-            f"- **Executor (secondary):** {sec['provider']} / {sec['model']}",
-            f"- **Worktree:** `{tree}` (branch `{st['branch']}`)",
-            *knowledge_lines,
-            "",
-            "## Open items",
-            *[f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in fix["items"]],
-            "",
-            f"Report with: `runweld review fix report {tid} --became \"...\" [--commit <sha>]`",
-            "",
-        ]
+    content = render_prompt(
+        "implementer-fix",
+        task_id=tid,
+        cycle_id=cycle["id"],
+        fix_n=fix["n"],
+        executor=_fmt_exec(ec),
+        worktree=str(tree),
+        branch=st["branch"],
+        knowledge_block="\n".join(knowledge_lines),
+        items_block="\n".join(f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in fix["items"]),
+        role_guide=load_role_guide("implementer").strip(),
     )
     atomic_write_text(brief_path, content)
     return _emit(
         {
             "id": tid,
             "fix": fix["n"],
+            "executor": ec,
             "brief": str(brief_path),
             "project_knowledge": project_knowledge_summary(knowledge),
         },
@@ -1213,7 +1177,6 @@ def cmd_review_fix_report(args: Any) -> int:
     became = require_nonempty(args.became, "--became")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         fix = _open_fix(cycle)
         if not fix:
@@ -1229,7 +1192,6 @@ def cmd_review_fix_done(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        require_build_handoff_in_herdr(task_ref, st)
         cycle = _current_cycle(st)
         fix = _open_fix(cycle)
         if not fix:

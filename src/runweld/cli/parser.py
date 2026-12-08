@@ -6,7 +6,7 @@ import argparse
 from typing import Any
 
 from runweld import __version__
-from runweld.cli.commands import base, build_review, discovery, factory, judge_finish, spec_plan
+from runweld.cli.commands import base, build_review, discovery, factory, judge_finish, runtime_ops, spec_plan
 from runweld.cli.help import TreeParser, cmd_help
 from runweld.engine.next_router import cmd_next
 from runweld.ui.server import cmd_ui
@@ -18,6 +18,7 @@ from runweld.state.schema import (
     NOTE_CAUSES,
     ROUTE_VALUES,
     VERIFY_OUTCOMES,
+    WORKSPACE_MODES,
 )
 
 
@@ -234,6 +235,7 @@ Examples:
     p_ts.add_argument("--goal", required=True, help="clear description of what the task achieves")
     p_ts.add_argument("--bug", action="store_true", help="start as a bug-reproduction task (`grill bug`)")
     p_ts.add_argument("--base", help="base Git commit/ref (default: HEAD)")
+    p_ts.add_argument("--workspace", choices=WORKSPACE_MODES, help="workspace isolation mode (worktree|branch)")
     p_ts.add_argument("--finish-how", choices=FINISH_MODES, help="override finish strategy")
     p_ts.add_argument("--finish-target", help="override target branch")
     p_ts.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None)
@@ -268,16 +270,12 @@ Examples:
     p_tp.add_argument("area", nargs="?", help="optional subdirectory name")
     p_tp.set_defaults(handler=base.cmd_task_path)
 
-    p_th = s_task.add_parser("handoff", help="show or record build session handoff (herdr/native/manual/local)")
+    p_th = s_task.add_parser("handoff", help="show or record optional session resume/handoff coordinates")
     _add_opt_id(p_th)
-    p_th.add_argument("--kind", choices=HANDOFF_KINDS, help="record build handoff kind (herdr|native|manual|local)")
-    p_th.add_argument("--workspace", help="herdr workspace ID (required with --kind herdr)")
-    p_th.add_argument("--pane", help="herdr target pane ID for the new build tab (required with --kind herdr)")
-    p_th.add_argument("--agent", help="optional herdr agent/session name or host CLI (e.g. build-task)")
-    p_th.add_argument("--note", help="optional note (required for --kind local and any non-herdr override inside herdr)")
-    p_th.add_argument("--by", help="human approving non-herdr/same-session build (required for --kind local or non-herdr inside herdr)")
-    p_th.add_argument("--words", help="human's explicit approval words (required for --kind local or non-herdr inside herdr)")
-    p_th.add_argument("--force", action="store_true", help="replace an existing recorded build handoff (e.g. if a previous build tab died)")
+    p_th.add_argument("--kind", choices=HANDOFF_KINDS, help="optional handoff kind (native|manual|local)")
+    p_th.add_argument("--agent", help="optional target agent/host name")
+    p_th.add_argument("--note", help="optional handoff note")
+    p_th.add_argument("--force", action="store_true", help="replace an existing recorded handoff")
     _add_json(p_th)
     p_th.set_defaults(handler=base.cmd_task_handoff)
 
@@ -320,7 +318,7 @@ Examples:
         help="global multi-project read-only dashboard daemon (127.0.0.1)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
-  runweld ui                         # start daemon if needed and open global Cockpit
+  runweld ui                         # start daemon if needed and open Runweld UI
   runweld ui open my-task            # deep-link to a task in the current or specified project
   runweld ui start --port 7340       # start background daemon explicitly
   runweld ui status                  # check daemon URL, PID, and project/task counts
@@ -357,6 +355,31 @@ Examples:
     p_ui_op.add_argument("--no-open", action="store_true", help="print URL without opening browser")
     _add_json(p_ui_op)
     p_ui_op.set_defaults(handler=cmd_ui)
+
+    # 8. run (autonomous parallel runner for build -> review -> judge)
+    p_run = top.add_parser("run", help="autonomously drive a task through build, review, and judge until human-gate")
+    _add_opt_id(p_run)
+    p_run.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
+    p_run.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    _add_json(p_run)
+    p_run.set_defaults(handler=runtime_ops.cmd_run)
+
+    # 9. tools (inspect and test installed CLI agent runners: agy, codex, opencode)
+    p_tools = top.add_parser("tools", help="inspect and test installed CLI agent runners (agy, codex, opencode)")
+    s_tools = p_tools.add_subparsers(dest="l2", metavar="ACTION", required=False)
+    p_tools.set_defaults(handler=runtime_ops.cmd_tools_check)
+    _add_json(p_tools)
+
+    p_tchk = s_tools.add_parser("check", help="probe git and registered CLI agent runners")
+    _add_json(p_tchk)
+    p_tchk.set_defaults(handler=runtime_ops.cmd_tools_check)
+
+    p_ttest = s_tools.add_parser("test", help="run a minimal read-only connection test against a runner")
+    p_ttest.add_argument("provider", help="runner name (agy|codex|opencode)")
+    p_ttest.add_argument("--model", help="optional model identifier")
+    p_ttest.add_argument("--effort", help="optional reasoning effort")
+    _add_json(p_ttest)
+    p_ttest.set_defaults(handler=runtime_ops.cmd_tools_test)
 
     # =========================================================================
     # 9 WORKFLOW STAGES: grill, prototype, spec, plan, build, review, judge, human-gate, finish

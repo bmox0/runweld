@@ -83,10 +83,11 @@ with tempfile.TemporaryDirectory() as td:
         assert m, f"expected loopback URL on stdout, got: {line!r}"
         base_url = m.group(1)
 
-        # 1. HTML SPA + healthz + read-only 405 enforcement
+        # 1. Dashboard at `/` + CSRF meta + English/style assertions + healthz + 405 enforcement
         st, _h, html = http_get(f"{base_url}/")
         assert st == 200
         html_text = html.decode("utf-8")
+        assert "runweld-csrf" in html_text
         assert "oklch(15% 0 0)" in html_text
         assert 'lang="en"' in html_text, "ui#english-interface: the dashboard declares English"
         assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped copy is English"

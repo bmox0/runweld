@@ -11,12 +11,15 @@ from typing import Any
 from runweld.errors import RunweldError
 from runweld.factory.models import FactoryRef, ProjectRef, validate_slug
 from runweld.state.schema import (
+    ALL_EXECUTOR_KEYS,
     EXECUTOR_ROLES,
     FINISH_MODES,
     SCHEMA_VERSION,
     utc_now,
+    validate_env_files,
     validate_executors,
     validate_route,
+    validate_workspace_mode,
 )
 
 
@@ -63,7 +66,7 @@ def format_factory_toml(cfg: dict[str, Any]) -> str:
         "",
     ]
     executors = cfg.get("executors") or {}
-    for role in EXECUTOR_ROLES:
+    for role in ALL_EXECUTOR_KEYS:
         ec = executors.get(role)
         if isinstance(ec, dict) and ec:
             lines.append(f"[executors.{role}]")
@@ -91,7 +94,7 @@ def format_project_toml(cfg: dict[str, Any]) -> str:
     lines.append("")
 
     executors = cfg.get("executors") or {}
-    for role in EXECUTOR_ROLES:
+    for role in ALL_EXECUTOR_KEYS:
         ec = executors.get(role)
         if isinstance(ec, dict) and ec:
             lines.append(f"[executors.{role}]")
@@ -113,6 +116,10 @@ def format_project_toml(cfg: dict[str, Any]) -> str:
     lines.append(f"setup = {_toml_val(runtime.get('setup', ''))}")
     lines.append(f"port = {_toml_val(bool(runtime.get('port', False)))}")
     lines.append(f"data_dir = {_toml_val(bool(runtime.get('data_dir', False)))}")
+    if runtime.get("workspace") and runtime.get("workspace") != "worktree":
+        lines.append(f"workspace = {_toml_val(str(runtime['workspace']))}")
+    if runtime.get("env_files"):
+        lines.append(f"env_files = {_toml_val(list(runtime['env_files']))}")
     if runtime.get("dev"):
         lines.append(f"dev = {_toml_val(runtime['dev'])}")
     if runtime.get("url"):
@@ -256,9 +263,45 @@ def ensure_local_secrets_file(project: ProjectRef) -> Path:
     return path
 
 
+def write_local_secrets(
+    project: ProjectRef,
+    *,
+    env: dict[str, str] | None = None,
+    accounts: dict[str, str] | None = None,
+    notes: dict[str, str] | None = None,
+) -> Path:
+    """Atomically write machine-local secrets/env overrides with strict 0600 permissions."""
+    existing = read_local_secrets(project)
+    out_env = dict(existing.get("env") or {}) if env is None else {str(k): str(v) for k, v in env.items()}
+    out_accounts = (
+        dict(existing.get("accounts") or {}) if accounts is None else {str(k): str(v) for k, v in accounts.items()}
+    )
+    out_notes = dict(existing.get("notes") or {}) if notes is None else {str(k): str(v) for k, v in notes.items()}
+
+    lines = [
+        f"# Machine-local test credentials & overrides for {project.key} (mode 0600, never committed)",
+        "[env]",
+    ]
+    for k in sorted(out_env):
+        lines.append(f"{_toml_str(k)} = {_toml_str(str(out_env[k]))}")
+    lines.append("")
+    lines.append("[accounts]")
+    for k in sorted(out_accounts):
+        lines.append(f"{_toml_str(k)} = {_toml_str(str(out_accounts[k]))}")
+    lines.append("")
+    lines.append("[notes]")
+    for k in sorted(out_notes):
+        lines.append(f"{_toml_str(k)} = {_toml_str(str(out_notes[k]))}")
+    lines.append("")
+
+    path = project.local_secrets_path
+    _atomic_write(path, "\n".join(lines), mode=0o600)
+    return path
+
+
 def _merge_executors(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
-    for role in EXECUTOR_ROLES:
+    for role in ALL_EXECUTOR_KEYS:
         b = base.get(role) if isinstance(base.get(role), dict) else {}
         o = override.get(role) if isinstance(override.get(role), dict) else {}
         combined = {**b, **{k: v for k, v in o.items() if v is not None}}
@@ -312,10 +355,14 @@ def load_effective_project_config(project: ProjectRef, *, required: bool = True)
         "required": list(checks.get("required", [])),
         **({"build": checks["build"]} if checks.get("build") else {}),
     }
+    workspace_mode = validate_workspace_mode(runtime.get("workspace")) if isinstance(runtime, dict) else "worktree"
+    env_files = validate_env_files(runtime.get("env_files")) if isinstance(runtime, dict) else []
     out_runtime = {
         "setup": str(runtime.get("setup", "")),
         "port": bool(runtime.get("port", False)),
         "data_dir": bool(runtime.get("data_dir", False)),
+        "workspace": workspace_mode,
+        "env_files": env_files,
         **({"dev": str(runtime["dev"])} if runtime.get("dev") else {}),
         **({"url": str(runtime["url"])} if runtime.get("url") else {}),
     }

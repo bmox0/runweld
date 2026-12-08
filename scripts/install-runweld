@@ -61,8 +61,8 @@ def main() -> int:
         stage = Path(tmp) / "release"
         stage.mkdir()
 
-        # Copy modular v8 source, launcher, native workflow guides/roles/references, and adapters
-        for rel_dir in ("src", "bin", "scripts", "adapters", "workflow", "agents", "references"):
+        # Copy modular source, launcher, prompt templates, native workflow guides/roles/references, and adapters
+        for rel_dir in ("src", "bin", "scripts", "adapters", "prompts", "workflow", "agents", "references"):
             if (SOURCE / rel_dir).is_dir():
                 shutil.copytree(
                     SOURCE / rel_dir,

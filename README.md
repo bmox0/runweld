@@ -87,9 +87,9 @@ runweld next report-search  # See current stage and next actions (--details for 
 
 ## How it works
 
-A factory keeps shared defaults and lessons in Git alongside each project's own settings and agent instructions. Every task follows the same nine-stage workflow in its own worktree. Open the global Cockpit with `runweld ui` to see which tasks across your projects need a decision.
+A factory keeps shared defaults and lessons in Git alongside each project's own settings and agent instructions. Every task follows the same nine-stage workflow in its own worktree. Open Runweld UI with `runweld ui` to see which tasks across your projects need a decision.
 
-![One factory links the Reports and Accounts projects. The CSV export is in Build while passkey sign-in awaits spec approval. The global Cockpit shows both tasks.](docs/factory-overview.png)
+![One factory links the Reports and Accounts projects. The CSV export is in Build while passkey sign-in awaits spec approval. Runweld UI shows both tasks.](docs/factory-overview.png)
 
 ### From task to merge
 
@@ -121,7 +121,7 @@ As terms settle, the planner records them in the project glossary, `CONTEXT.md`.
 
 1. **Set the terms of the run.** `runweld task start` creates an external worktree (`~/.local/state/runweld/trees/<factory>/<project>/<id>`), branch (`runweld/<id>`), and editable `<task>/run.toml` initialized from your factory + project config. You settle the model settings, phase and full-project checks, fixtures or accounts needed for verification, and how the branch will be integrated. [Example run file](workflow/run-file/references/example.run.toml)
 2. **Author and approve the OpenSpec (`spec`).** Before planning *how* to build, write `<task>/spec.md` with lasting rules to add (`+`), change (`~`), or remove (`-`) and numbered **Done** cases, validate it with `runweld spec check`, and approve it with `runweld spec approve` (or `--none` if no lasting rules change).
-3. **Compile, approve and hand off the plan (`plan`).** Write `<task>/plan.md` assigning each phase its files, checks, and dependencies. Run `runweld plan compile` and `runweld plan review` to inspect the summary alongside `plan.md` and `<task>/run.toml`. Approving with `runweld plan approve` binds all three and the approved spec digest into one revision hash, freezes `run.toml`, and opens `build`. Use `runweld task handoff` to record a separate build session (`herdr`, `native`, `manual`, or `local`).
+3. **Compile and approve the plan (`plan`).** Write `<task>/plan.md` assigning each phase its files, checks, and dependencies. Run `runweld plan compile` and `runweld plan review` to inspect the summary alongside `plan.md` and `<task>/run.toml`. Approving with `runweld plan approve` binds all three and the approved spec digest into one revision hash, freezes `run.toml`, and opens `build`. Use `runweld task handoff` optionally to write resume coordinates (`native`, `manual`, or `local`).
 
 For example, the keyboard-shortcuts spec adds `settings#taken-blocks`. It gives the reason a duplicate binding must be rejected and links the rule to Done case 2. That case tells the verifier to record an occupied shortcut, check that the UI names the conflicting action and confirm that Save is disabled. [Worked plan and spec](workflow/plan/references/example.md)
 
@@ -162,7 +162,7 @@ Your acceptance (`runweld human-gate accept`) applies to that page and its lande
 
 ## Roles and handoffs
 
-Run `runweld next --details` to read the verbatim instructions for the current stage, or `runweld help guide <topic>` / `runweld help role <role>` to inspect any guide directly. Your agent client runs shell commands and dispatches workers with the model and effort named in their briefs. You can use a native agent session, a separate `herdr` tab, or a manual handoff recorded via `runweld task handoff`. Each uses the same CLI, project checks and task state. [Session handoff](references/SESSIONS.md)
+Run `runweld next --details` to read the verbatim instructions for the current stage, or `runweld help guide <topic>` / `runweld help role <role>` to inspect any guide directly. One task runs cleanly in a single session (or via the Runweld engine/UI), dispatching clean-context workers for implementation, review, verification, and judgment. Optional resume coordinates can be printed or recorded via `runweld task handoff`. [Session handoff](references/SESSIONS.md)
 
 The planning session and build coordinator use **primary** for decisions that affect the whole change. **Secondary** workers get a bounded assignment, such as tracing a code path, implementing one phase or rerunning a failed case. A fresh primary model handles the first review and every judge verdict. Use `runweld admin executor show` for checkout defaults or `runweld admin executor show <TASK_ID>` for a task's recorded roles.
 
@@ -184,7 +184,7 @@ Run `runweld next` in the worktree to see the next action and its owner. For aut
 | **Isolated external tasks** | Each task has a branch (`runweld/<id>`), external worktree, per-task `run.toml`, SQLite WAL state, and artifact directory. A project can also allocate a port and data directory per task. |
 | **Versioned product rules (OpenSpec)** | Each task authors and approves `<task>/spec.md` before planning. Approved changes apply to `docs/spec/` during `review` and travel with the code for the next task’s spec scout. |
 | **Parallel builds** | The planner assigns files and dependencies to each phase. If two phases claim overlapping paths, `runweld` requires a dependency between them. Independent phases can start together. |
-| **Global desktop dashboard daemon** | `runweld ui` runs a single loopback-only (`127.0.0.1:7340`) read-only Cockpit daemon across all factories and projects with a global Needs Human banner, 9-stage pipeline, task artifacts, and interactive SVG Phase DAG. |
+| **Global desktop dashboard daemon** | `runweld ui` runs a single loopback-only (`127.0.0.1:7340`) Runweld UI daemon across all factories and projects with a global Needs Human banner, 9-stage pipeline, task artifacts, and interactive SVG Phase DAG. |
 | **Verification follows the diff** | A small gate includes full project checks and code review. If the diff reaches beyond the paths assigned or granted to the phases, `runweld` raises the gate to normal. The coordinator then dispatches a verifier for the applicable end-to-end cases. Generated changes under `docs/spec/` are exempt. |
 | **Reviewable commits** | Before reorganizing the working commits, `runweld judge land` creates a backup branch. It compares the resulting Git tree with the checked tree. If a commit hook changes a file, the judge can restore the backup or keep the difference with a reason that appears on the review page. |
 
@@ -207,7 +207,7 @@ Open your coding agent in the printed worktree and ask it to plan the export. Fr
 ```sh
 runweld task list                 # List active tasks (project-scoped in repo, global outside)
 runweld next export-csv           # Show this task's stage and next actions
-runweld ui open export-csv        # Open the global read-only Cockpit dashboard on this task
+runweld ui open export-csv        # Open Runweld UI on this task
 ```
 
 ### Read a plan or review guide

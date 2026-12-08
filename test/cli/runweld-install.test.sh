@@ -64,7 +64,9 @@ with tempfile.TemporaryDirectory() as td:
     ver = run_cli(["--version"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert ver.stdout.strip() == f"runweld {version}", ver.stdout
     h = run_cli(["help"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
-    assert "Base commands (7):" in h.stdout and "Workflow stages (9" in h.stdout
+    assert "Base commands (9):" in h.stdout and "Workflow stages (9" in h.stdout
+    assert (rel_root / "prompts" / "implementer-phase.md").is_file()
+    assert (rel_root / "src" / "runweld" / "ui" / "dashboard.html").is_file()
     g = run_cli(["help", "guide", "tdd"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert len(g.stdout) > 100
     r = run_cli(["help", "role", "implementer"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
@@ -118,9 +120,11 @@ with tempfile.TemporaryDirectory() as td:
         base = f"{parts.scheme}://{parts.netloc}"
         with urlopen(url, timeout=5) as response:
             html = response.read()
-        assert html == (rel_root / "src/runweld/ui/dashboard.html").read_bytes()
-        assert b'lang="en"' in html and b"Waiting on you" in html
-        assert not re.search(r"[\u0400-\u04ff]", html.decode())
+        html_text = html.decode("utf-8")
+        assert 'lang="en"' in html_text and "Waiting on you" in html_text and "runweld-csrf" in html_text
+        assert not re.search(r"[\u0400-\u04ff]", html_text)
+        stripped = re.sub(r'<meta name="runweld-csrf" content="[0-9a-f]+">\n', "", html_text, count=1)
+        assert stripped.encode("utf-8") == (rel_root / "src/runweld/ui/dashboard.html").read_bytes()
         with urlopen(base + "/api/state", timeout=5) as response:
             snap = json.load(response)
             task, = [t for p in snap["projects"] for t in p["tasks"]]

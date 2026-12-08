@@ -64,11 +64,45 @@ CREATE TABLE IF NOT EXISTS task_events (
     detail TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS task_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_pk INTEGER NOT NULL REFERENCES tasks(pk) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    subkey TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    session_id TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    log_path TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS task_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_pk INTEGER NOT NULL REFERENCES tasks(pk) ON DELETE CASCADE,
+    channel TEXT NOT NULL DEFAULT 'chat',
+    role TEXT NOT NULL DEFAULT 'user',
+    stage TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_projects_factory ON projects(factory_name);
 CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
 CREATE INDEX IF NOT EXISTS idx_tasks_active_port ON tasks(port) WHERE status = 'active' AND port IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_task_events_task_pk ON task_events(task_pk, id);
+CREATE INDEX IF NOT EXISTS idx_task_attempts_task_pk ON task_attempts(task_pk, id);
+CREATE INDEX IF NOT EXISTS idx_task_messages_task_pk ON task_messages(task_pk, id);
 """
 
 
@@ -430,7 +464,8 @@ def get_task_by_worktree(worktree_root: Path, *, db_file: Path | None = None) ->
     resolved = worktree_root.expanduser().resolve()
     with readonly(db_file) as conn:
         row = conn.execute(
-            _TASK_SELECT + " WHERE t.worktree_path = ?",
+            _TASK_SELECT
+            + " WHERE t.worktree_path = ? ORDER BY CASE WHEN t.status = 'active' THEN 0 ELSE 1 END, t.pk DESC LIMIT 1",
             (str(resolved),),
         ).fetchone()
     if row is None:
@@ -533,17 +568,234 @@ def allocate_port_db(
     raise RunweldError("no-port", "could not find a free local port", "close unused local servers and retry")
 
 
+# ---------------------------------------------------------------------------
+# Task Attempts & Messages (Timeline, Runner & Chat Telemetry)
+# ---------------------------------------------------------------------------
+
+def _row_to_attempt(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "task_pk": int(row["task_pk"]),
+        "stage": str(row["stage"]),
+        "subkey": str(row["subkey"]),
+        "role": str(row["role"]),
+        "provider": str(row["provider"]),
+        "model": str(row["model"]),
+        "effort": str(row["effort"]),
+        "status": str(row["status"]),
+        "started_at": str(row["started_at"]),
+        "ended_at": str(row["ended_at"]) if row["ended_at"] else None,
+        "input_tokens": int(row["input_tokens"] or 0),
+        "output_tokens": int(row["output_tokens"] or 0),
+        "cached_tokens": int(row["cached_tokens"] or 0),
+        "session_id": str(row["session_id"] or ""),
+        "summary": str(row["summary"] or ""),
+        "log_path": str(row["log_path"] or ""),
+        "error": str(row["error"] or ""),
+    }
+
+
+def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        meta = json.loads(row["meta_json"] or "{}")
+    except json.JSONDecodeError:
+        meta = {}
+    return {
+        "id": int(row["id"]),
+        "task_pk": int(row["task_pk"]),
+        "channel": str(row["channel"]),
+        "role": str(row["role"]),
+        "stage": str(row["stage"]),
+        "text": str(row["text"]),
+        "meta": meta if isinstance(meta, dict) else {},
+        "created_at": str(row["created_at"]),
+    }
+
+
+def insert_attempt(
+    task_pk: int,
+    *,
+    stage: str,
+    subkey: str = "",
+    role: str = "",
+    provider: str = "",
+    model: str = "",
+    effort: str = "",
+    status: str = "running",
+    started_at: str | None = None,
+    session_id: str = "",
+    log_path: str = "",
+    db_file: Path | None = None,
+) -> dict[str, Any]:
+    now = started_at or utc_now()
+    with transaction(db_file) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO task_attempts(
+                task_pk, stage, subkey, role, provider, model, effort,
+                status, started_at, session_id, log_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                task_pk,
+                stage,
+                subkey,
+                role,
+                provider,
+                model,
+                effort,
+                status,
+                now,
+                session_id,
+                log_path,
+            ),
+        )
+        row = conn.execute("SELECT * FROM task_attempts WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row_to_attempt(row)
+
+
+def finish_attempt(
+    attempt_id: int,
+    *,
+    status: str = "done",
+    ended_at: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_tokens: int | None = None,
+    session_id: str | None = None,
+    summary: str | None = None,
+    error: str | None = None,
+    db_file: Path | None = None,
+) -> dict[str, Any] | None:
+    now = ended_at or utc_now()
+    with transaction(db_file) as conn:
+        cur_row = conn.execute("SELECT * FROM task_attempts WHERE id = ?", (attempt_id,)).fetchone()
+        if cur_row is None:
+            return None
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET status = ?,
+                ended_at = ?,
+                input_tokens = ?,
+                output_tokens = ?,
+                cached_tokens = ?,
+                session_id = ?,
+                summary = ?,
+                error = ?
+            WHERE id = ?
+            """,
+            (
+                status,
+                now,
+                int(cur_row["input_tokens"]) if input_tokens is None else int(input_tokens),
+                int(cur_row["output_tokens"]) if output_tokens is None else int(output_tokens),
+                int(cur_row["cached_tokens"]) if cached_tokens is None else int(cached_tokens),
+                str(cur_row["session_id"]) if session_id is None else str(session_id),
+                str(cur_row["summary"]) if summary is None else str(summary),
+                str(cur_row["error"]) if error is None else str(error),
+                attempt_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM task_attempts WHERE id = ?", (attempt_id,)).fetchone()
+    return _row_to_attempt(row) if row else None
+
+
+def list_attempts(task_pk: int, *, db_file: Path | None = None) -> list[dict[str, Any]]:
+    with readonly(db_file) as conn:
+        rows = conn.execute(
+            "SELECT * FROM task_attempts WHERE task_pk = ? ORDER BY id ASC",
+            (task_pk,),
+        ).fetchall()
+    return [_row_to_attempt(r) for r in rows]
+
+
+def mark_running_attempts_stopped(
+    task_pk: int | None = None,
+    *,
+    reason: str = "interrupted",
+    db_file: Path | None = None,
+) -> int:
+    now = utc_now()
+    with transaction(db_file) as conn:
+        if task_pk is not None:
+            cur = conn.execute(
+                "UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = COALESCE(NULLIF(error, ''), ?) "
+                "WHERE task_pk = ? AND status = 'running'",
+                (now, reason, task_pk),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = COALESCE(NULLIF(error, ''), ?) "
+                "WHERE status = 'running'",
+                (now, reason),
+            )
+        return int(cur.rowcount)
+
+
+def insert_message(
+    task_pk: int,
+    *,
+    channel: str = "chat",
+    role: str = "user",
+    stage: str = "",
+    text: str = "",
+    meta: dict[str, Any] | None = None,
+    created_at: str | None = None,
+    db_file: Path | None = None,
+) -> dict[str, Any]:
+    now = created_at or utc_now()
+    encoded = json.dumps(meta or {}, ensure_ascii=False)
+    with transaction(db_file) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO task_messages(task_pk, channel, role, stage, text, meta_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (task_pk, channel, role, stage, text, encoded, now),
+        )
+        row = conn.execute("SELECT * FROM task_messages WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row_to_message(row)
+
+
+def list_messages(
+    task_pk: int,
+    *,
+    channel: str | None = None,
+    limit: int = 200,
+    db_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    with readonly(db_file) as conn:
+        if channel:
+            rows = conn.execute(
+                "SELECT * FROM (SELECT * FROM task_messages WHERE task_pk = ? AND channel = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+                (task_pk, channel, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM (SELECT * FROM task_messages WHERE task_pk = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+                (task_pk, limit),
+            ).fetchall()
+    return [_row_to_message(r) for r in rows]
+
+
 def db_fingerprint(*, db_file: Path | None = None) -> dict[str, Any]:
     with readonly(db_file) as conn:
         f_count = conn.execute("SELECT COUNT(*) AS c FROM factories").fetchone()["c"]
         p_row = conn.execute("SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS m FROM projects").fetchone()
         t_row = conn.execute("SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS m FROM tasks").fetchone()
+        a_row = conn.execute("SELECT COUNT(*) AS c, COALESCE(MAX(id), 0) AS m FROM task_attempts").fetchone()
+        m_row = conn.execute("SELECT COUNT(*) AS c, COALESCE(MAX(id), 0) AS m FROM task_messages").fetchone()
     return {
         "factories": int(f_count),
         "projects": int(p_row["c"]),
         "projects_max": str(p_row["m"]),
         "tasks": int(t_row["c"]),
         "tasks_max": str(t_row["m"]),
+        "attempts": int(a_row["c"]),
+        "attempts_max": int(a_row["m"]),
+        "messages": int(m_row["c"]),
+        "messages_max": int(m_row["m"]),
     }
 
 

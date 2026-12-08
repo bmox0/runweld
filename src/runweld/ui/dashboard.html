@@ -4,10 +4,12 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Runweld · Task workspace</title>
+  <script>try{var t=localStorage.getItem('runweld-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(_e){}</script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
   <style>
     :root {
+      color-scheme: dark;
       --b1: oklch(15% 0 0);
       --b2: oklch(18% 0 0);
       --b3: oklch(22% 0 0);
@@ -17,11 +19,36 @@
       --wn: oklch(85% 0.15 90);
       --in: oklch(80% 0.15 200);
       --bl: oklch(72% 0.16 245);
+      --del: oklch(74% .17 23);
+      --lit: oklch(75% .14 308);
+      --brand: #f7e5c6;
+      --shadow: rgb(0 0 0 / .35);
+      --backdrop: rgb(0 0 0 / .56);
       --muted: color-mix(in oklch, var(--c) 62%, transparent);
       --faint: color-mix(in oklch, var(--c) 38%, transparent);
       --line: color-mix(in oklch, var(--c) 15%, transparent);
       --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
       --mono: ui-monospace, Menlo, monospace;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --b1: oklch(99% 0.003 85);
+      --b2: oklch(95.5% 0.006 85);
+      --b3: oklch(91.5% 0.008 85);
+      --c: oklch(22% 0.015 265);
+      --ac: oklch(54% 0.17 48);
+      --ok: oklch(46% 0.16 150);
+      --wn: oklch(52% 0.14 82);
+      --in: oklch(48% 0.13 205);
+      --bl: oklch(48% 0.16 248);
+      --del: oklch(52% 0.18 25);
+      --lit: oklch(48% 0.16 308);
+      --brand: oklch(34% 0.08 48);
+      --shadow: rgb(15 23 42 / .14);
+      --backdrop: rgb(15 23 42 / .32);
+      --muted: color-mix(in oklch, var(--c) 64%, transparent);
+      --faint: color-mix(in oklch, var(--c) 45%, transparent);
+      --line: color-mix(in oklch, var(--c) 14%, transparent);
     }
     * { box-sizing: border-box; }
     body {
@@ -45,7 +72,7 @@
     .sidebar.mini { width: 64px; }
     .sidebar-nav { flex: 1; min-height: 0; overflow-y: auto; }
     .sidebar-head, .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; padding-inline: 16px; border-bottom: 1px solid var(--line); }
-    .brand { display: flex; align-items: center; gap: 8px; color: #f7e5c6; padding: 4px; border-radius: 8px; font: italic 27px/1 Georgia, serif; letter-spacing: -1px; }
+    .brand { display: flex; align-items: center; gap: 8px; color: var(--brand); padding: 4px; border-radius: 8px; font: italic 27px/1 Georgia, serif; letter-spacing: -1px; }
     .sidebar.mini .sidebar-head { flex-direction: column; gap: 6px; padding: 10px 0; }
     .sidebar.mini .sidebar-label { display: none; }
     .sidebar-mini-only { display: none; }
@@ -119,7 +146,7 @@
 
     .stage-workspace {
       flex: 1; min-height: 0; display: grid; align-items: start; gap: 14px;
-      grid-template-columns: clamp(160px, 14.6vw, 280px) minmax(0, 1fr) clamp(200px, 18.25vw, 350px);
+      grid-template-columns: clamp(160px, 14.6vw, 280px) minmax(0, 1fr) clamp(240px, 21vw, 380px);
       grid-template-rows: minmax(0, 1fr);
       font-size: 13px;
     }
@@ -197,11 +224,11 @@
     .task-dialog {
       position: fixed; top: 0; right: 0; left: auto; width: min(560px, 94vw); height: 100%;
       max-width: none; max-height: none; margin: 0; padding: 0; border-width: 0 0 0 1px; border-radius: 0;
-      color: var(--c); box-shadow: 0 0 36px rgb(0 0 0 / .35);
+      color: var(--c); box-shadow: 0 0 36px var(--shadow);
     }
     .task-dialog.wide { width: min(1480px, 96vw); }
     .task-dialog[open] { display: flex; flex-direction: column; }
-    .task-dialog::backdrop { background: rgb(0 0 0 / .56); backdrop-filter: blur(4px); }
+    .task-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(4px); }
     .task-dialog > :is(.document-card,.commit-body,.event-list) { flex: 1; }
     .task-dialog > .document-card { border: 0; border-radius: 0; }
     .task-dialog .card-head { flex: none; min-height: 58px; padding-inline: 20px; }
@@ -251,7 +278,7 @@
     .commit-diff .commit-line-number:not(.diff-add,.diff-delete) { color: var(--muted); }
     .commit-diff .commit-column-edge { border-right: 1px solid var(--line); }
     .commit-diff :is(tr, td).diff-add { background: color-mix(in srgb, var(--ok) 10%, var(--b1)); }
-    .commit-diff :is(tr, td).diff-delete { background: color-mix(in srgb, oklch(74% .17 23) 11%, var(--b1)); }
+    .commit-diff :is(tr, td).diff-delete { background: color-mix(in srgb, var(--del) 11%, var(--b1)); }
     .commit-diff tr.diff-hunk { background: color-mix(in srgb, var(--bl) 10%, var(--b1)); }
     .commit-diff .commit-mark { display: inline-block; width: 2ch; user-select: none; }
     .commit-diff-split { min-width: 620px; table-layout: fixed; }
@@ -277,7 +304,7 @@
     .document-preview { width: 100%; height: 100%; min-height: 160px; flex: 1; border: 0; background: #fff; }
     .source-text { margin: 0; padding: 14px 16px; min-width: max-content; font-size: 12px; }
     .diff-add { color: var(--ok); }
-    .diff-delete { color: oklch(74% .17 23); }
+    .diff-delete { color: var(--del); }
     .diff-file { color: var(--in); font-weight: 650; }
     .diff-hunk { color: var(--bl); }
     .diff-meta { color: var(--muted); }
@@ -296,7 +323,7 @@
     .toml-section { color: var(--ac); font-weight: 650; }
     .toml-key { color: var(--in); }
     .toml-string { color: var(--ok); }
-    .toml-literal { color: oklch(75% .14 308); }
+    .toml-literal { color: var(--lit); }
     .toml-comment { color: var(--muted); font-style: italic; }
     .source-lines { margin: 0; padding: 10px 0; font-size: 12px; width: max-content; min-width: 100%; }
     .source-line { display: flex; padding-inline: 10px 16px; }
@@ -378,6 +405,118 @@
       .graph-title { gap: 5px; }
     }
     @container (max-width: 610px) { .dag-legend { display: none; } }
+
+    .ui-button-ac {
+      background: color-mix(in srgb, var(--ac) 14%, var(--b1));
+      border-color: color-mix(in srgb, var(--ac) 44%, var(--line));
+      color: var(--ac); font-weight: 600;
+    }
+    .ui-button-ac:hover { background: color-mix(in srgb, var(--ac) 22%, var(--b1)); }
+    .ui-button-in {
+      background: color-mix(in srgb, var(--bl) 14%, var(--b1));
+      border-color: color-mix(in srgb, var(--bl) 44%, var(--line));
+      color: var(--bl); font-weight: 600;
+    }
+    .ui-button-in:hover { background: color-mix(in srgb, var(--bl) 22%, var(--b1)); }
+    .ui-button-ok {
+      background: color-mix(in srgb, var(--ok) 14%, var(--b1));
+      border-color: color-mix(in srgb, var(--ok) 44%, var(--line));
+      color: var(--ok); font-weight: 600;
+    }
+    .ui-button-ok:hover { background: color-mix(in srgb, var(--ok) 22%, var(--b1)); }
+    .ui-button:disabled { opacity: .48; cursor: not-allowed; }
+    .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center; flex: none;
+      width: 26px; height: 26px; padding: 0; color: var(--muted); border: 1px solid transparent;
+    }
+    .icon-btn:hover { color: var(--c); background: var(--b3); border-color: var(--line); }
+
+    .sidebar-actions { display: flex; flex-direction: column; gap: 6px; }
+    .sidebar-action-btn {
+      display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 11px;
+      border: 1px solid var(--line); background: var(--b2); color: var(--c); font-size: 13px; text-align: left;
+    }
+    .sidebar-action-btn:hover { background: var(--b3); border-color: var(--muted); }
+    .sidebar-action-btn.primary {
+      background: color-mix(in srgb, var(--ac) 12%, var(--b1));
+      border-color: color-mix(in srgb, var(--ac) 36%, var(--line));
+      color: var(--ac); font-weight: 600;
+    }
+    .sidebar-action-btn.primary:hover { background: color-mix(in srgb, var(--ac) 20%, var(--b1)); }
+    .sidebar.mini .sidebar-action-btn { justify-content: center; padding: 0; }
+    .project-row { display: flex; align-items: center; gap: 4px; }
+    .project-row > .project-link { flex: 1; min-width: 0; }
+    .sidebar.mini .project-row .icon-btn { display: none; }
+    .sidebar-footer {
+      flex: none; border-top: 1px solid var(--line); padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 8px; background: var(--b1);
+    }
+    .sidebar.mini .sidebar-footer { padding: 8px 6px; align-items: center; }
+    .tool-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font: 11px/1.3 var(--mono); color: var(--muted); }
+    .tool-chip { display: inline-flex; align-items: center; gap: 5px; }
+    .tool-chip .status-dot { width: 6px; height: 6px; }
+
+    .rw-input, .rw-select, .rw-textarea {
+      width: 100%; background: var(--b2); color: var(--c); border: 1px solid var(--line);
+      border-radius: 10px; padding: 7px 10px; font: 13px/1.45 var(--sans);
+    }
+    .rw-textarea { resize: vertical; min-height: 76px; }
+    .rw-mono { font-family: var(--mono); font-size: 12px; }
+    :is(.rw-input, .rw-select, .rw-textarea):focus-visible { outline: 2px solid var(--c); outline-offset: -1px; border-color: var(--muted); }
+    .rw-check { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+    .rw-check input { accent-color: var(--ac); width: 15px; height: 15px; }
+
+    .drawer-tabs {
+      flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--b1);
+    }
+    .drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+    .drawer-footer {
+      flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 12px 20px; border-top: 1px solid var(--line); background: var(--b1);
+    }
+    .form-field { display: flex; flex-direction: column; gap: 5px; }
+    .form-field > label, .form-label { font-size: 12px; color: var(--muted); font-weight: 550; }
+    .form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 600px) { .form-grid-2, .form-grid-3 { grid-template-columns: minmax(0, 1fr); } }
+    .form-hint { font-size: 11.5px; color: var(--muted); }
+    .form-status { font-size: 12px; padding: 7px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--b2); }
+    .form-status.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 38%, var(--line)); }
+    .form-status.err { color: var(--ac); border-color: color-mix(in srgb, var(--ac) 42%, var(--line)); }
+
+    .role-card {
+      padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--b2);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .role-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .kv-list { display: flex; flex-direction: column; gap: 7px; }
+    .kv-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto; gap: 6px; align-items: center; }
+
+    .chat-card { display: flex; flex-direction: column; min-height: 0; flex: 1 1 320px; }
+    .chat-messages {
+      flex: 1; min-height: 110px; overflow-y: auto; padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+    .chat-msg { padding: 8px 10px; border-radius: 11px; border: 1px solid var(--line); font-size: 12.5px; line-height: 1.5; }
+    .chat-msg.user { background: var(--b3); margin-left: 16px; }
+    .chat-msg.assistant { background: var(--b2); border-left: 2px solid var(--bl); margin-right: 8px; }
+    .chat-msg.assistant.planner { border-left-color: var(--ac); }
+    .chat-msg.system { background: transparent; border-style: dashed; color: var(--muted); font-size: 11.5px; }
+    .chat-msg-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; font: 10.5px/1.2 var(--mono); color: var(--muted); margin-bottom: 4px; }
+    .chat-msg .markdown { padding: 0; font-size: 12.5px; line-height: 1.55; }
+    .chat-msg .markdown > :last-child { margin-bottom: 0; }
+    .chat-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 12px 8px; }
+    .chat-chips .ui-button { padding: 3px 9px; font-size: 11.5px; color: var(--muted); }
+    .chat-chips .ui-button:hover { color: var(--c); }
+    .chat-compose {
+      flex: none; padding: 8px 10px; border-top: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 6px; background: var(--b1);
+    }
+    .chat-compose-row { display: flex; align-items: flex-end; gap: 6px; }
+    .chat-compose textarea { min-height: 38px; max-height: 120px; padding: 7px 10px; font-size: 12.5px; }
+    .pulse-dot { animation: rwPulse 1.4s ease-in-out infinite; }
+    @keyframes rwPulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
   </style>
 </head>
 <body class="h-screen overflow-hidden">
@@ -400,6 +539,20 @@
         </button>
       </div>
       <nav id="sidebar-nav" aria-label="Sidebar" class="sidebar-nav scroll-thin px-3 py-4 space-y-3">
+        <div class="sidebar-actions">
+          <button type="button" class="sidebar-action-btn primary" title="Create a new task" @click="openNewTaskDrawer()">
+            <svg class="shrink-0" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span class="sidebar-label">New task</span>
+          </button>
+          <button type="button" class="sidebar-action-btn" title="Add or onboard a repository" @click="openOnboardDrawer()">
+            <svg class="shrink-0" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="M12 11v6M9 14h6"/>
+            </svg>
+            <span class="sidebar-label">Add repository</span>
+          </button>
+        </div>
         <a :href="projectHref('')" class="sidebar-link" aria-label="All Projects overview" title="All Projects"
           :aria-current="!task && !selectedProjectKey ? 'page' : null" @click="followProject($event, '')">
           <svg class="shrink-0" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
@@ -416,32 +569,63 @@
             <div class="sidebar-label factory-heading" :title="group.path || group.name">
               <span class="truncate">{{ group.name }}</span>
               <span v-if="group.exists === false" class="small-tag tag-wn">Missing</span>
+              <button v-if="group.exists !== false" type="button" class="icon-btn ml-auto"
+                :title="'Factory defaults · ' + group.name" :aria-label="'Factory defaults for ' + group.name"
+                @click="openFactorySettings(group.name)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>
+                </svg>
+              </button>
             </div>
             <div class="space-y-1">
-              <a v-for="p in group.projects" :key="p.key" :href="projectHref(p.key)" class="sidebar-link project-link"
-                :aria-current="!task && selectedProjectKey === p.key ? 'page' : null"
-                :aria-label="p.factory + ' / ' + p.slug + ' (' + p.branch + ')'"
-                :title="p.factory + ' / ' + p.slug + ' · ' + p.branch + (p.active_count ? ' · ' + p.active_count + ' active' : '') + (p.needs_human_count ? ' · ' + p.needs_human_count + ' waiting on you' : '')"
-                @click="followProject($event, p.key)">
-                <span class="sidebar-label status-dot" :class="{ 'dot-human': p.needs_human_count > 0 }"
-                  :style="p.needs_human_count > 0 ? null : { background: projectDotColor(p) }" aria-hidden="true"></span>
-                <span class="sidebar-mini-only project-mini-badge" aria-hidden="true">
-                  {{ p.slug.slice(0, 2) }}
-                  <span class="project-mini-dot" :class="{ 'dot-human': p.needs_human_count > 0 }"
-                    :style="p.needs_human_count > 0 ? null : { background: projectDotColor(p) }"></span>
-                </span>
-                <span class="sidebar-label project-info">
-                  <span class="project-slug truncate">{{ p.slug }}</span>
-                  <span class="project-branch truncate">{{ p.branch }}</span>
-                </span>
-                <span v-if="p.active_count > 0 || p.needs_human_count > 0" class="sidebar-label project-counts">
-                  <span v-if="p.active_count > 0" class="project-active-count" :title="p.active_count + ' active'">{{ p.active_count }}</span>
-                </span>
-              </a>
+              <div v-for="p in group.projects" :key="p.key" class="project-row">
+                <a :href="projectHref(p.key)" class="sidebar-link project-link"
+                  :aria-current="!task && selectedProjectKey === p.key ? 'page' : null"
+                  :aria-label="p.factory + ' / ' + p.slug + ' (' + p.branch + ')'"
+                  :title="p.factory + ' / ' + p.slug + ' · ' + p.branch + (p.active_count ? ' · ' + p.active_count + ' active' : '') + (p.needs_human_count ? ' · ' + p.needs_human_count + ' waiting on you' : '')"
+                  @click="followProject($event, p.key)">
+                  <span class="sidebar-label status-dot" :class="{ 'dot-human': p.needs_human_count > 0 }"
+                    :style="p.needs_human_count > 0 ? null : { background: projectDotColor(p) }" aria-hidden="true"></span>
+                  <span class="sidebar-mini-only project-mini-badge" aria-hidden="true">
+                    {{ p.slug.slice(0, 2) }}
+                    <span class="project-mini-dot" :class="{ 'dot-human': p.needs_human_count > 0 }"
+                      :style="p.needs_human_count > 0 ? null : { background: projectDotColor(p) }"></span>
+                  </span>
+                  <span class="sidebar-label project-info">
+                    <span class="project-slug truncate">{{ p.slug }}</span>
+                    <span class="project-branch truncate">{{ p.branch }}</span>
+                  </span>
+                  <span v-if="p.active_count > 0 || p.needs_human_count > 0" class="sidebar-label project-counts">
+                    <span v-if="p.active_count > 0" class="project-active-count" :title="p.active_count + ' active'">{{ p.active_count }}</span>
+                  </span>
+                </a>
+                <button type="button" class="icon-btn" :title="'Project settings · ' + p.slug"
+                  :aria-label="'Project settings for ' + p.slug" @click="openProjectSettings(p.key)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                    <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
         </div>
       </nav>
+      <div class="sidebar-footer">
+        <button type="button" class="sidebar-link w-full text-[12px] ink-muted" title="CLI runners and health checks"
+          @click="openToolsDrawer()">
+          <svg class="shrink-0" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>
+          </svg>
+          <span class="sidebar-label">Runners &amp; CLI</span>
+        </button>
+        <div v-if="toolsList.length" class="sidebar-label tool-strip px-2">
+          <span v-for="tool in toolsList" :key="tool.name" class="tool-chip"
+            :title="tool.available ? (tool.name + ' ' + (tool.version || 'available')) : (tool.name + ' not found')">
+            <span class="status-dot" :style="{ background: tool.available ? 'var(--ok)' : 'var(--muted)' }" aria-hidden="true"></span>
+            {{ tool.name }}
+          </span>
+        </div>
+      </div>
     </aside>
 
     <main class="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -473,6 +657,18 @@
           <span v-if="waitingTasks.length" class="queue-count tag-ac">Waiting on you · {{ waitingTasks.length }}</span>
           <span v-if="runningTasks.length" class="queue-count tag-in">In progress · {{ runningTasks.length }}</span>
           <span v-if="!connected" role="status" class="ink-muted">Disconnected</span>
+          <button type="button" class="ui-button px-3 py-1 flex items-center gap-1.5"
+            :aria-label="theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'"
+            :title="theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'"
+            @click="toggleTheme">
+            <svg v-if="theme === 'light'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
+            </svg>
+            <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+            </svg>
+            {{ theme === 'light' ? 'Dark' : 'Light' }}
+          </button>
           <button class="ui-button px-3 py-1 flex items-center gap-2" aria-label="Auto-refresh" :aria-pressed="autoRefresh" @click="toggleRefresh">
             <span class="status-dot" :style="{ background: autoRefresh && connected ? 'var(--ok)' : 'var(--muted)' }" aria-hidden="true"></span>
             {{ autoRefresh ? 'Auto-refresh' : 'Paused' }}
@@ -494,7 +690,11 @@
                 <span class="status-count mono">{{ selectedProject.branch }}</span>
                 <span v-if="!selectedProject.checkout_exists" class="status-count tag-wn">Checkout missing</span>
               </div>
-              <span v-if="selectedProject.path" class="mono text-[12px] ink-muted truncate" :title="selectedProject.path">{{ selectedProject.path }}</span>
+              <div class="flex items-center gap-2 flex-wrap ml-auto">
+                <span v-if="selectedProject.path" class="mono text-[12px] ink-muted truncate max-w-[360px]" :title="selectedProject.path">{{ selectedProject.path }}</span>
+                <button type="button" class="ui-button px-3 py-1 text-[12px]" @click="openProjectSettings(selectedProject.key)">Project settings</button>
+                <button type="button" class="ui-button ui-button-ac px-3 py-1 text-[12px]" @click="openNewTaskDrawer(selectedProject.key)">+ New task</button>
+              </div>
             </section>
 
             <section v-if="ambiguousTaskMatches.length && connected" role="status" class="surface-1 border bdr rounded-2xl p-4 space-y-2">
@@ -550,15 +750,21 @@
             </section>
 
             <p v-if="!connected && !allTasks.length" role="status" class="ink-muted">Could not load tasks. Check that Runweld is running, then refresh.</p>
-            <div v-else-if="!projects.length" class="surface-1 border bdr rounded-2xl p-5">
+            <div v-else-if="!projects.length" class="surface-1 border bdr rounded-2xl p-5 space-y-3">
               <h2 class="font-semibold text-[17px]">No linked Runweld projects yet</h2>
-              <p class="ink-muted mt-1 mb-3">Link a repository to a factory in the terminal to see its tasks here.</p>
-              <code>runweld factory link /path/to/repo</code>
+              <p class="ink-muted">Add a local repository here or link one from the terminal to start running tasks.</p>
+              <div class="flex items-center gap-3 flex-wrap">
+                <button type="button" class="ui-button ui-button-ac px-3.5 py-1.5 text-[13px]" @click="openOnboardDrawer()">+ Add repository</button>
+                <code class="text-[12px] ink-muted">runweld project onboard</code>
+              </div>
             </div>
-            <div v-else-if="!tasks.length" class="surface-1 border bdr rounded-2xl p-5">
+            <div v-else-if="!tasks.length" class="surface-1 border bdr rounded-2xl p-5 space-y-3">
               <h2 class="font-semibold text-[17px]">No Runweld tasks yet</h2>
-              <p class="ink-muted mt-1 mb-3">Start a task in the terminal to see it here.</p>
-              <code>runweld task start my-feature --goal "Describe the task"</code>
+              <p class="ink-muted">Create a task right here or start one from the terminal.</p>
+              <div class="flex items-center gap-3 flex-wrap">
+                <button type="button" class="ui-button ui-button-ac px-3.5 py-1.5 text-[13px]" @click="openNewTaskDrawer(selectedProjectKey)">+ New task</button>
+                <code class="text-[12px] ink-muted">runweld task start my-feature --goal "Describe the task"</code>
+              </div>
             </div>
             <section v-for="group in taskGroups" :key="group.id" :aria-labelledby="'group-' + group.id">
               <h2 class="mb-3">
@@ -614,10 +820,19 @@
           <p v-if="task.goal" class="ink-muted break-words">{{ task.goal }}</p>
           <div class="flex items-center gap-2 flex-wrap text-[12px]">
             <span class="status-count mono" :title="task.branch">{{ task.branch || 'No branch recorded' }}</span>
+            <span v-if="task.workspace" class="status-count mono">{{ task.workspace }}</span>
             <span v-if="task.port" class="status-count mono">Port {{ task.port }}</span>
             <span class="status-count"><span class="ink-muted">Primary</span> <code>{{ task.executors.primary }}</code></span>
             <span class="status-count"><span class="ink-muted">Secondary</span> <code>{{ task.executors.secondary }}</code></span>
-            <div class="flex items-center gap-2 ml-auto">
+            <div class="flex items-center gap-2 ml-auto flex-wrap">
+              <button v-if="task.status === 'active' && isTaskRunning" type="button" class="ui-button ui-button-ac px-3 py-1 flex items-center gap-1.5"
+                :disabled="actionBusy" @click="stopCurrentTask">
+                <span class="status-dot pulse-dot" style="background: var(--ac)" aria-hidden="true"></span>
+                Stop
+              </button>
+              <button v-else-if="task.status === 'active' && !task.needs_human" type="button" class="ui-button ui-button-in px-3 py-1"
+                :disabled="actionBusy" @click="runCurrentTask">Run</button>
+              <button type="button" class="ui-button px-3 py-1" @click="openProjectSettings(task.project_key)">Settings</button>
               <button class="ui-button px-3 py-1" :aria-pressed="panel === 'run'" @click="togglePanel('run')">run.toml</button>
               <button class="ui-button px-3 py-1" :aria-pressed="panel === 'history'" @click="togglePanel('history')">History ({{ task.history.length }})</button>
             </div>
@@ -640,11 +855,28 @@
         <div v-if="task.next_actions.length" class="next-strip" :class="taskBadge(task)">
           <span class="font-semibold shrink-0">{{ task.needs_human ? checkpointLabel(task) : taskStatusLabel(task) }}</span>
           <p class="flex-1 min-w-0 ink truncate" :title="task.human_prompt || task.next_actions[0].summary">{{ task.human_prompt || task.next_actions[0].summary }}</p>
+          <div v-if="task.status === 'active'" class="flex items-center gap-1.5 shrink-0 flex-wrap">
+            <button v-if="task.stage === 'grill' && !task.bug" type="button" class="ui-button px-2.5 py-1 text-[12px]" :disabled="actionBusy"
+              @click="triggerTaskAction('grill_skip')">Skip grill</button>
+            <button v-if="task.stage === 'prototype'" type="button" class="ui-button px-2.5 py-1 text-[12px]" :disabled="actionBusy"
+              @click="triggerTaskAction('prototype_skip')">Skip prototype</button>
+            <button v-if="task.stage === 'spec' && task.needs_human" type="button" class="ui-button ui-button-ok px-2.5 py-1 text-[12px]" :disabled="actionBusy"
+              @click="triggerTaskAction('spec_approve')">Approve spec</button>
+            <button v-if="task.stage === 'plan' && task.needs_human" type="button" class="ui-button ui-button-ok px-2.5 py-1 text-[12px]" :disabled="actionBusy"
+              @click="triggerTaskAction('plan_approve', { auto_run: true })">Approve plan &amp; run</button>
+            <button v-if="task.stage === 'human-gate' && task.needs_human" type="button" class="ui-button ui-button-ok px-2.5 py-1 text-[12px]" :disabled="actionBusy"
+              @click="triggerTaskAction('human_gate_accept')">Accept</button>
+            <button v-if="task.stage === 'human-gate' && openNotesCount > 0" type="button" class="ui-button ui-button-ac px-2.5 py-1 text-[12px]" :disabled="actionBusy"
+              @click="triggerTaskAction('round_start', { auto_run: true })">Start round</button>
+            <button v-if="task.stage === 'finish' && task.needs_human" type="button" class="ui-button ui-button-ok px-2.5 py-1 text-[12px]" :disabled="actionBusy"
+              @click="triggerTaskAction(task.checkpoint === 'mr-merge' ? 'finish_confirm' : 'finish_apply')">{{ task.checkpoint === 'mr-merge' ? 'Confirm merge' : 'Merge / Apply' }}</button>
+          </div>
           <button v-if="task.next_command" class="ui-button copy-next" aria-label="Copy next command" :title="task.next_command" @click="copyCmd(task.next_command)">
             <code class="truncate">{{ task.next_command }}</code>
             <span role="status" class="shrink-0">{{ copyLabel(task.next_command) }}</span>
           </button>
         </div>
+        <p v-if="actionError" role="status" class="form-status err shrink-0">{{ actionError }}</p>
 
         <div :key="viewedStage" class="stage-workspace">
           <aside class="stage-card artifact-rail" aria-labelledby="stage-artifacts">
@@ -846,7 +1078,10 @@
                 <section v-if="task.judge.pending_question" class="record">
                   <h3>Judge question</h3><p class="record-text">{{ task.judge.pending_question.text }}</p>
                   <p v-if="task.judge.pending_question.answer" class="record-text"><span class="field-label">Answer</span>{{ task.judge.pending_question.answer }}</p>
-                  <p v-else class="ink-muted">No answer recorded.</p>
+                  <form v-else class="mt-2 space-y-2" @submit.prevent="submitJudgeAnswer">
+                    <textarea v-model="judgeAnswerText" class="rw-textarea" placeholder="Write your answer to the judge…" rows="2"></textarea>
+                    <button type="submit" class="ui-button ui-button-ac px-3 py-1 text-[12px]" :disabled="actionBusy || !judgeAnswerText.trim()">Send answer &amp; continue</button>
+                  </form>
                 </section>
                 <article v-for="(verdict, index) in verdicts" :key="index" class="record">
                   <div class="record-meta">
@@ -903,8 +1138,22 @@
               </document-view>
               <p v-else class="stage-card card-body ink-muted">No acceptance guide is recorded.</p>
               <section class="stage-card">
-                <header class="card-head"><h2>Acceptance notes</h2><span class="small-tag mono">{{ task.notes.length }}</span></header>
+                <header class="card-head">
+                  <h2>Acceptance notes</h2><span class="small-tag mono">{{ task.notes.length }}</span>
+                  <button v-if="task.status === 'active' && openNotesCount > 0 && task.stage === 'human-gate'" type="button"
+                    class="ui-button ui-button-ac ml-auto" :disabled="actionBusy"
+                    @click="triggerTaskAction('round_start', { auto_run: true })">Start round</button>
+                </header>
                 <div class="card-body record-list">
+                  <form v-if="task.status === 'active' && ['build', 'review', 'judge', 'human-gate'].includes(task.stage)" class="record space-y-2" @submit.prevent="submitAcceptanceNote">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <select v-model="noteCause" class="rw-select max-w-[180px]" aria-label="Note cause">
+                        <option v-for="c in noteCauses" :key="c" :value="c">{{ statusLabel(c) }}</option>
+                      </select>
+                      <input v-model="noteText" class="rw-input flex-1 min-w-[180px]" placeholder="Add an acceptance note or change request…" />
+                      <button type="submit" class="ui-button px-3 py-1.5 text-[12px]" :disabled="actionBusy || !noteText.trim()">Add note</button>
+                    </div>
+                  </form>
                   <details v-for="note in task.notes" :key="note.n" class="record">
                     <summary>
                       <strong>Note {{ note.n }}</strong> · {{ statusLabel(note.cause) }}
@@ -946,6 +1195,51 @@
           </section>
 
           <aside class="stage-rail" aria-label="Stage context">
+            <section class="stage-card chat-card" aria-label="Task assistant">
+              <header class="card-head">
+                <h2>{{ isPlannerStage ? 'Planner' : 'Manager' }}</h2>
+                <span class="small-tag" :class="isPlannerStage ? 'tag-ac' : 'tag-in'">{{ isPlannerStage ? 'Interactive' : 'Read-only' }}</span>
+                <div class="flex items-center gap-1 ml-auto">
+                  <button type="button" class="ui-button" title="Expand chat" aria-label="Expand chat" @click="openAppDrawer('chat')">↗</button>
+                  <button type="button" class="ui-button" :aria-expanded="chatOpen" @click="chatOpen = !chatOpen">{{ chatOpen ? 'Hide' : 'Show' }}</button>
+                </div>
+              </header>
+              <template v-if="chatOpen">
+                <div ref="chatScroll" class="chat-messages scroll-thin">
+                  <p v-if="!taskMessages.length" class="ink-muted text-[12px]">
+                    {{ isPlannerStage
+                      ? 'Discuss requirements, answer discovery questions, or ask the planner to draft the spec and plan.'
+                      : 'Manager sees the plan, checks, review findings, and logs. It never edits code directly — ask for status or next actions.' }}
+                  </p>
+                  <article v-for="m in taskMessages" :key="m.id" class="chat-msg"
+                    :class="[m.role, { planner: m.channel === 'chat' }]">
+                    <div class="chat-msg-meta">
+                      <span>{{ m.role === 'user' ? 'You' : (m.channel === 'chat' ? 'Planner' : 'Manager') }}</span>
+                      <time>{{ formatTime(m.created_at, true) }}</time>
+                    </div>
+                    <div class="markdown" v-html="renderMarkdown(m.content || '')"></div>
+                  </article>
+                  <div v-if="chatBusy || liveActivity" class="chat-msg system flex items-center gap-2">
+                    <span class="status-dot pulse-dot" style="background: var(--bl)" aria-hidden="true"></span>
+                    <span class="truncate">{{ liveActivity || (isPlannerStage ? 'Planner is thinking…' : 'Manager is inspecting run state…') }}</span>
+                  </div>
+                </div>
+                <div v-if="!taskMessages.length" class="chat-chips">
+                  <button v-for="chip in chatQuickPrompts" :key="chip" type="button" class="ui-button"
+                    :disabled="chatBusy" @click="sendChatMessage(chip)">{{ chip }}</button>
+                </div>
+                <form class="chat-compose" @submit.prevent="sendChatMessage()">
+                  <p v-if="chatError" role="status" class="text-[11.5px]" style="color: var(--ac)">{{ chatError }}</p>
+                  <div class="chat-compose-row">
+                    <textarea v-model="chatDraft" class="rw-textarea" rows="1"
+                      :placeholder="isPlannerStage ? 'Reply to planner…' : 'Ask manager about this run…'"
+                      @keydown.enter.exact.prevent="sendChatMessage()"></textarea>
+                    <button type="submit" class="ui-button ui-button-ac px-3 py-1.5 text-[12px] shrink-0"
+                      :disabled="chatBusy || !chatDraft.trim()">Send</button>
+                  </div>
+                </form>
+              </template>
+            </section>
             <section class="stage-card history-card">
               <header class="card-head">
                 <h2>Stage history</h2><span class="small-tag mono">{{ stageHistory.length }}</span>
@@ -1011,6 +1305,457 @@
           </template>
         </dialog>
       </div>
+
+      <dialog ref="appDialog" class="task-dialog stage-card" :class="{ wide: appDrawer === 'project-settings' && settingsTab === 'knowledge' }"
+        aria-labelledby="app-dialog-title" @cancel.prevent="closeAppDrawer" @click.self="closeAppOnBackdrop">
+        <template v-if="appDrawer === 'new-task'">
+          <header class="card-head">
+            <h2 id="app-dialog-title">New task</h2>
+            <button class="ui-button drawer-close ml-auto" type="button" aria-label="Close" autofocus @click="closeAppDrawer">×</button>
+          </header>
+          <form class="flex-1 min-h-0 flex flex-col" @submit.prevent="submitNewTask">
+            <div class="drawer-body scroll-thin">
+              <p v-if="drawerStatus" role="status" class="form-status" :class="drawerStatus.ok ? 'ok' : 'err'">{{ drawerStatus.text }}</p>
+              <div class="form-field">
+                <label for="nt-project">Project</label>
+                <select id="nt-project" v-model="newTaskForm.project" class="rw-select" required>
+                  <option value="" disabled>Select a linked project…</option>
+                  <option v-for="p in projects" :key="p.key" :value="p.key">{{ p.factory }} / {{ p.slug }} ({{ p.branch }})</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="nt-goal">Goal</label>
+                <textarea id="nt-goal" v-model="newTaskForm.goal" class="rw-textarea" rows="3" required
+                  placeholder="Describe what should be built or fixed…" @input="onNewTaskGoalInput"></textarea>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label for="nt-id">Task ID</label>
+                  <input id="nt-id" v-model="newTaskForm.id" class="rw-input rw-mono" required
+                    placeholder="my-feature" @input="newTaskIdTouched = true" />
+                  <span class="form-hint">Lowercase letters, digits, and hyphens.</span>
+                </div>
+                <div class="form-field">
+                  <label for="nt-workspace">Workspace mode</label>
+                  <select id="nt-workspace" v-model="newTaskForm.workspace" class="rw-select">
+                    <option value="">Project default</option>
+                    <option value="worktree">Git worktree (isolated folder)</option>
+                    <option value="branch">Current checkout branch</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label for="nt-grill">Grill stage</label>
+                  <select id="nt-grill" v-model="newTaskForm.grill_route" class="rw-select">
+                    <option value="">Project default</option>
+                    <option value="ask">Ask</option>
+                    <option value="take">Take</option>
+                    <option value="skip">Skip</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="nt-proto">Prototype stage</label>
+                  <select id="nt-proto" v-model="newTaskForm.prototype_route" class="rw-select">
+                    <option value="">Project default</option>
+                    <option value="ask">Ask</option>
+                    <option value="take">Take</option>
+                    <option value="skip">Skip</option>
+                  </select>
+                </div>
+              </div>
+              <label class="rw-check">
+                <input type="checkbox" v-model="newTaskForm.bug" />
+                <span>Bug fix workflow (reproduce first before planning)</span>
+              </label>
+            </div>
+            <footer class="drawer-footer">
+              <button type="button" class="ui-button px-3.5 py-1.5" @click="closeAppDrawer">Cancel</button>
+              <button type="submit" class="ui-button ui-button-ac px-4 py-1.5" :disabled="drawerBusy || !newTaskForm.project || !newTaskForm.id.trim() || !newTaskForm.goal.trim()">
+                {{ drawerBusy ? 'Creating…' : 'Create task' }}
+              </button>
+            </footer>
+          </form>
+        </template>
+
+        <template v-else-if="appDrawer === 'onboard'">
+          <header class="card-head">
+            <h2 id="app-dialog-title">Add repository</h2>
+            <button class="ui-button drawer-close ml-auto" type="button" aria-label="Close" autofocus @click="closeAppDrawer">×</button>
+          </header>
+          <form class="flex-1 min-h-0 flex flex-col" @submit.prevent="submitOnboard">
+            <div class="drawer-body scroll-thin">
+              <p v-if="drawerStatus" role="status" class="form-status" :class="drawerStatus.ok ? 'ok' : 'err'">{{ drawerStatus.text }}</p>
+              <div class="form-field">
+                <label for="ob-path">Local repository path</label>
+                <input id="ob-path" v-model="onboardForm.path" class="rw-input rw-mono" required placeholder="/Users/you/projects/my-repo" />
+                <span class="form-hint">Absolute path to a local Git checkout.</span>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label for="ob-factory">Factory</label>
+                  <input id="ob-factory" v-model="onboardForm.factory" list="rw-factory-names" class="rw-input rw-mono"
+                    placeholder="default" />
+                  <datalist id="rw-factory-names">
+                    <option v-for="f in factories" :key="f.name" :value="f.name"></option>
+                  </datalist>
+                </div>
+                <div class="form-field">
+                  <label for="ob-slug">Project slug (optional)</label>
+                  <input id="ob-slug" v-model="onboardForm.slug" class="rw-input rw-mono" placeholder="Auto from folder name" />
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="ob-phase">Phase checks (one command per line)</label>
+                <textarea id="ob-phase" v-model="onboardForm.phase_checks" class="rw-textarea rw-mono" rows="2" placeholder="scripts/check"></textarea>
+              </div>
+              <div class="form-field">
+                <label for="ob-full">Full checks (one command per line)</label>
+                <textarea id="ob-full" v-model="onboardForm.full_checks" class="rw-textarea rw-mono" rows="2" placeholder="scripts/test"></textarea>
+              </div>
+            </div>
+            <footer class="drawer-footer">
+              <button type="button" class="ui-button px-3.5 py-1.5" @click="closeAppDrawer">Cancel</button>
+              <button type="submit" class="ui-button ui-button-ac px-4 py-1.5" :disabled="drawerBusy || !onboardForm.path.trim()">
+                {{ drawerBusy ? 'Onboarding…' : 'Onboard repository' }}
+              </button>
+            </footer>
+          </form>
+        </template>
+
+        <template v-else-if="appDrawer === 'project-settings'">
+          <header class="card-head">
+            <h2 id="app-dialog-title">Project settings · <span class="mono">{{ settingsProjectKey }}</span></h2>
+            <button class="ui-button drawer-close ml-auto" type="button" aria-label="Close" autofocus @click="closeAppDrawer">×</button>
+          </header>
+          <nav class="drawer-tabs" aria-label="Project settings sections">
+            <button v-for="tab in settingsTabs" :key="tab.id" type="button" class="stage-pill"
+              :aria-pressed="settingsTab === tab.id" @click="settingsTab = tab.id">{{ tab.label }}</button>
+            <button v-if="settingsFactoryName" type="button" class="ui-button ml-auto text-[12px] px-2.5 py-1"
+              @click="openFactorySettings(settingsFactoryName)">Factory defaults ({{ settingsFactoryName }})</button>
+          </nav>
+          <div class="drawer-body scroll-thin">
+            <p v-if="drawerStatus" role="status" class="form-status" :class="drawerStatus.ok ? 'ok' : 'err'">{{ drawerStatus.text }}</p>
+            <p v-if="settingsLoading" class="ink-muted">Loading project configuration…</p>
+
+            <template v-else-if="settingsTab === 'agents'">
+              <p class="form-hint">Override agent providers, models, and effort for this project. Leave blank to inherit factory defaults.</p>
+              <datalist id="rw-runner-models">
+                <option v-for="m in allSuggestedModels" :key="m" :value="m"></option>
+              </datalist>
+              <div v-for="role in executorRoles" :key="role.key" class="role-card">
+                <div class="role-card-head">
+                  <div>
+                    <strong class="text-[13px]">{{ role.label }}</strong>
+                    <span class="ink-muted text-[11.5px] ml-2">{{ role.hint }}</span>
+                  </div>
+                  <button type="button" class="ui-button px-2.5 py-0.5 text-[11.5px]"
+                    :disabled="toolTestingRole === role.key" @click="testRoleConfig(role.key, projectForm.executors[role.key], projectEffectiveExecutors[role.key])">
+                    {{ toolTestingRole === role.key ? 'Testing…' : 'Test' }}
+                  </button>
+                </div>
+                <div class="form-grid-3">
+                  <div class="form-field">
+                    <label>Provider</label>
+                    <select v-model="projectForm.executors[role.key].provider" class="rw-select rw-mono">
+                      <option value="">Inherit ({{ projectEffectiveExecutors[role.key]?.provider || 'factory' }})</option>
+                      <option v-for="r in availableRunnerNames" :key="r" :value="r">{{ r }}</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label>Model</label>
+                    <input v-model="projectForm.executors[role.key].model" list="rw-runner-models" class="rw-input rw-mono"
+                      :placeholder="projectEffectiveExecutors[role.key]?.model || 'Inherit'" />
+                  </div>
+                  <div class="form-field">
+                    <label>Effort</label>
+                    <select v-model="projectForm.executors[role.key].effort" class="rw-select rw-mono">
+                      <option value="">Inherit ({{ projectEffectiveExecutors[role.key]?.effort || 'none' }})</option>
+                      <option v-for="ef in effortOptionsFor(projectForm.executors[role.key].provider || projectEffectiveExecutors[role.key]?.provider)" :key="ef" :value="ef">{{ ef }}</option>
+                    </select>
+                  </div>
+                </div>
+                <p v-if="roleTestResults[role.key]" class="text-[11.5px] mono"
+                  :style="{ color: roleTestResults[role.key].ok ? 'var(--ok)' : 'var(--ac)' }">{{ roleTestResults[role.key].text }}</p>
+              </div>
+            </template>
+
+            <template v-else-if="settingsTab === 'runtime'">
+              <div class="form-field">
+                <label>Phase checks (one per line)</label>
+                <textarea v-model="projectForm.checks_phase" class="rw-textarea rw-mono" rows="2" placeholder="scripts/check"></textarea>
+              </div>
+              <div class="form-field">
+                <label>Full checks (one per line)</label>
+                <textarea v-model="projectForm.checks_full" class="rw-textarea rw-mono" rows="2" placeholder="scripts/test"></textarea>
+              </div>
+              <div class="form-field">
+                <label>Required checks (one per line)</label>
+                <textarea v-model="projectForm.checks_required" class="rw-textarea rw-mono" rows="2" placeholder="scripts/check"></textarea>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label>Workspace mode</label>
+                  <select v-model="projectForm.workspace" class="rw-select">
+                    <option value="worktree">worktree (isolated directory)</option>
+                    <option value="branch">branch (in-place checkout)</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Worktree setup command</label>
+                  <input v-model="projectForm.setup" class="rw-input rw-mono" placeholder="npm ci" />
+                </div>
+              </div>
+              <div class="form-field">
+                <label>Auto-copied env files (one relative path per line)</label>
+                <textarea v-model="projectForm.env_files" class="rw-textarea rw-mono" rows="2" placeholder=".env&#10;.env.local"></textarea>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label>Dev server command (optional)</label>
+                  <input v-model="projectForm.dev" class="rw-input rw-mono" placeholder="npm run dev" />
+                </div>
+                <div class="form-field">
+                  <label>Dev URL (optional)</label>
+                  <input v-model="projectForm.url" class="rw-input rw-mono" placeholder="http://127.0.0.1:3000" />
+                </div>
+              </div>
+              <div class="flex items-center gap-5 flex-wrap">
+                <label class="rw-check"><input type="checkbox" v-model="projectForm.port" /><span>Allocate isolated port</span></label>
+                <label class="rw-check"><input type="checkbox" v-model="projectForm.data_dir" /><span>Allocate isolated data dir</span></label>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label>Finish mode</label>
+                  <select v-model="projectForm.finish_how" class="rw-select">
+                    <option value="ff-only">ff-only</option>
+                    <option value="no-ff">no-ff</option>
+                    <option value="merge-request">merge-request</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Target branch</label>
+                  <input v-model="projectForm.finish_target" class="rw-input rw-mono" placeholder="main" />
+                </div>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label>Default grill route</label>
+                  <select v-model="projectForm.route_grill" class="rw-select">
+                    <option value="ask">ask</option>
+                    <option value="take">take</option>
+                    <option value="skip">skip</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Default prototype route</label>
+                  <select v-model="projectForm.route_prototype" class="rw-select">
+                    <option value="ask">ask</option>
+                    <option value="take">take</option>
+                    <option value="skip">skip</option>
+                  </select>
+                </div>
+              </div>
+            </template>
+
+            <template v-else-if="settingsTab === 'env'">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="form-hint">Stored locally with <code>0600</code> permissions (never committed): <code v-if="envForm.path">{{ envForm.path }}</code></span>
+                <label class="rw-check text-[12px]"><input type="checkbox" v-model="showSecretValues" /><span>Show values</span></label>
+              </div>
+              <section class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="form-label">Environment variables ([env])</span>
+                  <button type="button" class="ui-button px-2.5 py-0.5 text-[12px]" @click="envForm.env.push({ key: '', value: '' })">+ Add variable</button>
+                </div>
+                <div class="kv-list">
+                  <div v-for="(row, idx) in envForm.env" :key="'env-' + idx" class="kv-row">
+                    <input v-model="row.key" class="rw-input rw-mono" placeholder="API_TOKEN" />
+                    <input v-model="row.value" :type="showSecretValues ? 'text' : 'password'" class="rw-input rw-mono" placeholder="secret value" />
+                    <button type="button" class="icon-btn" aria-label="Remove variable" @click="envForm.env.splice(idx, 1)">×</button>
+                  </div>
+                  <p v-if="!envForm.env.length" class="form-hint">No environment variables configured.</p>
+                </div>
+              </section>
+              <section class="space-y-2 pt-2 border-t bdr">
+                <div class="flex items-center justify-between">
+                  <span class="form-label">Test accounts ([accounts])</span>
+                  <button type="button" class="ui-button px-2.5 py-0.5 text-[12px]" @click="envForm.accounts.push({ key: '', value: '' })">+ Add account</button>
+                </div>
+                <div class="kv-list">
+                  <div v-for="(row, idx) in envForm.accounts" :key="'acc-' + idx" class="kv-row">
+                    <input v-model="row.key" class="rw-input rw-mono" placeholder="admin" />
+                    <input v-model="row.value" :type="showSecretValues ? 'text' : 'password'" class="rw-input rw-mono" placeholder="user@example.com / pass" />
+                    <button type="button" class="icon-btn" aria-label="Remove account" @click="envForm.accounts.splice(idx, 1)">×</button>
+                  </div>
+                  <p v-if="!envForm.accounts.length" class="form-hint">No test accounts configured.</p>
+                </div>
+              </section>
+            </template>
+
+            <template v-else-if="settingsTab === 'knowledge'">
+              <div class="form-field">
+                <label for="kn-agents">AGENTS.md (project rules and commands)</label>
+                <textarea id="kn-agents" v-model="knowledgeForm.agents_md" class="rw-textarea rw-mono" rows="11"
+                  placeholder="# Project Rules&#10;Describe build commands, architecture, and conventions…"></textarea>
+              </div>
+              <div class="form-field">
+                <label for="kn-lessons">lessons.md (accumulated lessons learned)</label>
+                <textarea id="kn-lessons" v-model="knowledgeForm.lessons_md" class="rw-textarea rw-mono" rows="9"
+                  placeholder="# Lessons&#10;- Record gotchas discovered during runs…"></textarea>
+              </div>
+            </template>
+          </div>
+          <footer class="drawer-footer">
+            <button type="button" class="ui-button px-3.5 py-1.5" @click="closeAppDrawer">Close</button>
+            <button type="button" class="ui-button ui-button-ac px-4 py-1.5" :disabled="drawerBusy || settingsLoading" @click="saveActiveSettingsTab">
+              {{ drawerBusy ? 'Saving…' : 'Save changes' }}
+            </button>
+          </footer>
+        </template>
+
+        <template v-else-if="appDrawer === 'factory-settings'">
+          <header class="card-head">
+            <h2 id="app-dialog-title">Factory defaults · <span class="mono">{{ factoryForm.name }}</span></h2>
+            <button class="ui-button drawer-close ml-auto" type="button" aria-label="Close" autofocus @click="closeAppDrawer">×</button>
+          </header>
+          <div class="drawer-body scroll-thin">
+            <p v-if="drawerStatus" role="status" class="form-status" :class="drawerStatus.ok ? 'ok' : 'err'">{{ drawerStatus.text }}</p>
+            <p class="form-hint">Shared defaults in <code>factory.toml</code>. Individual projects can override any role in their own Project settings.</p>
+            <datalist id="rw-factory-models">
+              <option v-for="m in allSuggestedModels" :key="m" :value="m"></option>
+            </datalist>
+            <div v-for="role in executorRoles" :key="'fac-' + role.key" class="role-card">
+              <div class="role-card-head">
+                <div>
+                  <strong class="text-[13px]">{{ role.label }}</strong>
+                  <span class="ink-muted text-[11.5px] ml-2">{{ role.hint }}</span>
+                </div>
+                <button type="button" class="ui-button px-2.5 py-0.5 text-[11.5px]"
+                  :disabled="toolTestingRole === 'fac-' + role.key" @click="testRoleConfig('fac-' + role.key, factoryForm.executors[role.key], factoryForm.executors[role.key])">
+                  {{ toolTestingRole === 'fac-' + role.key ? 'Testing…' : 'Test' }}
+                </button>
+              </div>
+              <div class="form-grid-3">
+                <div class="form-field">
+                  <label>Provider</label>
+                  <select v-model="factoryForm.executors[role.key].provider" class="rw-select rw-mono">
+                    <option v-if="!['primary', 'secondary'].includes(role.key)" value="">Default ({{ role.fallback }})</option>
+                    <option v-for="r in availableRunnerNames" :key="r" :value="r">{{ r }}</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Model</label>
+                  <input v-model="factoryForm.executors[role.key].model" list="rw-factory-models" class="rw-input rw-mono"
+                    :placeholder="['primary', 'secondary'].includes(role.key) ? 'model name' : 'Inherit'" />
+                </div>
+                <div class="form-field">
+                  <label>Effort</label>
+                  <select v-model="factoryForm.executors[role.key].effort" class="rw-select rw-mono">
+                    <option value="">None / Inherit</option>
+                    <option v-for="ef in effortOptionsFor(factoryForm.executors[role.key].provider)" :key="ef" :value="ef">{{ ef }}</option>
+                  </select>
+                </div>
+              </div>
+              <p v-if="roleTestResults['fac-' + role.key]" class="text-[11.5px] mono"
+                :style="{ color: roleTestResults['fac-' + role.key].ok ? 'var(--ok)' : 'var(--ac)' }">{{ roleTestResults['fac-' + role.key].text }}</p>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-field">
+                <label>Default grill route</label>
+                <select v-model="factoryForm.route_grill" class="rw-select">
+                  <option value="ask">ask</option><option value="take">take</option><option value="skip">skip</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Default prototype route</label>
+                <select v-model="factoryForm.route_prototype" class="rw-select">
+                  <option value="ask">ask</option><option value="take">take</option><option value="skip">skip</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <footer class="drawer-footer">
+            <button type="button" class="ui-button px-3.5 py-1.5" @click="closeAppDrawer">Close</button>
+            <button type="button" class="ui-button ui-button-ac px-4 py-1.5" :disabled="drawerBusy" @click="saveFactorySettings">
+              {{ drawerBusy ? 'Saving…' : 'Save factory defaults' }}
+            </button>
+          </footer>
+        </template>
+
+        <template v-else-if="appDrawer === 'tools'">
+          <header class="card-head">
+            <h2 id="app-dialog-title">CLI runners &amp; health</h2>
+            <button type="button" class="ui-button ml-auto text-[12px] px-2.5 py-1" :disabled="toolsLoading" @click="loadTools()">{{ toolsLoading ? 'Checking…' : 'Recheck' }}</button>
+            <button class="ui-button drawer-close" type="button" aria-label="Close" autofocus @click="closeAppDrawer">×</button>
+          </header>
+          <div class="drawer-body scroll-thin">
+            <p class="form-hint">Runweld dispatches agents through local CLI runners. Adding more providers is documented in <code>docs/adding-a-runner.md</code>.</p>
+            <div v-for="tool in toolsList" :key="tool.name" class="role-card">
+              <div class="role-card-head">
+                <div class="flex items-center gap-2">
+                  <span class="status-dot" :style="{ background: tool.available ? 'var(--ok)' : 'var(--muted)' }"></span>
+                  <strong class="mono text-[13px]">{{ tool.name }}</strong>
+                  <span class="small-tag" :class="tool.available ? 'tag-ok' : 'tag-muted'">{{ tool.available ? 'Available' : 'Not installed' }}</span>
+                </div>
+                <button v-if="tool.available" type="button" class="ui-button px-2.5 py-0.5 text-[11.5px]"
+                  :disabled="toolTestingRole === 'tool-' + tool.name"
+                  @click="testRoleConfig('tool-' + tool.name, { provider: tool.name }, { provider: tool.name })">
+                  {{ toolTestingRole === 'tool-' + tool.name ? 'Testing…' : 'Test connection' }}
+                </button>
+              </div>
+              <p v-if="tool.version || tool.binary_path" class="mono text-[11.5px] ink-muted truncate" :title="tool.binary_path || ''">{{ tool.version || tool.binary_path }}</p>
+              <p v-if="roleTestResults['tool-' + tool.name]" class="text-[11.5px] mono"
+                :style="{ color: roleTestResults['tool-' + tool.name].ok ? 'var(--ok)' : 'var(--ac)' }">{{ roleTestResults['tool-' + tool.name].text }}</p>
+            </div>
+            <p v-if="!toolsList.length && !toolsLoading" class="ink-muted">No runners probed yet.</p>
+          </div>
+          <footer class="drawer-footer">
+            <button type="button" class="ui-button px-3.5 py-1.5" @click="closeAppDrawer">Close</button>
+          </footer>
+        </template>
+
+        <template v-else-if="appDrawer === 'chat' && task">
+          <header class="card-head">
+            <h2 id="app-dialog-title">{{ isPlannerStage ? 'Planner' : 'Manager' }} · {{ task.plan?.title || task.id }}</h2>
+            <span class="small-tag" :class="isPlannerStage ? 'tag-ac' : 'tag-in'">{{ isPlannerStage ? 'Interactive' : 'Read-only' }}</span>
+            <button class="ui-button drawer-close ml-auto" type="button" aria-label="Close" autofocus @click="closeAppDrawer">×</button>
+          </header>
+          <div ref="expandedChatScroll" class="chat-messages scroll-thin flex-1">
+            <p v-if="!taskMessages.length" class="ink-muted text-[13px]">
+              {{ isPlannerStage
+                ? 'Discuss requirements, answer discovery questions, or ask the planner to draft the specification and plan.'
+                : 'Manager sees the plan, checks, review findings, and logs. It never edits code directly — ask for status or next actions.' }}
+            </p>
+            <article v-for="m in taskMessages" :key="'exp-' + m.id" class="chat-msg"
+              :class="[m.role, { planner: m.channel === 'chat' }]">
+              <div class="chat-msg-meta">
+                <span>{{ m.role === 'user' ? 'You' : (m.channel === 'chat' ? 'Planner' : 'Manager') }}</span>
+                <time>{{ formatTime(m.created_at) }}</time>
+              </div>
+              <div class="markdown" v-html="renderMarkdown(m.content || '')"></div>
+            </article>
+            <div v-if="chatBusy || liveActivity" class="chat-msg system flex items-center gap-2">
+              <span class="status-dot pulse-dot" style="background: var(--bl)" aria-hidden="true"></span>
+              <span>{{ liveActivity || (isPlannerStage ? 'Planner is thinking…' : 'Manager is inspecting run state…') }}</span>
+            </div>
+          </div>
+          <div v-if="!taskMessages.length" class="chat-chips">
+            <button v-for="chip in chatQuickPrompts" :key="'exp-' + chip" type="button" class="ui-button"
+              :disabled="chatBusy" @click="sendChatMessage(chip)">{{ chip }}</button>
+          </div>
+          <form class="chat-compose" @submit.prevent="sendChatMessage()">
+            <p v-if="chatError" role="status" class="text-[12px]" style="color: var(--ac)">{{ chatError }}</p>
+            <div class="chat-compose-row">
+              <textarea v-model="chatDraft" class="rw-textarea" rows="2"
+                :placeholder="isPlannerStage ? 'Reply to planner…' : 'Ask manager about this run…'"
+                @keydown.enter.exact.prevent="sendChatMessage()"></textarea>
+              <button type="submit" class="ui-button ui-button-ac px-4 py-2 text-[12.5px] shrink-0"
+                :disabled="chatBusy || !chatDraft.trim()">Send</button>
+            </div>
+          </form>
+        </template>
+      </dialog>
     </main>
   </div>
 
@@ -1874,6 +2619,53 @@
         </section>`,
     };
 
+    const EXECUTOR_ROLES = [
+      { key: 'primary', label: 'Primary', hint: 'Planning, coordination, judge', fallback: 'primary' },
+      { key: 'secondary', label: 'Secondary', hint: 'Implementation, review, fixes', fallback: 'secondary' },
+      { key: 'planner', label: 'Planner', hint: 'Grill, spec, plan chat', fallback: 'primary' },
+      { key: 'implementer', label: 'Implementer', hint: 'Build phases and fix cycles', fallback: 'secondary' },
+      { key: 'reviewer', label: 'Reviewer', hint: 'Code review and defect audit', fallback: 'secondary' },
+      { key: 'verifier', label: 'Verifier', hint: 'Done-case verification', fallback: 'secondary' },
+      { key: 'judge', label: 'Judge', hint: 'Fresh verdict and land gate', fallback: 'primary' },
+      { key: 'manager', label: 'Manager', hint: 'Read-only run assistant', fallback: 'primary' },
+    ];
+    const NOTE_CAUSES = ['bug', 'off-plan', 'proto-mismatch', 'grill-miss', 'proto-miss', 'feel-ui', 'code-taste', 'task'];
+    const PLANNER_STAGES = new Set(['grill', 'prototype', 'spec', 'plan']);
+    const SETTINGS_TABS = [
+      { id: 'agents', label: 'Agents' },
+      { id: 'runtime', label: 'Checks & Runtime' },
+      { id: 'env', label: 'Variables & Secrets' },
+      { id: 'knowledge', label: 'Knowledge' },
+    ];
+    const emptyExecutorsMap = () => Object.fromEntries(EXECUTOR_ROLES.map(r => [r.key, { provider: '', model: '', effort: '' }]));
+    const splitLines = (text) => String(text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const slugifyGoal = (text) => String(text || '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || '';
+    const getCsrfToken = () => (typeof document !== 'undefined' && typeof document.querySelector === 'function')
+      ? (document.querySelector('meta[name="runweld-csrf"]')?.getAttribute('content') || '') : '';
+    async function apiRequest(method, url, body) {
+      const headers = {};
+      if (method !== 'GET') {
+        headers['Content-Type'] = 'application/json';
+        const token = getCsrfToken();
+        if (token) headers['X-Runweld-Token'] = token;
+      }
+      const res = await fetch(url, {
+        method,
+        headers,
+        cache: 'no-store',
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch (_e) { data = { message: text }; }
+      if (!res.ok) {
+        const msg = data.message || data.error || ('Request failed (' + res.status + ')');
+        throw new Error(data.recovery ? msg + ' — ' + data.recovery : msg);
+      }
+      return data;
+    }
+
     createApp({
       components: { CommitList, CommitView, DocumentView, HistoryList, PhaseGraph },
       setup() {
@@ -1882,6 +2674,7 @@
         const factories = ref([]);
         const projects = ref([]);
         const needsHuman = ref(null);
+        const runningTaskUids = ref([]);
         const locationParams = () => {
           const params = new URLSearchParams(location.search);
           return {
@@ -1894,15 +2687,77 @@
         const selectedTaskId = ref(initial.task);
         const selectedTaskUid = ref(initial.project && initial.task ? `${initial.project}:${initial.task}` : '');
         const sidebarMini = ref(Boolean(selectedTaskId.value));
+        const readStoredTheme = () => {
+          try {
+            const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('runweld-theme') : null;
+            return saved === 'light' ? 'light' : 'dark';
+          } catch (_e) { return 'dark'; }
+        };
+        const theme = ref(readStoredTheme());
+        function applyTheme(next) {
+          theme.value = next === 'light' ? 'light' : 'dark';
+          try {
+            if (typeof document !== 'undefined' && document.documentElement) {
+              document.documentElement.dataset.theme = theme.value;
+            }
+            if (typeof localStorage !== 'undefined') localStorage.setItem('runweld-theme', theme.value);
+          } catch (_e) {}
+        }
+        function toggleTheme() { applyTheme(theme.value === 'light' ? 'dark' : 'light'); }
         const autoRefresh = ref(true);
         const archiveOverride = ref(null);
         const selectedStage = ref(null);
         const panel = ref(null);
         const selectedCommit = ref(null);
         const taskDialog = ref(null);
+        const appDialog = ref(null);
+        const appDrawer = ref(null);
+        const drawerBusy = ref(false);
+        const drawerStatus = ref(null);
         const stageContent = ref(null);
         const stageArtifactList = ref(null);
         const historyOpen = ref(true);
+        const chatOpen = ref(true);
+        const chatScroll = ref(null);
+        const expandedChatScroll = ref(null);
+        const chatDraft = ref('');
+        const chatBusy = ref(false);
+        const chatError = ref('');
+        const liveActivity = ref('');
+        const actionBusy = ref(false);
+        const actionError = ref('');
+        const judgeAnswerText = ref('');
+        const noteCause = ref('bug');
+        const noteText = ref('');
+        const toolsList = ref([]);
+        const runnersInfo = ref([]);
+        const toolsLoading = ref(false);
+        const toolTestingRole = ref('');
+        const roleTestResults = ref({});
+        const newTaskIdTouched = ref(false);
+        const newTaskForm = ref({ project: '', goal: '', id: '', workspace: '', grill_route: '', prototype_route: '', bug: false });
+        const onboardForm = ref({ path: '', factory: '', slug: '', phase_checks: '', full_checks: '' });
+        const settingsProjectKey = ref('');
+        const settingsFactoryName = ref('');
+        const settingsTab = ref('agents');
+        const settingsLoading = ref(false);
+        const showSecretValues = ref(false);
+        const projectEffectiveExecutors = ref({});
+        const projectForm = ref({
+          executors: emptyExecutorsMap(),
+          checks_phase: '', checks_full: '', checks_required: '',
+          workspace: 'worktree', setup: '', env_files: '', dev: '', url: '', port: false, data_dir: false,
+          finish_how: 'ff-only', finish_target: 'main',
+          route_grill: 'ask', route_prototype: 'ask',
+        });
+        const envForm = ref({ path: '', env: [], accounts: [] });
+        const knowledgeForm = ref({ agents_md: '', lessons_md: '' });
+        const factoryForm = ref({
+          name: '',
+          executors: emptyExecutorsMap(),
+          route_grill: 'ask',
+          route_prototype: 'ask',
+        });
         const artifactSelections = ref({});
         const artifactGroupStates = ref({});
         const evidenceRefresh = ref(0);
@@ -1915,6 +2770,7 @@
         let pollSeq = 0;
         let timer = null;
         let copyTimer = null;
+        let eventSource = null;
 
         const factoryGroups = computed(() => {
           const byFactory = new Map();
@@ -2120,6 +2976,32 @@
         const findingFile = (finding) => stageFiles.value.find(file => file.type === 'source' && file.cycle === reviewCycle.value?.id && file.finding === finding.id);
         const captureFile = (result) => stageFiles.value.find(file => file.id === result.capture_id && file.available);
         const documentVersion = (file) => file?.path && task.value?.artifacts?.[file.path.replace('.', '_')];
+        const isTaskRunning = computed(() => Boolean(task.value && runningTaskUids.value.includes(task.value.uid)));
+        const openNotesCount = computed(() => (task.value?.notes || []).filter(n => n.status === 'open').length);
+        const isPlannerStage = computed(() => Boolean(task.value && PLANNER_STAGES.has(task.value.stage)));
+        const taskMessages = computed(() => {
+          const all = task.value?.messages || [];
+          const channel = isPlannerStage.value ? 'chat' : 'manager';
+          const filtered = all.filter(m => m.channel === channel);
+          return filtered.length ? filtered : all;
+        });
+        const chatQuickPrompts = computed(() => isPlannerStage.value
+          ? ['Interview me on edge cases', 'Draft the specification', 'Compile the build plan']
+          : ['How is the run going?', 'What is blocking progress?', 'Summarize completed work']);
+        const availableRunnerNames = computed(() => runnersInfo.value.length
+          ? runnersInfo.value.map(r => r.name) : ['agy', 'codex', 'opencode']);
+        const allSuggestedModels = computed(() => {
+          const set = new Set();
+          for (const r of runnersInfo.value) {
+            for (const m of r.models || []) set.add(m);
+          }
+          return Array.from(set);
+        });
+        function effortOptionsFor(provider) {
+          const r = runnersInfo.value.find(item => item.name === provider);
+          return (r?.efforts?.length ? r.efforts : ['low', 'medium', 'high', 'xhigh']);
+        }
+        const renderMarkdown = (text) => markdown(String(text || ''));
 
         function artifactLabel(file) {
           if (file.type === 'source') return 'Finding ' + file.finding + (file.cycle ? ' · Cycle ' + file.cycle : '');
@@ -2171,6 +3053,7 @@
               factories.value = data.factories || [];
               projects.value = data.projects || [];
               needsHuman.value = Array.isArray(data.needs_human) ? data.needs_human : null;
+              runningTaskUids.value = Array.isArray(data.running_tasks) ? data.running_tasks : [];
               if (selectedTaskId.value && !selectedProjectKey.value && task.value) {
                 selectedProjectKey.value = task.value.project_key;
                 selectedTaskUid.value = task.value.uid;
@@ -2197,14 +3080,71 @@
           }
         }
 
+        function scrollChatsToBottom() {
+          nextTick(() => {
+            for (const el of [chatScroll.value, expandedChatScroll.value]) {
+              if (el) el.scrollTop = el.scrollHeight;
+            }
+          });
+        }
+        watch(() => taskMessages.value.length, () => {
+          chatBusy.value = false;
+          scrollChatsToBottom();
+        });
+
+        async function loadTools() {
+          toolsLoading.value = true;
+          try {
+            const data = await apiRequest('GET', '/api/tools');
+            toolsList.value = data.tools || [];
+            runnersInfo.value = data.runners || [];
+          } catch (_err) {
+            // Keep existing runner defaults if probe fails
+          } finally {
+            toolsLoading.value = false;
+          }
+        }
+
+        function connectEvents() {
+          if (typeof EventSource !== 'function') return;
+          try {
+            eventSource = new EventSource('/api/events');
+            eventSource.addEventListener('runweld', (ev) => {
+              let msg = null;
+              try { msg = JSON.parse(ev.data); } catch (_e) { return; }
+              if (!msg) return;
+              if (msg.type === 'attempt.event' && task.value && msg.task_uid === task.value.uid) {
+                const detail = msg.text || msg.tool || msg.message || '';
+                if (detail) liveActivity.value = String(detail).slice(0, 140);
+                return;
+              }
+              if (msg.type === 'message.created' && task.value && msg.task_uid === task.value.uid) {
+                chatBusy.value = false;
+                liveActivity.value = '';
+              }
+              if (msg.type === 'attempt.finished' || msg.type === 'task.stopped') {
+                liveActivity.value = '';
+              }
+              pollState(true);
+            });
+          } catch (_err) {
+            // Fallback to interval polling
+          }
+        }
+
         onMounted(() => {
           pollState(true);
           timer = setInterval(() => autoRefresh.value && pollState(), 1500);
           window.addEventListener('popstate', readLocation);
+          if (typeof EventSource === 'function') {
+            connectEvents();
+            loadTools();
+          }
         });
         onUnmounted(() => {
           clearInterval(timer);
           clearTimeout(copyTimer);
+          eventSource?.close();
           window.removeEventListener('popstate', readLocation);
         });
 
@@ -2349,13 +3289,389 @@
           clearTimeout(copyTimer);
           copyTimer = setTimeout(() => { copyResult.value = null; }, 1500);
         }
+        async function openAppDrawer(kind) {
+          drawerStatus.value = null;
+          appDrawer.value = kind;
+          await nextTick();
+          const dialog = appDialog.value;
+          if (appDrawer.value === kind && dialog && !dialog.open) dialog.showModal();
+          if (kind === 'chat') scrollChatsToBottom();
+        }
+        function closeAppDrawer() {
+          appDialog.value?.close();
+          appDrawer.value = null;
+          drawerStatus.value = null;
+        }
+        function closeAppOnBackdrop(event) {
+          if (event.clientX < event.currentTarget.getBoundingClientRect().left) closeAppDrawer();
+        }
+
+        function openNewTaskDrawer(projectKey = '') {
+          const defaultProj = projectKey || task.value?.project_key || selectedProjectKey.value || projects.value[0]?.key || '';
+          newTaskIdTouched.value = false;
+          newTaskForm.value = { project: defaultProj, goal: '', id: '', workspace: '', grill_route: '', prototype_route: '', bug: false };
+          return openAppDrawer('new-task');
+        }
+        function onNewTaskGoalInput() {
+          if (!newTaskIdTouched.value) newTaskForm.value.id = slugifyGoal(newTaskForm.value.goal);
+        }
+        async function submitNewTask() {
+          drawerBusy.value = true;
+          drawerStatus.value = null;
+          try {
+            const payload = {
+              project: newTaskForm.value.project,
+              id: newTaskForm.value.id.trim(),
+              goal: newTaskForm.value.goal.trim(),
+              bug: Boolean(newTaskForm.value.bug),
+              ...(newTaskForm.value.workspace ? { workspace: newTaskForm.value.workspace } : {}),
+              ...(newTaskForm.value.grill_route ? { grill_route: newTaskForm.value.grill_route } : {}),
+              ...(newTaskForm.value.prototype_route ? { prototype_route: newTaskForm.value.prototype_route } : {}),
+            };
+            const created = await apiRequest('POST', '/api/tasks', payload);
+            await pollState(true);
+            closeAppDrawer();
+            selectTask(payload.project, created.id || payload.id);
+          } catch (err) {
+            drawerStatus.value = { ok: false, text: err.message || 'Could not create task.' };
+          } finally {
+            drawerBusy.value = false;
+          }
+        }
+
+        function openOnboardDrawer() {
+          onboardForm.value = { path: '', factory: factories.value[0]?.name || 'default', slug: '', phase_checks: '', full_checks: '' };
+          return openAppDrawer('onboard');
+        }
+        async function submitOnboard() {
+          drawerBusy.value = true;
+          drawerStatus.value = null;
+          try {
+            const phase = splitLines(onboardForm.value.phase_checks);
+            const full = splitLines(onboardForm.value.full_checks);
+            const res = await apiRequest('POST', '/api/projects/onboard', {
+              path: onboardForm.value.path.trim(),
+              factory: onboardForm.value.factory.trim(),
+              slug: onboardForm.value.slug.trim(),
+              phase_checks: phase,
+              full_checks: full,
+              required_checks: phase,
+            });
+            await pollState(true);
+            closeAppDrawer();
+            if (res.project) selectProject(res.project);
+          } catch (err) {
+            drawerStatus.value = { ok: false, text: err.message || 'Could not onboard repository.' };
+          } finally {
+            drawerBusy.value = false;
+          }
+        }
+
+        async function openProjectSettings(projectKey, initialTab = 'agents') {
+          if (!projectKey) return;
+          settingsProjectKey.value = projectKey;
+          settingsFactoryName.value = projectKey.split('/')[0] || '';
+          settingsTab.value = initialTab;
+          settingsLoading.value = true;
+          showSecretValues.value = false;
+          roleTestResults.value = {};
+          await openAppDrawer('project-settings');
+          if (!runnersInfo.value.length) loadTools();
+          try {
+            const q = encodeURIComponent(projectKey);
+            const [cfg, env, kn] = await Promise.all([
+              apiRequest('GET', '/api/project/config?project=' + q),
+              apiRequest('GET', '/api/project/env?project=' + q),
+              apiRequest('GET', '/api/project/knowledge?project=' + q),
+            ]);
+            const rawEx = cfg.raw?.executors || {};
+            const eff = cfg.effective || {};
+            projectEffectiveExecutors.value = eff.executors || {};
+            const exMap = emptyExecutorsMap();
+            for (const r of EXECUTOR_ROLES) {
+              const cur = rawEx[r.key] || {};
+              exMap[r.key] = { provider: cur.provider || '', model: cur.model || '', effort: cur.effort || '' };
+            }
+            projectForm.value = {
+              executors: exMap,
+              checks_phase: (eff.checks?.phase || []).join('\n'),
+              checks_full: (eff.checks?.full || []).join('\n'),
+              checks_required: (eff.checks?.required || []).join('\n'),
+              workspace: eff.runtime?.workspace || 'worktree',
+              setup: eff.runtime?.setup || '',
+              env_files: (eff.runtime?.env_files || []).join('\n'),
+              dev: eff.runtime?.dev || '',
+              url: eff.runtime?.url || '',
+              port: Boolean(eff.runtime?.port),
+              data_dir: Boolean(eff.runtime?.data_dir),
+              finish_how: eff.finish?.how || 'ff-only',
+              finish_target: eff.finish?.target || 'main',
+              route_grill: eff.route?.grill || 'ask',
+              route_prototype: eff.route?.prototype || 'ask',
+            };
+            envForm.value = {
+              path: env.path || '',
+              env: Object.entries(env.env || {}).map(([key, value]) => ({ key, value: String(value) })),
+              accounts: Object.entries(env.accounts || {}).map(([key, value]) => ({ key, value: String(value) })),
+            };
+            knowledgeForm.value = {
+              agents_md: kn.agents_md || '',
+              lessons_md: kn.lessons_md || '',
+            };
+          } catch (err) {
+            drawerStatus.value = { ok: false, text: err.message || 'Could not load project settings.' };
+          } finally {
+            settingsLoading.value = false;
+          }
+        }
+
+        async function saveActiveSettingsTab() {
+          drawerBusy.value = true;
+          drawerStatus.value = null;
+          try {
+            if (settingsTab.value === 'agents' || settingsTab.value === 'runtime') {
+              const executors = {};
+              for (const r of EXECUTOR_ROLES) {
+                const v = projectForm.value.executors[r.key];
+                if (v && (v.provider || v.model || v.effort)) {
+                  executors[r.key] = {
+                    ...(v.provider ? { provider: v.provider } : {}),
+                    ...(v.model ? { model: v.model.trim() } : {}),
+                    ...(v.effort ? { effort: v.effort } : {}),
+                  };
+                }
+              }
+              const res = await apiRequest('PUT', '/api/project/config', {
+                project: settingsProjectKey.value,
+                executors,
+                checks: {
+                  phase: splitLines(projectForm.value.checks_phase),
+                  full: splitLines(projectForm.value.checks_full),
+                  required: splitLines(projectForm.value.checks_required),
+                },
+                runtime: {
+                  workspace: projectForm.value.workspace,
+                  setup: projectForm.value.setup,
+                  env_files: splitLines(projectForm.value.env_files),
+                  dev: projectForm.value.dev,
+                  url: projectForm.value.url,
+                  port: Boolean(projectForm.value.port),
+                  data_dir: Boolean(projectForm.value.data_dir),
+                },
+                finish: {
+                  how: projectForm.value.finish_how,
+                  target: projectForm.value.finish_target.trim() || 'main',
+                },
+                route: {
+                  grill: projectForm.value.route_grill,
+                  prototype: projectForm.value.route_prototype,
+                },
+              });
+              projectEffectiveExecutors.value = res.effective?.executors || projectEffectiveExecutors.value;
+              drawerStatus.value = { ok: true, text: 'Project configuration saved.' };
+            } else if (settingsTab.value === 'env') {
+              const envMap = {};
+              for (const row of envForm.value.env) {
+                if (row.key.trim()) envMap[row.key.trim()] = row.value;
+              }
+              const accMap = {};
+              for (const row of envForm.value.accounts) {
+                if (row.key.trim()) accMap[row.key.trim()] = row.value;
+              }
+              await apiRequest('PUT', '/api/project/env', {
+                project: settingsProjectKey.value,
+                env: envMap,
+                accounts: accMap,
+              });
+              drawerStatus.value = { ok: true, text: 'Local variables and secrets saved (0600).' };
+            } else if (settingsTab.value === 'knowledge') {
+              await apiRequest('PUT', '/api/project/knowledge', {
+                project: settingsProjectKey.value,
+                agents_md: knowledgeForm.value.agents_md,
+                lessons_md: knowledgeForm.value.lessons_md,
+              });
+              drawerStatus.value = { ok: true, text: 'AGENTS.md and lessons.md saved.' };
+            }
+            pollState(true);
+          } catch (err) {
+            drawerStatus.value = { ok: false, text: err.message || 'Could not save settings.' };
+          } finally {
+            drawerBusy.value = false;
+          }
+        }
+
+        async function openFactorySettings(factoryName) {
+          if (!factoryName) return;
+          roleTestResults.value = {};
+          factoryForm.value = { name: factoryName, executors: emptyExecutorsMap(), route_grill: 'ask', route_prototype: 'ask' };
+          await openAppDrawer('factory-settings');
+          if (!runnersInfo.value.length) loadTools();
+          try {
+            const res = await apiRequest('GET', '/api/factory/config?name=' + encodeURIComponent(factoryName));
+            const cfg = res.config || {};
+            const exMap = emptyExecutorsMap();
+            for (const r of EXECUTOR_ROLES) {
+              const cur = cfg.executors?.[r.key] || {};
+              exMap[r.key] = { provider: cur.provider || '', model: cur.model || '', effort: cur.effort || '' };
+            }
+            factoryForm.value = {
+              name: factoryName,
+              executors: exMap,
+              route_grill: cfg.route?.grill || 'ask',
+              route_prototype: cfg.route?.prototype || 'ask',
+            };
+          } catch (err) {
+            drawerStatus.value = { ok: false, text: err.message || 'Could not load factory configuration.' };
+          }
+        }
+        async function saveFactorySettings() {
+          drawerBusy.value = true;
+          drawerStatus.value = null;
+          try {
+            const executors = {};
+            for (const r of EXECUTOR_ROLES) {
+              const v = factoryForm.value.executors[r.key];
+              if (v && (v.provider || v.model || v.effort)) {
+                executors[r.key] = {
+                  ...(v.provider ? { provider: v.provider } : {}),
+                  ...(v.model ? { model: v.model.trim() } : {}),
+                  ...(v.effort ? { effort: v.effort } : {}),
+                };
+              }
+            }
+            await apiRequest('PUT', '/api/factory/config', {
+              name: factoryForm.value.name,
+              executors,
+              route: { grill: factoryForm.value.route_grill, prototype: factoryForm.value.route_prototype },
+            });
+            drawerStatus.value = { ok: true, text: 'Factory defaults saved.' };
+            pollState(true);
+          } catch (err) {
+            drawerStatus.value = { ok: false, text: err.message || 'Could not save factory defaults.' };
+          } finally {
+            drawerBusy.value = false;
+          }
+        }
+
+        async function openToolsDrawer() {
+          roleTestResults.value = {};
+          await openAppDrawer('tools');
+          await loadTools();
+        }
+        async function testRoleConfig(resultKey, overrideCfg, effectiveCfg) {
+          const provider = overrideCfg?.provider || effectiveCfg?.provider;
+          const model = overrideCfg?.model || effectiveCfg?.model || undefined;
+          const effort = overrideCfg?.effort || effectiveCfg?.effort || undefined;
+          if (!provider) {
+            roleTestResults.value = { ...roleTestResults.value, [resultKey]: { ok: false, text: 'Select a provider first.' } };
+            return;
+          }
+          toolTestingRole.value = resultKey;
+          try {
+            const res = await apiRequest('POST', '/api/tools/test', { provider, model, effort });
+            const ok = Boolean(res.ok);
+            const msg = ok
+              ? 'OK · ' + provider + (res.duration_ms ? ' (' + res.duration_ms + ' ms)' : '')
+              : (res.error || 'Connection test failed');
+            roleTestResults.value = { ...roleTestResults.value, [resultKey]: { ok, text: msg } };
+          } catch (err) {
+            roleTestResults.value = { ...roleTestResults.value, [resultKey]: { ok: false, text: err.message || 'Connection test failed.' } };
+          } finally {
+            toolTestingRole.value = '';
+          }
+        }
+
+        async function sendChatMessage(overrideText) {
+          if (!task.value) return;
+          const text = String(overrideText ?? chatDraft.value).trim();
+          if (!text || chatBusy.value) return;
+          chatError.value = '';
+          chatBusy.value = true;
+          if (overrideText === undefined) chatDraft.value = '';
+          try {
+            const endpoint = isPlannerStage.value ? '/api/tasks/chat' : '/api/tasks/manager';
+            await apiRequest('POST', endpoint, { project: task.value.project_key, task: task.value.id, text });
+            await pollState(true);
+            scrollChatsToBottom();
+          } catch (err) {
+            chatBusy.value = false;
+            chatError.value = err.message || 'Could not send message.';
+          }
+        }
+
+        async function runCurrentTask() {
+          if (!task.value) return;
+          actionBusy.value = true;
+          actionError.value = '';
+          try {
+            await apiRequest('POST', '/api/tasks/run', { project: task.value.project_key, task: task.value.id });
+            await pollState(true);
+          } catch (err) {
+            actionError.value = err.message || 'Could not start autonomous run.';
+          } finally {
+            actionBusy.value = false;
+          }
+        }
+        async function stopCurrentTask() {
+          if (!task.value) return;
+          actionBusy.value = true;
+          actionError.value = '';
+          try {
+            await apiRequest('POST', '/api/tasks/stop', { project: task.value.project_key, task: task.value.id });
+            liveActivity.value = '';
+            await pollState(true);
+          } catch (err) {
+            actionError.value = err.message || 'Could not stop run.';
+          } finally {
+            actionBusy.value = false;
+          }
+        }
+        async function triggerTaskAction(action, extra = {}) {
+          if (!task.value) return;
+          actionBusy.value = true;
+          actionError.value = '';
+          try {
+            await apiRequest('POST', '/api/tasks/action', { project: task.value.project_key, task: task.value.id, action, ...extra });
+            await pollState(true);
+          } catch (err) {
+            actionError.value = err.message || 'Action failed.';
+          } finally {
+            actionBusy.value = false;
+          }
+        }
+        async function submitJudgeAnswer() {
+          if (!judgeAnswerText.value.trim()) return;
+          const text = judgeAnswerText.value.trim();
+          await triggerTaskAction('judge_answer', { text, auto_run: true });
+          if (!actionError.value) judgeAnswerText.value = '';
+        }
+        async function submitAcceptanceNote() {
+          if (!noteText.value.trim()) return;
+          const text = noteText.value.trim();
+          await triggerTaskAction('note_add', { text, cause: noteCause.value });
+          if (!actionError.value) noteText.value = '';
+        }
+
         return {
           loading, connected, factories, projects, factoryGroups, allTasks, allNeedsHuman, visibleNeedsHuman, needsHumanTitle,
           selectedProjectKey, selectedTaskId, selectedTaskUid, selectedProject, activeProject, ambiguousTaskMatches,
           tasks, waitingTasks, runningTasks, archiveTasks, taskGroups, showArchive, toggleArchive,
-          task, sidebarMini, autoRefresh, toggleRefresh, projectHref, taskHref, selectProject, selectTask, followProject, followTask,
+          task, sidebarMini, theme, toggleTheme, autoRefresh, toggleRefresh, projectHref, taskHref, selectProject, selectTask, followProject, followTask,
           projectDotColor, taskBadge, taskStatusLabel,
           taskStages, viewedStage, currentViewState, panel, taskDialog, togglePanel, closePanel, closeOnBackdrop,
+          appDialog, appDrawer, drawerBusy, drawerStatus, openAppDrawer, closeAppDrawer, closeAppOnBackdrop,
+          openNewTaskDrawer, onNewTaskGoalInput, submitNewTask, newTaskForm, newTaskIdTouched,
+          openOnboardDrawer, submitOnboard, onboardForm,
+          openProjectSettings, saveActiveSettingsTab, settingsProjectKey, settingsFactoryName,
+          settingsTabs: SETTINGS_TABS, settingsTab, settingsLoading, executorRoles: EXECUTOR_ROLES,
+          projectForm, projectEffectiveExecutors, envForm, showSecretValues, knowledgeForm,
+          openFactorySettings, saveFactorySettings, factoryForm,
+          openToolsDrawer, loadTools, toolsList, toolsLoading, availableRunnerNames, allSuggestedModels, effortOptionsFor,
+          toolTestingRole, roleTestResults, testRoleConfig,
+          runningTaskUids, isTaskRunning, actionBusy, actionError, runCurrentTask, stopCurrentTask, triggerTaskAction,
+          openNotesCount, judgeAnswerText, submitJudgeAnswer, noteCause, noteCauses: NOTE_CAUSES, noteText, submitAcceptanceNote,
+          isPlannerStage, chatOpen, chatScroll, expandedChatScroll, taskMessages, chatBusy, liveActivity,
+          chatQuickPrompts, chatDraft, chatError, sendChatMessage, renderMarkdown,
           selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
           artifact, artifactLabel, selectArtifact, stageHistory, grill, manifest, manifestStatus, gateGuide, evidenceRefresh,

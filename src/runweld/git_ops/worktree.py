@@ -12,8 +12,9 @@ from typing import Any
 from runweld.errors import RunweldError
 from runweld.factory.config import read_local_secrets
 from runweld.factory.models import ProjectRef, TaskRef
-from runweld.git_ops.verify import git, git_common_dir, is_tracked_in_head, norm_rel
+from runweld.git_ops.verify import current_branch, git, git_common_dir, is_tracked_in_head, norm_rel, require_clean_tree
 from runweld.state import db
+from runweld.state.schema import validate_env_files, validate_workspace_mode
 
 EXCLUDE_MARKER = "# runweld:managed-agents"
 
@@ -68,12 +69,41 @@ def _link_factory_agents_if_safe(project: ProjectRef, tree: Path) -> list[str]:
     return ["AGENTS.md"]
 
 
-def create_task_worktree(project: ProjectRef, task_id: str, base: str) -> tuple[str, Path, list[str]]:
-    """Create a task worktree outside the target repo under `$RUNWELD_STATE_DIR/trees/<factory>/<slug>/<id>`."""
+def _copy_env_files(checkout: Path, tree: Path, env_files: list[str]) -> list[str]:
+    """Copy configured untracked/ignored env files from source checkout into the task worktree."""
+    copied: list[str] = []
+    src_root = checkout.resolve()
+    dst_root = tree.resolve()
+    if src_root == dst_root:
+        return copied
+    for rel in validate_env_files(env_files):
+        src = (src_root / rel)
+        if src.is_symlink() or not src.is_file():
+            continue
+        try:
+            src.resolve().relative_to(src_root)
+        except ValueError:
+            continue
+        dst = dst_root / rel
+        if dst.exists() or dst.is_symlink():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        copied.append(norm_rel(rel))
+    return copied
+
+
+def create_task_workspace(
+    project: ProjectRef,
+    task_id: str,
+    base: str,
+    *,
+    workspace: str = "worktree",
+    env_files: list[str] | None = None,
+) -> tuple[str, Path, list[str], str | None]:
+    """Create a task workspace (external worktree or in-repo branch) and return (branch, tree, managed, original_branch)."""
+    mode = validate_workspace_mode(workspace)
     branch = f"runweld/{task_id}"
-    tree = project.trees_root / task_id
-    if tree.exists():
-        raise RunweldError("tree-exists", f"worktree path {tree} already exists", "choose a different task id")
     exists = git("show-ref", "--verify", "--quiet", f"refs/heads/{branch}", cwd=project.checkout, check=False).returncode == 0
     if exists:
         raise RunweldError(
@@ -81,10 +111,35 @@ def create_task_worktree(project: ProjectRef, task_id: str, base: str) -> tuple[
             f"branch {branch!r} already exists",
             "choose a different task id or delete the old branch",
         )
+
+    if mode == "branch":
+        for existing_ref, existing_st in db.list_tasks(project_id=project.id):
+            if existing_st.get("status") == "active" and existing_st.get("workspace") == "branch":
+                raise RunweldError(
+                    "branch-workspace-busy",
+                    f"active branch-mode task `{existing_ref.task_id}` already occupies {project.checkout}",
+                    "finish/cancel it first or use `--workspace worktree` for parallel tasks",
+                )
+        require_clean_tree(project.checkout)
+        orig_branch = current_branch(project.checkout)
+        git("checkout", "-b", branch, base, cwd=project.checkout)
+        return branch, project.checkout.resolve(), [], orig_branch
+
+    tree = project.trees_root / task_id
+    if tree.exists():
+        raise RunweldError("tree-exists", f"worktree path {tree} already exists", "choose a different task id")
     tree.parent.mkdir(parents=True, exist_ok=True)
     git("worktree", "add", "-b", branch, str(tree), base, cwd=project.checkout)
     managed = _link_factory_agents_if_safe(project, tree)
-    return branch, tree.resolve(), managed
+    if env_files:
+        managed.extend(_copy_env_files(project.checkout, tree, list(env_files)))
+    return branch, tree.resolve(), managed, None
+
+
+def create_task_worktree(project: ProjectRef, task_id: str, base: str) -> tuple[str, Path, list[str]]:
+    """Create a task worktree outside the target repo under `$RUNWELD_STATE_DIR/trees/<factory>/<slug>/<id>`."""
+    branch, tree, managed, _orig = create_task_workspace(project, task_id, base, workspace="worktree")
+    return branch, tree, managed
 
 
 def _ignored_files(tree: Path) -> set[str]:
@@ -192,8 +247,17 @@ def cleanup_task_worktree(task_ref: TaskRef, state: dict[str, Any]) -> list[str]
     alloc = state.get("alloc") or {}
     setup_files = set(alloc.get("setup_files") or [])
     managed_files = set(alloc.get("managed_files") or [])
+    is_branch_mode = (
+        state.get("workspace") == "branch"
+        or tree.resolve() == task_ref.project.checkout.resolve()
+    )
 
-    if tree.is_dir():
+    if is_branch_mode:
+        if tree.is_dir() and current_branch(tree) == state.get("branch"):
+            target = state.get("original_branch") or ((state.get("run") or {}).get("finish") or {}).get("target") or "main"
+            if git("show-ref", "--verify", "--quiet", f"refs/heads/{target}", cwd=tree, check=False).returncode == 0:
+                git("checkout", target, cwd=tree, check=False)
+    elif tree.is_dir():
         ignored = _ignored_files(tree)
         disposable = {p for p in ignored if _is_disposable_cache(p)}
         unknown = sorted(ignored - setup_files - managed_files - disposable)

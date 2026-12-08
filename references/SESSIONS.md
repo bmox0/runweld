@@ -40,17 +40,17 @@ Record transitions without duplicate reports.
 Present the `CLI plan review` summary in chat with summary, plan and run links,
 available prototypes, screenshots, bug cause and evidence. Explain changes on
 reapproval. Record one decision per revision.
-A separate start instruction chooses **herdr**, a **native independent
-session**, or **manual handoff** and authorizes `CLI build start <plan>`.
-Repeat to see the existing assignments.
+Approving the plan immediately opens `build` in the same session or in the
+Runweld engine. Optional separate-session resume coordinates remain available
+via `CLI task handoff <id>` (`native`, `manual`, or `local`).
 Record plan/run/build-skill paths, tree, session IDs, contact/channel and
 the human's language beside the plan. Approval records acceptance authority.
 Tracked documents and examples follow comparable project documents' language.
-The coordinator owns phase/build/gate transitions; workers retain prescribed
+The coordinator or engine owns phase/build/gate transitions; workers retain prescribed
 reporting, verdict and land commands. A controller only relays unless granted
 acceptance authority; it cannot approve its own result.
 
-Resume with `CLI next` or `CLI next --plan <plan>`. Add `--details` for paths
+Resume with `CLI next` or `CLI next <id>`. Add `--details` for paths
 and reports or `--json` for exact actions. Check the writer, reports and Git
 before resending. Timeout, idle, delivery and prompts imply no approval or completion.
 Retain role, brief, assignment, executor, tree, contact, reporting and pending
@@ -61,20 +61,6 @@ write-capable jobs are confirmed stopped. An unreachable or unknown attempt
 blocks replacement; CLI locks do not stop delayed reports/commits. Report an
 exit before restart. Give the same role an updated brief with verified progress,
 existing reports and pending answers, then resume the existing assignment.
-
-## Conditional herdr mechanics
-
-Only for herdr, read its installed skill and `herdr --skill`.
-
-```sh
-herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label "Build" --no-focus
-```
-
-Before dispatch, check the returned IDs from Herdr with the pinned
-`CLI handoff herdr <plan> --workspace ID --pane ID`. Use `--agent NAME` for
-continuation. Launch with the assigned pair and brief. After waits inspect `herdr agent get` and
-`herdr agent read`; idle alone establishes no gate. Other topologies retain
-the same contract through native identifiers/channels.
 
 ## Questions and acceptance
 

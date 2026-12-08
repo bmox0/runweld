@@ -19,12 +19,15 @@ from runweld.factory.models import ProjectRef, TaskRef
 from runweld.git_ops.verify import current_checkout_root, project_root
 from runweld.state import db
 from runweld.state.schema import (
+    ALL_EXECUTOR_KEYS,
     EXECUTOR_ROLES,
     FINISH_MODES,
     SCHEMA_VERSION,
+    validate_env_files,
     validate_executors,
     validate_route,
     validate_task_id,
+    validate_workspace_mode,
 )
 
 TASK_RUN_FILENAME = "run.toml"
@@ -142,8 +145,10 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
         f"release = {_toml_val(str(rel))}",
         "",
     ]
-    for role in EXECUTOR_ROLES:
-        ec = cfg.get("executors", {}).get(role, {})
+    for role in ALL_EXECUTOR_KEYS:
+        ec = cfg.get("executors", {}).get(role)
+        if not isinstance(ec, dict) or not ec:
+            continue
         lines.append(f"[executors.{role}]")
         for key in ("provider", "model", "effort"):
             if key in ec and ec[key] is not None:
@@ -163,6 +168,10 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     lines.append(f"setup = {_toml_val(runtime.get('setup', ''))}")
     lines.append(f"port = {_toml_val(bool(runtime.get('port', False)))}")
     lines.append(f"data_dir = {_toml_val(bool(runtime.get('data_dir', False)))}")
+    if runtime.get("workspace") and runtime.get("workspace") != "worktree":
+        lines.append(f"workspace = {_toml_val(str(runtime['workspace']))}")
+    if runtime.get("env_files"):
+        lines.append(f"env_files = {_toml_val(list(runtime['env_files']))}")
     if runtime.get("dev"):
         lines.append(f"dev = {_toml_val(runtime['dev'])}")
     if runtime.get("url"):
@@ -221,6 +230,8 @@ def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
             "fix the task's `run.toml` before proceeding",
         )
 
+    workspace_mode = validate_workspace_mode(runtime.get("workspace")) if isinstance(runtime, dict) else "worktree"
+    env_files = validate_env_files(runtime.get("env_files")) if isinstance(runtime, dict) else []
     out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "release": str(data.get("release") or __version__),
@@ -235,6 +246,8 @@ def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
             "setup": str(runtime.get("setup", "")),
             "port": bool(runtime.get("port", False)),
             "data_dir": bool(runtime.get("data_dir", False)),
+            "workspace": workspace_mode,
+            "env_files": env_files,
             **({"dev": str(runtime["dev"])} if runtime.get("dev") else {}),
             **({"url": str(runtime["url"])} if runtime.get("url") else {}),
         },
@@ -330,9 +343,14 @@ def infer_task_from_cwd(cwd: Path | None = None) -> TaskRef | None:
     if wt_root is not None:
         found = db.get_task_by_worktree(wt_root)
         if found is not None:
-            return found[0]
+            tref, st = found
+            is_branch_checkout = tref.worktree.resolve() == tref.project.checkout.resolve()
+            if not is_branch_checkout or st.get("status") == "active":
+                return tref
     # Fallback: walk ancestor match against known worktrees if .git is temporarily unavailable.
-    for task_ref, _st in db.list_tasks():
+    for task_ref, st in db.list_tasks():
+        if task_ref.worktree.resolve() == task_ref.project.checkout.resolve() and st.get("status") != "active":
+            continue
         try:
             here.relative_to(task_ref.worktree.resolve())
             return task_ref

@@ -41,7 +41,7 @@ Inside a task worktree, both project and `TASK_ID` are auto-detected from `cwd`.
 
 ## Global desktop dashboard daemon
 
-Run `runweld ui` to start (or connect to) the single loopback daemon on `127.0.0.1:7340` and open the multi-project Cockpit. Manage it with `runweld ui start`, `runweld ui status`, `runweld ui stop`, `runweld ui open [TASK_ID]`, or run it in the foreground with `runweld ui serve --port <N>`.
+Run `runweld ui` to start (or connect to) the single loopback daemon on `127.0.0.1:7340` and open Runweld UI. Manage it with `runweld ui start`, `runweld ui status`, `runweld ui stop`, `runweld ui open [TASK_ID]`, or run it in the foreground with `runweld ui serve --port <N>`.
 
 The dashboard reads `runweld.db` across all factories and projects without mutating state or repositories, surfaces **Needs Human** items globally, preserves English UI controls alongside verbatim project-authored artifacts, sandboxes HTML previews, and supports commit patch inspection and download (plus Ghostty Git editor launch on macOS).
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,39 @@ def _format_executor(ec: dict[str, Any] | None) -> str:
     if ec.get("effort"):
         parts.append(str(ec["effort"]))
     return " · ".join(parts)
+
+
+def _parse_iso(ts: str | None) -> float | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _compute_attempt_totals(attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    agent_seconds = 0.0
+    input_tokens = 0
+    output_tokens = 0
+    cached_tokens = 0
+    for a in attempts:
+        input_tokens += int(a.get("input_tokens") or 0)
+        output_tokens += int(a.get("output_tokens") or 0)
+        cached_tokens += int(a.get("cached_tokens") or 0)
+        start = _parse_iso(a.get("started_at"))
+        end = _parse_iso(a.get("ended_at")) or (now_ts if a.get("status") == "running" else None)
+        if start is not None and end is not None and end >= start:
+            agent_seconds += end - start
+    return {
+        "runs_count": len(attempts),
+        "agent_seconds": round(agent_seconds, 1),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cached_tokens": cached_tokens,
+        "total_tokens": input_tokens + output_tokens,
+    }
 
 
 def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
@@ -110,6 +144,10 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
             if stage in stage_history:
                 stage_history[stage].append(index)
 
+    attempts = db.list_attempts(task_ref.pk)
+    totals = _compute_attempt_totals(attempts)
+    messages = db.list_messages(task_ref.pk)
+
     return {
         "uid": task_ref.full_id,
         "project_key": task_ref.project.key,
@@ -121,6 +159,7 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         "bug": bool(st.get("bug", False)),
         "status": st.get("status", "active"),
         "stage": st.get("stage", "grill"),
+        "workspace": st.get("workspace", "worktree"),
         "created_at": st.get("created_at"),
         "branch": st.get("branch", ""),
         "base": (st.get("base") or "")[:12],
@@ -130,6 +169,10 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
             "primary": _format_executor(executors.get("primary")),
             "secondary": _format_executor(executors.get("secondary")),
         },
+        "executors_raw": executors,
+        "attempts": attempts,
+        "totals": totals,
+        "messages": messages,
         "build_handoff": st.get("build_handoff"),
         "needs_human": needs_human,
         "checkpoint": first_ask.get("checkpoint") if first_ask else None,

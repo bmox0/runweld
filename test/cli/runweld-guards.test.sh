@@ -11,10 +11,10 @@ sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
 
-# 1. Exact 16-branch tree (7 base + 9 stages) and zero removed/legacy v8 commands
+# 1. Exact 18-branch tree (9 base + 9 stages) and zero removed/legacy v8 commands
 parser = build_parser()
 expected_l1 = {
-    "help", "factory", "project", "next", "task", "admin", "ui",
+    "help", "factory", "project", "next", "task", "admin", "ui", "run", "tools",
     "grill", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }
 assert set(parser.subcommand_map.keys()) == expected_l1, set(parser.subcommand_map.keys())
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as td:
     proto.write_text("<p>v1</p>\n", encoding="utf-8")
     run_cli(["prototype", "done", "--result", "Picked v1", "--artifact", str(proto)], cwd=tree, state_dir=sdir, check=True)
 
-    # Spec stage -> Plan stage -> editable run.toml binding -> Build stage herdr handoff + territory & grant enforcement
+    # Spec stage -> Plan stage -> editable run.toml binding -> single-session build + optional handoff + territory & grant enforcement
     run_toml = tdir / "run.toml"
     assert run_toml.is_file(), "task start must create editable <task>/run.toml"
     run_cli(["spec", "approve", "--none", "--reason", "Internal", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir, check=True)
@@ -148,61 +148,26 @@ with tempfile.TemporaryDirectory() as td:
     ex_frozen = json.loads(run_cli(["admin", "executor", "show", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert ex_frozen["executors"]["secondary"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
 
-    # Herdr handoff enforcement, non-herdr override approval, overwrite protection & full build/review/judge coverage
-    herdr_orch = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p1"}
-    herdr_build = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p2"}
-    nxt_herdr = json.loads(run_cli(["next", "--json"], cwd=tree, env=herdr_orch, state_dir=sdir, check=True).stdout)
-    nxt_cmds = [a.get("command") or "" for a in nxt_herdr["actions"]]
-    assert any("herdr tab create" in c for c in nxt_cmds)
-    assert any("runweld task handoff" in c for c in nxt_cmds)
-    assert any("herdr agent start" in c for c in nxt_cmds)
-    assert any("herdr agent prompt" in c for c in nxt_cmds)
+    # Single-session build works without any terminal-multiplexer handoff (even if HERDR env vars are present)
+    env_with_herdr = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p1"}
+    nxt_build = json.loads(run_cli(["next", "--json"], cwd=tree, env=env_with_herdr, state_dir=sdir, check=True).stdout)
+    nxt_cmds = [a.get("command") or "" for a in nxt_build["actions"]]
+    assert any("runweld build phase start 1" in c for c in nxt_cmds)
+    assert not any("herdr" in c for c in nxt_cmds)
 
-    res = run_cli(["build", "phase", "start", "1"], cwd=tree, env=herdr_orch, state_dir=sdir)
-    assert res.returncode != 0 and "handoff-required" in res.stderr
-    res = run_cli(["task", "handoff", "--kind", "local", "--note", "self-approved"], cwd=tree, env=herdr_orch, state_dir=sdir)
-    assert res.returncode != 0 and "local-approval-required" in res.stderr
-    for bypass_kind in ("native", "manual"):
-        res = run_cli(["task", "handoff", "--kind", bypass_kind], cwd=tree, env=herdr_orch, state_dir=sdir)
-        assert res.returncode != 0 and "herdr-override-approval-required" in res.stderr, res.stderr
-        res = run_cli(["task", "handoff", "--kind", bypass_kind, "--by", "Oleg", "--words", "ok"], cwd=tree, env=herdr_orch, state_dir=sdir)
-        assert res.returncode != 0 and "missing-override-note" in res.stderr, res.stderr
-    res = run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p1"], cwd=tree, env=herdr_orch, state_dir=sdir)
-    assert res.returncode != 0 and "same-herdr-pane" in res.stderr
-    ho = json.loads(run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p2", "--json"], cwd=tree, env=herdr_orch, state_dir=sdir, check=True).stdout)
+    # Optional neutral handoff recording & overwrite protection
+    ho = json.loads(run_cli(["task", "handoff", "--kind", "manual", "--note", "resume later", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
     assert Path(ho["brief"]).is_file() and "gpt-5-custom" in Path(ho["brief"]).read_text(encoding="utf-8")
-    # Same workspace+pane metadata update (adding --agent) MUST succeed without --force
-    ho2 = json.loads(run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p2", "--agent", "build-alpha", "--json"], cwd=tree, env=herdr_orch, state_dir=sdir, check=True).stdout)
-    assert ho2["build_handoff"]["agent"] == "build-alpha"
-    # Replacing handoff to another pane or different kind without --force MUST be refused
-    res = run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p3"], cwd=tree, env=herdr_orch, state_dir=sdir)
+    res = run_cli(["task", "handoff", "--kind", "native"], cwd=tree, state_dir=sdir)
     assert res.returncode != 0 and "handoff-exists" in res.stderr, res.stderr
-    res = run_cli(["task", "handoff", "--kind", "local", "--by", "Oleg", "--words", "ok", "--note", "retry"], cwd=tree, env=herdr_orch, state_dir=sdir)
-    assert res.returncode != 0 and "handoff-exists" in res.stderr, res.stderr
-    # Replacing with --force MUST succeed (e.g., dead tab recovery)
-    run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p3", "--force"], cwd=tree, env=herdr_orch, state_dir=sdir, check=True)
-    run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p2", "--agent", "build-alpha", "--force"], cwd=tree, env=herdr_orch, state_dir=sdir, check=True)
-
-    # Orchestrator pane MUST be blocked on build start/phase/grant/decision/review start
-    for orch_cmd in (
-        ["build", "start"],
-        ["build", "phase", "start", "1"],
-        ["build", "phase", "brief", "1"],
-        ["build", "phase", "report", "1", "--became", "x", "--commit", "HEAD"],
-        ["build", "phase", "done", "1"],
-        ["build", "grant", "1", "README.md"],
-        ["build", "decision", "--question", "q", "--from", "s", "--answer", "a", "--why", "w", "--cost", "low"],
-        ["review", "start"],
-    ):
-        res = run_cli(orch_cmd, cwd=tree, env=herdr_orch, state_dir=sdir)
-        assert res.returncode != 0 and "wrong-herdr-pane" in res.stderr, f"expected wrong-herdr-pane for {orch_cmd}: {res.stderr}"
+    run_cli(["task", "handoff", "--kind", "native", "--agent", "agy", "--force"], cwd=tree, state_dir=sdir, check=True)
 
     # Grant to waiting phase MUST be refused
-    res = run_cli(["build", "grant", "1", "README.md"], cwd=tree, env=herdr_build, state_dir=sdir)
+    res = run_cli(["build", "grant", "1", "README.md"], cwd=tree, env=env_with_herdr, state_dir=sdir)
     assert res.returncode != 0 and "phase-not-active" in res.stderr
 
     # Territory violation on phase done MUST be refused until granted
-    run_cli(["build", "phase", "start", "1"], cwd=tree, env=herdr_build, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "start", "1"], cwd=tree, env=env_with_herdr, state_dir=sdir, check=True)
     (tree / "README.md").write_text("# Edited\n", encoding="utf-8")
     git_run(["add", "README.md"], cwd=tree)
     git_run(["commit", "-m", "touch outside"], cwd=tree)
@@ -282,28 +247,11 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["review", "start"], cwd=tree_b, state_dir=sdir, check=True)
     assert (tree_b / "docs" / "spec").is_dir()
 
-    # Unapproved non-herdr handoff recorded outside Herdr MUST still be blocked inside Herdr
-    run_cli(["task", "handoff", "--kind", "native"], cwd=tree_b, state_dir=sdir, check=True)
-    for blocked_cmd in (
-        ["review", "brief"],
-        ["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0"],
-        ["judge", "brief"],
-    ):
-        r_un = run_cli(blocked_cmd, cwd=tree_b, env=herdr_orch, state_dir=sdir)
-        assert r_un.returncode != 0 and "handoff-override-unapproved" in r_un.stderr, f"expected handoff-override-unapproved for {blocked_cmd}: {r_un.stderr}"
-
-    # Replacing with a real herdr handoff enforces pane ownership across review & judge, and routes orchestrator `next` to wait
-    run_cli(["task", "handoff", "--kind", "herdr", "--workspace", "w1", "--pane", "w1:p2", "--agent", "build-beta", "--force"], cwd=tree_b, env=herdr_orch, state_dir=sdir, check=True)
-    for blocked_cmd in (
-        ["review", "brief"],
-        ["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0"],
-        ["review", "verify", "brief"],
-        ["judge", "brief"],
-    ):
-        r_wp = run_cli(blocked_cmd, cwd=tree_b, env=herdr_orch, state_dir=sdir)
-        assert r_wp.returncode != 0 and "wrong-herdr-pane" in r_wp.stderr, f"expected wrong-herdr-pane for {blocked_cmd}: {r_wp.stderr}"
-    nxt_rev_orch = json.loads(run_cli(["next", "--json"], cwd=tree_b, env=herdr_orch, state_dir=sdir, check=True).stdout)
-    assert len(nxt_rev_orch["actions"]) == 1 and nxt_rev_orch["actions"][0]["kind"] == "wait"
+    # Review commands work directly in the same session regardless of HERDR env vars
+    run_cli(["review", "brief"], cwd=tree_b, env=env_with_herdr, state_dir=sdir, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0"], cwd=tree_b, env=env_with_herdr, state_dir=sdir, check=True)
+    nxt_rev = json.loads(run_cli(["next", "--json"], cwd=tree_b, env=env_with_herdr, state_dir=sdir, check=True).stdout)
+    assert all(a["kind"] != "wait" for a in nxt_rev["actions"])
 
     (tdir_b / "spec.md").write_text(spec_v2 + "\n<!-- drifted in review -->\n", encoding="utf-8")
     sa_drift = run_cli(["spec", "apply"], cwd=tree_b, state_dir=sdir)

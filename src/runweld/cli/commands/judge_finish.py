@@ -18,7 +18,6 @@ from runweld.cli.commands.build_review import (
 )
 from runweld.engine.machine import (
     record_history,
-    require_build_handoff_in_herdr,
     require_registered,
     require_stage,
     transition,
@@ -41,10 +40,12 @@ from runweld.git_ops.verify import (
 )
 from runweld.git_ops.worktree import cleanup_task_worktree
 from runweld.guides.loader import load_role_guide, load_stage_guide
+from runweld.prompts import render_prompt
 from runweld.state.schema import (
     NOTE_CAUSES,
     require_nonempty,
     require_single_line,
+    resolve_role_executor,
     utc_now,
 )
 from runweld.state.store import (
@@ -96,7 +97,6 @@ def cmd_judge_brief(args: Any) -> int:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "review", "judge")
-    require_build_handoff_in_herdr(task_ref, st)
     tree = task_worktree_path(task_ref, st)
     require_on_branch(tree, st["branch"])
     cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(args.note))
@@ -109,38 +109,28 @@ def cmd_judge_brief(args: Any) -> int:
             f"record the human's answer explicitly via `runweld judge answer {tid} --text \"...\"`",
         )
 
-    prim = st["run"]["executors"]["primary"]
+    ec = resolve_role_executor(st["run"], "judge")
+    ec_label = " / ".join(p for p in (ec.get("provider"), ec.get("model"), ec.get("effort")) if p)
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
     open_items = open_defects_and_failures(st, cycle, cur_head)
     brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
-    content = "\n".join(
-        [
-            f"# Judge Brief — Task `{tid}` · Cycle {cycle['id']}",
-            "",
-            f"- **Executor (primary):** {prim['provider']} / {prim['model']}",
-            f"- **Worktree:** `{tree}` (branch `{st['branch']}`, HEAD `{cur_head}`)",
-            f"- **Gate level:** {cycle['gate_level']}",
-            f"- **Spec file:** `{tdir / 'spec.md'}`",
-            f"- **Plan file:** `{tdir / 'plan.md'}`",
-            *knowledge_lines,
-            *(["- **Human answer to question:** " + pq["answer"]] if pq and pq.get("answer") else []),
-            *(["- **Evidence note:** " + args.note] if args.note else []),
-            "",
-            "## Open items requiring decision",
-            *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
-            "",
-            "## Verdict commands",
-            f"- `runweld judge verdict pass {tid} --report \"...\" --engine <name> --predicted pass|round`",
-            f"- `runweld judge verdict round {tid} --report \"...\" --note \"text\" <cause> [--question \"...\"]`",
-            f"- `runweld judge verdict question {tid} --report \"...\" --question \"...\"`",
-            f"- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report \"...\"`",
-            "",
-            "---",
-            "",
-            load_role_guide("judge").strip(),
-            "",
-        ]
+    content = render_prompt(
+        "judge",
+        task_id=tid,
+        cycle_id=cycle["id"],
+        executor=ec_label,
+        worktree=str(tree),
+        branch=st["branch"],
+        head=cur_head,
+        gate_level=cycle["gate_level"],
+        spec_file=str(tdir / "spec.md"),
+        plan_file=str(tdir / "plan.md"),
+        knowledge_block="\n".join(knowledge_lines),
+        question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
+        note_block=(f"- **Evidence note:** {args.note}" if args.note else ""),
+        items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+        role_guide=load_role_guide("judge").strip(),
     )
     atomic_write_text(brief_path, content)
     return _emit(
@@ -149,11 +139,11 @@ def cmd_judge_brief(args: Any) -> int:
             "cycle": cycle["id"],
             "head": cur_head,
             "brief": str(brief_path),
-            "executor": prim,
+            "executor": ec,
             "project_knowledge": project_knowledge_summary(knowledge),
         },
         as_json=args.json,
-        lines=[f"Wrote judge brief (primary): {brief_path}"],
+        lines=[f"Wrote judge brief (judge): {brief_path}"],
     )
 
 
@@ -190,7 +180,6 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
 
     with mutate_state(task_ref) as st:
         require_stage(st, "review", "judge")
-        require_build_handoff_in_herdr(task_ref, st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         cycle = _current_cycle(st)
@@ -364,7 +353,6 @@ def cmd_judge_land_backup(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
-        require_build_handoff_in_herdr(task_ref, st)
         last = _require_judge_passed(st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
@@ -397,7 +385,6 @@ def cmd_judge_land_verify(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
-        require_build_handoff_in_herdr(task_ref, st)
         last = _require_judge_passed(st)
         backup = _current_land_backup(st, last)
         if not backup:
@@ -434,7 +421,6 @@ def cmd_judge_land_accept_diff(args: Any) -> int:
     note = require_nonempty(args.note, "--note")
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
-        require_build_handoff_in_herdr(task_ref, st)
         last = _require_judge_passed(st)
         backup = _current_land_backup(st, last)
         if not backup:
@@ -461,7 +447,6 @@ def cmd_judge_land_revert(args: Any) -> int:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge", "human-gate")
-        require_build_handoff_in_herdr(task_ref, st)
         backups = st["judge"]["land"]["backups"]
         if not backups:
             raise RunweldError("no-backup", "no land backup to revert to")

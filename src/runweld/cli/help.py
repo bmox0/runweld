@@ -25,14 +25,16 @@ Usage:
 Start here:
   runweld next [TASK_ID] [-p PROJECT] [--details] [--json]   See current stage, actions, and instructions
 
-Base commands (7):
+Base commands (9):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
   factory      Manage git-backed factory knowledge repos (`init`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
   next         Route to what is due next (auto-detects task in worktree or summarizes globally)
   task         Manage tasks (`start`, `list`, `status`, `setup`, `path`, `handoff`, `complete`, `cancel`)
   admin        CLI & config tools (`update cli`, `run show|check`, `executor show`)
-  ui           Global multi-project desktop dashboard daemon (`ui [start|stop|status|serve|open]`)
+  ui           Global multi-project Runweld UI daemon (`ui [start|stop|status|serve|open]`)
+  run          Autonomously drive an approved task through parallel build, review, and judge
+  tools        Probe and test installed CLI runners (`check`, `test <provider>`)
 
 Workflow stages (9, strictly ordered by State Machine):
   grill        Stage 1: feature interview (`start|save|done|skip|guide`) or bug repro (`bug start|save|done|guide`)
@@ -72,10 +74,10 @@ AGENT_HELP = """# Runweld v9 Agent Guide
    - `spec` defines **what & why** (`spec.md` -> `docs/spec/`).
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs checks, code review, and E2E verify **in parallel**; record every check via `runweld review checks record`.
-6. Build-session isolation inside Herdr (`HERDR_WORKSPACE_ID` set):
-   - After `plan approve`, NEVER run `build`, `review`, or `judge` commands in the planning/orchestrator tab.
-   - Always launch a dedicated build tab: `herdr tab create` -> `runweld task handoff <id> --kind herdr --workspace <WS> --pane <PANE> --agent build-<id>` -> `herdr agent start` -> `herdr agent prompt`.
-   - Any non-`herdr` override (`local`/`native`/`manual`) inside Herdr requires explicit human approval (`--by`, `--words`, `--note`). Replacing an existing handoff requires `--force`.
+6. Single-session & autonomous execution:
+   - By default one task runs in a single session (or via the Runweld engine/UI) from `grill` through `finish`.
+   - Heavy implementation, review, verify, and judge work runs in isolated role contexts using the approved executors.
+   - Any task can be resumed from a fresh session at any stage with `runweld next <id> --details`.
 7. Human checkpoints: `project onboard`, `grill` / `grill bug`, `prototype`, `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
 8. Available guides (`runweld help guide <topic>`): {guides}
 9. Available roles (`runweld help role <name>`): {roles}

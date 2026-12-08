@@ -1,0 +1,465 @@
+"""Active REST API handlers and async orchestrator bridge for `runweld ui`."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import threading
+from typing import Any
+
+from runweld.cli.commands import base as cmd_base
+from runweld.cli.commands import build_review, discovery, factory as cmd_factory, judge_finish, spec_plan
+from runweld.engine.runner import TaskOrchestrator
+from runweld.errors import RunweldError
+from runweld.factory.config import (
+    load_effective_project_config,
+    load_project_knowledge,
+    read_factory_config,
+    read_local_secrets,
+    read_project_file,
+    write_factory_config,
+    write_local_secrets,
+    write_project_file,
+)
+from runweld.factory.models import ProjectRef, TaskRef
+from runweld.git_ops.verify import head_sha
+from runweld.runners import DEFAULT_REGISTRY, test_runner_connection
+from runweld.state import db
+from runweld.state.schema import (
+    ALL_EXECUTOR_KEYS,
+    FINISH_MODES,
+    NAMED_AGENT_ROLES,
+    NOTE_CAUSES,
+    validate_env_files,
+    validate_executors,
+    validate_route,
+    validate_workspace_mode,
+)
+from runweld.state.store import (
+    TASK_RUN_FILENAME,
+    atomic_write_text,
+    effective_task_run,
+    load_state,
+    read_task_run_toml,
+    task_worktree_path,
+)
+
+
+class AsyncOrchestratorRuntime:
+    """Runs `TaskOrchestrator` on a dedicated background asyncio event loop thread."""
+
+    def __init__(self) -> None:
+        self.orchestrator = TaskOrchestrator()
+        self.orchestrator.recover()
+        self._loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run_loop, name="runweld-ui-loop", daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=5.0)
+
+    def _run_loop(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        self._ready.set()
+        self._loop.run_forever()
+
+    def run_sync(self, coro: Any, *, timeout: float = 60.0) -> Any:
+        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return fut.result(timeout=timeout)
+
+    def submit(self, coro: Any) -> None:
+        asyncio.run_coroutine_threadsafe(coro, self._loop)
+
+    def start_task(self, task_ref: TaskRef) -> bool:
+        async def _kick() -> bool:
+            if self.orchestrator.is_running(task_ref.full_id):
+                return False
+            self.orchestrator.start_background(task_ref)
+            return True
+
+        return bool(self.run_sync(_kick(), timeout=5.0))
+
+    def stop_task(self, task_uid: str) -> bool:
+        async def _stop() -> bool:
+            return self.orchestrator.stop_task(task_uid)
+
+        return bool(self.run_sync(_stop(), timeout=5.0))
+
+    def running_task_uids(self) -> list[str]:
+        return [uid for uid, t in list(self.orchestrator._running.items()) if not t.done()]
+
+    def close(self) -> None:
+        for uid in list(self.orchestrator._cancels.keys()):
+            self.stop_task(uid)
+        if self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=3.0)
+
+
+def resolve_project_by_key(project_key: str) -> ProjectRef:
+    if not project_key or "/" not in project_key:
+        raise RunweldError("bad-project", f"invalid project key {project_key!r} (expected <factory>/<slug>)")
+    fname, slug = project_key.split("/", 1)
+    pref = db.get_project_by_key(fname, slug)
+    if pref is None:
+        raise RunweldError("no-project", f"project {project_key!r} is not linked")
+    return pref
+
+
+def resolve_task_by_key(project_key: str | None, task_id: str) -> TaskRef:
+    if project_key:
+        pref = resolve_project_by_key(project_key)
+        found = db.get_task(pref.id, task_id)
+        if found is None:
+            raise RunweldError("no-task", f"task {task_id!r} not found in {project_key}")
+        return found[0]
+    matches = [tref for tref, _st in db.list_tasks() if tref.task_id == task_id]
+    if len(matches) != 1:
+        raise RunweldError("no-task", f"task {task_id!r} not found or ambiguous")
+    return matches[0]
+
+
+def _run_cli_sync(args: list[str], *, cwd: Path) -> tuple[int, str, str]:
+    import os
+    import subprocess
+    from runweld.guides.loader import package_repo_root
+    from runweld.runners.base import clean_subprocess_env
+
+    bin_path = str((package_repo_root() / "bin" / "runweld").resolve())
+    env = clean_subprocess_env({"RUNWELD_STATE_DIR": os.environ["RUNWELD_STATE_DIR"]} if os.environ.get("RUNWELD_STATE_DIR") else None)
+    proc = subprocess.run(
+        [bin_path, *args],
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _run_cli_json(args: list[str], *, cwd: Path) -> Any:
+    code, out, err = _run_cli_sync([*args, "--json"], cwd=cwd)
+    if code != 0:
+        raise RunweldError("cli-error", (err or out).strip() or f"command exited {code}")
+    return json.loads(out) if out.strip() else {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Tools & Runners
+# ---------------------------------------------------------------------------
+
+def api_get_tools(runtime: AsyncOrchestratorRuntime) -> dict[str, Any]:
+    probes = runtime.run_sync(DEFAULT_REGISTRY.probe_all(), timeout=15.0)
+    return {
+        "tools": [p.to_dict() for p in probes],
+        "runners": DEFAULT_REGISTRY.describe_all(),
+    }
+
+
+def api_test_tool(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
+    provider = str(body.get("provider") or "").strip()
+    if not provider:
+        raise RunweldError("missing-provider", "provider is required")
+    return runtime.run_sync(
+        test_runner_connection(
+            provider,
+            model=body.get("model") or None,
+            effort=body.get("effort") or None,
+        ),
+        timeout=65.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Factory & Project Settings / Env / Knowledge
+# ---------------------------------------------------------------------------
+
+def api_get_factory_config(name: str) -> dict[str, Any]:
+    fref = db.get_factory(name)
+    if fref is None:
+        raise RunweldError("no-factory", f"factory {name!r} not found")
+    cfg = read_factory_config(fref, required=True)
+    assert cfg is not None
+    return {"name": fref.name, "path": str(fref.root), "config": cfg}
+
+
+def api_put_factory_config(body: dict[str, Any]) -> dict[str, Any]:
+    name = str(body.get("name") or "").strip()
+    fref = db.get_factory(name)
+    if fref is None:
+        raise RunweldError("no-factory", f"factory {name!r} not found")
+    existing = read_factory_config(fref, required=True) or {}
+    cfg = dict(existing)
+    if "executors" in body:
+        problems = validate_executors(body["executors"])
+        if problems:
+            raise RunweldError("bad-executors", "; ".join(problems))
+        cfg["executors"] = body["executors"]
+    if "route" in body:
+        cfg["route"] = validate_route(body["route"])
+    write_factory_config(fref, cfg)
+    return {"ok": True, "name": fref.name, "config": read_factory_config(fref, required=True)}
+
+
+def api_get_project_config(project_key: str) -> dict[str, Any]:
+    pref = resolve_project_by_key(project_key)
+    raw = read_project_file(pref, required=True) or {}
+    effective = load_effective_project_config(pref, required=True)
+    return {
+        "project": pref.key,
+        "path": str(pref.checkout),
+        "raw": raw,
+        "effective": effective,
+    }
+
+
+def api_put_project_config(body: dict[str, Any]) -> dict[str, Any]:
+    pref = resolve_project_by_key(str(body.get("project") or ""))
+    existing = read_project_file(pref, required=True) or {"slug": pref.slug}
+    cfg = dict(existing)
+    cfg["slug"] = pref.slug
+
+    if "executors" in body:
+        ex = body["executors"] or {}
+        if not isinstance(ex, dict):
+            raise RunweldError("bad-executors", "executors must be an object")
+        cleaned: dict[str, Any] = {}
+        for k, v in ex.items():
+            if k not in ALL_EXECUTOR_KEYS:
+                raise RunweldError("bad-executors", f"unknown executor key {k!r}")
+            if isinstance(v, dict) and any(v.get(f) for f in ("provider", "model", "effort")):
+                cleaned[k] = {f: str(v[f]).strip() for f in ("provider", "model", "effort") if v.get(f)}
+        cfg["executors"] = cleaned
+
+    if "checks" in body and isinstance(body["checks"], dict):
+        ck = body["checks"]
+        cfg["checks"] = {
+            "phase": [str(x).strip() for x in (ck.get("phase") or []) if str(x).strip()],
+            "full": [str(x).strip() for x in (ck.get("full") or []) if str(x).strip()],
+            "required": [str(x).strip() for x in (ck.get("required") or []) if str(x).strip()],
+            **({"build": str(ck["build"]).strip()} if ck.get("build") else {}),
+        }
+
+    if "runtime" in body and isinstance(body["runtime"], dict):
+        rt = body["runtime"]
+        cfg["runtime"] = {
+            "setup": str(rt.get("setup") or ""),
+            "port": bool(rt.get("port", False)),
+            "data_dir": bool(rt.get("data_dir", False)),
+            "workspace": validate_workspace_mode(rt.get("workspace")),
+            "env_files": validate_env_files(rt.get("env_files") or []),
+            **({"dev": str(rt["dev"]).strip()} if rt.get("dev") else {}),
+            **({"url": str(rt["url"]).strip()} if rt.get("url") else {}),
+        }
+
+    if "finish" in body and isinstance(body["finish"], dict):
+        fn = body["finish"]
+        how = str(fn.get("how") or "ff-only")
+        if how not in FINISH_MODES:
+            raise RunweldError("bad-finish", f"invalid finish.how {how!r}")
+        cfg["finish"] = {
+            "how": how,
+            "target": str(fn.get("target") or "main").strip() or "main",
+            "delete_backups": bool(fn.get("delete_backups", True)),
+            "delete_branch": bool(fn.get("delete_branch", True)),
+        }
+
+    if "route" in body:
+        cfg["route"] = validate_route(body["route"])
+
+    write_project_file(pref, cfg)
+    eff = load_effective_project_config(pref, required=True)
+    return {"ok": True, "project": pref.key, "effective": eff}
+
+
+def api_get_project_env(project_key: str) -> dict[str, Any]:
+    pref = resolve_project_by_key(project_key)
+    sec = read_local_secrets(pref)
+    return {
+        "project": pref.key,
+        "path": str(pref.local_secrets_path),
+        "env": dict(sec.get("env") or {}),
+        "accounts": dict(sec.get("accounts") or {}),
+        "notes": dict(sec.get("notes") or {}),
+    }
+
+
+def api_put_project_env(body: dict[str, Any]) -> dict[str, Any]:
+    pref = resolve_project_by_key(str(body.get("project") or ""))
+    env = body.get("env")
+    accounts = body.get("accounts")
+    notes = body.get("notes")
+    if env is not None and not isinstance(env, dict):
+        raise RunweldError("bad-env", "env must be a key-value map")
+    if accounts is not None and not isinstance(accounts, dict):
+        raise RunweldError("bad-accounts", "accounts must be a key-value map")
+    path = write_local_secrets(pref, env=env, accounts=accounts, notes=notes)
+    return {"ok": True, "project": pref.key, "path": str(path)}
+
+
+def api_get_project_knowledge(project_key: str) -> dict[str, Any]:
+    pref = resolve_project_by_key(project_key)
+    kn = load_project_knowledge(pref)
+    return {"project": pref.key, **kn}
+
+
+def api_put_project_knowledge(body: dict[str, Any]) -> dict[str, Any]:
+    pref = resolve_project_by_key(str(body.get("project") or ""))
+    if "agents_md" in body and body["agents_md"] is not None:
+        atomic_write_text(pref.agents_path, str(body["agents_md"]))
+    if "lessons_md" in body and body["lessons_md"] is not None:
+        atomic_write_text(pref.lessons_path, str(body["lessons_md"]))
+    return {"ok": True, "project": pref.key, **load_project_knowledge(pref)}
+
+
+def api_onboard_project(body: dict[str, Any]) -> dict[str, Any]:
+    repo_path = Path(str(body.get("path") or "")).expanduser().resolve()
+    factory_name = str(body.get("factory") or "").strip()
+    slug = str(body.get("slug") or "").strip()
+    if not repo_path.is_dir():
+        raise RunweldError("bad-path", f"directory does not exist: {repo_path}")
+    args = ["project", "onboard"]
+    if factory_name:
+        args.extend(["--factory", factory_name])
+    if slug:
+        args.extend(["--slug", slug])
+    for ck in body.get("phase_checks") or []:
+        args.extend(["--phase-check", str(ck)])
+    for ck in body.get("full_checks") or []:
+        args.extend(["--full-check", str(ck)])
+    for ck in body.get("required_checks") or []:
+        args.extend(["--required-check", str(ck)])
+    return _run_cli_json(args, cwd=repo_path)
+
+
+# ---------------------------------------------------------------------------
+# Tasks, Chat, Manager, Autonomous Run & Gate Actions
+# ---------------------------------------------------------------------------
+
+def api_create_task(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
+    pref = resolve_project_by_key(str(body.get("project") or ""))
+    task_id = str(body.get("id") or "").strip()
+    goal = str(body.get("goal") or "").strip()
+    if not task_id or not goal:
+        raise RunweldError("missing-fields", "both `id` and `goal` are required")
+    args = ["task", "start", task_id, "-p", pref.key, "--goal", goal]
+    if body.get("bug"):
+        args.append("--bug")
+    if body.get("workspace"):
+        args.extend(["--workspace", str(body["workspace"])])
+    if body.get("grill_route"):
+        args.extend(["--grill-route", str(body["grill_route"])])
+    if body.get("prototype_route"):
+        args.extend(["--prototype-route", str(body["prototype_route"])])
+    if body.get("finish_how"):
+        args.extend(["--finish-how", str(body["finish_how"])])
+    if body.get("finish_target"):
+        args.extend(["--finish-target", str(body["finish_target"])])
+    res = _run_cli_json(args, cwd=pref.checkout)
+    runtime.orchestrator._emit("task.updated", {"task_uid": f"{pref.key}:{task_id}", "task_id": task_id})
+    return res
+
+
+def api_send_chat(runtime: AsyncOrchestratorRuntime, body: dict[str, Any], *, manager: bool = False) -> dict[str, Any]:
+    tref = resolve_task_by_key(body.get("project"), str(body.get("task") or ""))
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise RunweldError("empty-message", "message text is required")
+    if manager:
+        runtime.submit(runtime.orchestrator.ask_manager(tref, text))
+    else:
+        runtime.submit(runtime.orchestrator.send_chat(tref, text))
+    return {"ok": True, "accepted": True, "task_uid": tref.full_id, "channel": "manager" if manager else "chat"}
+
+
+def api_run_task(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
+    tref = resolve_task_by_key(body.get("project"), str(body.get("task") or ""))
+    started = runtime.start_task(tref)
+    return {"ok": True, "started": started, "task_uid": tref.full_id}
+
+
+def api_stop_task(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
+    tref = resolve_task_by_key(body.get("project"), str(body.get("task") or ""))
+    stopped = runtime.stop_task(tref.full_id)
+    return {"ok": True, "stopped": stopped, "task_uid": tref.full_id}
+
+
+def api_get_attempt_log(project_key: str | None, task_id: str, attempt_id: int) -> dict[str, Any]:
+    tref = resolve_task_by_key(project_key, task_id)
+    attempts = db.list_attempts(tref.pk)
+    found = next((a for a in attempts if a["id"] == attempt_id), None)
+    if found is None:
+        raise RunweldError("no-attempt", f"attempt {attempt_id} not found")
+    log_path = Path(found["log_path"]) if found.get("log_path") else None
+    text = ""
+    if log_path and log_path.is_file():
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    return {"attempt": found, "text": text}
+
+
+def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
+    tref = resolve_task_by_key(body.get("project"), str(body.get("task") or ""))
+    action = str(body.get("action") or "").strip()
+    st = load_state(tref)
+    tree = task_worktree_path(tref, st)
+    cwd = tree if tree.is_dir() else tref.project.checkout
+    by = str(body.get("by") or "Human").strip() or "Human"
+    words = str(body.get("words") or "Approved in Runweld UI").strip() or "Approved in Runweld UI"
+
+    if action == "grill_skip":
+        res = _run_cli_json(["grill", "skip", tref.task_id, "--reason", str(body.get("reason") or "Skipped in UI")], cwd=cwd)
+    elif action == "prototype_skip":
+        res = _run_cli_json(["prototype", "skip", tref.task_id, "--reason", str(body.get("reason") or "Skipped in UI")], cwd=cwd)
+    elif action == "spec_approve":
+        args = ["spec", "approve", tref.task_id, "--by", by, "--words", words]
+        if body.get("none"):
+            args.extend(["--none", "--reason", str(body.get("reason") or "No lasting rules change")])
+        res = _run_cli_json(args, cwd=cwd)
+    elif action == "plan_approve":
+        rev_info = _run_cli_json(["plan", "review", tref.task_id], cwd=cwd)
+        rev = rev_info["revision"]
+        res = _run_cli_json(["plan", "approve", tref.task_id, "--revision", rev, "--by", by, "--words", words], cwd=cwd)
+        if body.get("auto_run", True):
+            runtime.start_task(tref)
+    elif action == "judge_answer":
+        ans = str(body.get("text") or "").strip()
+        if not ans:
+            raise RunweldError("empty-answer", "answer text is required")
+        res = _run_cli_json(["judge", "answer", tref.task_id, "--text", ans], cwd=cwd)
+        if body.get("auto_run", True):
+            runtime.start_task(tref)
+    elif action == "note_add":
+        text = str(body.get("text") or "").strip()
+        cause = str(body.get("cause") or "bug").strip()
+        if cause not in NOTE_CAUSES:
+            raise RunweldError("bad-cause", f"invalid cause {cause!r}")
+        res = _run_cli_json(["human-gate", "note", "add", tref.task_id, "--text", text, "--cause", cause], cwd=cwd)
+    elif action == "round_start":
+        res = _run_cli_json(["build", "round", "start", tref.task_id], cwd=cwd)
+        if body.get("auto_run", True):
+            runtime.start_task(tref)
+    elif action == "human_gate_accept":
+        res = _run_cli_json(["human-gate", "accept", tref.task_id, "--by", by, "--words", words], cwd=cwd)
+    elif action == "finish_apply":
+        res = _run_cli_json(["finish", "apply", tref.task_id], cwd=tref.project.checkout)
+    elif action == "finish_link":
+        url = str(body.get("url") or "").strip()
+        res = _run_cli_json(["finish", "link", url, tref.task_id], cwd=tref.project.checkout)
+    elif action == "finish_confirm":
+        res = _run_cli_json(["finish", "confirm", tref.task_id], cwd=tref.project.checkout)
+    elif action == "task_cancel":
+        runtime.stop_task(tref.full_id)
+        res = _run_cli_json(["task", "cancel", tref.task_id, "--by", by, "--reason", str(body.get("reason") or "Cancelled in UI")], cwd=cwd)
+    elif action == "update_run_toml":
+        content = str(body.get("content") or "")
+        run_path = tref.task_dir / TASK_RUN_FILENAME
+        atomic_write_text(run_path, content)
+        # Validate immediately
+        read_task_run_toml(tref.task_dir)
+        res = {"ok": True, "path": str(run_path)}
+    else:
+        raise RunweldError("unknown-action", f"unknown task action {action!r}")
+
+    runtime.orchestrator._emit("task.updated", {"task_uid": tref.full_id, "task_id": tref.task_id})
+    return res

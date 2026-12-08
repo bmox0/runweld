@@ -38,7 +38,13 @@ NOTE_CAUSES = (
     "task",
 )
 EXECUTOR_ROLES = ("primary", "secondary")
-HANDOFF_KINDS = ("herdr", "native", "manual", "local")
+NAMED_AGENT_ROLES = ("planner", "implementer", "reviewer", "verifier", "judge", "manager")
+ALL_EXECUTOR_KEYS = (*EXECUTOR_ROLES, *NAMED_AGENT_ROLES)
+WORKSPACE_MODES = ("worktree", "branch")
+HANDOFF_KINDS = ("native", "manual", "local")
+ATTEMPT_STATUSES = ("running", "done", "failed", "stopped", "waiting_human")
+MESSAGE_CHANNELS = ("chat", "manager")
+MESSAGE_ROLES = ("user", "assistant", "system")
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DATED_FOLDER_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-([a-z0-9][a-z0-9-]{0,62})$")
 
@@ -81,24 +87,113 @@ def require_nonempty(value: str, field: str) -> str:
     return value.strip()
 
 
+def _validate_single_executor(cfg: Any, role: str, *, required: bool) -> list[str]:
+    problems: list[str] = []
+    if not isinstance(cfg, dict):
+        if required:
+            problems.append(f"missing [executors.{role}]")
+        else:
+            problems.append(f"[executors.{role}] must be a table")
+        return problems
+    for key in ("provider", "model"):
+        val = cfg.get(key)
+        if val is None and not required:
+            continue
+        if not isinstance(val, str) or not val.strip() or "\n" in val:
+            problems.append(f"missing or invalid executors.{role}.{key}")
+    if "effort" in cfg and cfg["effort"] is not None:
+        eff = cfg["effort"]
+        if not isinstance(eff, str) or not eff.strip() or "\n" in eff:
+            problems.append(f"invalid executors.{role}.effort")
+    return problems
+
+
 def validate_executors(executors: dict[str, Any] | None) -> list[str]:
     problems: list[str] = []
     if not isinstance(executors, dict):
         return ["missing [executors] section"]
     for role in EXECUTOR_ROLES:
-        cfg = executors.get(role)
-        if not isinstance(cfg, dict):
-            problems.append(f"missing [executors.{role}]")
+        problems.extend(_validate_single_executor(executors.get(role), role, required=True))
+    for role, cfg in executors.items():
+        if role in EXECUTOR_ROLES:
             continue
-        for key in ("provider", "model"):
-            val = cfg.get(key)
-            if not isinstance(val, str) or not val.strip() or "\n" in val:
-                problems.append(f"missing or invalid executors.{role}.{key}")
-        if "effort" in cfg and cfg["effort"] is not None:
-            eff = cfg["effort"]
-            if not isinstance(eff, str) or not eff.strip() or "\n" in eff:
-                problems.append(f"invalid executors.{role}.effort")
+        if role not in NAMED_AGENT_ROLES:
+            problems.append(f"unknown executor role {role!r}")
+            continue
+        if cfg is not None:
+            problems.extend(_validate_single_executor(cfg, role, required=False))
     return problems
+
+
+def resolve_role_executor(
+    run_cfg: dict[str, Any],
+    role: str,
+    *,
+    cycle_id: int = 1,
+    is_initial_review: bool | None = None,
+) -> dict[str, Any]:
+    """Resolve effective {provider, model, effort?} for a named role or preset tier."""
+    executors = (run_cfg or {}).get("executors") or {}
+    if role in EXECUTOR_ROLES:
+        base = executors.get(role) or {}
+        return {k: v for k, v in base.items() if v is not None}
+
+    if role in ("planner", "judge"):
+        default_tier = "primary"
+    elif role == "reviewer":
+        initial = (cycle_id == 1) if is_initial_review is None else is_initial_review
+        default_tier = "primary" if initial else "secondary"
+    else:
+        default_tier = "secondary"
+
+    base = dict(executors.get(default_tier) or {})
+    override = executors.get(role)
+    if isinstance(override, dict):
+        # If override switches provider without setting model, clear inherited model from the base tier.
+        if override.get("provider") and override.get("provider") != base.get("provider") and not override.get("model"):
+            base.pop("model", None)
+            base.pop("effort", None)
+        for key in ("provider", "model", "effort"):
+            if key in override and override[key] is not None:
+                base[key] = override[key]
+    return {k: v for k, v in base.items() if v is not None}
+
+
+def validate_workspace_mode(value: Any) -> str:
+    if value is None:
+        return "worktree"
+    if not isinstance(value, str) or value not in WORKSPACE_MODES:
+        raise RunweldError(
+            "bad-workspace-mode",
+            f"invalid workspace mode {value!r} (expected worktree|branch)",
+            "set workspace to `worktree` or `branch`",
+        )
+    return value
+
+
+def validate_env_files(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise RunweldError(
+            "bad-env-files",
+            "[runtime].env_files must be a list of relative file paths",
+            "example: env_files = [\".env\", \".env.local\"]",
+        )
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or "\n" in item or "\0" in item:
+            raise RunweldError("bad-env-files", f"invalid env_files entry: {item!r}")
+        rel = item.strip().replace("\\", "/")
+        if rel.startswith("/") or ".." in rel.split("/"):
+            raise RunweldError(
+                "bad-env-files",
+                f"env_files path must be relative inside the repository: {item!r}",
+                "use paths like `.env` or `apps/web/.env.local`",
+            )
+        if rel not in cleaned:
+            cleaned.append(rel)
+    return cleaned
 
 
 def validate_route(route: dict[str, Any] | None) -> dict[str, str]:
@@ -135,6 +230,8 @@ def initial_task_state(
     worktree: str,
     run_config: dict[str, Any],
     route: dict[str, str],
+    workspace: str = "worktree",
+    original_branch: str | None = None,
 ) -> dict[str, Any]:
     """Create the initial state.json document for a brand-new task."""
     now = utc_now()
@@ -160,6 +257,8 @@ def initial_task_state(
         "branch": branch,
         "base": base,
         "worktree": worktree,
+        "workspace": validate_workspace_mode(workspace),
+        "original_branch": original_branch,
         "created_at": now,
         "stage": stage,
         "status": "active",
