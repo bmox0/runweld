@@ -369,7 +369,7 @@ def api_send_chat(runtime: AsyncOrchestratorRuntime, body: dict[str, Any], *, ma
     if manager:
         runtime.submit(runtime.orchestrator.ask_manager(tref, text))
     else:
-        runtime.submit(runtime.orchestrator.send_chat(tref, text))
+        runtime.submit(runtime.orchestrator.session_turn(tref, text))
     return {"ok": True, "accepted": True, "task_uid": tref.full_id, "channel": "manager" if manager else "chat"}
 
 
@@ -451,6 +451,8 @@ def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
     elif action == "task_cancel":
         runtime.stop_task(tref.full_id)
         res = _run_cli_json(["task", "cancel", tref.task_id, "--by", by, "--reason", str(body.get("reason") or "Cancelled in UI")], cwd=cwd)
+    elif action == "handoff":
+        res = runtime.run_sync(runtime.orchestrator.generate_handoff(tref, reason="ui"), timeout=180.0)
     elif action == "update_run_toml":
         content = str(body.get("content") or "")
         run_path = tref.task_dir / TASK_RUN_FILENAME

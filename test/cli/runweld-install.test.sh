@@ -64,8 +64,10 @@ with tempfile.TemporaryDirectory() as td:
     ver = run_cli(["--version"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert ver.stdout.strip() == f"runweld {version}", ver.stdout
     h = run_cli(["help"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
-    assert "Base commands (9):" in h.stdout and "Workflow stages (9" in h.stdout
+    assert "Base commands (13):" in h.stdout and "Workflow stages (9" in h.stdout
     assert (rel_root / "prompts" / "implementer-phase.md").is_file()
+    assert (rel_root / "prompts" / "handoff.md").is_file()
+    assert (rel_root / "prompts" / "lander.md").is_file()
     assert (rel_root / "src" / "runweld" / "ui" / "dashboard.html").is_file()
     g = run_cli(["help", "guide", "tdd"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert len(g.stdout) > 100

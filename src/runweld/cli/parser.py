@@ -1,4 +1,4 @@
-"""Strict 16-branch CLI parser (7 base + 9 stages, Runweld v9 Global Factory)."""
+"""Strict 22-branch CLI parser (13 base + 9 stages, Runweld v9 Global Factory)."""
 
 from __future__ import annotations
 
@@ -51,7 +51,8 @@ def build_parser() -> TreeParser:
     top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
 
     # =========================================================================
-    # 7 BASE COMMANDS: help, factory, project, next, task, admin, ui
+    # 13 BASE COMMANDS: help, factory, project, next, task, admin, ui, run,
+    #                   tools, session, approve, skip, handoff
     # =========================================================================
 
     # 1. help
@@ -380,6 +381,48 @@ Examples:
     p_ttest.add_argument("--effort", help="optional reasoning effort")
     _add_json(p_ttest)
     p_ttest.set_defaults(handler=runtime_ops.cmd_tools_test)
+
+    # 10. session (interactive single-window REPL or single turn with -m)
+    p_sess = top.add_parser("session", help="interactive single-window task session (REPL or single turn with `-m`)")
+    _add_opt_id(p_sess)
+    p_sess.add_argument("-m", "--message", help="send a single turn message non-interactively")
+    p_sess.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
+    p_sess.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    _add_json(p_sess)
+    p_sess.set_defaults(handler=runtime_ops.cmd_session)
+
+    # 11. approve (checkpoint approval with automatic handoff)
+    p_app = top.add_parser(
+        "approve",
+        help="approve the current stage checkpoint (grill/prototype/spec/plan/human-gate) with automatic handoff",
+    )
+    _add_opt_id(p_app)
+    p_app.add_argument("--by", default="Human", help="approving human (default: Human)")
+    p_app.add_argument("--words", default="Approved", help="approval words (default: Approved)")
+    p_app.add_argument("--none", action="store_true", help="confirm no product rule changes (`spec` stage)")
+    p_app.add_argument("--reason", help="rationale (required with --none on `spec`, or summary fallback on `grill`/`prototype`)")
+    p_app.add_argument("--artifact", help="artifact path (for `grill bug` or `prototype`)")
+    p_app.add_argument("--command", help="reproduction command (for `grill bug`)")
+    p_app.add_argument("--run", action="store_true", help="if approving `plan`, immediately drive autonomous build -> review -> judge -> land")
+    p_app.add_argument("--no-handoff", action="store_true", help="skip automatic handoff generation")
+    p_app.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
+    p_app.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    _add_json(p_app)
+    p_app.set_defaults(handler=runtime_ops.cmd_approve)
+
+    # 12. skip (skip optional discovery stages)
+    p_skip = top.add_parser("skip", help="skip an optional discovery stage (`grill` feature or `prototype`)")
+    _add_opt_id(p_skip)
+    p_skip.add_argument("--reason", default="Skipped", help="reason for skipping (default: Skipped)")
+    _add_json(p_skip)
+    p_skip.set_defaults(handler=runtime_ops.cmd_skip)
+
+    # 13. handoff (generate handoff.md and reset planner context)
+    p_ho = top.add_parser("handoff", help="generate `<task>/handoff.md` and reset planner context into a fresh session")
+    _add_opt_id(p_ho)
+    p_ho.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    _add_json(p_ho)
+    p_ho.set_defaults(handler=runtime_ops.cmd_handoff)
 
     # =========================================================================
     # 9 WORKFLOW STAGES: grill, prototype, spec, plan, build, review, judge, human-gate, finish

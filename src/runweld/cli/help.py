@@ -25,7 +25,7 @@ Usage:
 Start here:
   runweld next [TASK_ID] [-p PROJECT] [--details] [--json]   See current stage, actions, and instructions
 
-Base commands (9):
+Base commands (13):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
   factory      Manage git-backed factory knowledge repos (`init`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
@@ -35,6 +35,10 @@ Base commands (9):
   ui           Global multi-project Runweld UI daemon (`ui [start|stop|status|serve|open]`)
   run          Autonomously drive an approved task through parallel build, review, and judge
   tools        Probe and test installed CLI runners (`check`, `test <provider>`)
+  session      Interactive single-window task session (REPL or single turn with `-m`)
+  approve      Approve the current stage checkpoint (`grill|prototype|spec|plan|human-gate`) with handoff
+  skip         Skip an optional discovery stage (`grill` feature or `prototype`)
+  handoff      Generate `<task>/handoff.md` and reset planner context into a fresh session
 
 Workflow stages (9, strictly ordered by State Machine):
   grill        Stage 1: feature interview (`start|save|done|skip|guide`) or bug repro (`bug start|save|done|guide`)
@@ -51,6 +55,7 @@ Examples:
   runweld factory init personal ~/repos/personal-factory
   runweld project onboard --factory personal
   runweld task start report-search --goal "Find reports by title"
+  runweld session report-search
   runweld next report-search --details
   runweld ui
   runweld help plan approve

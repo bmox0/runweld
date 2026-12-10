@@ -13,6 +13,7 @@ BLOCKED_REASONS = ("needs_grant", "question", "error")
 JUDGE_VERDICTS = ("pass", "round", "question", "evidence-owed")
 JUDGE_DECISION_ACTIONS = ("let-through", "round")
 JUDGE_OWED_KINDS = ("reviewer", "verify")
+PLANNER_STAGE_ACTIONS = ("continue", "ready")
 SCHEMA_KINDS = (
     "implementer_phase",
     "implementer_fix",
@@ -21,6 +22,8 @@ SCHEMA_KINDS = (
     "verifier",
     "judge",
     "lander",
+    "planner_turn",
+    "handoff",
 )
 
 _LINE_FENCED_RE = re.compile(
@@ -720,6 +723,88 @@ def validate_lander(
     }
 
 
+def validate_planner_turn(
+    data: Any,
+    *,
+    stage: str,
+    is_bug: bool = False,
+    raw_text: str = "",
+) -> dict[str, Any]:
+    """Validate and normalize an interactive planner turn response."""
+    _ = (stage, is_bug)
+    if not isinstance(data, dict):
+        raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
+
+    errors: list[str] = []
+    reply = _check_nonempty_str(data.get("reply"), "reply", errors)
+
+    raw_action = data.get("stage_action")
+    if raw_action is None:
+        stage_action = "continue"
+    elif isinstance(raw_action, str) and raw_action.strip() in PLANNER_STAGE_ACTIONS:
+        stage_action = raw_action.strip()
+    else:
+        errors.append(
+            f"'stage_action' must be one of {', '.join(PLANNER_STAGE_ACTIONS)} (got {raw_action!r})"
+        )
+        stage_action = "continue"
+
+    raw_questions = data.get("questions")
+    questions: list[str] = []
+    if raw_questions is not None:
+        if not isinstance(raw_questions, list):
+            errors.append("'questions' must be a list of non-empty strings")
+        else:
+            for idx, item in enumerate(raw_questions):
+                if not isinstance(item, str) or not item.strip() or "\0" in item:
+                    errors.append(f"questions[{idx}] must be a non-empty string")
+                    continue
+                questions.append(item.strip())
+
+    settled = _check_optional_str(data.get("settled"), "settled", errors)
+    artifact = _check_optional_str(data.get("artifact"), "artifact", errors)
+    repro_command = _check_optional_str(data.get("repro_command"), "repro_command", errors)
+
+    raw_no_spec = data.get("no_spec_changes")
+    if raw_no_spec is None:
+        no_spec_changes = False
+    elif isinstance(raw_no_spec, bool):
+        no_spec_changes = raw_no_spec
+    else:
+        errors.append(f"'no_spec_changes' must be a boolean (got {raw_no_spec!r})")
+        no_spec_changes = False
+
+    if stage_action == "ready" and questions:
+        errors.append("cannot set stage_action='ready' while open questions remain")
+
+    _raise_if_errors(errors, raw_text)
+    return {
+        "reply": reply,
+        "stage_action": stage_action,
+        "questions": questions,
+        "settled": settled,
+        "artifact": artifact,
+        "repro_command": repro_command,
+        "no_spec_changes": no_spec_changes,
+    }
+
+
+def validate_handoff(data: Any, *, raw_text: str = "") -> dict[str, Any]:
+    """Validate and normalize a read-only handoff synthesis response."""
+    if not isinstance(data, dict):
+        raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
+
+    errors: list[str] = []
+    handoff_markdown = _check_nonempty_str(data.get("handoff_markdown"), "handoff_markdown", errors)
+    summary = _check_nonempty_str(data.get("summary"), "summary", errors, single_line=True)
+
+    _raise_if_errors(errors, raw_text)
+    return {
+        "handoff_markdown": handoff_markdown,
+        "summary": summary,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Output schema & repair prompt formatters
 # ---------------------------------------------------------------------------
@@ -929,6 +1014,87 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "- `guide` is REQUIRED and must be non-empty Markdown.\n"
             f"{merge_req}\n"
             "- `commits_shaped` is an optional boolean (default `true`)."
+        )
+
+    if kind == "planner_turn":
+        stage = str(context.get("stage") or "grill")
+        is_bug = bool(context.get("is_bug", False))
+        effective_stage = "grill-bug" if (stage == "grill-bug" or (stage == "grill" and is_bug)) else stage
+        actions_str = " | ".join(PLANNER_STAGE_ACTIONS)
+
+        if effective_stage == "grill-bug":
+            stage_notes = (
+                "- **Current stage (`grill-bug`):** reproduce the bug cleanly and clarify scope.\n"
+                "- Set `artifact` to the relative or absolute path of the failing red-test or reproduction artifact once created.\n"
+                "- Set `repro_command` to the exact command that reproduces the bug.\n"
+                "- Set `stage_action` to `\"ready\"` only once the bug is reproduced, `questions` is `[]`, and you are ready to move on."
+            )
+        elif effective_stage == "grill":
+            stage_notes = (
+                "- **Current stage (`grill`):** surface ambiguities in `questions` and summarize agreements in `settled`.\n"
+                "- Set `stage_action` to `\"ready\"` only once discovery is settled and `questions` is `[]`."
+            )
+        elif effective_stage == "prototype":
+            stage_notes = (
+                "- **Current stage (`prototype`):** build or refine the prototype artifact and report its path in `artifact`.\n"
+                "- Set `stage_action` to `\"ready\"` once the prototype artifact is ready and `questions` is `[]`."
+            )
+        elif effective_stage == "spec":
+            stage_notes = (
+                "- **Current stage (`spec`):** write `spec.md` directly on disk (or set `\"no_spec_changes\": true` if no product rules change).\n"
+                "- Runweld automatically validates `spec.md` after your turn — do NOT run `runweld spec check` or `runweld spec approve`.\n"
+                "- Set `stage_action` to `\"ready\"` once `spec.md` is ready for human approval (or `no_spec_changes` is `true`) and `questions` is `[]`."
+            )
+        elif effective_stage == "plan":
+            stage_notes = (
+                "- **Current stage (`plan`):** write `plan.md` and `summary.md` directly on disk.\n"
+                "- Runweld automatically compiles and validates `plan.md` after your turn — do NOT run `runweld plan compile` or `runweld plan approve`.\n"
+                "- Set `stage_action` to `\"ready\"` once `plan.md` and `summary.md` are written and `questions` is `[]`."
+            )
+        else:
+            stage_notes = (
+                f"- **Current stage (`{effective_stage}`):** guide the human clearly and set `stage_action` to `\"ready\"` only when no open `questions` remain."
+            )
+
+        return (
+            "```json\n"
+            "{\n"
+            '  "reply": "<Markdown message shown directly to the human>",\n'
+            f'  "stage_action": "{actions_str}",\n'
+            '  "questions": ["<open question remaining for the human>"],\n'
+            '  "settled": "<concise summary of settled decisions, or null>",\n'
+            '  "artifact": "<path to prototype or bug red-test artifact, or null>",\n'
+            '  "repro_command": "<command reproducing the bug, or null>",\n'
+            '  "no_spec_changes": false\n'
+            "}\n"
+            "```\n"
+            "- `reply` is REQUIRED and must be a non-empty Markdown string written for the human.\n"
+            "- `stage_action` must be `\"continue\"` (default) or `\"ready\"`. You MUST NOT set `\"stage_action\": \"ready\"` while `questions` is non-empty.\n"
+            "- `questions` is an optional list of non-empty strings (`[]` when none remain).\n"
+            "- `settled`, `artifact`, and `repro_command` are optional strings or `null`; `no_spec_changes` is an optional boolean (default `false`).\n"
+            f"{stage_notes}\n"
+            "- **Never run `runweld` CLI commands and never self-approve** — Runweld automatically validates `spec.md`/`plan.md`, saves progress, and waits for explicit human approval."
+        )
+
+    if kind == "handoff":
+        return (
+            "```json\n"
+            "{\n"
+            '  "handoff_markdown": "<complete Markdown handoff document>",\n'
+            '  "summary": "<concise single-line summary of the handoff>"\n'
+            "}\n"
+            "```\n"
+            "- `handoff_markdown` is REQUIRED and must be a complete Markdown handoff following `workflow/handoff/GUIDE.md`, covering:\n"
+            "  - **Goal** (one sentence)\n"
+            "  - **Repository** (absolute path, not branch)\n"
+            "  - **Decided & why** (every decision with its rationale)\n"
+            "  - **Rejected & why** (approaches or options rejected by the human or abandoned, and why)\n"
+            "  - **Settled terms**\n"
+            "  - **Out of scope / constraints**\n"
+            "  - **Open items / next stage entry**\n"
+            "  - **Receipts** (`path:line`, commit SHA, or command for every checkable claim; no secrets)\n"
+            "- `summary` is REQUIRED and must be a non-empty **single-line** string.\n"
+            "- **Read-only mode:** do NOT edit repository files, do NOT create commits, and do NOT invoke `runweld` CLI commands."
         )
 
     raise ValueError(f"Unknown structured output schema kind: {kind!r}")

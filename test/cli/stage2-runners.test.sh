@@ -131,7 +131,13 @@ for raw in sys.stdin:
             }
             reply = "```json\n" + json.dumps(payload) + "\n```"
         elif "Planner Session" in prompt:
-            reply = f"Planner reply on {selected_model}"
+            payload = {
+                "reply": f"Planner reply on {selected_model}",
+                "stage_action": "continue",
+                "questions": [],
+                "settled": "Initial alignment",
+            }
+            reply = "```json\n" + json.dumps(payload) + "\n```"
         elif "Task Manager" in prompt:
             reply = "Manager status: looking healthy."
         else:

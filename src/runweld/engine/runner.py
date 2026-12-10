@@ -25,11 +25,13 @@ from runweld.engine.structured import (
     extract_json_object,
     format_output_schema,
     format_repair_prompt,
+    validate_handoff,
     validate_implementer_fix,
     validate_implementer_phase,
     validate_implementer_round,
     validate_judge,
     validate_lander,
+    validate_planner_turn,
     validate_reviewer,
     validate_verifier,
 )
@@ -397,6 +399,7 @@ class TaskOrchestrator:
         read_only: bool = False,
         cycle_id: int = 1,
         is_initial_review: bool | None = None,
+        resume_session: str | None = None,
         cancel_event: asyncio.Event | None = None,
         max_repairs: int = 1,
         post_check: PostCheckFn | None = None,
@@ -404,7 +407,7 @@ class TaskOrchestrator:
         """Run an agent attempt, extract & validate its structured JSON output, with bounded auto-repair."""
         current_prompt = prompt
         current_subkey = subkey
-        resume_sid: str | None = None
+        resume_sid: str | None = resume_session
         last_attempt: dict[str, Any] = {}
         last_res = RunResult(ok=False, error="attempt did not run")
 
@@ -536,61 +539,574 @@ class TaskOrchestrator:
                 mst["build_blocker"] = None
                 record_history(mst, "build.unblocked", "resumed autonomous run")
 
-    async def send_chat(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
-        """Handle an interactive turn with the planner agent on grill/prototype/spec/plan."""
+    @staticmethod
+    def _planner_session(st: dict[str, Any]) -> dict[str, Any]:
+        raw = st.get("planner_session")
+        if not isinstance(raw, dict):
+            return {"stage": None, "session_id": "", "handoff_cursor_msg_id": 0, "handoff_count": 0}
+        return {
+            "stage": raw.get("stage"),
+            "session_id": str(raw.get("session_id") or ""),
+            "handoff_cursor_msg_id": int(raw.get("handoff_cursor_msg_id") or 0),
+            "handoff_count": int(raw.get("handoff_count") or 0),
+        }
+
+    @staticmethod
+    def _read_handoff_text(tdir: Path) -> str:
+        hp = tdir / "handoff.md"
+        if hp.is_file():
+            return hp.read_text(encoding="utf-8", errors="replace").strip()
+        return ""
+
+    @staticmethod
+    def _resolve_optional_artifact(task_ref: TaskRef, tree: Path, raw_path: str) -> str | None:
+        p = Path(raw_path)
+        if p.is_absolute():
+            return str(p.resolve()) if p.is_file() else None
+        for base in (task_ref.task_dir / "artifacts", task_ref.task_dir, tree, task_ref.project.checkout):
+            cand = (base / p).resolve()
+            if cand.is_file():
+                return str(cand)
+        return None
+
+    async def session_turn(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
+        """Handle a single interactive session turn (IoC planner on stages 1-4, RO manager on stages 5-9)."""
         st = load_state(task_ref)
+        if st["status"] != "active":
+            raise RunweldError(
+                "task-closed",
+                f"task `{task_ref.task_id}` is `{st['status']}` and cannot accept session turns",
+            )
         stage = st["stage"]
+        if stage in ("build", "review", "judge", "human-gate", "finish"):
+            mgr = await self.ask_manager(task_ref, user_text)
+            return {
+                "ok": mgr["ok"],
+                "stage": stage,
+                "channel": "manager",
+                "reply": mgr["message"]["text"],
+                "ready_for_approval": False,
+                "stage_action": None,
+                "questions": [],
+                "revision": None,
+                "attempt": mgr["attempt"],
+                "message": mgr["message"],
+                "error": None if mgr["ok"] else mgr["message"]["text"],
+            }
+
+        tree = task_worktree_path(task_ref, st)
+        tdir = task_ref.task_dir
+        tid = task_ref.task_id
+        env = self._runner_env(task_ref, st)
+
+        # Auto-initialize stage on first turn so planner never has to run `runweld <stage> start`.
+        if stage == "grill":
+            if st["bug"] and st["discovery"]["bug"]["status"] == "pending":
+                await self._run_cli(["grill", "bug", "start", tid], cwd=tree, env_extra=env)
+                st = load_state(task_ref)
+            elif not st["bug"] and st["discovery"]["grill"]["status"] == "pending":
+                await self._run_cli(["grill", "start", tid], cwd=tree, env_extra=env)
+                st = load_state(task_ref)
+        elif stage == "prototype" and st["discovery"]["prototype"]["status"] == "pending":
+            await self._run_cli(["prototype", "start", tid], cwd=tree, env_extra=env)
+            st = load_state(task_ref)
+        elif stage == "spec" and st["spec"]["status"] == "pending":
+            await self._run_cli(["spec", "start", tid], cwd=tree, env_extra=env)
+            st = load_state(task_ref)
+        elif stage == "plan" and st["plan"]["status"] == "pending":
+            await self._run_cli(["plan", "start", tid], cwd=tree, env_extra=env)
+            st = load_state(task_ref)
+
         user_msg = db.insert_message(task_ref.pk, channel="chat", role="user", stage=stage, text=user_text.strip())
         self._emit("message.created", {"task_uid": task_ref.full_id, "message": user_msg})
 
-        history = db.list_messages(task_ref.pk, channel="chat")
-        prev_attempts = [a for a in db.list_attempts(task_ref.pk) if a["role"] == "planner" and a.get("session_id")]
-        resume_sid = prev_attempts[-1]["session_id"] if prev_attempts else None
+        ps = self._planner_session(st)
+        resume_sid = ps["session_id"] if (ps["stage"] == stage and ps["session_id"]) else None
+        all_chat = db.list_messages(task_ref.pk, channel="chat")
+        prior_msgs = [
+            m for m in all_chat
+            if m["id"] < user_msg["id"] and m["id"] > ps["handoff_cursor_msg_id"] and m["role"] != "system"
+        ]
+
+        handoff_text = self._read_handoff_text(tdir)
+        handoff_block = f"## Handoff from previous context\n\n{handoff_text}" if handoff_text else ""
 
         kn = load_project_knowledge(task_ref.project)
+        guide_key = "grill-bug" if (stage == "grill" and st["bug"]) else stage
         try:
-            stage_guide = load_stage_guide(stage)
+            stage_guide = load_stage_guide(guide_key)
         except RunweldError:
             stage_guide = ""
 
         prompt = render_prompt(
             "planner",
-            task_id=task_ref.task_id,
+            task_id=tid,
             project=task_ref.project.key,
             goal=st["goal"],
             stage=stage,
-            worktree=str(task_worktree_path(task_ref, st)),
+            worktree=str(tree),
             branch=st["branch"],
-            task_dir=str(task_ref.task_dir),
-            spec_file=str(task_ref.task_dir / "spec.md"),
-            plan_file=str(task_ref.task_dir / "plan.md"),
-            run_file=str(task_ref.task_dir / TASK_RUN_FILENAME),
+            task_dir=str(tdir),
+            spec_file=str(tdir / "spec.md"),
+            plan_file=str(tdir / "plan.md"),
+            summary_file=str(tdir / "summary.md"),
+            run_file=str(tdir / TASK_RUN_FILENAME),
             knowledge_block=_knowledge_block(kn),
+            handoff_block=handoff_block,
             stage_guide=stage_guide,
-            conversation_history=_format_history(history[:-1]),
+            conversation_history=_format_history(prior_msgs),
             user_message=user_text.strip(),
+            output_instructions=format_output_schema("planner_turn", stage=stage, is_bug=bool(st["bug"])),
         )
-        attempt, res = await self._run_agent_attempt(
+
+        async def _post_check(parsed: dict[str, Any]) -> list[str]:
+            errs: list[str] = []
+            if parsed.get("artifact"):
+                resolved = self._resolve_optional_artifact(task_ref, tree, parsed["artifact"])
+                if resolved is None:
+                    errs.append(f"artifact file `{parsed['artifact']}` does not exist on disk; create it or fix the path")
+                else:
+                    parsed["artifact"] = resolved
+
+            if stage == "spec":
+                spec_path = tdir / "spec.md"
+                if not parsed.get("no_spec_changes") and spec_path.is_file():
+                    spec_txt = spec_path.read_text(encoding="utf-8", errors="replace")
+                    is_placeholder = "<!-- Write `none` if no product rules change" in spec_txt
+                    if parsed["stage_action"] == "ready" or not is_placeholder:
+                        code, out, err = await self._run_cli(["spec", "check", tid], cwd=tree, env_extra=env, check=False)
+                        if code != 0:
+                            detail = (err or out).strip()
+                            errs.append(f"runweld spec check failed — fix `{spec_path}`:\n{detail}")
+            elif stage == "plan":
+                plan_path = tdir / "plan.md"
+                if plan_path.is_file():
+                    plan_txt = plan_path.read_text(encoding="utf-8", errors="replace")
+                    is_placeholder = "<!-- " in plan_txt and "Territory: src/example/" in plan_txt
+                    if parsed["stage_action"] == "ready" or not is_placeholder:
+                        code, out, err = await self._run_cli(["plan", "compile", tid], cwd=tree, env_extra=env, check=False)
+                        if code != 0:
+                            detail = (err or out).strip()
+                            errs.append(f"runweld plan compile failed — fix `{plan_path}`:\n{detail}")
+                if parsed["stage_action"] == "ready" and not (tdir / "summary.md").is_file():
+                    errs.append(f"stage_action is 'ready' but `{tdir / 'summary.md'}` does not exist — write <=350 words to `{tdir / 'summary.md'}`")
+            return errs
+
+        attempt, res, parsed = await self._run_structured_attempt(
             task_ref,
             st,
             stage=stage,
-            subkey="chat",
+            subkey=f"session-{stage}",
             role="planner",
+            schema_kind="planner_turn",
             prompt=prompt,
+            validator=lambda d, r: validate_planner_turn(d, stage=stage, is_bug=bool(st["bug"]), raw_text=r),
+            post_check=_post_check,
             read_only=False,
             resume_session=resume_sid,
         )
-        reply_text = res.text.strip() if res.ok else f"Error: {res.error}"
+
+        if not res.ok or parsed is None:
+            err_text = res.error or "planner runner failed"
+            assistant_msg = db.insert_message(
+                task_ref.pk,
+                channel="chat",
+                role="assistant",
+                stage=stage,
+                text=f"Error: {err_text}",
+                meta={"attempt_id": attempt.get("id"), "ok": False},
+            )
+            self._emit("message.created", {"task_uid": task_ref.full_id, "message": assistant_msg})
+            return {
+                "ok": False,
+                "stage": stage,
+                "channel": "chat",
+                "reply": assistant_msg["text"],
+                "ready_for_approval": False,
+                "stage_action": None,
+                "questions": [],
+                "revision": None,
+                "attempt": attempt,
+                "message": assistant_msg,
+                "error": err_text,
+            }
+
+        # Persist planner session id and sync structured stage fields into SQLite state.
+        new_sid = res.session_id or resume_sid or ""
+        with mutate_state(task_ref) as mst:
+            cur_ps = self._planner_session(mst)
+            cur_ps["stage"] = stage
+            cur_ps["session_id"] = new_sid
+            mst["planner_session"] = cur_ps
+
+            if stage == "grill":
+                bucket = mst["discovery"]["bug"] if mst["bug"] else mst["discovery"]["grill"]
+                if parsed.get("settled"):
+                    bucket["result"] = parsed["settled"]
+                old_qs = [q for q in (bucket.get("questions") or []) if isinstance(q, str) and q.strip()]
+                new_qs = list(parsed.get("questions") or [])
+                if old_qs and not new_qs:
+                    qa = bucket.setdefault("qa", [])
+                    settled_ans = (parsed.get("settled") or user_text).strip()
+                    for q in old_qs:
+                        qa.append({"question": q, "answer": settled_ans})
+                bucket["questions"] = new_qs
+                if mst["bug"]:
+                    if parsed.get("repro_command"):
+                        bucket["command"] = parsed["repro_command"]
+                    if parsed.get("artifact"):
+                        bucket["artifact"] = parsed["artifact"]
+                record_history(mst, "grill.save", f"questions={len(new_qs)}")
+            elif stage == "prototype":
+                bucket = mst["discovery"]["prototype"]
+                if parsed.get("settled"):
+                    bucket["result"] = parsed["settled"]
+                if parsed.get("artifact"):
+                    bucket["artifact"] = parsed["artifact"]
+                old_qs = [q for q in (bucket.get("questions") or []) if isinstance(q, str) and q.strip()]
+                new_qs = list(parsed.get("questions") or [])
+                if old_qs and not new_qs:
+                    qa = bucket.setdefault("qa", [])
+                    settled_ans = (parsed.get("settled") or user_text).strip()
+                    for q in old_qs:
+                        qa.append({"question": q, "answer": settled_ans})
+                bucket["questions"] = new_qs
+                record_history(mst, "prototype.save", f"questions={len(new_qs)}")
+            elif stage == "spec":
+                if parsed.get("no_spec_changes"):
+                    mst["spec"]["none"] = True
+                    if parsed.get("settled"):
+                        mst["spec"]["none_reason"] = parsed["settled"]
+
+        st_after = load_state(task_ref)
+        ready_for_approval = False
+        revision: str | None = None
+        if stage == "grill":
+            if st_after["bug"]:
+                b = st_after["discovery"]["bug"]
+                ready_for_approval = bool(
+                    parsed["stage_action"] == "ready"
+                    and not b.get("questions")
+                    and b.get("command")
+                    and b.get("artifact")
+                )
+            else:
+                g = st_after["discovery"]["grill"]
+                ready_for_approval = bool(parsed["stage_action"] == "ready" and not g.get("questions"))
+        elif stage == "prototype":
+            p = st_after["discovery"]["prototype"]
+            ready_for_approval = bool(parsed["stage_action"] == "ready" and not p.get("questions") and p.get("artifact"))
+        elif stage == "spec":
+            ready_for_approval = bool(st_after["spec"].get("checked_digest") or st_after["spec"].get("none"))
+        elif stage == "plan":
+            if st_after["plan"].get("compiled_digest") and (tdir / "summary.md").is_file():
+                code, out, _err = await self._run_cli(["plan", "review", tid, "--json"], cwd=tree, env_extra=env, check=False)
+                if code == 0 and out.strip():
+                    revision = json.loads(out).get("revision")
+                    ready_for_approval = True
+
         assistant_msg = db.insert_message(
             task_ref.pk,
             channel="chat",
             role="assistant",
-            stage=load_state(task_ref)["stage"],
-            text=reply_text,
-            meta={"attempt_id": attempt["id"], "ok": res.ok},
+            stage=stage,
+            text=parsed["reply"],
+            meta={
+                "attempt_id": attempt["id"],
+                "ok": True,
+                "stage_action": parsed["stage_action"],
+                "ready_for_approval": ready_for_approval,
+                "questions": parsed["questions"],
+                "revision": revision,
+            },
         )
         self._emit("message.created", {"task_uid": task_ref.full_id, "message": assistant_msg})
-        return {"ok": res.ok, "attempt": attempt, "message": assistant_msg}
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
+        return {
+            "ok": True,
+            "stage": stage,
+            "channel": "chat",
+            "reply": parsed["reply"],
+            "ready_for_approval": ready_for_approval,
+            "stage_action": parsed["stage_action"],
+            "questions": parsed["questions"],
+            "revision": revision,
+            "attempt": attempt,
+            "message": assistant_msg,
+            "error": None,
+        }
+
+    async def send_chat(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
+        """Backwards-compatible alias for `session_turn`."""
+        return await self.session_turn(task_ref, user_text)
+
+    async def generate_handoff(
+        self,
+        task_ref: TaskRef,
+        *,
+        to_stage: str | None = None,
+        reason: str = "manual",
+    ) -> dict[str, Any]:
+        """Synthesize `<task>/handoff.md` in read-only mode and reset planner context into a fresh session."""
+        st = load_state(task_ref)
+        tdir = task_ref.task_dir
+        tid = task_ref.task_id
+        from_stage = st["stage"]
+        target_stage = to_stage or from_stage
+        tree = task_worktree_path(task_ref, st)
+        ps = self._planner_session(st)
+
+        all_chat = db.list_messages(task_ref.pk, channel="chat")
+        recent_msgs = [
+            m for m in all_chat
+            if m["id"] > ps["handoff_cursor_msg_id"] and m["role"] != "system"
+        ]
+        existing_handoff = self._read_handoff_text(tdir) or "(none yet)"
+        kn = load_project_knowledge(task_ref.project)
+        prompt = render_prompt(
+            "handoff",
+            task_id=tid,
+            project=task_ref.project.key,
+            goal=st["goal"],
+            from_stage=from_stage,
+            to_stage=target_stage,
+            worktree=str(tree),
+            task_dir=str(tdir),
+            knowledge_block=_knowledge_block(kn),
+            existing_handoff=existing_handoff,
+            conversation_history=_format_history(recent_msgs, limit=40) or "(no new messages)",
+            handoff_guide=read_guide_file("workflow/handoff/GUIDE.md").strip(),
+            output_instructions=format_output_schema("handoff"),
+        )
+
+        next_count = ps["handoff_count"] + 1
+        attempt, res, parsed = await self._run_structured_attempt(
+            task_ref,
+            st,
+            stage=from_stage,
+            subkey=f"handoff-{next_count}",
+            role="planner",
+            schema_kind="handoff",
+            prompt=prompt,
+            validator=lambda d, r: validate_handoff(d, raw_text=r),
+            read_only=True,
+            resume_session=ps["session_id"] or None,
+        )
+        if not res.ok or parsed is None:
+            err = res.error or "handoff generation failed"
+            return {
+                "ok": False,
+                "path": str(tdir / "handoff.md"),
+                "summary": "",
+                "from_stage": from_stage,
+                "to_stage": target_stage,
+                "handoff_count": ps["handoff_count"],
+                "attempt": attempt,
+                "error": err,
+            }
+
+        handoff_path = tdir / "handoff.md"
+        atomic_write_text(handoff_path, parsed["handoff_markdown"].rstrip() + "\n")
+        sys_msg = db.insert_message(
+            task_ref.pk,
+            channel="chat",
+            role="system",
+            stage=from_stage,
+            text=f"Handoff #{next_count} saved ({parsed['summary']}). Planner context reset for fresh session.",
+            meta={"handoff_count": next_count, "from_stage": from_stage, "to_stage": target_stage, "reason": reason},
+        )
+        self._emit("message.created", {"task_uid": task_ref.full_id, "message": sys_msg})
+
+        with mutate_state(task_ref) as mst:
+            mst["planner_session"] = {
+                "stage": target_stage,
+                "session_id": "",
+                "handoff_cursor_msg_id": int(sys_msg["id"]),
+                "handoff_count": next_count,
+            }
+            record_history(mst, "session.handoff", f"{from_stage} -> {target_stage} ({reason}): {parsed['summary'][:100]}")
+
+        payload = {
+            "ok": True,
+            "path": str(handoff_path),
+            "summary": parsed["summary"],
+            "from_stage": from_stage,
+            "to_stage": target_stage,
+            "handoff_count": next_count,
+            "attempt": attempt,
+            "error": None,
+        }
+        self._emit("task.handoff", {"task_uid": task_ref.full_id, "task_id": tid, **payload})
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
+        return payload
+
+    async def approve_stage(
+        self,
+        task_ref: TaskRef,
+        *,
+        by: str = "Human",
+        words: str = "Approved",
+        auto_run: bool = False,
+        none: bool = False,
+        reason: str | None = None,
+        artifact: str | None = None,
+        repro_command: str | None = None,
+        do_handoff: bool = True,
+    ) -> dict[str, Any]:
+        """Stage-aware human approval with always-on handoff between discovery/spec/plan stages."""
+        st = load_state(task_ref)
+        if st["status"] != "active":
+            raise RunweldError("task-closed", f"task `{task_ref.task_id}` is `{st['status']}`")
+        stage = st["stage"]
+        tid = task_ref.task_id
+        tree = task_worktree_path(task_ref, st)
+        env = self._runner_env(task_ref, st)
+        handoff_res: dict[str, Any] | None = None
+        run_res: dict[str, Any] | None = None
+
+        if stage == "grill":
+            next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
+            if st["bug"]:
+                if st["discovery"]["bug"]["status"] == "pending":
+                    await self._run_cli(["grill", "bug", "start", tid], cwd=tree, env_extra=env)
+                    st = load_state(task_ref)
+                cmd = repro_command or st["discovery"]["bug"].get("command")
+                art = artifact or st["discovery"]["bug"].get("artifact")
+                if not cmd or not art:
+                    raise RunweldError(
+                        "missing-bug-evidence",
+                        "bug grill approval requires both reproduction command (`--command`) and red-test artifact (`--artifact`)",
+                    )
+                if do_handoff:
+                    handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
+                    if not handoff_res["ok"]:
+                        raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
+                res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["bug"].get("result") or words
+                _c, out, _e = await self._run_cli(
+                    ["grill", "bug", "done", tid, "--result", res_txt, "--command", cmd, "--artifact", art, "--json"],
+                    cwd=tree,
+                    env_extra=env,
+                )
+                cli_res = json.loads(out) if out.strip() else {}
+            else:
+                if st["discovery"]["grill"]["status"] == "pending":
+                    await self._run_cli(["grill", "start", tid], cwd=tree, env_extra=env)
+                    st = load_state(task_ref)
+                if do_handoff:
+                    handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
+                    if not handoff_res["ok"]:
+                        raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
+                res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["grill"].get("result") or words
+                _c, out, _e = await self._run_cli(
+                    ["grill", "done", tid, "--result", res_txt, "--json"],
+                    cwd=tree,
+                    env_extra=env,
+                )
+                cli_res = json.loads(out) if out.strip() else {}
+        elif stage == "prototype":
+            if st["discovery"]["prototype"]["status"] == "pending":
+                await self._run_cli(["prototype", "start", tid], cwd=tree, env_extra=env)
+                st = load_state(task_ref)
+            art = artifact or st["discovery"]["prototype"].get("artifact")
+            if do_handoff:
+                handoff_res = await self.generate_handoff(task_ref, to_stage="spec", reason="stage-transition")
+                if not handoff_res["ok"]:
+                    raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
+            res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["prototype"].get("result") or words
+            args = ["prototype", "done", tid, "--result", res_txt, "--json"]
+            if art:
+                args.extend(["--artifact", art])
+            _c, out, _e = await self._run_cli(args, cwd=tree, env_extra=env)
+            cli_res = json.loads(out) if out.strip() else {}
+        elif stage == "spec":
+            use_none = bool(none) or (bool(st["spec"].get("none")) and not st["spec"].get("checked_digest"))
+            args = ["spec", "approve", tid, "--by", by, "--words", words, "--json"]
+            if use_none:
+                args.extend(["--none", "--reason", reason or st["spec"].get("none_reason") or "No lasting product rules change"])
+            _c, out, _e = await self._run_cli(args, cwd=tree, env_extra=env)
+            cli_res = json.loads(out) if out.strip() else {}
+            if do_handoff:
+                handoff_res = await self.generate_handoff(task_ref, to_stage="plan", reason="stage-transition")
+                if not handoff_res["ok"]:
+                    raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
+        elif stage == "plan":
+            _c, rev_out, _e = await self._run_cli(["plan", "review", tid, "--json"], cwd=tree, env_extra=env)
+            rev = json.loads(rev_out)["revision"]
+            _c, out, _e = await self._run_cli(
+                ["plan", "approve", tid, "--revision", rev, "--by", by, "--words", words, "--json"],
+                cwd=tree,
+                env_extra=env,
+            )
+            cli_res = json.loads(out) if out.strip() else {}
+            with mutate_state(task_ref) as mst:
+                cur_ps = self._planner_session(mst)
+                cur_ps["stage"] = "build"
+                cur_ps["session_id"] = ""
+                mst["planner_session"] = cur_ps
+            if auto_run:
+                run_res = await self.drive_task(task_ref)
+        elif stage == "human-gate":
+            _c, out, _e = await self._run_cli(
+                ["human-gate", "accept", tid, "--by", by, "--words", words, "--json"],
+                cwd=tree,
+                env_extra=env,
+            )
+            cli_res = json.loads(out) if out.strip() else {}
+        else:
+            raise RunweldError(
+                "not-approvable",
+                f"stage `{stage}` does not have a human approval checkpoint",
+                f"run `runweld next {tid}` to see what is due now",
+            )
+
+        final_st = load_state(task_ref)
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
+        return {
+            "ok": True if (run_res is None or run_res.get("ok")) else False,
+            "approved_stage": stage,
+            "stage": final_st["stage"],
+            "handoff": handoff_res,
+            "result": cli_res,
+            "run": run_res,
+        }
+
+    async def skip_stage(self, task_ref: TaskRef, *, reason: str = "Skipped") -> dict[str, Any]:
+        """Skip an optional discovery stage (`grill` feature or `prototype`)."""
+        st = load_state(task_ref)
+        if st["status"] != "active":
+            raise RunweldError("task-closed", f"task `{task_ref.task_id}` is `{st['status']}`")
+        stage = st["stage"]
+        tid = task_ref.task_id
+        tree = task_worktree_path(task_ref, st)
+        env = self._runner_env(task_ref, st)
+
+        if stage == "grill":
+            if st["bug"]:
+                raise RunweldError("cannot-skip-bug", "bug tasks cannot skip `grill bug`")
+            _c, out, _e = await self._run_cli(["grill", "skip", tid, "--reason", reason, "--json"], cwd=tree, env_extra=env)
+        elif stage == "prototype":
+            _c, out, _e = await self._run_cli(["prototype", "skip", tid, "--reason", reason, "--json"], cwd=tree, env_extra=env)
+        else:
+            raise RunweldError(
+                "not-skippable",
+                f"stage `{stage}` cannot be skipped",
+                "only optional feature `grill` and `prototype` stages can be skipped",
+            )
+
+        cli_res = json.loads(out) if out.strip() else {}
+        final_st = load_state(task_ref)
+        with mutate_state(task_ref) as mst:
+            cur_ps = self._planner_session(mst)
+            cur_ps["stage"] = final_st["stage"]
+            cur_ps["session_id"] = ""
+            mst["planner_session"] = cur_ps
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
+        return {
+            "ok": True,
+            "skipped_stage": stage,
+            "stage": final_st["stage"],
+            "result": cli_res,
+        }
 
     async def ask_manager(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
         """Read-only manager assistant that answers questions about task progress, diffs, and logs."""

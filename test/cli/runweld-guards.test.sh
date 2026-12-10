@@ -11,10 +11,11 @@ sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
 
-# 1. Exact 18-branch tree (9 base + 9 stages) and zero removed/legacy v8 commands
+# 1. Exact 22-branch tree (13 base + 9 stages) and zero removed/legacy v8 commands
 parser = build_parser()
 expected_l1 = {
     "help", "factory", "project", "next", "task", "admin", "ui", "run", "tools",
+    "session", "approve", "skip", "handoff",
     "grill", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }
 assert set(parser.subcommand_map.keys()) == expected_l1, set(parser.subcommand_map.keys())

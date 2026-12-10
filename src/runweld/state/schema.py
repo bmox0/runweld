@@ -267,6 +267,12 @@ def initial_task_state(
         "run": run_config,
         "build_handoff": None,
         "build_blocker": None,
+        "planner_session": {
+            "stage": None,
+            "session_id": "",
+            "handoff_cursor_msg_id": 0,
+            "handoff_count": 0,
+        },
         "alloc": {
             "port": None,
             "data_dir": None,
