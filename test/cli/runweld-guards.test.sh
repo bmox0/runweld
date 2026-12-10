@@ -86,19 +86,19 @@ with tempfile.TemporaryDirectory() as td:
     # Regression #1: grill done cannot wipe open questions; clearing preserves Q&A history
     run_cli(["grill", "start"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["grill", "save", "--question", "Whose orders are visible?"], cwd=tree, state_dir=sdir, check=True)
-    res = run_cli(["grill", "done", "--result", "Discussed"], cwd=tree, state_dir=sdir)
+    res = run_cli(["grill", "done", "--result", "Discussed", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir)
     assert res.returncode != 0 and "open-questions" in res.stderr
     saved_g = json.loads(run_cli(["grill", "save", "--clear-questions", "--result", "Own orders only", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
     assert saved_g["questions"] == [] and saved_g["qa"] == [{"question": "Whose orders are visible?", "answer": "Own orders only"}], saved_g
-    run_cli(["grill", "done", "--result", "Own orders only"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["grill", "done", "--result", "Own orders only", "--by", "Oleg", "--words", "approved grill"], cwd=tree, state_dir=sdir, check=True)
 
     # Regression #2: prototype done requires existing artifact
     run_cli(["prototype", "start"], cwd=tree, state_dir=sdir, check=True)
-    res = run_cli(["prototype", "done", "--result", "Looks fine"], cwd=tree, state_dir=sdir)
+    res = run_cli(["prototype", "done", "--result", "Looks fine", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir)
     assert res.returncode != 0 and "missing-artifact" in res.stderr
     proto = tdir / "artifacts" / "v1.html"
     proto.write_text("<p>v1</p>\n", encoding="utf-8")
-    run_cli(["prototype", "done", "--result", "Picked v1", "--artifact", str(proto)], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["prototype", "done", "--result", "Picked v1", "--artifact", str(proto), "--by", "Oleg", "--words", "approved prototype"], cwd=tree, state_dir=sdir, check=True)
 
     # Spec stage -> Plan stage -> editable run.toml binding -> single-session build + optional handoff + territory & grant enforcement
     run_toml = tdir / "run.toml"

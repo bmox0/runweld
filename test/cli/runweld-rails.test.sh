@@ -86,11 +86,9 @@ with tempfile.TemporaryDirectory() as td:
     fix_early1 = run_cli(["review", "fix", "start"], cwd=tree_a, state_dir=sdir)
     assert fix_early1.returncode != 0 and "review-missing" in fix_early1.stderr, fix_early1.stderr
     run_cli(["review", "complete", "--assignment", rb["assignment"], "--range", rb["range"]], cwd=tree_a, state_dir=sdir, check=True)
-    fix_early2 = run_cli(["review", "fix", "start"], cwd=tree_a, state_dir=sdir)
-    assert fix_early2.returncode != 0 and "verify-missing" in fix_early2.stderr, fix_early2.stderr
-    cap = tdir_a / "artifacts" / "done1.txt"
-    cap.write_text("ok\n", encoding="utf-8")
-    run_cli(["review", "verify", "result", "--cycle", str(cyc["id"]), "--head", h1, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, state_dir=sdir, check=True)
+    # Judge still strictly requires E2E verification, while `review fix start` can fix code defects before expensive E2E runs.
+    judge_early = run_cli(["judge", "brief"], cwd=tree_a, state_dir=sdir)
+    assert judge_early.returncode != 0 and "verify-missing" in judge_early.stderr, judge_early.stderr
 
     run_cli(["review", "fix", "start"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["review", "fix", "brief"], cwd=tree_a, state_dir=sdir, check=True)
@@ -105,6 +103,8 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h2], cwd=tree_a, state_dir=sdir, check=True)
     rb2 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
     run_cli(["review", "complete", "--assignment", rb2["assignment"], "--range", rb2["range"]], cwd=tree_a, state_dir=sdir, check=True)
+    cap = tdir_a / "artifacts" / "done1.txt"
+    cap.write_text("ok\n", encoding="utf-8")
     run_cli(["review", "verify", "result", "--cycle", str(cyc["id"]), "--head", h2, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, state_dir=sdir, check=True)
 
     run_cli(["judge", "brief"], cwd=tree_a, state_dir=sdir, check=True)
@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["grill", "bug", "start"], cwd=tree_b, state_dir=sdir, check=True)
     red = tdir_b / "artifacts" / "red.patch"
     red.write_text("diff\n", encoding="utf-8")
-    run_cli(["grill", "bug", "done", "--result", "wrong greeting", "--command", "scripts/test", "--artifact", str(red)], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["grill", "bug", "done", "--result", "wrong greeting", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "confirmed bug"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["spec", "approve", "--none", "--reason", "bugfix", "--by", "Oleg", "--words", "ok"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_b, state_dir=sdir, check=True)
     (tdir_b / "plan.md").write_text("# Fix greet\n\nGate: small\n\n## Phases\n\n### Phase 1: Fix\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greet returns hello — you check\n", encoding="utf-8")

@@ -37,6 +37,7 @@ from runweld.engine.structured import (
     validate_verifier,
 )
 from runweld.errors import RunweldError
+from runweld.factory import config as factory_config
 from runweld.factory.config import load_project_knowledge, read_local_secrets
 from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import (
@@ -293,7 +294,7 @@ class TaskOrchestrator:
         prompt: str,
         system_prompt: str = "",
         read_only: bool = False,
-        full_access: bool = False,
+        full_access: bool | None = None,
         cycle_id: int = 1,
         is_initial_review: bool | None = None,
         resume_session: str | None = None,
@@ -343,12 +344,12 @@ class TaskOrchestrator:
         )
 
         tree = task_worktree_path(task_ref, st)
-        effective_full_access = bool(full_access and not read_only)
+        effective_full_access = False if read_only else (True if full_access is None else bool(full_access))
         add_dirs: list[str] = []
         raw_dirs: list[str] = [str(task_ref.task_dir)]
         if task_ref.project.factory.root.is_dir():
             raw_dirs.append(str(task_ref.project.factory.root))
-        if not read_only and not effective_full_access:
+        if not read_only:
             raw_dirs.extend(_worktree_git_writable_dirs(tree))
         for d in raw_dirs:
             if d and d not in add_dirs:
@@ -443,7 +444,7 @@ class TaskOrchestrator:
         validator: StructuredValidator,
         brief_path: Path | None = None,
         read_only: bool = False,
-        full_access: bool = False,
+        full_access: bool | None = None,
         cycle_id: int = 1,
         is_initial_review: bool | None = None,
         resume_session: str | None = None,
@@ -584,6 +585,10 @@ class TaskOrchestrator:
         st = load_state(task_ref)
         if st.get("build_blocker"):
             with mutate_state(task_ref) as mst:
+                cur_blocker = mst.get("build_blocker")
+                if isinstance(cur_blocker, dict) and cur_blocker.get("reason") == "max_auto_rounds":
+                    judge = mst.setdefault("judge", {})
+                    judge["auto_rounds_extra"] = int(judge.get("auto_rounds_extra") or 0) + 1
                 mst["build_blocker"] = None
                 record_history(mst, "build.unblocked", "resumed autonomous run")
 
@@ -745,7 +750,7 @@ class TaskOrchestrator:
             st,
             stage=stage,
             subkey=f"session-{stage}",
-            role="planner",
+            role="prototyper" if stage == "prototype" else "planner",
             schema_kind="planner_turn",
             prompt=prompt,
             validator=lambda d, r: validate_planner_turn(d, stage=stage, is_bug=bool(st["bug"]), raw_text=r),
@@ -1030,7 +1035,23 @@ class TaskOrchestrator:
                         raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
                 res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["bug"].get("result") or words
                 _c, out, _e = await self._run_cli(
-                    ["grill", "bug", "done", tid, "--result", res_txt, "--command", cmd, "--artifact", art, "--json"],
+                    [
+                        "grill",
+                        "bug",
+                        "done",
+                        tid,
+                        "--result",
+                        res_txt,
+                        "--command",
+                        cmd,
+                        "--artifact",
+                        art,
+                        "--by",
+                        by,
+                        "--words",
+                        words,
+                        "--json",
+                    ],
                     cwd=tree,
                     env_extra=env,
                 )
@@ -1045,7 +1066,7 @@ class TaskOrchestrator:
                         raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
                 res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["grill"].get("result") or words
                 _c, out, _e = await self._run_cli(
-                    ["grill", "done", tid, "--result", res_txt, "--json"],
+                    ["grill", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"],
                     cwd=tree,
                     env_extra=env,
                 )
@@ -1060,7 +1081,7 @@ class TaskOrchestrator:
                 if not handoff_res["ok"]:
                     raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
             res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["prototype"].get("result") or words
-            args = ["prototype", "done", tid, "--result", res_txt, "--json"]
+            args = ["prototype", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"]
             if art:
                 args.extend(["--artifact", art])
             _c, out, _e = await self._run_cli(args, cwd=tree, env_extra=env)
@@ -1597,7 +1618,7 @@ class TaskOrchestrator:
         return "continue"
 
     async def _drive_review_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute one autonomous step in Stage 6 (`review`): parallel checks + RO reviewer + verifier + fix loop."""
+        """Execute one autonomous step in Stage 6 (`review`): fast checks + RO reviewer, fix loop, then deferred verifier."""
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id
@@ -1685,9 +1706,13 @@ class TaskOrchestrator:
         missing_case_objs = [c for c in auto_cases if c["n"] not in rec_cases]
         missing_cases = [c["n"] for c in missing_case_objs]
 
-        jobs: list[Awaitable[dict[str, Any]]] = []
+        # Phase A: run fast shell checks and read-only reviewer in parallel first;
+        # defer heavy E2E verifier until checks + reviewer are clean (or fix budget is exhausted).
+        fast_jobs: list[Awaitable[dict[str, Any]]] = []
         for cmd_str in missing_chk:
-            jobs.append(self._run_shell_check(task_ref, st, cycle_id=cycle["id"], cmd_str=cmd_str, cur_head=cur_head, cancel_event=cancel))
+            fast_jobs.append(
+                self._run_shell_check(task_ref, st, cycle_id=cycle["id"], cmd_str=cmd_str, cur_head=cur_head, cancel_event=cancel)
+            )
 
         if not reviewed:
             is_initial = cycle["id"] == 1 and not [f for f in cycle["fixes"] if f["status"] == "done"]
@@ -1729,56 +1754,10 @@ class TaskOrchestrator:
                 )
                 return {"kind": "reviewer", "assignment": exp_assign, "range": exp_range, "res": res, "parsed": parsed}
 
-            jobs.append(_do_review())
+            fast_jobs.append(_do_review())
 
-        if missing_cases:
-            artifacts_dir = tdir / "artifacts"
-            artifacts_dir.mkdir(parents=True, exist_ok=True)
-            v_ec = resolve_role_executor(st["run"], "verifier")
-            v_brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
-            case_lines = [f"- Case #{c['n']}: {c['text']}" for c in missing_case_objs]
-            v_prompt = render_prompt(
-                "verifier",
-                task_id=tid,
-                cycle_id=cycle["id"],
-                executor=_fmt_exec(v_ec),
-                worktree=str(tree),
-                head=cur_head,
-                artifacts_dir=str(artifacts_dir),
-                knowledge_block=kn_block,
-                output_instructions=format_output_schema("verifier", expected_cases=missing_cases),
-                cases_block="\n".join(case_lines),
-            )
-            atomic_write_text(v_brief_path, v_prompt)
-            search_roots = [artifacts_dir, tdir, tree, task_ref.project.checkout]
-
-            async def _do_verify() -> dict[str, Any]:
-                _att, res, parsed = await self._run_structured_attempt(
-                    task_ref,
-                    st,
-                    stage="review",
-                    subkey=f"verify-c{cycle['id']}",
-                    role="verifier",
-                    schema_kind="verifier",
-                    prompt=v_prompt,
-                    brief_path=v_brief_path,
-                    validator=lambda d, r: validate_verifier(
-                        d,
-                        expected_cases=missing_cases,
-                        search_roots=search_roots,
-                        raw_text=r,
-                    ),
-                    read_only=False,
-                    full_access=True,
-                    cycle_id=cycle["id"],
-                    cancel_event=cancel,
-                )
-                return {"kind": "verifier", "cycle": cycle["id"], "head": cur_head, "res": res, "parsed": parsed}
-
-            jobs.append(_do_verify())
-
-        if jobs:
-            outcomes = await asyncio.gather(*jobs)
+        if fast_jobs:
+            outcomes = await asyncio.gather(*fast_jobs)
             if cancel.is_set():
                 return "stopped"
             for o in outcomes:
@@ -1790,7 +1769,7 @@ class TaskOrchestrator:
                         self._last_errors[task_ref.full_id] = res.error or f"{o.get('kind')} runner failed"
                         return "failed"
 
-            # Record structured reviewer & verifier outcomes sequentially (no SQLite lock contention)
+            # Record structured reviewer findings/completion sequentially (no SQLite lock contention)
             for o in outcomes:
                 if o.get("kind") == "reviewer":
                     parsed = o["parsed"]
@@ -1820,30 +1799,6 @@ class TaskOrchestrator:
                         cwd=tree,
                         env_extra=env,
                     )
-                elif o.get("kind") == "verifier":
-                    parsed = o["parsed"]
-                    for item in parsed.get("results") or []:
-                        v_args = [
-                            "review",
-                            "verify",
-                            "result",
-                            tid,
-                            "--cycle",
-                            str(o["cycle"]),
-                            "--head",
-                            o["head"],
-                            "--case",
-                            str(item["case"]),
-                            "--outcome",
-                            item["outcome"],
-                        ]
-                        if item.get("capture"):
-                            v_args.extend(["--capture", item["capture"]])
-                        if item.get("detail"):
-                            v_args.extend(["--detail", item["detail"]])
-                        if item.get("width") and str(item["width"]).isdigit():
-                            v_args.extend(["--width", str(item["width"])])
-                        await self._run_cli(v_args, cwd=tree, env_extra=env)
             return "continue"
 
         open_items = open_defects_and_failures(st, cycle, cur_head)
@@ -1853,6 +1808,78 @@ class TaskOrchestrator:
         if failed_req:
             self._last_errors[task_ref.full_id] = f"mandatory check(s) failed: {', '.join(failed_req)}"
             return "failed"
+
+        # Phase B: checks + reviewer are clean (or fix budget exhausted); run deferred E2E verifier once on this HEAD.
+        if missing_cases:
+            artifacts_dir = tdir / "artifacts"
+            artifacts_dir.mkdir(parents=True, exist_ok=True)
+            v_ec = resolve_role_executor(st["run"], "verifier")
+            v_brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
+            case_lines = [f"- Case #{c['n']}: {c['text']}" for c in missing_case_objs]
+            v_prompt = render_prompt(
+                "verifier",
+                task_id=tid,
+                cycle_id=cycle["id"],
+                executor=_fmt_exec(v_ec),
+                worktree=str(tree),
+                head=cur_head,
+                artifacts_dir=str(artifacts_dir),
+                knowledge_block=kn_block,
+                output_instructions=format_output_schema("verifier", expected_cases=missing_cases),
+                cases_block="\n".join(case_lines),
+            )
+            atomic_write_text(v_brief_path, v_prompt)
+            search_roots = [artifacts_dir, tdir, tree, task_ref.project.checkout]
+
+            _att, v_res, v_parsed = await self._run_structured_attempt(
+                task_ref,
+                st,
+                stage="review",
+                subkey=f"verify-c{cycle['id']}",
+                role="verifier",
+                schema_kind="verifier",
+                prompt=v_prompt,
+                brief_path=v_brief_path,
+                validator=lambda d, r: validate_verifier(
+                    d,
+                    expected_cases=missing_cases,
+                    search_roots=search_roots,
+                    raw_text=r,
+                ),
+                read_only=False,
+                full_access=True,
+                cycle_id=cycle["id"],
+                cancel_event=cancel,
+            )
+            if cancel.is_set() or v_res.stopped:
+                return "stopped"
+            if not v_res.ok or v_parsed is None:
+                self._last_errors[task_ref.full_id] = v_res.error or "verifier runner failed"
+                return "failed"
+
+            for item in v_parsed.get("results") or []:
+                v_args = [
+                    "review",
+                    "verify",
+                    "result",
+                    tid,
+                    "--cycle",
+                    str(cycle["id"]),
+                    "--head",
+                    cur_head,
+                    "--case",
+                    str(item["case"]),
+                    "--outcome",
+                    item["outcome"],
+                ]
+                if item.get("capture"):
+                    v_args.extend(["--capture", item["capture"]])
+                if item.get("detail"):
+                    v_args.extend(["--detail", item["detail"]])
+                if item.get("width") and str(item["width"]).isdigit():
+                    v_args.extend(["--width", str(item["width"])])
+                await self._run_cli(v_args, cwd=tree, env_extra=env)
+            return "continue"
 
         pq = st["judge"].get("pending_question")
         if pq and not pq.get("answer"):
@@ -1960,6 +1987,29 @@ class TaskOrchestrator:
         if last["kind"] == "evidence-owed":
             return "continue"
         if last["kind"] == "round" and not last.get("stopped"):
+            prior_judge_rounds = sum(
+                1 for v in verdicts[:-1] if isinstance(v, dict) and v.get("kind") == "round" and not v.get("stopped")
+            )
+            max_auto = factory_config.factory_max_auto_rounds(task_ref.project.factory) + int(
+                (st.get("judge") or {}).get("auto_rounds_extra") or 0
+            )
+            if prior_judge_rounds >= max_auto:
+                self._record_blocker(
+                    task_ref,
+                    stage="judge",
+                    subkey=f"judge-c{cycle['id']}",
+                    parsed={
+                        "reason": "max_auto_rounds",
+                        "question": (
+                            f"Judge requested another fix round after {prior_judge_rounds} automatic round(s) "
+                            f"(limit={max_auto}): {str(last.get('report') or '')[:240]}. "
+                            f"Resume with `runweld run {tid}` to grant one more round, or override with "
+                            f"`runweld judge verdict pass {tid}`."
+                        ),
+                    },
+                    attempt_id=None,
+                )
+                return "waiting_human"
             await self._run_cli(["build", "round", "start", tid], cwd=tree, env_extra=env)
             return "continue"
 

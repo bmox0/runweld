@@ -127,6 +127,8 @@ def cmd_grill_done(args: Any) -> int:
     require_registered(task_ref.project)
     tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
+    by = require_nonempty(args.by, "--by")
+    words = require_nonempty(args.words, "--words")
     with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if st["bug"]:
@@ -143,13 +145,15 @@ def cmd_grill_done(args: Any) -> int:
                 f"answer them with the human, then run `runweld grill save {tid} --clear-questions --result \"...\"` before `grill done`",
             )
         bucket["result"] = result
+        bucket["approved_by"] = by
+        bucket["approved_words"] = words
         bucket["status"] = "done"
         next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
-        transition(st, next_stage, action="grill.done", detail=result)
+        transition(st, next_stage, action="grill.done", detail=f"by {by}: {result}")
     return _emit(
         {"id": tid, "stage": next_stage, "grill": bucket},
         as_json=args.json,
-        msg=f"Grill completed for `{tid}`. Next stage: `{next_stage}`.",
+        msg=f"Grill completed for `{tid}` by {by}. Next stage: `{next_stage}`.",
     )
 
 
@@ -251,6 +255,8 @@ def cmd_grill_bug_done(args: Any) -> int:
     result = require_nonempty(args.result, "--result")
     command = require_nonempty(args.command, "--command")
     artifact = _resolve_artifact(task_ref, require_nonempty(args.artifact, "--artifact"))
+    by = require_nonempty(args.by, "--by")
+    words = require_nonempty(args.words, "--words")
     with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if not st["bug"]:
@@ -265,13 +271,15 @@ def cmd_grill_bug_done(args: Any) -> int:
         bucket["result"] = result
         bucket["command"] = command
         bucket["artifact"] = artifact
+        bucket["approved_by"] = by
+        bucket["approved_words"] = words
         bucket["status"] = "done"
         # Converges into `spec` (which can be confirmed with rules or `--none`) -> `plan`
-        transition(st, "spec", action="grill.bug.done", detail=result)
+        transition(st, "spec", action="grill.bug.done", detail=f"by {by}: {result}")
     return _emit(
         {"id": tid, "stage": "spec", "bug": bucket},
         as_json=args.json,
-        msg=f"Bug reproduction confirmed for `{tid}`. Next stage: `spec`.",
+        msg=f"Bug reproduction confirmed for `{tid}` by {by}. Next stage: `spec`.",
     )
 
 
@@ -328,6 +336,8 @@ def cmd_prototype_done(args: Any) -> int:
     require_registered(task_ref.project)
     tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
+    by = require_nonempty(args.by, "--by")
+    words = require_nonempty(args.words, "--words")
     with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
         bucket = st["discovery"]["prototype"]
@@ -348,12 +358,14 @@ def cmd_prototype_done(args: Any) -> int:
             )
         bucket["result"] = result
         bucket["artifact"] = artifact
+        bucket["approved_by"] = by
+        bucket["approved_words"] = words
         bucket["status"] = "done"
-        transition(st, "spec", action="prototype.done", detail=result)
+        transition(st, "spec", action="prototype.done", detail=f"by {by}: {result}")
     return _emit(
         {"id": tid, "stage": "spec", "prototype": bucket},
         as_json=args.json,
-        msg=f"Prototype completed for `{tid}`. Next stage: `spec`.",
+        msg=f"Prototype completed for `{tid}` by {by}. Next stage: `spec`.",
     )
 
 

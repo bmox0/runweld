@@ -38,7 +38,7 @@ NOTE_CAUSES = (
     "task",
 )
 EXECUTOR_ROLES = ("primary", "secondary")
-NAMED_AGENT_ROLES = ("planner", "implementer", "reviewer", "verifier", "judge", "lander", "manager")
+NAMED_AGENT_ROLES = ("planner", "prototyper", "implementer", "reviewer", "verifier", "judge", "lander", "manager")
 ALL_EXECUTOR_KEYS = (*EXECUTOR_ROLES, *NAMED_AGENT_ROLES)
 WORKSPACE_MODES = ("worktree", "branch")
 HANDOFF_KINDS = ("native", "manual", "local")
@@ -303,6 +303,7 @@ def initial_task_state(
             "verdicts": [],
             "pending_question": None,
             "judge_rounds_streak": 0,
+            "auto_rounds_extra": 0,
             "land": {
                 "backups": [],
                 "verified": None,

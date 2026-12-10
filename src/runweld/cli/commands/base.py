@@ -14,7 +14,11 @@ from runweld.engine.machine import (
     require_registered,
 )
 from runweld.errors import RunweldError
-from runweld.factory.config import factory_retention_days, load_project_knowledge
+from runweld.factory.config import (
+    factory_retention_days,
+    load_effective_project_config,
+    load_project_knowledge,
+)
 from runweld.factory.models import state_dir
 from runweld.git_ops.verify import has_head_commit, resolve_commit
 from runweld.git_ops.worktree import create_task_workspace, run_task_setup
@@ -75,7 +79,25 @@ def cmd_task_start(args: Any) -> int:
         required=True,
     )
     assert pref is not None
-    cfg = require_registered(pref)
+    profile_override = getattr(args, "profile", None)
+    if profile_override:
+        profile_override = require_single_line(profile_override, "--profile")
+        if not pref.factory.root.is_dir():
+            raise RunweldError(
+                "missing-factory",
+                f"factory directory {pref.factory.root} does not exist",
+                f"restore {pref.factory.root} or update factory registration",
+            )
+        if not pref.checkout.is_dir():
+            raise RunweldError(
+                "missing-checkout",
+                f"project checkout {pref.checkout} does not exist",
+                f"restore {pref.checkout} or re-link with `runweld project link`",
+            )
+        cfg = load_effective_project_config(pref, required=True, profile_override=profile_override)
+        assert cfg is not None
+    else:
+        cfg = require_registered(pref)
     if not has_head_commit(pref.checkout):
         raise RunweldError(
             "no-head",
@@ -112,6 +134,8 @@ def cmd_task_start(args: Any) -> int:
             val = getattr(args, f"{role}_{field}", None)
             if val:
                 run_cfg["executors"][role][field] = require_single_line(val, f"--{role}-{field}")
+        if getattr(args, f"no_{role}_effort", False):
+            run_cfg["executors"][role].pop("effort", None)
     run_cfg.pop("route", None)
 
     runtime_cfg = run_cfg.setdefault("runtime", {})
@@ -160,6 +184,7 @@ def cmd_task_start(args: Any) -> int:
         "stage": state["stage"],
         "bug": state["bug"],
         "managed_files": managed_files,
+        **({"profile": run_cfg["profile"]} if run_cfg.get("profile") else {}),
     }
     return _emit(
         payload,
@@ -171,6 +196,7 @@ def cmd_task_start(args: Any) -> int:
             f"  worktree: {tree}",
             f"  task dir: {task_dir}",
             f"  run file: {run_file} (editable until `runweld plan approve`)",
+            *(["  profile: " + run_cfg["profile"]] if run_cfg.get("profile") else []),
             f"  executors: primary={_fmt_executor(run_cfg['executors']['primary'])} · secondary={_fmt_executor(run_cfg['executors']['secondary'])}",
             f"Next: run `runweld next {task_id}`",
         ],
@@ -558,6 +584,8 @@ def cmd_admin_executor_show(args: Any) -> int:
 
     resolved_roles = {role: resolve_role_executor(cfg, role) for role in NAMED_AGENT_ROLES}
     lines = [f"Executors ({source}):"]
+    if cfg.get("profile"):
+        lines.append(f"  profile: {cfg['profile']}")
     for role in EXECUTOR_ROLES:
         lines.append(f"  {role}: {_fmt_executor(executors[role])}")
     for role in NAMED_AGENT_ROLES:
@@ -566,7 +594,13 @@ def cmd_admin_executor_show(args: Any) -> int:
     if drifted:
         lines.append("  warning: run.toml modified since plan approval; re-approve plan to apply")
     return _emit(
-        {"source": source, "drifted": drifted, "executors": executors, "roles": resolved_roles},
+        {
+            "source": source,
+            "drifted": drifted,
+            "profile": cfg.get("profile"),
+            "executors": executors,
+            "roles": resolved_roles,
+        },
         as_json=args.json,
         lines=lines,
     )

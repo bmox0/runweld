@@ -12,6 +12,7 @@ from runweld.cli.commands import base as cmd_base
 from runweld.cli.commands import build_review, discovery, factory as cmd_factory, judge_finish, spec_plan
 from runweld.engine.runner import TaskOrchestrator
 from runweld.errors import RunweldError
+from runweld.factory import config as factory_config
 from runweld.factory.config import (
     load_effective_project_config,
     load_project_knowledge,
@@ -196,6 +197,48 @@ def api_put_factory_config(body: dict[str, Any]) -> dict[str, Any]:
         if problems:
             raise RunweldError("bad-executors", "; ".join(problems))
         cfg["executors"] = body["executors"]
+    if "profiles" in body:
+        raw_profiles = body["profiles"]
+        if raw_profiles is None:
+            cfg["profiles"] = {}
+        else:
+            if not isinstance(raw_profiles, dict):
+                raise RunweldError("bad-profiles", "profiles must be an object")
+            if hasattr(factory_config, "validate_profiles"):
+                v_res = factory_config.validate_profiles(raw_profiles)
+                if isinstance(v_res, list) and v_res:
+                    raise RunweldError("bad-profiles", "; ".join(str(x) for x in v_res))
+                cfg["profiles"] = v_res if isinstance(v_res, dict) else raw_profiles
+            else:
+                cfg["profiles"] = raw_profiles
+    if "default_profile" in body:
+        dp = body["default_profile"]
+        if dp is None or (isinstance(dp, str) and not dp.strip()):
+            cfg["default_profile"] = None
+        else:
+            dp_str = str(dp).strip()
+            if hasattr(factory_config, "resolve_profile_executors"):
+                dp_str, _ = factory_config.resolve_profile_executors(cfg, dp_str)
+            cfg["default_profile"] = dp_str
+    elif cfg.get("default_profile") and cfg["default_profile"] not in (cfg.get("profiles") or {}):
+        cfg["default_profile"] = None
+    if "pipeline" in body:
+        pl = body["pipeline"]
+        if pl is None:
+            cfg.pop("pipeline", None)
+        else:
+            if not isinstance(pl, dict):
+                raise RunweldError("bad-pipeline", "pipeline must be an object")
+            out_pl = dict(cfg.get("pipeline") or {})
+            if "max_auto_rounds" in pl:
+                raw_max = pl["max_auto_rounds"]
+                if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max < 0:
+                    raise RunweldError(
+                        "bad-pipeline",
+                        f"invalid pipeline.max_auto_rounds {raw_max!r} (expected integer >= 0)",
+                    )
+                out_pl["max_auto_rounds"] = raw_max
+            cfg["pipeline"] = out_pl
     if "cleanup" in body or "retention_days" in body:
         cfg["cleanup"] = {"retention_days": parse_retention_days(body)}
     cfg.pop("route", None)
@@ -220,6 +263,21 @@ def api_put_project_config(body: dict[str, Any]) -> dict[str, Any]:
     existing = read_project_file(pref, required=True) or {"slug": pref.slug}
     cfg = dict(existing)
     cfg["slug"] = pref.slug
+
+    if "profile" in body:
+        raw_prof = body["profile"]
+        if raw_prof is None or (isinstance(raw_prof, str) and not raw_prof.strip()):
+            cfg.pop("profile", None)
+        else:
+            prof_str = str(raw_prof).strip()
+            fcfg = read_factory_config(pref.factory, required=True) or {}
+            if hasattr(factory_config, "resolve_profile_executors"):
+                prof_str, _ = factory_config.resolve_profile_executors(fcfg, prof_str)
+            cfg["profile"] = prof_str
+            if "executors" not in body and isinstance(cfg.get("executors"), dict):
+                cfg["executors"] = {
+                    k: v for k, v in cfg["executors"].items() if k not in ("primary", "secondary")
+                }
 
     if "executors" in body:
         ex = body["executors"] or {}
@@ -345,6 +403,8 @@ def api_create_task(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
     args = ["task", "start", task_id, "-p", pref.key, "--goal", goal]
     if body.get("bug"):
         args.append("--bug")
+    if body.get("profile"):
+        args.extend(["--profile", str(body["profile"]).strip()])
     if body.get("workspace"):
         args.extend(["--workspace", str(body["workspace"])])
     if body.get("finish_how"):
@@ -402,7 +462,28 @@ def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
     by = str(body.get("by") or "Human").strip() or "Human"
     words = str(body.get("words") or "Approved in Runweld UI").strip() or "Approved in Runweld UI"
 
-    if action == "grill_skip":
+    if action == "grill_done":
+        result = str(body.get("result") or body.get("words") or "Approved").strip() or "Approved"
+        done_words = str(body.get("words") or body.get("result") or "Approved").strip() or "Approved"
+        args = ["grill", "done", tref.task_id, "--result", result, "--by", by, "--words", done_words]
+        res = _run_cli_json(args, cwd=cwd)
+    elif action == "grill_bug_done":
+        result = str(body.get("result") or body.get("words") or "Approved").strip() or "Approved"
+        done_words = str(body.get("words") or body.get("result") or "Approved").strip() or "Approved"
+        args = ["grill", "bug", "done", tref.task_id, "--result", result, "--by", by, "--words", done_words]
+        if body.get("command"):
+            args.extend(["--command", str(body["command"]).strip()])
+        if body.get("artifact"):
+            args.extend(["--artifact", str(body["artifact"]).strip()])
+        res = _run_cli_json(args, cwd=cwd)
+    elif action == "prototype_done":
+        result = str(body.get("result") or body.get("words") or "Approved").strip() or "Approved"
+        done_words = str(body.get("words") or body.get("result") or "Approved").strip() or "Approved"
+        args = ["prototype", "done", tref.task_id, "--result", result, "--by", by, "--words", done_words]
+        if body.get("artifact"):
+            args.extend(["--artifact", str(body["artifact"]).strip()])
+        res = _run_cli_json(args, cwd=cwd)
+    elif action == "grill_skip":
         skip_words = str(body.get("words") or body.get("reason") or "Skipped in Runweld UI").strip() or "Skipped in Runweld UI"
         args = ["grill", "skip", tref.task_id, "--by", by, "--words", skip_words]
         if body.get("reason"):

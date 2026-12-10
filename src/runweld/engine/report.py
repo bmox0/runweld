@@ -12,16 +12,21 @@ from runweld.state import db
 from runweld.state.store import EPHEMERAL_TASK_DIRS, atomic_write_text
 
 DURABLE_TASK_FILES = (
+    "run.toml",
     "spec.md",
     "plan.md",
-    "handoff.md",
     "summary.md",
     "guide.md",
     "judge.md",
+    "notes.md",
+    "handoff.md",
     "report.md",
-    "run.toml",
 )
 DURABLE_TASK_DIRS = ("artifacts", "prototype")
+_SCREENSHOT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_PROTOTYPE_EXTS = frozenset({".html", ".htm"})
+_CASE_CAPTURE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".log"})
+_MAX_LISTED_CASE_CAPTURES = 10
 
 
 def _parse_iso_utc(raw: Any) -> datetime | None:
@@ -73,6 +78,23 @@ def _short_sha(sha: Any) -> str:
         return ""
     s = sha.strip()
     return s[:12] if s else ""
+
+
+def _format_approval(raw: Any) -> str:
+    """Format an approval metadata dict (`by`, `words`, `at`) into a clean human string."""
+    if isinstance(raw, dict):
+        parts: list[str] = []
+        by = str(raw.get("by") or "").strip()
+        words = str(raw.get("words") or "").strip()
+        at = str(raw.get("at") or "").strip()
+        if by:
+            parts.append(f"by {by}")
+        if words:
+            parts.append(f'("{words}")')
+        if at:
+            parts.append(f"at {at}")
+        return " ".join(parts) if parts else "yes"
+    return str(raw)
 
 
 def _load_task_attempts(task_pk: int) -> list[dict[str, Any]]:
@@ -132,21 +154,70 @@ def _resolve_updated_at(state: dict[str, Any], events: list[dict[str, Any]]) -> 
     return "-"
 
 
+def _summarize_durable_dir(task_dir: Path, subdir: Path) -> list[str]:
+    files = [
+        sub
+        for sub in sorted(subdir.rglob("*"), key=lambda p: p.as_posix())
+        if sub.is_file() and not any(part.startswith(".") for part in sub.relative_to(task_dir).parts)
+    ]
+    if not files:
+        return []
+    total = len(files)
+    screenshots = sum(1 for f in files if f.suffix.lower() in _SCREENSHOT_EXTS)
+    prototypes = sum(1 for f in files if f.suffix.lower() in _PROTOTYPE_EXTS)
+    logs = sum(1 for f in files if f.suffix.lower() == ".log")
+
+    breakdown: list[str] = []
+    if screenshots:
+        breakdown.append(f"{screenshots} screenshot{'s' if screenshots != 1 else ''}")
+    if prototypes:
+        breakdown.append(f"{prototypes} prototype{'s' if prototypes != 1 else ''}")
+    if logs:
+        breakdown.append(f"{logs} log{'s' if logs != 1 else ''}")
+    suffix = f" ({', '.join(breakdown)})" if breakdown else ""
+    file_word = "file" if total == 1 else "files"
+    lines = [f"- `{subdir.name}/` — {total} {file_word}{suffix}"]
+
+    if subdir.name == "artifacts":
+        case_captures = sorted(
+            (
+                f
+                for f in files
+                if f.parent == subdir and f.name.startswith("case-") and f.suffix.lower() in _CASE_CAPTURE_EXTS
+            ),
+            key=lambda p: p.name,
+        )
+        if 0 < len(case_captures) <= _MAX_LISTED_CASE_CAPTURES:
+            for cap in case_captures:
+                lines.append(f"  - `artifacts/{cap.name}`")
+        elif len(case_captures) > _MAX_LISTED_CASE_CAPTURES:
+            lines.append(f"  - _{len(case_captures)} case captures — see Verify Cases above_")
+    return lines
+
+
 def _collect_durable_artifacts(task_dir: Path) -> list[str]:
     if not task_dir.is_dir():
         return []
-    found: list[str] = []
     ephemeral = set(EPHEMERAL_TASK_DIRS)
+    top_files: list[str] = []
+    subdirs: list[Path] = []
     for child in sorted(task_dir.iterdir(), key=lambda p: p.name):
         if child.name.startswith(".") or child.name in ephemeral:
             continue
         if child.is_file():
-            found.append(child.name)
+            top_files.append(child.name)
         elif child.is_dir():
-            for sub in sorted(child.rglob("*"), key=lambda p: p.as_posix()):
-                if sub.is_file() and not any(part.startswith(".") for part in sub.relative_to(task_dir).parts):
-                    found.append(sub.relative_to(task_dir).as_posix())
-    return found
+            subdirs.append(child)
+
+    priority = {name: idx for idx, name in enumerate(DURABLE_TASK_FILES)}
+    top_files.sort(key=lambda name: (priority.get(name, len(DURABLE_TASK_FILES)), name))
+
+    lines: list[str] = [f"- `{name}`" for name in top_files]
+    dir_priority = {name: idx for idx, name in enumerate(DURABLE_TASK_DIRS)}
+    subdirs.sort(key=lambda p: (dir_priority.get(p.name, len(DURABLE_TASK_DIRS)), p.name))
+    for subdir in subdirs:
+        lines.extend(_summarize_durable_dir(task_dir, subdir))
+    return lines
 
 
 def _render_verdict_lines(verdict: dict[str, Any]) -> list[str]:
@@ -255,7 +326,7 @@ def render_task_report(
     else:
         spec_parts: list[str] = []
         if spec.get("approved"):
-            spec_parts.append(f"approved={spec['approved']}")
+            spec_parts.append(f"approved {_format_approval(spec['approved'])}")
         if spec.get("applied_commit"):
             spec_parts.append(f"applied=`{_short_sha(spec['applied_commit'])}`")
         lines.append(
@@ -270,7 +341,7 @@ def render_task_report(
     if plan.get("revision") is not None:
         plan_parts.append(f"rev={plan['revision']}")
     if plan.get("approved"):
-        plan_parts.append(f"approved={plan['approved']}")
+        plan_parts.append(f"approved {_format_approval(plan['approved'])}")
     plan_title = f" — {plan['title']}" if plan.get("title") else ""
     lines.append(f"- **Plan:** `{plan.get('status') or 'pending'}` ({', '.join(plan_parts)}){plan_title}")
     lines.append("")
@@ -544,8 +615,7 @@ def render_task_report(
     if not artifacts:
         lines.append("_No durable artifacts found._")
     else:
-        for rel in artifacts:
-            lines.append(f"- `{rel}`")
+        lines.extend(artifacts)
     lines.append("")
 
     return "\n".join(lines)

@@ -8,6 +8,7 @@ from typing import Any
 
 from runweld import __version__
 from runweld.errors import RunweldError
+from runweld.factory import config as factory_config
 from runweld.factory.config import (
     DEFAULT_RETENTION_DAYS,
     append_lesson,
@@ -134,12 +135,18 @@ def cmd_factory_init(args: Any) -> int:
     executors = _extract_executors(args, existing_cfg.get("executors"))
     cleanup = existing_cfg.get("cleanup") or {"retention_days": DEFAULT_RETENTION_DAYS}
 
-    cfg = {
+    cfg: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "name": name,
         "executors": executors,
         "cleanup": cleanup,
     }
+    if existing_cfg.get("profiles"):
+        cfg["profiles"] = existing_cfg["profiles"]
+    if existing_cfg.get("default_profile"):
+        cfg["default_profile"] = existing_cfg["default_profile"]
+    if existing_cfg.get("pipeline"):
+        cfg["pipeline"] = existing_cfg["pipeline"]
     cfg_path = write_factory_config(fref, cfg)
     registered = db.register_factory(name, root)
 
@@ -222,6 +229,12 @@ def cmd_factory_show(args: Any) -> int:
         f"Linked:  {len(linked)} project(s)",
         f"Defined: {', '.join(d['slug'] for d in defined) or '(none)'}",
     ]
+    if cfg and cfg.get("profiles"):
+        pnames = ", ".join(
+            f"{k}*" if k == cfg.get("default_profile") else k
+            for k in sorted(cfg["profiles"])
+        )
+        lines.append(f"Profiles:{' '}{pnames}")
     return _emit(payload, as_json=args.json, lines=lines)
 
 
@@ -254,8 +267,17 @@ def cmd_project_onboard(args: Any) -> int:
     assert fcfg is not None
     existing_pcfg = read_project_file(temp_ref, required=False) or {}
 
+    base_factory_execs = dict(fcfg.get("executors") or {})
+    active_profile = existing_pcfg.get("profile") or fcfg.get("default_profile")
+    if active_profile and hasattr(factory_config, "resolve_profile_executors"):
+        try:
+            _, prof_execs = factory_config.resolve_profile_executors(fcfg, active_profile)
+            base_factory_execs = {**base_factory_execs, **prof_execs}
+        except RunweldError:
+            pass
+
     if args.check:
-        merged_execs = {**(fcfg.get("executors") or {}), **(existing_pcfg.get("executors") or {})}
+        merged_execs = {**base_factory_execs, **(existing_pcfg.get("executors") or {})}
         pending: list[str] = []
         if existing_link is None:
             pending.append("local checkout link")
@@ -287,7 +309,7 @@ def cmd_project_onboard(args: Any) -> int:
     # Merge with factory defaults to validate completeness
     merged_execs: dict[str, Any] = {}
     for role in EXECUTOR_ROLES:
-        base_r = (fcfg.get("executors") or {}).get(role) or {}
+        base_r = base_factory_execs.get(role) or {}
         over_r = explicit_execs.get(role) or {}
         comb = {**base_r, **over_r}
         if comb:
@@ -334,6 +356,7 @@ def cmd_project_onboard(args: Any) -> int:
         "schema_version": SCHEMA_VERSION,
         "slug": slug,
         "remote": remote or existing_pcfg.get("remote", ""),
+        **({"profile": existing_pcfg["profile"]} if existing_pcfg.get("profile") else {}),
         "executors": explicit_execs,
         "checks": {
             "phase": list(phase_checks),
@@ -483,6 +506,8 @@ def cmd_project_show(args: Any) -> int:
         f"Secrets:  {knowledge['local_secrets_path'] or '(not created)'}",
     ]
     if effective:
+        if effective.get("profile"):
+            lines.append(f"Profile:  {effective['profile']}")
         lines.append(f"Primary:  {_fmt_executor(effective['executors']['primary'])}")
         lines.append(f"Secondary:{' '}{_fmt_executor(effective['executors']['secondary'])}")
     return _emit(payload, as_json=args.json, lines=lines)

@@ -1124,7 +1124,9 @@ def cmd_review_fix_start(args: Any) -> int:
         require_stage(st, "review")
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
-        cycle, cur_head = require_cycle_evidence_ready(st, tree)
+        # Allow starting a code/check fix before running expensive E2E verification;
+        # judge still strictly requires complete verify evidence before verdict.
+        cycle, cur_head = require_cycle_evidence_ready(st, tree, allow_e2e_exception=True)
         if len(cycle["fixes"]) >= MAX_FIXES_PER_CYCLE:
             raise RunweldError(
                 "fixes-spent",

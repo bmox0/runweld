@@ -9,10 +9,11 @@ from typing import Any
 from runweld import __version__
 from runweld.engine.next_router import _route_task
 from runweld.errors import RunweldError
+from runweld.factory.config import read_factory_config, read_project_file
 from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state import db
-from runweld.state.schema import STAGES
+from runweld.state.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor
 from runweld.state.store import effective_task_run, read_direct_bytes, sha256_json, task_worktree_path
 from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
 
@@ -116,6 +117,9 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         pass
     executors = run.get("executors") or {}
     checks = run.get("checks") or {}
+    prototyper_exec = resolve_role_executor(run, "prototyper")
+    resolved_roles = {role: resolve_role_executor(run, role) for role in NAMED_AGENT_ROLES}
+    resolved_roles.setdefault("prototyper", prototyper_exec)
 
     evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
     entries, capture_ids = index_evidence(task_ref, st)
@@ -165,11 +169,14 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         "base": (st.get("base") or "")[:12],
         "worktree": str(tree),
         "port": (st.get("alloc") or {}).get("port"),
+        "profile": run.get("profile"),
         "executors": {
             "primary": _format_executor(executors.get("primary")),
             "secondary": _format_executor(executors.get("secondary")),
+            "prototyper": _format_executor(prototyper_exec),
         },
         "executors_raw": executors,
+        "roles": resolved_roles,
         "attempts": attempts,
         "totals": totals,
         "messages": messages,
@@ -234,10 +241,25 @@ def _task_sort_key(t: dict[str, Any]) -> tuple[int, str, str]:
 
 def build_global_snapshot() -> tuple[dict[str, Any], str]:
     """Build a strictly read-only global JSON snapshot across all factories & projects plus ETag."""
-    factories_payload = [
-        {"name": f.name, "path": str(f.root), "exists": f.root.is_dir()}
-        for f in db.list_factories()
-    ]
+    factories_payload: list[dict[str, Any]] = []
+    for f in db.list_factories():
+        fcfg: dict[str, Any] = {}
+        try:
+            fcfg = read_factory_config(f, required=False) or {}
+        except (RunweldError, OSError):
+            fcfg = {}
+        raw_profiles = fcfg.get("profiles")
+        raw_pipeline = fcfg.get("pipeline")
+        factories_payload.append(
+            {
+                "name": f.name,
+                "path": str(f.root),
+                "exists": f.root.is_dir(),
+                "profiles": dict(raw_profiles) if isinstance(raw_profiles, dict) else {},
+                "default_profile": fcfg.get("default_profile"),
+                "pipeline": dict(raw_pipeline) if isinstance(raw_pipeline, dict) else {},
+            }
+        )
     projects_payload: list[dict[str, Any]] = []
     needs_human_payload: list[dict[str, Any]] = []
 
@@ -267,6 +289,11 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
         tasks.sort(key=_task_sort_key)
         checkout_exists = pref.checkout.is_dir()
         branch = (current_branch(pref.checkout) or "detached") if checkout_exists else "missing"
+        pcfg: dict[str, Any] = {}
+        try:
+            pcfg = read_project_file(pref, required=False) or {}
+        except (RunweldError, OSError):
+            pcfg = {}
         projects_payload.append(
             {
                 "key": pref.key,
@@ -276,6 +303,7 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
                 "path": str(pref.checkout),
                 "branch": branch,
                 "checkout_exists": checkout_exists,
+                "profile": pcfg.get("profile"),
                 "active_count": sum(1 for t in tasks if t["status"] == "active"),
                 "needs_human_count": sum(1 for t in tasks if t["needs_human"]),
                 "tasks": tasks,

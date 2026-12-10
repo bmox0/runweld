@@ -7,14 +7,23 @@ import json
 from pathlib import Path
 from typing import Any
 
-from runweld.engine.machine import require_registered
+from runweld.engine.machine import record_history, require_active_task, require_registered
 from runweld.engine.runner import TaskOrchestrator
 from runweld.errors import RunweldError
+from runweld.factory import config as factory_config
 from runweld.factory.config import DEFAULT_RETENTION_DAYS, factory_retention_days
-from runweld.factory.models import TaskRef
+from runweld.factory.models import FactoryRef, TaskRef, validate_slug
 from runweld.runners import DEFAULT_REGISTRY, test_runner_connection
 from runweld.state import db
-from runweld.state.store import load_state, resolve_project_ref, resolve_task_ref
+from runweld.state.schema import EXECUTOR_ROLES, require_single_line, validate_executors
+from runweld.state.store import (
+    load_state,
+    mutate_state,
+    read_task_run_toml,
+    resolve_project_ref,
+    resolve_task_ref,
+    write_task_run_toml,
+)
 
 
 def _emit(payload: Any, *, as_json: bool, lines: list[str]) -> int:
@@ -404,4 +413,297 @@ def cmd_admin_prune(args: Any) -> int:
             dirs = item.get("removed") or item.get("dirs") or []
             suffix = f" ({', '.join(str(d) for d in dirs)})" if dirs else ""
             lines.append(f"  - {label}{suffix}")
+    return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
+
+
+# ---------------------------------------------------------------------------
+# admin profile {list|add|use}
+# ---------------------------------------------------------------------------
+
+def _fmt_executor(ec: dict[str, Any] | None) -> str:
+    if not isinstance(ec, dict):
+        return "-"
+    parts = [str(ec.get("provider") or "-"), str(ec.get("model") or "-")]
+    if ec.get("effort"):
+        parts.append(str(ec["effort"]))
+    return " / ".join(parts)
+
+
+def _resolve_factory(
+    factory_name: str | None = None,
+    project_slug: str | None = None,
+) -> FactoryRef:
+    if project_slug:
+        pref = resolve_project_ref(factory_name=factory_name, project_slug=project_slug, required=True)
+        assert pref is not None
+        return pref.factory
+    if factory_name:
+        fref = db.get_factory(factory_name)
+        if fref is None:
+            raise RunweldError(
+                "no-factory",
+                f"factory {factory_name!r} is not registered",
+                f"run `runweld factory init {factory_name} <path>` or `runweld factory list`",
+            )
+        return fref
+    pref = resolve_project_ref(required=False)
+    if pref is not None:
+        return pref.factory
+    factories = db.list_factories()
+    if len(factories) == 1:
+        return factories[0]
+    if not factories:
+        raise RunweldError(
+            "no-factories",
+            "no Runweld factories are registered on this machine",
+            "run `runweld factory init <name> <path>` first",
+        )
+    names = ", ".join(f.name for f in factories)
+    raise RunweldError(
+        "ambiguous-factory",
+        f"multiple factories are registered ({names}); specify which one to use",
+        "pass `--factory <name>`",
+    )
+
+
+def cmd_admin_profile_list(args: Any) -> int:
+    fref = _resolve_factory(
+        factory_name=getattr(args, "factory", None),
+        project_slug=getattr(args, "project", None),
+    )
+    fcfg = factory_config.read_factory_config(fref, required=True)
+    assert fcfg is not None
+    profiles = dict(fcfg.get("profiles") or {})
+    default_profile = fcfg.get("default_profile")
+    payload = {
+        "factory": fref.name,
+        "default_profile": default_profile,
+        "profiles": profiles,
+    }
+    if not profiles:
+        lines = [
+            f"No executor profiles defined in factory `{fref.name}`.",
+            "Add one with `runweld admin profile add <name> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2`.",
+        ]
+    else:
+        lines = [f"Executor profiles in factory `{fref.name}`:"]
+        for pname in sorted(profiles):
+            pdef = profiles[pname] or {}
+            marker = " (default)" if pname == default_profile else ""
+            lines.append(
+                f"  {pname}{marker}: primary={_fmt_executor(pdef.get('primary'))} · secondary={_fmt_executor(pdef.get('secondary'))}"
+            )
+            for role, rcfg in pdef.items():
+                if role not in EXECUTOR_ROLES and isinstance(rcfg, dict) and rcfg:
+                    lines.append(f"    {role}: {_fmt_executor(rcfg)}")
+    return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
+
+
+def cmd_admin_profile_add(args: Any) -> int:
+    fref = _resolve_factory(factory_name=getattr(args, "factory", None))
+    name = validate_slug(args.name, "profile")
+
+    primary: dict[str, Any] = {
+        "provider": require_single_line(args.primary_provider, "--primary-provider"),
+        "model": require_single_line(args.primary_model, "--primary-model"),
+    }
+    if getattr(args, "primary_effort", None):
+        primary["effort"] = require_single_line(args.primary_effort, "--primary-effort")
+
+    secondary: dict[str, Any] = {
+        "provider": require_single_line(args.secondary_provider, "--secondary-provider"),
+        "model": require_single_line(args.secondary_model, "--secondary-model"),
+    }
+    if getattr(args, "secondary_effort", None):
+        secondary["effort"] = require_single_line(args.secondary_effort, "--secondary-effort")
+
+    profile_execs: dict[str, Any] = {"primary": primary, "secondary": secondary}
+    problems = validate_executors(profile_execs)
+    if problems:
+        raise RunweldError("bad-profile", "; ".join(problems))
+
+    fcfg = factory_config.read_factory_config(fref, required=True)
+    assert fcfg is not None
+    profiles = dict(fcfg.get("profiles") or {})
+    profiles[name] = profile_execs
+    if hasattr(factory_config, "validate_profiles"):
+        v_res = factory_config.validate_profiles(profiles)
+        if isinstance(v_res, list) and v_res:
+            raise RunweldError("bad-profiles", "; ".join(str(x) for x in v_res))
+        if isinstance(v_res, dict):
+            profiles = v_res
+
+    fcfg["profiles"] = profiles
+    if getattr(args, "default", False):
+        fcfg["default_profile"] = name
+        base_execs = dict(fcfg.get("executors") or {})
+        for k, v in profile_execs.items():
+            base_execs[k] = dict(v)
+        fcfg["executors"] = base_execs
+
+    cfg_path = factory_config.write_factory_config(fref, fcfg)
+    payload = {
+        "factory": fref.name,
+        "profile": name,
+        "default_profile": fcfg.get("default_profile"),
+        "executors": profile_execs,
+        "config": str(cfg_path),
+    }
+    lines = [
+        f"Saved profile `{name}` in factory `{fref.name}`" + (" (default)" if fcfg.get("default_profile") == name else ""),
+        f"  primary:   {_fmt_executor(primary)}",
+        f"  secondary: {_fmt_executor(secondary)}",
+        f"  config:    {cfg_path}",
+    ]
+    return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
+
+
+def cmd_admin_profile_use(args: Any) -> int:
+    task_id = getattr(args, "id", None)
+    factory_arg = getattr(args, "factory", None)
+    project_arg = getattr(args, "project", None)
+    set_factory = bool(getattr(args, "set_factory", False))
+    set_project = bool(getattr(args, "set_project", False))
+
+    if set_factory and set_project:
+        raise RunweldError(
+            "conflicting-scope",
+            "cannot specify both --factory and --project scopes",
+            "choose one of `--factory`, `--project`, or a task target",
+        )
+    if task_id and (set_factory or set_project):
+        raise RunweldError(
+            "conflicting-scope",
+            "cannot combine TASK_ID with --factory or --project scope flag",
+            "omit TASK_ID when updating factory/project profile, or pass `-f`/`-p` with values to select a task",
+        )
+    if set_factory and project_arg:
+        raise RunweldError(
+            "conflicting-scope",
+            "cannot combine --factory scope with --project selector",
+            "pass `-f <factory> --factory` or `--project` alone",
+        )
+
+    if set_factory or (factory_arg and not task_id and not project_arg and not set_project):
+        mode = "factory"
+    elif set_project or (project_arg and not task_id):
+        mode = "project"
+    else:
+        mode = "task"
+
+    raw_name = require_single_line(args.name, "NAME")
+
+    if mode == "factory":
+        fref = _resolve_factory(factory_name=factory_arg)
+        fcfg = factory_config.read_factory_config(fref, required=True)
+        assert fcfg is not None
+        prof_name, prof_execs = factory_config.resolve_profile_executors(fcfg, raw_name)
+        fcfg["default_profile"] = prof_name
+        cur_execs = fcfg.get("executors") if isinstance(fcfg.get("executors"), dict) else {}
+        new_execs: dict[str, Any] = {
+            k: dict(v) for k, v in cur_execs.items() if k not in EXECUTOR_ROLES and isinstance(v, dict) and v
+        }
+        for k, v in prof_execs.items():
+            if isinstance(v, dict) and v:
+                new_execs[k] = dict(v)
+        fcfg["executors"] = new_execs
+        cfg_path = factory_config.write_factory_config(fref, fcfg)
+        payload = {
+            "scope": "factory",
+            "factory": fref.name,
+            "profile": prof_name,
+            "executors": prof_execs,
+            "config": str(cfg_path),
+        }
+        lines = [
+            f"Set default profile for factory `{fref.name}` -> `{prof_name}`",
+            f"  primary:   {_fmt_executor(prof_execs.get('primary'))}",
+            f"  secondary: {_fmt_executor(prof_execs.get('secondary'))}",
+            f"  config:    {cfg_path}",
+        ]
+        return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
+
+    if mode == "project":
+        pref = resolve_project_ref(factory_name=factory_arg, project_slug=project_arg, required=True)
+        assert pref is not None
+        fcfg = factory_config.read_factory_config(pref.factory, required=True)
+        assert fcfg is not None
+        prof_name, _prof_execs = factory_config.resolve_profile_executors(fcfg, raw_name)
+        pcfg = factory_config.read_project_file(pref, required=True)
+        assert pcfg is not None
+        pcfg["profile"] = prof_name
+        old_execs = pcfg.get("executors") if isinstance(pcfg.get("executors"), dict) else {}
+        pcfg["executors"] = {
+            k: dict(v) for k, v in old_execs.items() if k not in EXECUTOR_ROLES and isinstance(v, dict) and v
+        }
+        cfg_path = factory_config.write_project_file(pref, pcfg)
+        eff = factory_config.load_effective_project_config(pref, required=True)
+        assert eff is not None
+        payload = {
+            "scope": "project",
+            "project": pref.key,
+            "profile": prof_name,
+            "executors": eff["executors"],
+            "config": str(cfg_path),
+        }
+        lines = [
+            f"Set profile for project `{pref.key}` -> `{prof_name}`",
+            f"  primary:   {_fmt_executor(eff['executors'].get('primary'))}",
+            f"  secondary: {_fmt_executor(eff['executors'].get('secondary'))}",
+            f"  config:    {cfg_path}",
+        ]
+        return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
+
+    # Default: task mode
+    tref = resolve_task_ref(
+        factory_name=factory_arg,
+        project_slug=project_arg,
+        task_id=task_id,
+    )
+    require_registered(tref.project)
+    fcfg = factory_config.read_factory_config(tref.project.factory, required=True)
+    assert fcfg is not None
+    prof_name, prof_execs = factory_config.resolve_profile_executors(fcfg, raw_name)
+
+    with mutate_state(tref) as st:
+        require_active_task(st)
+        run_cfg, _used_path = read_task_run_toml(tref.task_dir, fallback=st.get("run"))
+        cur_execs = run_cfg.get("executors") if isinstance(run_cfg.get("executors"), dict) else {}
+        named_overrides = {
+            k: dict(v) for k, v in cur_execs.items() if k not in EXECUTOR_ROLES and isinstance(v, dict) and v
+        }
+        merged_execs: dict[str, Any] = {}
+        for k, v in prof_execs.items():
+            if isinstance(v, dict) and v:
+                merged_execs[k] = dict(v)
+        for k, v in named_overrides.items():
+            if k in merged_execs:
+                merged_execs[k] = {**merged_execs[k], **v}
+            else:
+                merged_execs[k] = dict(v)
+
+        problems = validate_executors(merged_execs)
+        if problems:
+            raise RunweldError("bad-profile", "; ".join(problems))
+
+        run_cfg["profile"] = prof_name
+        run_cfg["executors"] = merged_execs
+        run_file = write_task_run_toml(tref.task_dir, run_cfg)
+        st["run"] = run_cfg
+        record_history(st, "admin.profile.use", f"profile={prof_name}")
+
+    payload = {
+        "scope": "task",
+        "project": tref.project.key,
+        "task_id": tref.task_id,
+        "profile": prof_name,
+        "executors": run_cfg["executors"],
+        "run_file": str(run_file),
+    }
+    lines = [
+        f"Switched task `{tref.task_id}` ({tref.project.key}) to profile `{prof_name}`",
+        f"  primary:   {_fmt_executor(run_cfg['executors'].get('primary'))}",
+        f"  secondary: {_fmt_executor(run_cfg['executors'].get('secondary'))}",
+        f"  run file:  {run_file}",
+    ]
     return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)

@@ -44,6 +44,28 @@ def _add_executor_flags(p: argparse.ArgumentParser) -> None:
         g.add_argument(f"--no-{role}-effort", action="store_true", help=f"clear {role} effort")
 
 
+class _ScopeOptionAction(argparse.Action):
+    """Allow `-f/--factory` and `-p/--project` as either value selectors or bare scope flags."""
+
+    def __init__(self, option_strings: list[str], dest: str, *, flag_dest: str, **kwargs: Any) -> None:
+        self.flag_dest = flag_dest
+        kwargs["nargs"] = "?"
+        kwargs.setdefault("default", None)
+        super().__init__(option_strings, dest, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        if values is None:
+            setattr(namespace, self.flag_dest, True)
+        else:
+            setattr(namespace, self.dest, values)
+
+
 def build_parser() -> TreeParser:
     root = TreeParser(prog="runweld")
     root.add_argument("--version", action="version", version=f"runweld {__version__}", help="show CLI version")
@@ -238,6 +260,7 @@ Examples:
     p_ts.add_argument("--finish-target", help="override target branch")
     p_ts.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None)
+    p_ts.add_argument("--profile", default=None, help="Executor profile name from factory.toml")
     _add_executor_flags(p_ts)
     _add_json(p_ts)
     p_ts.set_defaults(handler=base.cmd_task_start)
@@ -284,8 +307,8 @@ Examples:
         kind = "completed" if outcome_cmd == "complete" else "cancelled"
         p_tc.set_defaults(handler=lambda a, k=kind: base.cmd_task_close(a, outcome_kind=k))
 
-    # 6. admin {update|run|executor|prune}
-    p_adm = top.add_parser("admin", help="CLI updates, run config checks, executor inspection, and cleanup pruning")
+    # 6. admin {update|run|executor|profile|prune}
+    p_adm = top.add_parser("admin", help="CLI updates, run config checks, executor & profile management, and cleanup pruning")
     s_adm = p_adm.add_subparsers(dest="l2", metavar="GROUP", required=True)
 
     p_au = s_adm.add_parser("update", help="update the installed CLI")
@@ -307,6 +330,53 @@ Examples:
     _add_opt_id(p_aes)
     _add_json(p_aes)
     p_aes.set_defaults(handler=base.cmd_admin_executor_show)
+
+    p_apr = s_adm.add_parser("profile", help="manage named executor profiles in factory.toml")
+    s_apr = p_apr.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_apr_l = s_apr.add_parser("list", help="list executor profiles defined in factory.toml")
+    _add_project_flags(p_apr_l)
+    _add_json(p_apr_l)
+    p_apr_l.set_defaults(handler=runtime_ops.cmd_admin_profile_list)
+
+    p_apr_a = s_apr.add_parser("add", help="add or update a named executor profile in factory.toml")
+    p_apr_a.add_argument("name", metavar="NAME", help="lowercase profile slug (e.g. codex, claude)")
+    p_apr_a.add_argument("-f", "--factory", help="factory name (auto-detected from cwd or single factory)")
+    p_apr_a.add_argument("--primary-provider", required=True, help="primary executor provider name")
+    p_apr_a.add_argument("--primary-model", required=True, help="primary executor model name")
+    p_apr_a.add_argument("--primary-effort", help="optional primary effort level")
+    p_apr_a.add_argument("--secondary-provider", required=True, help="secondary executor provider name")
+    p_apr_a.add_argument("--secondary-model", required=True, help="secondary executor model name")
+    p_apr_a.add_argument("--secondary-effort", help="optional secondary effort level")
+    p_apr_a.add_argument("--default", action="store_true", help="set as factory default_profile")
+    _add_json(p_apr_a)
+    p_apr_a.set_defaults(handler=runtime_ops.cmd_admin_profile_add)
+
+    p_apr_u = s_apr.add_parser(
+        "use",
+        help="apply an executor profile to a task (default), project (`--project`), or factory (`--factory`)",
+    )
+    p_apr_u.add_argument("name", metavar="NAME", help="executor profile name from factory.toml")
+    p_apr_u.add_argument("id", nargs="?", metavar="TASK_ID", help="task ID (or <project>/<task_id>; auto-detected in worktree)")
+    p_apr_u.set_defaults(set_factory=False, set_project=False)
+    p_apr_u.add_argument(
+        "-f",
+        "--factory",
+        action=_ScopeOptionAction,
+        flag_dest="set_factory",
+        metavar="FACTORY",
+        help="factory selector, or bare `--factory` to set factory default_profile",
+    )
+    p_apr_u.add_argument(
+        "-p",
+        "--project",
+        action=_ScopeOptionAction,
+        flag_dest="set_project",
+        metavar="PROJECT",
+        help="project selector, or bare `--project` to set project.toml profile",
+    )
+    _add_json(p_apr_u)
+    p_apr_u.set_defaults(handler=runtime_ops.cmd_admin_profile_use)
 
     p_ap = s_adm.add_parser("prune", help="prune expired ephemeral task files (briefs/ and logs/)")
     p_ap.add_argument(
@@ -458,6 +528,8 @@ Examples:
     p_gr_d = s_gr.add_parser("done", help="complete grill (refuses while open questions remain)")
     _add_opt_id(p_gr_d)
     p_gr_d.add_argument("--result", required=True, help="final shared understanding summary")
+    p_gr_d.add_argument("--by", required=True, help="human confirming grill completion")
+    p_gr_d.add_argument("--words", required=True, help="human's exact words confirming grill completion")
     _add_json(p_gr_d)
     p_gr_d.set_defaults(handler=discovery.cmd_grill_done)
 
@@ -496,6 +568,8 @@ Examples:
     p_gb_d.add_argument("--result", required=True, help="confirmed root cause")
     p_gb_d.add_argument("--command", required=True, help="command that reproduces the bug")
     p_gb_d.add_argument("--artifact", required=True, help="path to red-test patch/artifact file")
+    p_gb_d.add_argument("--by", required=True, help="human confirming bug reproduction")
+    p_gb_d.add_argument("--words", required=True, help="human's exact words confirming bug reproduction")
     _add_json(p_gb_d)
     p_gb_d.set_defaults(handler=discovery.cmd_grill_bug_done)
 
@@ -526,6 +600,8 @@ Examples:
     _add_opt_id(p_pr_d)
     p_pr_d.add_argument("--result", required=True, help="chosen variant and rationale")
     p_pr_d.add_argument("--artifact", help="path to prototype file (required if not saved earlier)")
+    p_pr_d.add_argument("--by", required=True, help="human confirming prototype choice")
+    p_pr_d.add_argument("--words", required=True, help="human's exact words confirming prototype choice")
     _add_json(p_pr_d)
     p_pr_d.set_defaults(handler=discovery.cmd_prototype_done)
 

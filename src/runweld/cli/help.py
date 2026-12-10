@@ -30,8 +30,8 @@ Base commands (13):
   factory      Manage git-backed factory knowledge repos (`init`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
   next         Route to what is due next (auto-detects task in worktree or summarizes globally)
-  task         Manage tasks (`start`, `list`, `status`, `setup`, `path`, `handoff`, `complete`, `cancel`)
-  admin        CLI & config tools (`update cli`, `run show|check`, `executor show`, `prune`)
+  task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `handoff`, `complete`, `cancel`)
+  admin        CLI & config tools (`update cli`, `run show|check`, `executor show`, `profile list|add|use`, `prune`)
   ui           Global multi-project Runweld UI daemon (`ui [start|stop|status|serve|open]`)
   run          Autonomously drive an approved task through parallel build, review, and judge
   tools        Probe and test installed CLI runners (`check`, `test <provider>`)
@@ -41,8 +41,8 @@ Base commands (13):
   handoff      Generate `<task>/handoff.md` and reset planner context into a fresh session
 
 Workflow stages (9, strictly ordered by State Machine):
-  grill        Stage 1: feature interview (`start|save|done|skip --by --words|guide`) or bug repro (`bug start|save|done|guide`)
-  prototype    Stage 2: optional prototype (`start|save|done|skip --by --words|guide`)
+  grill        Stage 1: feature interview (`start|save|done --by --words|skip --by --words|guide`) or bug repro (`bug start|save|done --by --words|guide`)
+  prototype    Stage 2: optional prototype (`start|save|done --by --words|skip --by --words|guide`)
   spec         Stage 3: OpenSpec *what & why* (`list|show|start|check|approve|apply|guide`)
   plan         Stage 4: implementation plan *how* (`start|compile|review|approve|base|guide`)
   build        Stage 5: phases & rounds (`start|phase|owner|grant|decision|round|guide`)
@@ -54,7 +54,10 @@ Workflow stages (9, strictly ordered by State Machine):
 Examples:
   runweld factory init personal ~/repos/personal-factory
   runweld project onboard --factory personal
-  runweld task start report-search --goal "Find reports by title"
+  runweld admin profile add codex --primary-provider codex --primary-model o3 --secondary-provider codex --secondary-model o4-mini --default
+  runweld admin profile list
+  runweld admin profile use codex --project
+  runweld task start report-search --goal "Find reports by title" --profile codex
   runweld session report-search
   runweld next report-search --details
   runweld ui
@@ -73,6 +76,7 @@ AGENT_HELP = """# Runweld v9 Agent Guide
    - Preview onboarding in a repo: `runweld project onboard --check` (read-only; confirm checks & executors with the human).
    - Apply onboarding: `runweld project onboard --factory <name>` (or `runweld project link --factory <name>` on another machine).
    - Knowledge & secrets: edit `<factory>/projects/<slug>/AGENTS.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
+   - Executor profiles: manage named presets in `factory.toml` via `runweld admin profile list|add|use` and start tasks with `runweld task start <id> --goal "..." --profile <name>`.
 4. Stages are strictly enforced in order:
    {stages}
 5. Separation of concerns:
@@ -84,7 +88,7 @@ AGENT_HELP = """# Runweld v9 Agent Guide
    - After `plan approve`, prefer running `runweld run <TASK_ID>` so the Runweld IoC engine drives `build -> review -> judge -> land` autonomously until `human-gate` (instead of orchestrating phases manually in chat).
    - Heavy implementation, review, verify, and judge work runs in isolated role contexts using the approved executors.
    - Any task can be resumed from a fresh session at any stage with `runweld next <id> --details`.
-7. Human checkpoints: `project onboard`, `grill` / `grill bug` (skipping requires explicit human confirmation via `--by` and `--words`), `prototype` (skipping requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
+7. Human checkpoints: `project onboard`, `grill` / `grill bug` (completing via `done` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done` or `skip` requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
 8. Ephemeral files (`briefs/`, `logs/`) are retained after finish for UI inspection and retro, then pruned after `[cleanup].retention_days` (default 30) or manually via `runweld admin prune [--days N] [--dry-run]`.
 9. Available guides (`runweld help guide <topic>`): {guides}
 10. Available roles (`runweld help role <name>`): {roles}

@@ -158,8 +158,11 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
         "# Runweld v9 per-task run configuration (editable until `runweld plan approve`)",
         f"schema_version = {SCHEMA_VERSION}",
         f"release = {_toml_val(str(rel))}",
-        "",
     ]
+    raw_profile = cfg.get("profile")
+    if isinstance(raw_profile, str) and raw_profile.strip():
+        lines.append(f"profile = {_toml_val(raw_profile.strip())}")
+    lines.append("")
     for role in ALL_EXECUTOR_KEYS:
         ec = cfg.get("executors", {}).get(role)
         if not isinstance(ec, dict) or not ec:
@@ -232,6 +235,14 @@ def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(runtime, dict):
         problems.append("[runtime] must be a table")
 
+    raw_profile = data.get("profile")
+    profile_val: str | None = None
+    if raw_profile is not None:
+        if not isinstance(raw_profile, str) or "\n" in raw_profile or "\r" in raw_profile or "\0" in raw_profile:
+            problems.append("invalid profile (expected single-line string)")
+        elif raw_profile.strip():
+            profile_val = raw_profile.strip()
+
     if problems:
         raise RunweldError(
             "bad-run-config",
@@ -244,6 +255,7 @@ def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "release": str(data.get("release") or __version__),
+        **({"profile": profile_val} if profile_val is not None else {}),
         "executors": data["executors"],
         "checks": {
             "phase": list(checks.get("phase", [])),

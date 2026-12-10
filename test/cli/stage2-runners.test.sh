@@ -475,6 +475,9 @@ async def main() -> None:
         attempts = db.list_attempts(tref.pk)
         roles_seen = {a["role"] for a in attempts}
         assert {"planner", "implementer", "checks", "reviewer", "verifier", "judge", "lander", "manager"} <= roles_seen, roles_seen
+        # Deferred verifier: must run ONLY ONCE (after defect fix + clean re-review), never wasted on dirty initial review!
+        verifier_attempts = [a for a in attempts if a["role"] == "verifier"]
+        assert len(verifier_attempts) == 1, f"expected deferred verifier to run once, got {len(verifier_attempts)}: {verifier_attempts}"
         structured_attempts = [a for a in attempts if a["role"] in ("implementer", "reviewer", "verifier", "judge", "lander") and a["result_json"]]
         assert len(structured_attempts) >= 6, structured_attempts
         assert sum(a["input_tokens"] + a["output_tokens"] for a in attempts) > 0

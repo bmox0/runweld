@@ -183,15 +183,17 @@ last_file.write_text("ok", encoding="utf-8")
         st1 = load_state(tref1)
         orch = TaskOrchestrator(binary_overrides={"codex": str(probe_codex)})
         await orch._run_agent_attempt(tref1, st1, stage="build", subkey="phase-1", role="implementer", prompt="impl", read_only=False)
+        await orch._run_agent_attempt(tref1, st1, stage="build", subkey="phase-1-ws", role="implementer", prompt="impl-ws", read_only=False, full_access=False)
         await orch._run_agent_attempt(tref1, st1, stage="review", subkey="verify-c1", role="verifier", prompt="ver", read_only=False, full_access=True)
         await orch._run_agent_attempt(tref1, st1, stage="review", subkey="rev-c1", role="reviewer", prompt="rev", read_only=True)
 
         invocations = [json.loads(line) for line in recorded_args_file.read_text(encoding="utf-8").splitlines()]
-        assert len(invocations) == 3
-        impl_argv, ver_argv, rev_argv = [i["argv"] for i in invocations]
+        assert len(invocations) == 4
+        impl_argv, impl_ws_argv, ver_argv, rev_argv = [i["argv"] for i in invocations]
         common_git = str(git_common_dir(tree1).resolve())
-        assert impl_argv[impl_argv.index("-s") + 1] == "workspace-write"
-        assert any(common_git in a for a in impl_argv), f"expected git_common_dir {common_git} in {impl_argv}"
+        assert impl_argv[impl_argv.index("-s") + 1] == "danger-full-access", impl_argv
+        assert impl_ws_argv[impl_ws_argv.index("-s") + 1] == "workspace-write", impl_ws_argv
+        assert any(common_git in a for a in impl_ws_argv), f"expected git_common_dir {common_git} in {impl_ws_argv}"
         assert ver_argv[ver_argv.index("-s") + 1] == "danger-full-access", ver_argv
         assert rev_argv[rev_argv.index("-s") + 1] == "read-only", rev_argv
 

@@ -1,0 +1,307 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python3 -B - <<'PY'
+import asyncio
+import json
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path("test/cli").resolve()))
+sys.path.insert(0, str(Path("src").resolve()))
+
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from runweld.engine.report import render_task_report
+from runweld.engine.runner import TaskOrchestrator
+from runweld.factory.config import (
+    factory_max_auto_rounds,
+    read_factory_config,
+    write_factory_config,
+)
+from runweld.state import db
+from runweld.state.schema import NAMED_AGENT_ROLES, resolve_role_executor
+from runweld.state.store import load_state, resolve_task_ref
+from runweld.ui.snapshot import build_global_snapshot
+
+
+def write_exec(path: Path, body: str) -> Path:
+    path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+async def main() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td).resolve()
+        sdir = init_state_env(tmp)
+        repo = make_repo(tmp)
+        fdir = onboard_repo(repo, state_dir=sdir)
+        fref = db.get_factory("work")
+        assert fref is not None
+
+        bins = tmp / "bins"
+        bins.mkdir()
+
+        # ------------------------------------------------------------------
+        # 1. Executor profile catalog (add / list / use) + prototyper role
+        # ------------------------------------------------------------------
+        assert "prototyper" in NAMED_AGENT_ROLES
+
+        # Add two profiles: `codex` (default) and `agy`
+        added_codex = json.loads(
+            run_cli(
+                [
+                    "admin", "profile", "add", "codex",
+                    "--primary-provider", "codex", "--primary-model", "gpt-6.2-astra", "--primary-effort", "high",
+                    "--secondary-provider", "codex", "--secondary-model", "gpt-6.2-sol", "--secondary-effort", "high",
+                    "--default", "--json",
+                ],
+                cwd=repo, state_dir=sdir, check=True,
+            ).stdout
+        )
+        assert added_codex["profile"] == "codex" and added_codex["default_profile"] == "codex"
+
+        run_cli(
+            [
+                "admin", "profile", "add", "agy",
+                "--primary-provider", "agy", "--primary-model", "gemini-3.8-pro",
+                "--secondary-provider", "agy", "--secondary-model", "gemini-3.8-flash",
+                "--json",
+            ],
+            cwd=repo, state_dir=sdir, check=True,
+        )
+
+        listed = json.loads(run_cli(["admin", "profile", "list", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert set(listed["profiles"].keys()) == {"codex", "agy"}, listed
+        assert listed["default_profile"] == "codex", listed
+
+        # Switch project to `agy`, verify project.toml updated, then create a task with explicit `--profile codex`
+        run_cli(["admin", "profile", "use", "agy", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
+        t_codex = json.loads(
+            run_cli(["task", "start", "prof-task", "--goal", "Test profile & gates", "--profile", "codex", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+        )
+        tree_c, tdir_c = Path(t_codex["worktree"]), Path(t_codex["task_dir"])
+        ex_show = json.loads(run_cli(["admin", "executor", "show", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert ex_show.get("profile") == "codex", ex_show
+        assert ex_show["executors"]["primary"]["provider"] == "codex"
+        assert ex_show["executors"]["primary"]["model"] == "gpt-6.2-astra"
+        assert resolve_role_executor(ex_show, "prototyper")["model"] == "gpt-6.2-sol"
+
+        # Switch task profile via `admin profile use agy prof-task`
+        run_cli(["admin", "profile", "use", "agy", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True)
+        ex_after = json.loads(run_cli(["admin", "executor", "show", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert ex_after.get("profile") == "agy" and ex_after["executors"]["secondary"]["model"] == "gemini-3.8-flash", ex_after
+
+        # UI snapshot exposes factory profiles, project profile, and task prototyper role!
+        snap, _etag = build_global_snapshot()
+        fac_snap = next(f for f in snap["factories"] if f["name"] == "work")
+        assert set((fac_snap.get("profiles") or {}).keys()) == {"codex", "agy"}, fac_snap
+        assert fac_snap.get("default_profile") == "codex"
+        assert fac_snap["pipeline"]["max_auto_rounds"] == 1
+        proj_snap = snap["projects"][0]
+        assert proj_snap.get("profile") == "agy", proj_snap
+        task_snap = proj_snap["tasks"][0]
+        assert task_snap.get("profile") == "agy" and "prototyper" in (task_snap.get("roles") or {}), task_snap
+
+        # ------------------------------------------------------------------
+        # 2. Mandatory --by / --words on grill done, grill bug done, prototype done
+        # ------------------------------------------------------------------
+        run_cli(["grill", "start", "prof-task"], cwd=tree_c, state_dir=sdir, check=True)
+        bad_gd = run_cli(["grill", "done", "prof-task", "--result", "clear"], cwd=tree_c, state_dir=sdir)
+        assert bad_gd.returncode != 0 and "--by" in bad_gd.stderr and "--words" in bad_gd.stderr, bad_gd.stderr
+        ok_gd = json.loads(
+            run_cli(["grill", "done", "prof-task", "--result", "clear", "--by", "Oleg", "--words", "grill ok", "--json"], cwd=tree_c, state_dir=sdir, check=True).stdout
+        )
+        assert ok_gd["grill"]["approved_by"] == "Oleg" and ok_gd["grill"]["approved_words"] == "grill ok"
+
+        # Prototype stage uses role="prototyper" in session_turn AND requires --by/--words on prototype done
+        fake_agy = write_exec(
+            bins / "fake-agy",
+            r'''
+import json, sys
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-proto", "models": {"availableModels": []}}}), flush=True)
+    elif method == "session/set_model":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+    elif method == "session/prompt":
+        reply = '```json\n{"reply": "Built prototype v1", "stage_action": "continue", "questions": [], "settled": "proto"}\n```'
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": reply}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 10}}}), flush=True)
+''',
+        )
+        tref_c = resolve_task_ref(cwd=tree_c, task_id="prof-task")
+        orch_proto = TaskOrchestrator(binary_overrides={"agy": str(fake_agy)})
+        s_res = await orch_proto.session_turn(tref_c, "Show two filter variants")
+        assert s_res["ok"] and s_res["attempt"]["role"] == "prototyper", s_res
+
+        proto_art = tdir_c / "artifacts" / "v1.html"
+        proto_art.parent.mkdir(parents=True, exist_ok=True)
+        proto_art.write_text("<h1>v1</h1>\n", encoding="utf-8")
+        bad_pd = run_cli(["prototype", "done", "prof-task", "--result", "v1", "--artifact", str(proto_art)], cwd=tree_c, state_dir=sdir)
+        assert bad_pd.returncode != 0 and "--by" in bad_pd.stderr and "--words" in bad_pd.stderr, bad_pd.stderr
+        ok_pd = json.loads(
+            run_cli(["prototype", "done", "prof-task", "--result", "v1", "--artifact", str(proto_art), "--by", "Oleg", "--words", "proto ok", "--json"], cwd=tree_c, state_dir=sdir, check=True).stdout
+        )
+        assert ok_pd["prototype"]["approved_by"] == "Oleg" and ok_pd["prototype"]["approved_words"] == "proto ok"
+
+        # Bug task: grill bug done MUST require --by and --words
+        t_bug = json.loads(run_cli(["task", "start", "bug-gate", "--goal", "Fix crash", "--bug", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        tree_b, tdir_b = Path(t_bug["worktree"]), Path(t_bug["task_dir"])
+        run_cli(["grill", "bug", "start", "bug-gate"], cwd=tree_b, state_dir=sdir, check=True)
+        red = tdir_b / "artifacts" / "repro.log"
+        red.parent.mkdir(parents=True, exist_ok=True)
+        red.write_text("FAIL\n", encoding="utf-8")
+        bad_bd = run_cli(["grill", "bug", "done", "bug-gate", "--result", "repro", "--command", "scripts/test", "--artifact", str(red)], cwd=tree_b, state_dir=sdir)
+        assert bad_bd.returncode != 0 and "--by" in bad_bd.stderr and "--words" in bad_bd.stderr, bad_bd.stderr
+        ok_bd = json.loads(
+            run_cli(["grill", "bug", "done", "bug-gate", "--result", "repro", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "bug ok", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout
+        )
+        assert ok_bd["bug"]["approved_by"] == "Oleg" and ok_bd["bug"]["approved_words"] == "bug ok"
+
+        # ------------------------------------------------------------------
+        # 3. max_auto_rounds cap (default=1 -> pause before round 2 -> resume grants +1)
+        #    AND deferred verifier (runs ONLY after reviewer is clean!)
+        # ------------------------------------------------------------------
+        # Configure factory max_auto_rounds = 1 and switch project back to codex
+        fcfg = read_factory_config(fref)
+        assert factory_max_auto_rounds(fref) == 1
+        fcfg["pipeline"] = {"max_auto_rounds": 1}
+        write_factory_config(fref, fcfg)
+        run_cli(["admin", "profile", "use", "codex", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
+
+        t_cap = json.loads(run_cli(["task", "start", "cap-demo", "--goal", "Test auto round cap", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        tree_k, tdir_k = Path(t_cap["worktree"]), Path(t_cap["task_dir"])
+        run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
+        run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "spec ok"], cwd=tree_k, state_dir=sdir, check=True)
+        run_cli(["plan", "start"], cwd=tree_k, state_dir=sdir, check=True)
+        (tdir_k / "plan.md").write_text(
+            "# Cap Demo\n\nGate: normal\n\n## Phases\n\n### Phase 1: Feature\nTerritory: src/cap.py\nWaits: none\n\n## Done\n\n1. Feature works\n",
+            encoding="utf-8",
+        )
+        (tdir_k / "summary.md").write_text("One phase.\n", encoding="utf-8")
+        run_cli(["plan", "compile"], cwd=tree_k, state_dir=sdir, check=True)
+        rev_k = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)["revision"]
+        run_cli(["plan", "approve", "--revision", rev_k, "--by", "Oleg", "--words", "plan ok"], cwd=tree_k, state_dir=sdir, check=True)
+
+        # Fake codex handles: implementer (phase + round-1 + round-2), reviewer (clean), verifier (1 per cycle), judge (round on c1 & c2, pass on c3), lander
+        cap_codex = write_exec(
+            bins / "cap-codex",
+            r'''
+import json, os, subprocess, sys
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("codex 0.175.0")
+    sys.exit(0)
+
+prompt = sys.stdin.read()
+last_file = Path(sys.argv[sys.argv.index("-o") + 1])
+sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
+tdir = Path(os.environ["RUNWELD_TASK_PATH"])
+
+def commit_file(rel, content, msg):
+    p = Path.cwd() / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", rel], check=True)
+    subprocess.run(["git", "commit", "-m", msg, "--", rel], check=True)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+if "Implementer Brief" in prompt:
+    assert sandbox == "danger-full-access", f"implementer must run with danger-full-access, got {sandbox!r}"
+    sha = commit_file("src/cap.py", "V = 1\n", "feat: cap v1")
+    payload = {"status": "done", "became": "Created src/cap.py", "commits": [sha], "checks": {"scripts/check": "passed"}}
+elif "Round " in prompt and "Brief" in prompt:
+    assert sandbox == "danger-full-access", f"round implementer must run with danger-full-access, got {sandbox!r}"
+    n_file = tdir / ".round-counter"
+    n = int(n_file.read_text()) + 1 if n_file.is_file() else 1
+    n_file.write_text(str(n))
+    sha = commit_file("src/cap.py", f"V = {n + 1}\n", f"fix: round {n}")
+    payload = {"status": "done", "became": f"Applied round {n}", "commits": [sha], "note_sources": {}}
+elif "Reviewer Brief" in prompt:
+    assert sandbox == "read-only", f"reviewer must be read-only, got {sandbox!r}"
+    payload = {"summary": "Clean review", "findings": []}
+elif "Verify Brief" in prompt:
+    assert sandbox == "danger-full-access", f"verifier must be danger-full-access, got {sandbox!r}"
+    shot = tdir / "artifacts" / "case-1.png"
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    shot.write_bytes(b"\x89PNG\r\n\x1a\nok")
+    payload = {"summary": "Verified", "results": [{"case": 1, "outcome": "passed", "capture": str(shot), "detail": None, "width": "1200"}]}
+elif "Judge Brief" in prompt:
+    assert sandbox == "read-only", f"judge must be read-only, got {sandbox!r}"
+    j_file = tdir / ".judge-counter"
+    j = int(j_file.read_text()) + 1 if j_file.is_file() else 1
+    j_file.write_text(str(j))
+    if j <= 2:
+        payload = {
+            "verdict": "round",
+            "report": f"Judge wants round #{j}",
+            "predicted": "round",
+            "decisions": [],
+            "notes": [{"text": f"Fix polish item {j}", "cause": "bug"}],
+            "question": None,
+        }
+    else:
+        payload = {"verdict": "pass", "report": "All clean after round 2.", "predicted": "pass", "decisions": []}
+elif "Land Brief" in prompt:
+    assert sandbox == "danger-full-access", f"lander must be danger-full-access, got {sandbox!r}"
+    payload = {"guide": "# Guide\n\nLooks good.\n", "merge_message": None, "commits_shaped": True}
+else:
+    raise RuntimeError(f"Unexpected prompt: {prompt[:120]}")
+
+reply = "```json\n" + json.dumps(payload) + "\n```"
+print(json.dumps({"type": "thread.started", "thread_id": "t-cap"}), flush=True)
+print(json.dumps({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": reply}}), flush=True)
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 50, "output_tokens": 15}}), flush=True)
+last_file.write_text(reply, encoding="utf-8")
+''',
+        )
+        tref_k = resolve_task_ref(cwd=tree_k, task_id="cap-demo")
+        orch_cap = TaskOrchestrator(binary_overrides={"codex": str(cap_codex)})
+
+        # First drive: runs cycle 1 -> judge round #1 (auto-allowed, 0 < 1) -> round-1 -> cycle 2 -> judge round #2 -> PAUSES at waiting_human!
+        r1 = await orch_cap.drive_task(tref_k)
+        assert r1["ok"] and r1["outcome"] == "waiting_human" and r1["stage"] == "judge", r1
+        st_paused = load_state(tref_k)
+        assert st_paused["build_blocker"] and st_paused["build_blocker"]["reason"] == "max_auto_rounds", st_paused["build_blocker"]
+
+        # `runweld next --json` surfaces checkpoint `max-auto-rounds` with BOTH run + judge override actions!
+        nxt_cap = json.loads(run_cli(["next", "cap-demo", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)
+        assert nxt_cap["actions"][0]["checkpoint"] == "max-auto-rounds", nxt_cap["actions"]
+        cmds = [a.get("command", "") for a in nxt_cap["actions"]]
+        assert any("runweld run cap-demo" in c for c in cmds), cmds
+        assert any("runweld judge verdict pass cap-demo" in c for c in cmds), cmds
+
+        # Second drive (human resumes): grants +1 round -> executes round-2 -> cycle 3 -> judge passes -> lands at human-gate!
+        r2 = await orch_cap.drive_task(tref_k)
+        assert r2["ok"] and r2["outcome"] == "waiting_human" and r2["stage"] == "human-gate", r2
+        st_hg = load_state(tref_k)
+        assert st_hg["judge"]["auto_rounds_extra"] == 1
+        assert len(st_hg["rounds"]) == 2
+
+        # ------------------------------------------------------------------
+        # 4. report.md formatting polish (no raw approval dicts, compact artifacts/ summary)
+        # ------------------------------------------------------------------
+        for i in range(60):
+            (tdir_k / "artifacts" / f"extra-{i}.png").write_bytes(b"\x89PNG\r\n\x1a\nx")
+        (tdir_k / "artifacts" / "proto.html").write_text("<p>p</p>", encoding="utf-8")
+        (tdir_k / "artifacts" / "run.log").write_text("ok\n", encoding="utf-8")
+
+        report_md = render_task_report(tref_k, st_hg)
+        assert "approved={" not in report_md and "'digest':" not in report_md, report_md
+        assert 'by Oleg ("plan ok")' in report_md, report_md
+        assert "extra-59.png" not in report_md, "artifacts/ must be summarized, not dumped file-by-file"
+        assert "artifacts/" in report_md and "screenshots" in report_md, report_md
+
+    print("ok")
+
+
+asyncio.run(main())
+PY

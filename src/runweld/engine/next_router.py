@@ -57,6 +57,24 @@ def _fmt_exec(ec: dict[str, Any] | None) -> str:
     return " / ".join(parts)
 
 
+def _max_auto_rounds_actions(tid: str, blocker: dict[str, Any]) -> list[dict[str, Any]]:
+    question = str(blocker.get("question") or "Auto-round cap reached; choose whether to run another round or ship as-is")
+    return [
+        _act(
+            "ask",
+            f"Auto-round cap reached: {question} — grant one more round & resume (or `runweld build round start {tid}`)",
+            command=f"runweld run {tid}",
+            checkpoint="max-auto-rounds",
+        ),
+        _act(
+            "ask",
+            "Or override & ship current verified commit to human-gate",
+            command=f'runweld judge verdict pass {tid} --report "Human override after auto-round cap"',
+            checkpoint="max-auto-rounds",
+        ),
+    ]
+
+
 def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
     tdir = task_ref.task_dir
     tree = task_worktree_path(task_ref, st)
@@ -124,7 +142,13 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 if b["questions"]:
                     actions.append(_act("ask", f"Resolve open bug question(s): {'; '.join(b['questions'])}", checkpoint="grill-bug"))
                 actions.append(_act("run", "Save investigation notes or open questions", command=f"runweld grill bug save {tid} --result \"...\""))
-                actions.append(_act("run", "Confirm root cause + red test patch", command=f"runweld grill bug done {tid} --result \"...\" --command \"...\" --artifact <path>"))
+                actions.append(
+                    _act(
+                        "run",
+                        "Confirm root cause + red test patch",
+                        command=f'runweld grill bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                    )
+                )
         else:
             g = st["discovery"]["grill"]
             guide_ref = "workflow/grill/GUIDE.md" if g["status"] == "pending" else "workflow/grill/references/INTERVIEW.md"
@@ -143,7 +167,14 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     actions.append(_act("ask", f"Ask human open question(s): {'; '.join(g['questions'])}", checkpoint="grill-questions"))
                 actions.append(_act("run", "Save settled answers or clear answered questions", command=f"runweld grill save {tid} --result \"...\" [--clear-questions]"))
                 if not g["questions"]:
-                    actions.append(_act("ask", "Confirm shared understanding with the human, then finish grill", command=f"runweld grill done {tid} --result \"...\"", checkpoint="grill-confirm"))
+                    actions.append(
+                        _act(
+                            "ask",
+                            "Confirm shared understanding with the human, then finish grill",
+                            command=f'runweld grill done {tid} --result "..." --by "<Human>" --words "<unchanged human words>"',
+                            checkpoint="grill-confirm",
+                        )
+                    )
 
     # Stage 2: prototype
     elif stage == "prototype":
@@ -164,7 +195,14 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 actions.append(_act("ask", f"Resolve prototype question(s): {'; '.join(p['questions'])}", checkpoint="prototype-questions"))
             actions.append(_act("run", "Save prototype progress/artifact", command=f"runweld prototype save {tid} --result \"...\" --artifact <path>"))
             if not p["questions"]:
-                actions.append(_act("ask", "Have the human pick a variant, then finish prototype", command=f"runweld prototype done {tid} --result \"...\" --artifact <path>", checkpoint="prototype-choice"))
+                actions.append(
+                    _act(
+                        "ask",
+                        "Have the human pick a variant, then finish prototype",
+                        command=f'runweld prototype done {tid} --result "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                        checkpoint="prototype-choice",
+                    )
+                )
 
     # Stage 3: spec (OpenSpec before plan — Human Checkpoint #1)
     elif stage == "spec":
@@ -222,18 +260,21 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         blocker = st.get("build_blocker")
         if isinstance(blocker, dict) and blocker:
             reason = str(blocker.get("reason") or "question")
-            question = str(blocker.get("question") or "Build is blocked and requires human input")
-            phase_n = blocker.get("phase")
-            raw_paths = blocker.get("paths") or []
-            paths = [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip()]
-            prefix = f"Phase {phase_n}" if phase_n is not None else "Build"
-            summary = f"{prefix} blocked ({reason}): {question}"
-            cmd: str | None = None
-            if paths:
-                summary += f" (requested paths: {', '.join(paths)})"
-                phase_arg = str(phase_n) if phase_n is not None else "<N>"
-                cmd = f"runweld build grant {phase_arg} {paths[0]} {tid}"
-            actions.append(_act("ask", summary, command=cmd, checkpoint="build-blocker"))
+            if reason == "max_auto_rounds":
+                actions.extend(_max_auto_rounds_actions(tid, blocker))
+            else:
+                question = str(blocker.get("question") or "Build is blocked and requires human input")
+                phase_n = blocker.get("phase")
+                raw_paths = blocker.get("paths") or []
+                paths = [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip()]
+                prefix = f"Phase {phase_n}" if phase_n is not None else "Build"
+                summary = f"{prefix} blocked ({reason}): {question}"
+                cmd: str | None = None
+                if paths:
+                    summary += f" (requested paths: {', '.join(paths)})"
+                    phase_arg = str(phase_n) if phase_n is not None else "<N>"
+                    cmd = f"runweld build grant {phase_arg} {paths[0]} {tid}"
+                actions.append(_act("ask", summary, command=cmd, checkpoint="build-blocker"))
         else:
             actions.append(
                 _act(
@@ -328,10 +369,13 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
     # Stage 7: judge (verdict + hybrid land)
     elif stage == "judge":
         guide_ref = "workflow/build/references/judge.md"
+        blocker = st.get("build_blocker")
         pq = st["judge"].get("pending_question")
         verdicts = st["judge"].get("verdicts", [])
         last = verdicts[-1] if verdicts else None
-        if pq and not pq.get("answer"):
+        if isinstance(blocker, dict) and blocker.get("reason") == "max_auto_rounds":
+            actions.extend(_max_auto_rounds_actions(tid, blocker))
+        elif pq and not pq.get("answer"):
             actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
         elif last and last["kind"] == "round" and not last.get("stopped"):
             actions.append(_act("run", "Judge ordered a round — start round", command=f"runweld build round start {tid}"))
