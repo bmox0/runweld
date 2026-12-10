@@ -13,12 +13,7 @@
 
 {{items_block}}
 
-## Verdict commands
-
-- `runweld judge verdict pass {{task_id}} --report "..." --engine <name> --predicted pass|round`
-- `runweld judge verdict round {{task_id}} --report "..." --note "text" <cause> [--question "..."]`
-- `runweld judge verdict question {{task_id}} --report "..." --question "..."`
-- `runweld judge verdict evidence-owed {{task_id}} --owed reviewer|verify --report "..."`
+{{output_instructions}}
 
 ---
 

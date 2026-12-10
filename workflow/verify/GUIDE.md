@@ -27,9 +27,10 @@ using the brief; without a plan, `AGENTS.md`); the prototype when linked.
    `runweld browser-test`, all of them as one scenario in the window the
    human watches; iOS through the simulator's MCP server, a backend with curl, a
    CLI by running it. A click only a script gets through is failed.
-3. **Check looks on captures:** a screenshot of each state whose look matters, at
-   every width the plan's Checks names, frames for anything that moves, compared with the prototype.
-   "Visible" is a look: text in the DOM is not one, nor are sampled pixels.
+3. **Check looks on captures:** for every UI, visual, or browser case, save a
+   real `.png` screenshot under the task artifacts directory at each width Checks
+   names (plus frames for motion), compared with the prototype. Never omit
+   screenshots or substitute DOM text or sampled pixels for visual checks.
 
 **Returns** one line per use case, failures first:
 

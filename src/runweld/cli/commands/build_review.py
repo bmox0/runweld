@@ -373,6 +373,7 @@ def cmd_build_phase_brief(args: Any) -> int:
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
         phase_checks=", ".join((st["run"].get("checks") or {}).get("phase") or []) or "none",
+        output_instructions=f'- **Report command:** `runweld build phase report {args.n} {tid} --became "..." --commit <sha>`',
         note_block=f"Note: {args.note}" if args.note else "",
         role_guide=load_role_guide("implementer").strip(),
     )
@@ -526,6 +527,12 @@ def cmd_build_grant(args: Any) -> int:
                     )
         if rel not in ph["grants"]:
             ph["grants"].append(rel)
+        blk = st.get("build_blocker")
+        if isinstance(blk, dict) and blk.get("reason") == "needs_grant" and blk.get("phase") in (None, args.n):
+            req_paths = [norm_rel(p) for p in (blk.get("paths") or []) if isinstance(p, str) and p.strip()]
+            granted_roots = list(ph["territory"]) + list(ph.get("grants") or [])
+            if not req_paths or all(path_inside_roots(p, granted_roots) for p in req_paths):
+                st["build_blocker"] = None
         record_history(st, "build.grant", f"P{args.n} += {rel}")
     return _emit(ph, as_json=args.json, lines=[f"Granted `{rel}` to Phase {args.n} for `{tid}`."])
 
@@ -649,6 +656,7 @@ def cmd_build_round_brief(args: Any) -> int:
         knowledge_block="\n".join(knowledge_lines),
         conflict_block=f"- **Conflict:** {rnd['conflict']}" if rnd.get("conflict") else "",
         items_block="\n".join(note_lines or ["- Resolve the merge conflict and verify behavior."]),
+        output_instructions=f'Report with: `runweld build round report {tid} --became "..." [--commit <sha>]`',
         role_guide=load_role_guide("implementer").strip(),
     )
     atomic_write_text(brief_path, content)
@@ -774,7 +782,7 @@ def cmd_review_start(args: Any) -> int:
 
         # Verify approved spec.md has not drifted, then apply OpenSpec delta to docs/spec/ and commit alone
         verify_approved_spec_digest(st, tdir / "spec.md")
-        spec_res = apply_spec_draft(tree, tdir / "spec.md", st["base"], st["folder"])
+        spec_res = {"applied": False} if st["spec"].get("none") else apply_spec_draft(tree, tdir / "spec.md", st["base"], st["folder"])
         if spec_res["applied"]:
             git("add", "docs/spec", cwd=tree)
             if git("diff", "--cached", "--name-only", cwd=tree).stdout.strip():
@@ -893,6 +901,11 @@ def cmd_review_brief(args: Any) -> int:
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
+        output_instructions=(
+            f'- **Record finding:** `runweld review finding {tid} --assignment {assignment} --range {commit_range} '
+            f'--kind defect|convention|observation --where FILE:LINE --text "..."`\n'
+            f"- **Complete review:** `runweld review complete {tid} --assignment {assignment} --range {commit_range}`"
+        ),
         role_guide=load_role_guide("reviewer").strip(),
     )
     atomic_write_text(brief_path, content)
@@ -1010,7 +1023,12 @@ def cmd_review_verify_brief(args: Any) -> int:
         executor=_fmt_exec(ec),
         worktree=str(tree),
         head=cur_head,
+        artifacts_dir=str(tdir / "artifacts"),
         knowledge_block="\n".join(knowledge_lines),
+        output_instructions=(
+            f"- **Record result:** `runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} "
+            f"--case N --outcome passed|failed|not-reached --capture PATH`"
+        ),
         cases_block="\n".join(case_lines),
     )
     atomic_write_text(brief_path, content)
@@ -1155,6 +1173,7 @@ def cmd_review_fix_brief(args: Any) -> int:
         branch=st["branch"],
         knowledge_block="\n".join(knowledge_lines),
         items_block="\n".join(f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in fix["items"]),
+        output_instructions=f'Report with: `runweld review fix report {tid} --became "..." [--commit <sha>]`',
         role_guide=load_role_guide("implementer").strip(),
     )
     atomic_write_text(brief_path, content)

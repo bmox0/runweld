@@ -1,14 +1,14 @@
-"""Autonomous parallel async orchestrator for Runweld tasks (Phase DAG, Review, Judge, Chat, Manager)."""
+"""Autonomous parallel async orchestrator for Runweld tasks (Phase DAG, Review, Judge, Land, Chat, Manager)."""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import inspect
 import json
 import os
 from pathlib import Path
-import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from runweld.cli.commands.build_review import (
     MAX_FIXES_PER_CYCLE,
@@ -17,20 +17,43 @@ from runweld.cli.commands.build_review import (
     _review_assignment,
     checks_satisfied,
     open_defects_and_failures,
+    project_knowledge_lines,
+)
+from runweld.engine.machine import record_history
+from runweld.engine.structured import (
+    StructuredValidationError,
+    extract_json_object,
+    format_output_schema,
+    format_repair_prompt,
+    validate_implementer_fix,
+    validate_implementer_phase,
+    validate_implementer_round,
+    validate_judge,
+    validate_lander,
+    validate_reviewer,
+    validate_verifier,
 )
 from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge, read_local_secrets
 from runweld.factory.models import TaskRef
-from runweld.git_ops.verify import head_sha
+from runweld.git_ops.verify import (
+    changed_files_in_commit,
+    commit_is_after_base,
+    dirty_paths,
+    git,
+    head_sha,
+    path_inside_roots,
+)
 from runweld.git_ops.worktree import run_task_setup
-from runweld.guides.loader import load_stage_guide, package_repo_root
+from runweld.guides.loader import load_role_guide, load_stage_guide, package_repo_root, read_guide_file
 from runweld.prompts import render_prompt
 from runweld.runners import DEFAULT_REGISTRY, RunEvent, RunRequest, RunResult, RunnerRegistry
 from runweld.runners.base import clean_subprocess_env, terminate_process_group
 from runweld.state import db
-from runweld.state.schema import resolve_role_executor
+from runweld.state.schema import resolve_role_executor, utc_now
 from runweld.state.store import (
     TASK_RUN_FILENAME,
+    atomic_write_text,
     effective_task_run,
     load_state,
     mutate_state,
@@ -38,20 +61,19 @@ from runweld.state.store import (
 )
 
 BusListener = Callable[[dict[str, Any]], None]
+StructuredValidator = Callable[[dict[str, Any], str], dict[str, Any]]
+PostCheckFn = Callable[[dict[str, Any]], list[str] | Awaitable[list[str]]]
+
+
+def _fmt_exec(ec: dict[str, Any]) -> str:
+    parts = [str(ec.get("provider") or ""), str(ec.get("model") or "")]
+    if ec.get("effort"):
+        parts.append(str(ec["effort"]))
+    return " / ".join(p for p in parts if p)
 
 
 def _knowledge_block(project_knowledge: dict[str, Any]) -> str:
-    lines: list[str] = []
-    if project_knowledge.get("agents_path"):
-        lines.append(f"- **Project AGENTS.md:** `{project_knowledge['agents_path']}`")
-    if project_knowledge.get("shared_lessons_path"):
-        lines.append(f"- **Shared lessons:** `{project_knowledge['shared_lessons_path']}`")
-    if project_knowledge.get("lessons_path"):
-        lines.append(f"- **Project lessons:** `{project_knowledge['lessons_path']}`")
-    if project_knowledge.get("local_secrets_path"):
-        keys = ", ".join(project_knowledge.get("local_secret_env_keys") or []) or "none"
-        lines.append(f"- **Local secrets env keys:** {keys}")
-    return "\n".join(lines)
+    return "\n".join(project_knowledge_lines(project_knowledge))
 
 
 def _format_history(messages: list[dict[str, Any]], *, limit: int = 20) -> str:
@@ -71,6 +93,9 @@ def _build_state_summary(task_ref: TaskRef, st: dict[str, Any], attempts: list[d
         f"- Status: `{st['status']}` · Stage: `{st['stage']}`",
         f"- Branch: `{st['branch']}` · Worktree: `{task_worktree_path(task_ref, st)}`",
     ]
+    if st.get("build_blocker"):
+        blk = st["build_blocker"]
+        lines.append(f"- Active blocker: {blk.get('reason')} — {blk.get('question')}")
     if phases:
         lines.append("- Phases:")
         for ph in phases:
@@ -96,8 +121,29 @@ def _build_state_summary(task_ref: TaskRef, st: dict[str, Any], attempts: list[d
     return "\n".join(lines)
 
 
+def _infer_commits(
+    tree: Path,
+    before_head: str,
+    *,
+    allowed_roots: list[str] | None = None,
+) -> list[str]:
+    """Return commits made between `before_head` and HEAD, optionally filtered to a phase's territory."""
+    proc = git("rev-list", "--reverse", f"{before_head}..HEAD", cwd=tree, check=False)
+    if proc.returncode != 0:
+        return []
+    shas = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not allowed_roots:
+        return shas
+    matched: list[str] = []
+    for sha in shas:
+        changed = changed_files_in_commit(tree, sha)
+        if changed and all(path_inside_roots(f, allowed_roots) for f in changed):
+            matched.append(sha)
+    return matched
+
+
 class TaskOrchestrator:
-    """Drives Runweld tasks asynchronously using pluggable CLI runners and the SQLite state machine."""
+    """Drives Runweld tasks asynchronously using pluggable CLI runners and full Inversion of Control."""
 
     def __init__(
         self,
@@ -247,7 +293,6 @@ class TaskOrchestrator:
             session_id=resume_session or "",
         )
         log_path = logs_dir / f"attempt-{attempt['id']}.log"
-        # Update log_path immediately so UI can tail it live
         with db.transaction() as conn:
             conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
         attempt["log_path"] = str(log_path)
@@ -319,7 +364,7 @@ class TaskOrchestrator:
             log_handle.close()
 
         final_status = "done" if res.ok else ("stopped" if res.stopped else "failed")
-        summary = (res.text.splitlines()[0][:180] if res.text else "")
+        summary = res.text.splitlines()[0][:180] if res.text else ""
         finished = db.finish_attempt(
             attempt["id"],
             status=final_status,
@@ -336,6 +381,160 @@ class TaskOrchestrator:
         )
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
         return finished or attempt, res
+
+    async def _run_structured_attempt(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        *,
+        stage: str,
+        subkey: str,
+        role: str,
+        schema_kind: str,
+        prompt: str,
+        validator: StructuredValidator,
+        brief_path: Path | None = None,
+        read_only: bool = False,
+        cycle_id: int = 1,
+        is_initial_review: bool | None = None,
+        cancel_event: asyncio.Event | None = None,
+        max_repairs: int = 1,
+        post_check: PostCheckFn | None = None,
+    ) -> tuple[dict[str, Any], RunResult, dict[str, Any] | None]:
+        """Run an agent attempt, extract & validate its structured JSON output, with bounded auto-repair."""
+        current_prompt = prompt
+        current_subkey = subkey
+        resume_sid: str | None = None
+        last_attempt: dict[str, Any] = {}
+        last_res = RunResult(ok=False, error="attempt did not run")
+
+        for turn in range(max_repairs + 1):
+            attempt, res = await self._run_agent_attempt(
+                task_ref,
+                st,
+                stage=stage,
+                subkey=current_subkey,
+                role=role,
+                prompt=current_prompt,
+                read_only=read_only,
+                cycle_id=cycle_id,
+                is_initial_review=is_initial_review,
+                resume_session=resume_sid,
+                cancel_event=cancel_event,
+            )
+            last_attempt = attempt
+            last_res = res
+
+            if res.stopped or (cancel_event is not None and cancel_event.is_set()):
+                return attempt, res, None
+            if not res.ok:
+                return attempt, res, None
+
+            try:
+                raw_obj = extract_json_object(res.text)
+                parsed = validator(raw_obj, res.text)
+                if post_check is not None:
+                    post_res = post_check(parsed)
+                    post_errors = await post_res if inspect.isawaitable(post_res) else post_res
+                    if post_errors:
+                        raise StructuredValidationError(list(post_errors), raw_text=res.text)
+            except StructuredValidationError as exc:
+                err_msg = f"{schema_kind} validation failed: {exc}"
+                if turn < max_repairs:
+                    self._emit(
+                        "attempt.repairing",
+                        {
+                            "task_uid": task_ref.full_id,
+                            "task_id": task_ref.task_id,
+                            "stage": stage,
+                            "subkey": subkey,
+                            "attempt_id": attempt["id"],
+                            "errors": exc.errors,
+                        },
+                    )
+                    repair = format_repair_prompt(schema_kind, exc.errors, previous_output=res.text)
+                    runner = self.registry.get(str(attempt.get("provider") or ""))
+                    can_resume = bool(runner and runner.capabilities.supports_resume and res.session_id)
+                    if can_resume:
+                        resume_sid = res.session_id
+                        current_prompt = repair
+                    else:
+                        resume_sid = None
+                        brief_note = f"Original brief: `{brief_path}`\n\n" if brief_path else ""
+                        current_prompt = f"{brief_note}{repair}"
+                    current_subkey = f"{subkey}-repair-{turn + 1}"
+                    continue
+
+                failed_att = db.finish_attempt(
+                    attempt["id"],
+                    status="failed",
+                    error=err_msg,
+                )
+                self._last_errors[task_ref.full_id] = err_msg
+                return (
+                    failed_att or attempt,
+                    RunResult(
+                        ok=False,
+                        text=res.text,
+                        usage=res.usage,
+                        session_id=res.session_id,
+                        error=err_msg,
+                    ),
+                    None,
+                )
+
+            saved_att = db.finish_attempt(
+                attempt["id"],
+                status="done",
+                result_json=parsed,
+            )
+            return saved_att or attempt, res, parsed
+
+        return last_attempt, last_res, None
+
+    def _record_blocker(
+        self,
+        task_ref: TaskRef,
+        *,
+        stage: str,
+        subkey: str,
+        parsed: dict[str, Any],
+        phase: int | None = None,
+        attempt_id: int | None = None,
+    ) -> dict[str, Any]:
+        blocker = {
+            "stage": stage,
+            "phase": phase,
+            "subkey": subkey,
+            "reason": parsed.get("reason") or "question",
+            "question": parsed.get("question") or "",
+            "paths": list(parsed.get("paths") or []),
+            "partial_became": parsed.get("partial_became"),
+            "at": utc_now(),
+        }
+        with mutate_state(task_ref) as mst:
+            mst["build_blocker"] = blocker
+            record_history(mst, f"{stage}.blocked", f"{subkey}: {blocker['reason']} — {blocker['question'][:120]}")
+        if attempt_id is not None:
+            db.finish_attempt(
+                attempt_id,
+                status="waiting_human",
+                summary=f"blocked ({blocker['reason']}): {blocker['question'][:140]}",
+                result_json=parsed,
+            )
+        self._emit(
+            "task.blocked",
+            {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "blocker": blocker},
+        )
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
+        return blocker
+
+    def _clear_blocker(self, task_ref: TaskRef) -> None:
+        st = load_state(task_ref)
+        if st.get("build_blocker"):
+            with mutate_state(task_ref) as mst:
+                mst["build_blocker"] = None
+                record_history(mst, "build.unblocked", "resumed autonomous run")
 
     async def send_chat(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
         """Handle an interactive turn with the planner agent on grill/prototype/spec/plan."""
@@ -494,11 +693,13 @@ class TaskOrchestrator:
             watcher.cancel()
 
         log_path.write_text(output, encoding="utf-8")
+        result_payload = {"cmd": cmd_str, "exit_code": code, "head": cur_head}
         finished = db.finish_attempt(
             attempt["id"],
             status="done" if code == 0 else ("stopped" if cancel_event.is_set() else "failed"),
             summary=f"exit {code}: {cmd_str[:120]}",
             error="" if code == 0 else output[-400:],
+            result_json=result_payload,
         )
         self._emit("attempt.finished", {"task_uid": task_ref.full_id, "attempt": finished or attempt})
         if not cancel_event.is_set():
@@ -521,55 +722,116 @@ class TaskOrchestrator:
                 env_extra=self._runner_env(task_ref, st),
                 check=True,
             )
-        return {"cmd": cmd_str, "exit": code}
+        return {"kind": "check", "cmd": cmd_str, "exit": code}
 
     async def _drive_build_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute one autonomous step in Stage 5 (`build`). Returns 'continue' | 'waiting_human' | 'failed' | 'stopped'."""
+        """Execute one autonomous step in Stage 5 (`build`) using pure IoC structured outputs."""
         tree = task_worktree_path(task_ref, st)
+        tdir = task_ref.task_dir
+        tid = task_ref.task_id
         env = self._runner_env(task_ref, st)
         if not (st.get("alloc") or {}).get("setup_done"):
-            info = run_task_setup(task_ref, st, preview=False)
+            run_task_setup(task_ref, st, preview=False)
             with mutate_state(task_ref) as mst:
                 mst["alloc"] = st["alloc"]
             st = load_state(task_ref)
             env = self._runner_env(task_ref, st)
 
+        kn = load_project_knowledge(task_ref.project)
+        kn_block = _knowledge_block(kn)
+
         rnd = _open_round(st)
         if rnd:
             if not rnd.get("report"):
-                _c, out, _e = await self._run_cli(["build", "round", "brief", task_ref.task_id, "--json"], cwd=tree, env_extra=env)
-                brief_path = Path(json.loads(out)["brief"])
-                brief_text = brief_path.read_text(encoding="utf-8")
-                _att, res = await self._run_agent_attempt(
+                before_head = head_sha(tree)
+                ec = resolve_role_executor(st["run"], "implementer")
+                note_lines = [
+                    f"- Note #{n['n']} [{n['cause']}]: {n['text']}"
+                    for n in st["notes"]
+                    if n["n"] in rnd["notes"]
+                ]
+                human_note_ids = [
+                    n["n"]
+                    for n in st["notes"]
+                    if n["n"] in rnd["notes"] and n["author"] == "human" and not n.get("source")
+                ]
+                brief_path = tdir / "briefs" / f"round-{rnd['n']}.md"
+                prompt = render_prompt(
+                    "implementer-round",
+                    task_id=tid,
+                    round_n=rnd["n"],
+                    round_kind=rnd["kind"],
+                    executor=_fmt_exec(ec),
+                    worktree=str(tree),
+                    branch=st["branch"],
+                    knowledge_block=kn_block,
+                    conflict_block=f"- **Conflict:** {rnd['conflict']}" if rnd.get("conflict") else "",
+                    items_block="\n".join(note_lines or ["- Resolve the merge conflict and verify behavior."]),
+                    output_instructions=format_output_schema("implementer_round", human_note_ids=human_note_ids),
+                    role_guide=load_role_guide("implementer").strip(),
+                )
+                atomic_write_text(brief_path, prompt)
+
+                def _check_round_post(parsed: dict[str, Any]) -> list[str]:
+                    if parsed["status"] == "blocked":
+                        return []
+                    errs: list[str] = []
+                    dirty = dirty_paths(tree)
+                    if dirty:
+                        errs.append(f"worktree has uncommitted changes ({', '.join(dirty[:5])}); commit or discard them")
+                    if not parsed["commits"]:
+                        parsed["commits"] = _infer_commits(tree, before_head)
+                    return errs
+
+                attempt, res, parsed = await self._run_structured_attempt(
                     task_ref,
                     st,
                     stage="build",
                     subkey=f"round-{rnd['n']}",
                     role="implementer",
-                    prompt=f"Read and execute this round brief completely, then run its report command:\n\n{brief_text}",
+                    schema_kind="implementer_round",
+                    prompt=prompt,
+                    brief_path=brief_path,
+                    validator=lambda d, r: validate_implementer_round(d, human_note_ids=human_note_ids, raw_text=r),
+                    post_check=_check_round_post,
                     read_only=False,
                     cancel_event=cancel,
                 )
                 if res.stopped or cancel.is_set():
                     return "stopped"
-                if not res.ok:
+                if not res.ok or parsed is None:
                     self._last_errors[task_ref.full_id] = res.error or "round implementer failed"
                     return "failed"
-            st2 = load_state(task_ref)
-            rnd2 = _open_round(st2)
-            if not rnd2 or not rnd2.get("report"):
-                self._last_errors[task_ref.full_id] = "round implementer finished without recording a report"
-                return "failed"
-            await self._run_cli(["build", "round", "done", task_ref.task_id], cwd=tree, env_extra=env)
+                if parsed["status"] == "blocked":
+                    self._record_blocker(
+                        task_ref,
+                        stage="build",
+                        subkey=f"round-{rnd['n']}",
+                        parsed=parsed,
+                        attempt_id=attempt["id"],
+                    )
+                    return "waiting_human"
+
+                for nid_str, src_val in (parsed.get("note_sources") or {}).items():
+                    await self._run_cli(
+                        ["human-gate", "note", "edit", str(nid_str), tid, "--source", src_val],
+                        cwd=tree,
+                        env_extra=env,
+                    )
+                rep_args = ["build", "round", "report", tid, "--became", parsed["became"]]
+                for sha in parsed.get("commits") or []:
+                    rep_args.extend(["--commit", sha])
+                await self._run_cli(rep_args, cwd=tree, env_extra=env)
+
+            await self._run_cli(["build", "round", "done", tid], cwd=tree, env_extra=env)
             return "continue"
 
         phases = st["plan"]["phases"]
         done_nums = {p["n"] for p in phases if p["status"] == "done"}
         if phases and len(done_nums) == len(phases):
-            await self._run_cli(["review", "start", task_ref.task_id], cwd=tree, env_extra=env)
+            await self._run_cli(["review", "start", tid], cwd=tree, env_extra=env)
             return "continue"
 
-        # Collect ready phases + already in-progress phases without reports
         ready_nums: list[int] = []
         for ph in phases:
             if ph["status"] == "in progress" and not ph.get("report"):
@@ -577,11 +839,10 @@ class TaskOrchestrator:
             elif ph["status"] == "waiting" and all(w in done_nums for w in ph["waits"]):
                 ready_nums.append(ph["n"])
 
-        # Close any already-reported in-progress phases first
         closed_any = False
         for ph in phases:
             if ph["status"] == "in progress" and ph.get("report"):
-                await self._run_cli(["build", "phase", "done", str(ph["n"]), task_ref.task_id], cwd=tree, env_extra=env)
+                await self._run_cli(["build", "phase", "done", str(ph["n"]), tid], cwd=tree, env_extra=env)
                 closed_any = True
         if closed_any and not ready_nums:
             return "continue"
@@ -589,128 +850,348 @@ class TaskOrchestrator:
             return "failed"
 
         batch = ready_nums[: self.max_parallel_phases]
-        # Start waiting phases and generate briefs sequentially (fast SQLite mutations)
-        briefs: list[tuple[int, str]] = []
+        configured_phase_checks = list((st["run"].get("checks") or {}).get("phase") or [])
+        ec = resolve_role_executor(st["run"], "implementer")
+        role_guide = load_role_guide("implementer").strip()
+
+        # Start waiting phases and write IoC prompts sequentially before parallel dispatch
+        prepared: list[tuple[int, dict[str, Any], Path, str]] = []
         for n in batch:
             cur_st = load_state(task_ref)
             ph = next(p for p in cur_st["plan"]["phases"] if p["n"] == n)
             if ph["status"] == "waiting":
-                await self._run_cli(["build", "phase", "start", str(n), task_ref.task_id], cwd=tree, env_extra=env)
-            _c, out, _e = await self._run_cli(["build", "phase", "brief", str(n), task_ref.task_id, "--json"], cwd=tree, env_extra=env)
-            bpath = Path(json.loads(out)["brief"])
-            briefs.append((n, bpath.read_text(encoding="utf-8")))
+                await self._run_cli(["build", "phase", "start", str(n), tid], cwd=tree, env_extra=env)
+                cur_st = load_state(task_ref)
+                ph = next(p for p in cur_st["plan"]["phases"] if p["n"] == n)
+            brief_path = tdir / "briefs" / f"phase-{n}.md"
+            prompt = render_prompt(
+                "implementer-phase",
+                task_id=tid,
+                phase_n=n,
+                phase_title=ph["title"],
+                executor=_fmt_exec(ec),
+                worktree=str(tree),
+                branch=cur_st["branch"],
+                territory=", ".join(ph["territory"]),
+                grants=", ".join(ph.get("grants") or []) or "none",
+                spec_file=str(tdir / "spec.md"),
+                plan_file=str(tdir / "plan.md"),
+                knowledge_block=kn_block,
+                phase_checks=", ".join(configured_phase_checks) or "none",
+                note_block="",
+                output_instructions=format_output_schema("implementer_phase", configured_checks=configured_phase_checks),
+                role_guide=role_guide,
+            )
+            atomic_write_text(brief_path, prompt)
+            prepared.append((n, ph, brief_path, prompt))
 
         st_now = load_state(task_ref)
+        before_head = head_sha(tree)
 
-        async def _run_one_phase(phase_n: int, brief_text: str) -> tuple[int, RunResult]:
-            _att, res = await self._run_agent_attempt(
+        async def _run_one_phase(
+            phase_n: int,
+            ph: dict[str, Any],
+            brief_path: Path,
+            prompt: str,
+        ) -> tuple[int, dict[str, Any], RunResult, dict[str, Any] | None]:
+            allowed_roots = list(ph["territory"]) + list(ph.get("grants") or [])
+
+            def _check_phase_post(parsed: dict[str, Any]) -> list[str]:
+                if parsed["status"] == "blocked":
+                    return []
+                errs: list[str] = []
+                dirty = [p for p in dirty_paths(tree) if path_inside_roots(p, allowed_roots)]
+                if dirty:
+                    errs.append(
+                        f"uncommitted files remain in Phase {phase_n} territory ({', '.join(dirty[:5])}); "
+                        "commit or discard changes inside your territory"
+                    )
+                commits = list(parsed.get("commits") or [])
+                if not commits:
+                    commits = _infer_commits(tree, before_head, allowed_roots=allowed_roots)
+                    parsed["commits"] = commits
+                if not commits:
+                    errs.append(
+                        f"no commits found for Phase {phase_n} on branch `{st_now['branch']}` after {st_now['base'][:12]} "
+                        "inside your territory; commit your changes and include the commit SHA(s) in `commits`"
+                    )
+                    return errs
+                for sha in commits:
+                    try:
+                        if not commit_is_after_base(tree, st_now["base"], sha):
+                            errs.append(f"commit {sha} is not on branch `{st_now['branch']}` after base {st_now['base'][:12]}")
+                            continue
+                        for changed in changed_files_in_commit(tree, sha):
+                            if not path_inside_roots(changed, allowed_roots):
+                                errs.append(
+                                    f"commit {sha[:12]} touched `{changed}`, outside Phase {phase_n} territory ({allowed_roots}); "
+                                    "revert out-of-territory edits or return status='blocked' with reason='needs_grant'"
+                                )
+                    except RunweldError as exc:
+                        errs.append(exc.message)
+                return errs
+
+            att, res, parsed = await self._run_structured_attempt(
                 task_ref,
                 st_now,
                 stage="build",
                 subkey=f"phase-{phase_n}",
                 role="implementer",
-                prompt=f"Execute Phase {phase_n} according to the brief below. Commit inside your territory and run the phase report command:\n\n{brief_text}",
+                schema_kind="implementer_phase",
+                prompt=prompt,
+                brief_path=brief_path,
+                validator=lambda d, r: validate_implementer_phase(d, configured_checks=configured_phase_checks, raw_text=r),
+                post_check=_check_phase_post,
                 read_only=False,
                 cancel_event=cancel,
             )
-            return phase_n, res
+            return phase_n, att, res, parsed
 
-        results = await asyncio.gather(*[_run_one_phase(n, b) for n, b in briefs])
-        if cancel.is_set() or any(r.stopped for _n, r in results):
+        results = await asyncio.gather(*[_run_one_phase(n, ph, bp, pr) for n, ph, bp, pr in prepared])
+        if cancel.is_set() or any(r.stopped for _n, _att, r, _p in results):
             return "stopped"
 
-        for phase_n, res in results:
-            if not res.ok:
-                self._last_errors[task_ref.full_id] = f"phase {phase_n} failed: {res.error}"
-                return "failed"
-            cur_st = load_state(task_ref)
-            ph = next(p for p in cur_st["plan"]["phases"] if p["n"] == phase_n)
-            if not ph.get("report"):
-                self._last_errors[task_ref.full_id] = f"phase {phase_n} finished without recording a phase report"
-                return "failed"
-            await self._run_cli(["build", "phase", "done", str(phase_n), task_ref.task_id], cwd=tree, env_extra=env)
+        blocked_item: tuple[int, dict[str, Any], dict[str, Any]] | None = None
+        failed_error: str | None = None
+
+        for phase_n, att, res, parsed in results:
+            if not res.ok or parsed is None:
+                if not failed_error:
+                    failed_error = f"phase {phase_n} failed: {res.error}"
+                continue
+            if parsed["status"] == "blocked":
+                if blocked_item is None:
+                    blocked_item = (phase_n, att, parsed)
+                continue
+
+            for dec in parsed.get("decisions") or []:
+                await self._run_cli(
+                    [
+                        "build",
+                        "decision",
+                        tid,
+                        "--phase",
+                        str(phase_n),
+                        "--question",
+                        dec["question"],
+                        "--from",
+                        dec["source"],
+                        "--answer",
+                        dec["answer"],
+                        "--why",
+                        dec["why"],
+                        "--cost",
+                        dec["cost"],
+                        "--by",
+                        "implementer",
+                    ],
+                    cwd=tree,
+                    env_extra=env,
+                )
+
+            rep_args = ["build", "phase", "report", str(phase_n), tid, "--became", parsed["became"]]
+            for sha in parsed["commits"]:
+                rep_args.extend(["--commit", sha])
+            for cmd_key, outcome in (parsed.get("checks") or {}).items():
+                rep_args.extend(["--check", cmd_key, outcome])
+            if parsed.get("interfaces"):
+                rep_args.extend(["--interfaces", parsed["interfaces"]])
+            await self._run_cli(rep_args, cwd=tree, env_extra=env)
+            await self._run_cli(["build", "phase", "done", str(phase_n), tid], cwd=tree, env_extra=env)
+
+        if blocked_item is not None:
+            phase_n, att, parsed = blocked_item
+            self._record_blocker(
+                task_ref,
+                stage="build",
+                subkey=f"phase-{phase_n}",
+                parsed=parsed,
+                phase=phase_n,
+                attempt_id=att["id"],
+            )
+            return "waiting_human"
+        if failed_error is not None:
+            self._last_errors[task_ref.full_id] = failed_error
+            return "failed"
         return "continue"
 
     async def _drive_review_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute one autonomous step in Stage 6 (`review`): parallel checks + reviewer + verifier, plus bounded fix loop."""
+        """Execute one autonomous step in Stage 6 (`review`): parallel checks + RO reviewer + verifier + fix loop."""
         tree = task_worktree_path(task_ref, st)
+        tdir = task_ref.task_dir
+        tid = task_ref.task_id
         env = self._runner_env(task_ref, st)
         cycle = st["review"]["cycles"][-1]
         cur_head = head_sha(tree)
+        kn = load_project_knowledge(task_ref.project)
+        kn_block = _knowledge_block(kn)
 
         fix = _open_fix(cycle)
         if fix:
             if not fix.get("report"):
-                _c, out, _e = await self._run_cli(["review", "fix", "brief", task_ref.task_id, "--json"], cwd=tree, env_extra=env)
-                btext = Path(json.loads(out)["brief"]).read_text(encoding="utf-8")
-                _att, res = await self._run_agent_attempt(
+                before_head = head_sha(tree)
+                ec = resolve_role_executor(st["run"], "implementer")
+                brief_path = tdir / "briefs" / f"fix-c{cycle['id']}-{fix['n']}.md"
+                prompt = render_prompt(
+                    "implementer-fix",
+                    task_id=tid,
+                    cycle_id=cycle["id"],
+                    fix_n=fix["n"],
+                    executor=_fmt_exec(ec),
+                    worktree=str(tree),
+                    branch=st["branch"],
+                    knowledge_block=kn_block,
+                    items_block="\n".join(f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in fix["items"]),
+                    output_instructions=format_output_schema("implementer_fix"),
+                    role_guide=load_role_guide("implementer").strip(),
+                )
+                atomic_write_text(brief_path, prompt)
+
+                def _check_fix_post(parsed: dict[str, Any]) -> list[str]:
+                    if parsed["status"] == "blocked":
+                        return []
+                    errs: list[str] = []
+                    dirty = dirty_paths(tree)
+                    if dirty:
+                        errs.append(f"worktree has uncommitted changes ({', '.join(dirty[:5])}); commit or discard them")
+                    if not parsed["commits"]:
+                        parsed["commits"] = _infer_commits(tree, before_head)
+                    return errs
+
+                attempt, res, parsed = await self._run_structured_attempt(
                     task_ref,
                     st,
                     stage="review",
                     subkey=f"fix-c{cycle['id']}-{fix['n']}",
                     role="implementer",
-                    prompt=f"Fix all open items listed in this brief, commit, and run the fix report command:\n\n{btext}",
+                    schema_kind="implementer_fix",
+                    prompt=prompt,
+                    brief_path=brief_path,
+                    validator=lambda d, r: validate_implementer_fix(d, raw_text=r),
+                    post_check=_check_fix_post,
                     read_only=False,
+                    cycle_id=cycle["id"],
                     cancel_event=cancel,
                 )
                 if res.stopped or cancel.is_set():
                     return "stopped"
-                if not res.ok:
+                if not res.ok or parsed is None:
+                    self._last_errors[task_ref.full_id] = res.error or "fix implementer failed"
                     return "failed"
-            await self._run_cli(["review", "fix", "done", task_ref.task_id], cwd=tree, env_extra=env)
+                if parsed["status"] == "blocked":
+                    self._record_blocker(
+                        task_ref,
+                        stage="review",
+                        subkey=f"fix-c{cycle['id']}-{fix['n']}",
+                        parsed=parsed,
+                        attempt_id=attempt["id"],
+                    )
+                    return "waiting_human"
+
+                rep_args = ["review", "fix", "report", tid, "--became", parsed["became"]]
+                for sha in parsed.get("commits") or []:
+                    rep_args.extend(["--commit", sha])
+                await self._run_cli(rep_args, cwd=tree, env_extra=env)
+
+            await self._run_cli(["review", "fix", "done", tid], cwd=tree, env_extra=env)
             return "continue"
 
         all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
         exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
         reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
-        auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
+        auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
         rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
-        missing_cases = [n for n in auto_cases if n not in rec_cases]
+        missing_case_objs = [c for c in auto_cases if c["n"] not in rec_cases]
+        missing_cases = [c["n"] for c in missing_case_objs]
 
-        jobs: list[asyncio.Future[Any] | Any] = []
+        jobs: list[Awaitable[dict[str, Any]]] = []
         for cmd_str in missing_chk:
             jobs.append(self._run_shell_check(task_ref, st, cycle_id=cycle["id"], cmd_str=cmd_str, cur_head=cur_head, cancel_event=cancel))
 
         if not reviewed:
-            _c, out, _e = await self._run_cli(["review", "brief", task_ref.task_id, "--json"], cwd=tree, env_extra=env)
-            r_meta = json.loads(out)
-            r_text = Path(r_meta["brief"]).read_text(encoding="utf-8")
-            is_initial = r_meta.get("tier") == "primary"
+            is_initial = cycle["id"] == 1 and not [f for f in cycle["fixes"] if f["status"] == "done"]
+            tier = "primary" if is_initial else "secondary"
+            ec = resolve_role_executor(st["run"], "reviewer", cycle_id=cycle["id"], is_initial_review=is_initial)
+            r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
+            r_prompt = render_prompt(
+                "reviewer",
+                task_id=tid,
+                assignment=exp_assign,
+                tier=tier,
+                executor=_fmt_exec(ec),
+                worktree=str(tree),
+                branch=st["branch"],
+                commit_range=exp_range,
+                spec_file=str(tdir / "spec.md"),
+                plan_file=str(tdir / "plan.md"),
+                knowledge_block=kn_block,
+                output_instructions=format_output_schema("reviewer"),
+                role_guide=load_role_guide("reviewer").strip(),
+            )
+            atomic_write_text(r_brief_path, r_prompt)
 
-            async def _do_review() -> RunResult:
-                _att, res = await self._run_agent_attempt(
+            async def _do_review() -> dict[str, Any]:
+                _att, res, parsed = await self._run_structured_attempt(
                     task_ref,
                     st,
                     stage="review",
                     subkey=f"review-{exp_assign}",
                     role="reviewer",
-                    prompt=f"Review the diff per this brief. Record any findings and run `runweld review complete`:\n\n{r_text}",
+                    schema_kind="reviewer",
+                    prompt=r_prompt,
+                    brief_path=r_brief_path,
+                    validator=lambda d, r: validate_reviewer(d, raw_text=r),
                     read_only=True,
                     cycle_id=cycle["id"],
                     is_initial_review=is_initial,
                     cancel_event=cancel,
                 )
-                return res
+                return {"kind": "reviewer", "assignment": exp_assign, "range": exp_range, "res": res, "parsed": parsed}
 
             jobs.append(_do_review())
 
         if missing_cases:
-            _c, out, _e = await self._run_cli(["review", "verify", "brief", task_ref.task_id, "--json"], cwd=tree, env_extra=env)
-            v_text = Path(json.loads(out)["brief"]).read_text(encoding="utf-8")
+            artifacts_dir = tdir / "artifacts"
+            artifacts_dir.mkdir(parents=True, exist_ok=True)
+            v_ec = resolve_role_executor(st["run"], "verifier")
+            v_brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
+            case_lines = [f"- Case #{c['n']}: {c['text']}" for c in missing_case_objs]
+            v_prompt = render_prompt(
+                "verifier",
+                task_id=tid,
+                cycle_id=cycle["id"],
+                executor=_fmt_exec(v_ec),
+                worktree=str(tree),
+                head=cur_head,
+                artifacts_dir=str(artifacts_dir),
+                knowledge_block=kn_block,
+                output_instructions=format_output_schema("verifier", expected_cases=missing_cases),
+                cases_block="\n".join(case_lines),
+            )
+            atomic_write_text(v_brief_path, v_prompt)
+            search_roots = [artifacts_dir, tdir, tree, task_ref.project.checkout]
 
-            async def _do_verify() -> RunResult:
-                _att, res = await self._run_agent_attempt(
+            async def _do_verify() -> dict[str, Any]:
+                _att, res, parsed = await self._run_structured_attempt(
                     task_ref,
                     st,
                     stage="review",
                     subkey=f"verify-c{cycle['id']}",
                     role="verifier",
-                    prompt=f"Run end-to-end verification for the Done cases in this brief and record each result:\n\n{v_text}",
+                    schema_kind="verifier",
+                    prompt=v_prompt,
+                    brief_path=v_brief_path,
+                    validator=lambda d, r: validate_verifier(
+                        d,
+                        expected_cases=missing_cases,
+                        search_roots=search_roots,
+                        raw_text=r,
+                    ),
                     read_only=False,
                     cycle_id=cycle["id"],
                     cancel_event=cancel,
                 )
-                return res
+                return {"kind": "verifier", "cycle": cycle["id"], "head": cur_head, "res": res, "parsed": parsed}
 
             jobs.append(_do_verify())
 
@@ -719,32 +1200,89 @@ class TaskOrchestrator:
             if cancel.is_set():
                 return "stopped"
             for o in outcomes:
-                if isinstance(o, RunResult):
-                    if o.stopped:
+                res = o.get("res")
+                if isinstance(res, RunResult):
+                    if res.stopped:
                         return "stopped"
-                    if not o.ok:
-                        self._last_errors[task_ref.full_id] = o.error or "review/verify runner failed"
+                    if not res.ok or o.get("parsed") is None:
+                        self._last_errors[task_ref.full_id] = res.error or f"{o.get('kind')} runner failed"
                         return "failed"
+
+            # Record structured reviewer & verifier outcomes sequentially (no SQLite lock contention)
+            for o in outcomes:
+                if o.get("kind") == "reviewer":
+                    parsed = o["parsed"]
+                    for f in parsed.get("findings") or []:
+                        f_args = [
+                            "review",
+                            "finding",
+                            tid,
+                            "--assignment",
+                            o["assignment"],
+                            "--range",
+                            o["range"],
+                            "--kind",
+                            f["kind"],
+                            "--text",
+                            f["text"],
+                        ]
+                        if f.get("where"):
+                            f_args.extend(["--where", f["where"]])
+                        if f.get("source"):
+                            f_args.extend(["--source", f["source"]])
+                        if f.get("again"):
+                            f_args.extend(["--again", f["again"]])
+                        await self._run_cli(f_args, cwd=tree, env_extra=env)
+                    await self._run_cli(
+                        ["review", "complete", tid, "--assignment", o["assignment"], "--range", o["range"]],
+                        cwd=tree,
+                        env_extra=env,
+                    )
+                elif o.get("kind") == "verifier":
+                    parsed = o["parsed"]
+                    for item in parsed.get("results") or []:
+                        v_args = [
+                            "review",
+                            "verify",
+                            "result",
+                            tid,
+                            "--cycle",
+                            str(o["cycle"]),
+                            "--head",
+                            o["head"],
+                            "--case",
+                            str(item["case"]),
+                            "--outcome",
+                            item["outcome"],
+                        ]
+                        if item.get("capture"):
+                            v_args.extend(["--capture", item["capture"]])
+                        if item.get("detail"):
+                            v_args.extend(["--detail", item["detail"]])
+                        if item.get("width") and str(item["width"]).isdigit():
+                            v_args.extend(["--width", str(item["width"])])
+                        await self._run_cli(v_args, cwd=tree, env_extra=env)
             return "continue"
 
-        # All checks, review, and verify cases satisfied at cur_head
         open_items = open_defects_and_failures(st, cycle, cur_head)
         if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
-            await self._run_cli(["review", "fix", "start", task_ref.task_id], cwd=tree, env_extra=env)
+            await self._run_cli(["review", "fix", "start", tid], cwd=tree, env_extra=env)
             return "continue"
         if failed_req:
+            self._last_errors[task_ref.full_id] = f"mandatory check(s) failed: {', '.join(failed_req)}"
             return "failed"
 
         pq = st["judge"].get("pending_question")
         if pq and not pq.get("answer"):
             return "waiting_human"
 
-        # Run fresh primary judge directly from review -> judge
         return await self._drive_judge_step(task_ref, st, cancel)
 
     async def _drive_judge_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute Stage 7 (`judge` + hybrid `land`) and stop cleanly at `human-gate`."""
+        """Execute Stage 7 (RO `judge` + hybrid `land` with `lander`) and stop cleanly at `human-gate`."""
         tree = task_worktree_path(task_ref, st)
+        tdir = task_ref.task_dir
+        tid = task_ref.task_id
         env = self._runner_env(task_ref, st)
         pq = st["judge"].get("pending_question")
         if pq and not pq.get("answer"):
@@ -755,26 +1293,79 @@ class TaskOrchestrator:
         verdicts = st["judge"].get("verdicts") or []
         last = verdicts[-1] if verdicts else None
         needs_verdict = not (last and last.get("cycle") == cycle["id"] and last.get("head") == cur_head)
+        kn = load_project_knowledge(task_ref.project)
+        kn_block = _knowledge_block(kn)
 
         if needs_verdict:
-            _c, out, _e = await self._run_cli(["judge", "brief", task_ref.task_id, "--json"], cwd=tree, env_extra=env)
-            j_text = Path(json.loads(out)["brief"]).read_text(encoding="utf-8")
-            _att, res = await self._run_agent_attempt(
+            substantive = [v for v in verdicts if v["kind"] != "evidence-owed"]
+            is_first = len(substantive) == 0
+            open_items = open_defects_and_failures(st, cycle, cur_head)
+            open_item_ids = [i["id"] for i in open_items]
+            ec = resolve_role_executor(st["run"], "judge")
+            j_brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
+            j_prompt = render_prompt(
+                "judge",
+                task_id=tid,
+                cycle_id=cycle["id"],
+                executor=_fmt_exec(ec),
+                worktree=str(tree),
+                branch=st["branch"],
+                head=cur_head,
+                gate_level=cycle["gate_level"],
+                spec_file=str(tdir / "spec.md"),
+                plan_file=str(tdir / "plan.md"),
+                knowledge_block=kn_block,
+                question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
+                note_block="",
+                items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+                output_instructions=format_output_schema("judge", is_first=is_first, open_item_ids=open_item_ids),
+                role_guide=load_role_guide("judge").strip(),
+            )
+            atomic_write_text(j_brief_path, j_prompt)
+
+            attempt, res, parsed = await self._run_structured_attempt(
                 task_ref,
                 st,
                 stage="judge",
                 subkey=f"judge-c{cycle['id']}",
                 role="judge",
-                prompt=f"Evaluate all evidence per this judge brief and record your verdict using the verdict command:\n\n{j_text}",
+                schema_kind="judge",
+                prompt=j_prompt,
+                brief_path=j_brief_path,
+                validator=lambda d, r: validate_judge(d, is_first=is_first, open_item_ids=open_item_ids, raw_text=r),
                 read_only=True,
                 cycle_id=cycle["id"],
                 cancel_event=cancel,
             )
             if res.stopped or cancel.is_set():
                 return "stopped"
-            if not res.ok:
+            if not res.ok or parsed is None:
                 self._last_errors[task_ref.full_id] = res.error or "judge runner failed"
                 return "failed"
+
+            v_kind = parsed["verdict"]
+            v_args = ["judge", "verdict", v_kind, tid, "--report", parsed["report"]]
+            if v_kind == "evidence-owed":
+                v_args.extend(["--owed", parsed["owed"]])
+                for c_num in parsed.get("cases") or []:
+                    v_args.extend(["--case", str(c_num)])
+            else:
+                if is_first or parsed.get("predicted"):
+                    engine_name = str(attempt.get("provider") or ec.get("provider") or "runweld")
+                    v_args.extend(["--engine", engine_name])
+                    if parsed.get("predicted"):
+                        v_args.extend(["--predicted", parsed["predicted"]])
+                for dec in parsed.get("decisions") or []:
+                    v_args.extend(["--decide", dec["id"], dec["action"], dec["reason"]])
+                if v_kind == "round":
+                    for note in parsed.get("notes") or []:
+                        v_args.extend(["--note", note["text"], note["cause"]])
+                    if parsed.get("question"):
+                        v_args.extend(["--question", parsed["question"]])
+                elif v_kind == "question":
+                    v_args.extend(["--question", parsed["question"]])
+
+            await self._run_cli(v_args, cwd=tree, env_extra=env)
             st = load_state(task_ref)
             verdicts = st["judge"].get("verdicts") or []
             last = verdicts[-1] if verdicts else None
@@ -787,45 +1378,112 @@ class TaskOrchestrator:
         if last["kind"] == "evidence-owed":
             return "continue"
         if last["kind"] == "round" and not last.get("stopped"):
-            await self._run_cli(["build", "round", "start", task_ref.task_id], cwd=tree, env_extra=env)
+            await self._run_cli(["build", "round", "start", tid], cwd=tree, env_extra=env)
             return "continue"
 
-        # pass or stopped -> land backup + verify -> human-gate
+        # pass or stopped -> land backup -> lander (shape commits + write human review guide) -> land verify -> human-gate
         backups = st["judge"]["land"]["backups"]
         has_backup = any(
             (b.get("verdict_head") or b.get("head")) == last["head"] and (b.get("cycle") in (None, last["cycle"]))
             for b in backups
         )
         if not has_backup:
-            await self._run_cli(["judge", "land", "backup", task_ref.task_id], cwd=tree, env_extra=env)
-        await self._run_cli(["judge", "land", "verify", task_ref.task_id], cwd=tree, env_extra=env)
+            await self._run_cli(["judge", "land", "backup", tid], cwd=tree, env_extra=env)
+            st = load_state(task_ref)
+
+        fin_cfg = st["run"].get("finish") or {}
+        fin_how = str(fin_cfg.get("how") or "ff-only")
+        fin_target = str(fin_cfg.get("target") or "main")
+        require_merge_message = fin_how != "ff-only"
+
+        lander_ec = resolve_role_executor(st["run"], "lander")
+        if cycle["gate_level"] == "small":
+            manual_cases = list(st["plan"].get("done_cases") or [])
+        else:
+            manual_cases = [c for c in (st["plan"].get("done_cases") or []) if c.get("manual")]
+        manual_cases_block = "\n".join(f"- Case #{c['n']}: {c['text']}" for c in manual_cases) or "- None"
+        decisions_block = (
+            "\n".join(
+                f"- `{d['id']}` ({d.get('by') or 'agent'}): {d['question']} -> {d['answer']} (why: {d['why']}; cost: {d['cost']})"
+                for d in (st.get("decisions") or [])
+            )
+            or "- None"
+        )
+        land_brief_path = tdir / "briefs" / f"land-cycle-{cycle['id']}.md"
+        land_prompt = render_prompt(
+            "lander",
+            task_id=tid,
+            goal=st["goal"],
+            executor=_fmt_exec(lander_ec),
+            worktree=str(tree),
+            branch=st["branch"],
+            base_sha=st["base"],
+            head=last["head"],
+            finish_how=fin_how,
+            finish_target=fin_target,
+            spec_file=str(tdir / "spec.md"),
+            plan_file=str(tdir / "plan.md"),
+            knowledge_block=kn_block,
+            verdict_summary=last.get("report") or "Passed verification.",
+            manual_cases_block=manual_cases_block,
+            decisions_block=decisions_block,
+            land_guide=read_guide_file("workflow/land/GUIDE.md").strip(),
+            human_guide_ref=read_guide_file("workflow/build/references/human-guide.md").strip(),
+            output_instructions=format_output_schema("lander", require_merge_message=require_merge_message),
+        )
+        atomic_write_text(land_brief_path, land_prompt)
+
+        _l_att, l_res, l_parsed = await self._run_structured_attempt(
+            task_ref,
+            st,
+            stage="judge",
+            subkey=f"land-c{cycle['id']}",
+            role="lander",
+            schema_kind="lander",
+            prompt=land_prompt,
+            brief_path=land_brief_path,
+            validator=lambda d, r: validate_lander(d, require_merge_message=require_merge_message, raw_text=r),
+            read_only=False,
+            cycle_id=cycle["id"],
+            cancel_event=cancel,
+        )
+        if l_res.stopped or cancel.is_set():
+            return "stopped"
+        if not l_res.ok or l_parsed is None:
+            self._last_errors[task_ref.full_id] = l_res.error or "lander runner failed"
+            return "failed"
+
+        try:
+            await self._run_cli(["judge", "land", "verify", tid], cwd=tree, env_extra=env)
+        except RunweldError as exc:
+            # Never silently accept an unexpected tree diff; restore the verified backup cleanly.
+            await self._run_cli(["judge", "land", "revert", tid], cwd=tree, env_extra=env, check=False)
+            self._last_errors[task_ref.full_id] = f"land verify failed (reverted to backup): {exc.message}"
+            return "failed"
 
         st_hg = load_state(task_ref)
         if st_hg["stage"] == "human-gate" and not st_hg["human_gate"].get("page"):
-            guide = (
-                f"# Review Guide — {st_hg['id']}\n\n"
-                f"**Goal:** {st_hg['goal']}\n\n"
-                f"**Branch:** `{st_hg['branch']}` (`{head_sha(tree)[:12]}`)\n\n"
-                f"**Verdict:** {last.get('report', 'Passed verification.')}\n"
-            )
-            msg_args = []
-            if (st_hg["run"].get("finish") or {}).get("how") != "ff-only":
+            msg_args: list[str] = []
+            if l_parsed.get("merge_message"):
+                msg_args = ["--message", l_parsed["merge_message"]]
+            elif require_merge_message:
                 msg_args = ["--message", f"{st_hg['id']}: {st_hg['goal'][:72]}"]
             await self._run_cli(
-                ["human-gate", "page", "write", task_ref.task_id, "--guide", guide, *msg_args],
+                ["human-gate", "page", "write", tid, "--guide", l_parsed["guide"], *msg_args],
                 cwd=tree,
                 env_extra=env,
             )
         return "waiting_human"
 
     async def drive_task(self, task_ref: TaskRef) -> dict[str, Any]:
-        """Autonomously drive an approved task through build -> review -> judge until human-gate or stop."""
+        """Autonomously drive an approved task through build -> review -> judge -> land until human-gate or stop."""
         uid = task_ref.full_id
         if self.is_running(uid):
             return {"ok": False, "outcome": "already_running", "task_uid": uid}
         cancel = asyncio.Event()
         self._cancels[uid] = cancel
         self._last_errors.pop(uid, None)
+        self._clear_blocker(task_ref)
         self._emit("run.started", {"task_uid": uid, "task_id": task_ref.task_id})
         outcome = "waiting_human"
         error = ""

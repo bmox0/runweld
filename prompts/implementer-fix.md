@@ -8,7 +8,7 @@
 
 {{items_block}}
 
-Report with: `runweld review fix report {{task_id}} --became "..." [--commit <sha>]`
+{{output_instructions}}
 
 ---
 

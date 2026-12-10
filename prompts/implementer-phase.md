@@ -8,7 +8,7 @@
 - **Plan file:** `{{plan_file}}`
 {{knowledge_block}}
 - **Phase checks:** {{phase_checks}}
-- **Report command:** `runweld build phase report {{phase_n}} {{task_id}} --became "..." --commit <sha>`
+{{output_instructions}}
 
 {{note_block}}
 

@@ -38,7 +38,7 @@ NOTE_CAUSES = (
     "task",
 )
 EXECUTOR_ROLES = ("primary", "secondary")
-NAMED_AGENT_ROLES = ("planner", "implementer", "reviewer", "verifier", "judge", "manager")
+NAMED_AGENT_ROLES = ("planner", "implementer", "reviewer", "verifier", "judge", "lander", "manager")
 ALL_EXECUTOR_KEYS = (*EXECUTOR_ROLES, *NAMED_AGENT_ROLES)
 WORKSPACE_MODES = ("worktree", "branch")
 HANDOFF_KINDS = ("native", "manual", "local")
@@ -266,6 +266,7 @@ def initial_task_state(
         "route": dict(route),
         "run": run_config,
         "build_handoff": None,
+        "build_blocker": None,
         "alloc": {
             "port": None,
             "data_dir": None,

@@ -130,6 +130,13 @@ def cmd_judge_brief(args: Any) -> int:
         question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
         note_block=(f"- **Evidence note:** {args.note}" if args.note else ""),
         items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+        output_instructions=(
+            "## Verdict commands\n\n"
+            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round`\n'
+            f'- `runweld judge verdict round {tid} --report "..." --note "text" <cause> [--question "..."]`\n'
+            f'- `runweld judge verdict question {tid} --report "..." --question "..."`\n'
+            f'- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report "..."`'
+        ),
         role_guide=load_role_guide("judge").strip(),
     )
     atomic_write_text(brief_path, content)
@@ -668,16 +675,33 @@ def _finalize_branches(project: Path, st: dict[str, Any]) -> tuple[list[str], bo
 
 
 def _complete_merge_and_cleanup(task_ref: TaskRef, st: dict[str, Any]) -> dict[str, Any]:
+    from runweld.state.store import cleanup_ephemeral_task_files
+
     leftovers = cleanup_task_worktree(task_ref, st)
     deleted_backups: list[str] = []
     deleted_branch = False
     if not leftovers:
         deleted_backups, deleted_branch = _finalize_branches(task_ref.project.checkout, st)
+    cleaned_ephemeral = cleanup_ephemeral_task_files(task_ref.task_dir)
+    ephemeral_count = (
+        len(cleaned_ephemeral)
+        if isinstance(cleaned_ephemeral, (list, tuple, set, dict))
+        else cleaned_ephemeral
+    )
     st["status"] = "merged"
     st["finish"]["merged_at"] = utc_now()
     st["finish"]["cleanup_pending"] = leftovers
-    record_history(st, "finish.merged", f"leftovers={len(leftovers)} deleted_branch={deleted_branch}")
-    return {"deleted_backups": deleted_backups, "deleted_branch": deleted_branch, "cleanup_pending": leftovers}
+    record_history(
+        st,
+        "finish.merged",
+        f"leftovers={len(leftovers)} deleted_branch={deleted_branch} cleaned_ephemeral={ephemeral_count}",
+    )
+    return {
+        "deleted_backups": deleted_backups,
+        "deleted_branch": deleted_branch,
+        "cleanup_pending": leftovers,
+        "cleaned_ephemeral": cleaned_ephemeral,
+    }
 
 
 def cmd_finish_apply(args: Any) -> int:

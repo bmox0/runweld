@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS task_attempts (
     session_id TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL DEFAULT '',
     log_path TEXT NOT NULL DEFAULT '',
-    error TEXT NOT NULL DEFAULT ''
+    error TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS task_messages (
@@ -120,6 +121,9 @@ def connect(db_file: Path | None = None) -> sqlite3.Connection:
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_SQL)
+    attempt_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_attempts)").fetchall()}
+    if "result_json" not in attempt_cols:
+        conn.execute("ALTER TABLE task_attempts ADD COLUMN result_json TEXT NOT NULL DEFAULT ''")
     row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
     if row is None:
         conn.execute(
@@ -592,6 +596,7 @@ def _row_to_attempt(row: sqlite3.Row) -> dict[str, Any]:
         "summary": str(row["summary"] or ""),
         "log_path": str(row["log_path"] or ""),
         "error": str(row["error"] or ""),
+        "result_json": str(row["result_json"] or ""),
     }
 
 
@@ -665,9 +670,17 @@ def finish_attempt(
     session_id: str | None = None,
     summary: str | None = None,
     error: str | None = None,
+    result_json: str | dict[str, Any] | list[Any] | None = None,
     db_file: Path | None = None,
 ) -> dict[str, Any] | None:
     now = ended_at or utc_now()
+    encoded_result: str | None
+    if result_json is None:
+        encoded_result = None
+    elif isinstance(result_json, (dict, list)):
+        encoded_result = json.dumps(result_json, ensure_ascii=False)
+    else:
+        encoded_result = str(result_json)
     with transaction(db_file) as conn:
         cur_row = conn.execute("SELECT * FROM task_attempts WHERE id = ?", (attempt_id,)).fetchone()
         if cur_row is None:
@@ -682,7 +695,8 @@ def finish_attempt(
                 cached_tokens = ?,
                 session_id = ?,
                 summary = ?,
-                error = ?
+                error = ?,
+                result_json = ?
             WHERE id = ?
             """,
             (
@@ -694,6 +708,7 @@ def finish_attempt(
                 str(cur_row["session_id"]) if session_id is None else str(session_id),
                 str(cur_row["summary"]) if summary is None else str(summary),
                 str(cur_row["error"]) if error is None else str(error),
+                str(cur_row["result_json"] or "") if encoded_result is None else encoded_result,
                 attempt_id,
             ),
         )

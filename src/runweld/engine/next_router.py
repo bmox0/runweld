@@ -209,6 +209,21 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
     # Stage 5: build (parallel phases OR open feedback round)
     elif stage == "build":
         guide_ref = "workflow/build/GUIDE.md"
+        blocker = st.get("build_blocker")
+        if isinstance(blocker, dict) and blocker:
+            reason = str(blocker.get("reason") or "question")
+            question = str(blocker.get("question") or "Build is blocked and requires human input")
+            phase_n = blocker.get("phase")
+            raw_paths = blocker.get("paths") or []
+            paths = [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip()]
+            prefix = f"Phase {phase_n}" if phase_n is not None else "Build"
+            summary = f"{prefix} blocked ({reason}): {question}"
+            cmd: str | None = None
+            if paths:
+                summary += f" (requested paths: {', '.join(paths)})"
+                phase_arg = str(phase_n) if phase_n is not None else "<N>"
+                cmd = f"runweld build grant {phase_arg} {paths[0]} {tid}"
+            actions.append(_act("ask", summary, command=cmd, checkpoint="build-blocker"))
         rnd = _open_round(st)
         if rnd:
             if not rnd.get("report"):
@@ -361,6 +376,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         "executors": {"primary": prim_label, "secondary": sec_label},
         "review_head": review_head,
         "build_handoff": st.get("build_handoff"),
+        "build_blocker": st.get("build_blocker"),
         "actions": actions,
         "guide_source": guide_ref,
         "guide": guide_text,

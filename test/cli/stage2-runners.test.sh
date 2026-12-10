@@ -33,18 +33,17 @@ def write_exec(path: Path, code: str) -> Path:
     return path
 
 
+# ZERO `runweld` CLI invocations inside ANY fake runner! Pure Inversion of Control.
 FAKE_AGY = r'''
-import json, os, re, subprocess, sys
+import json, os, re, sys
 from pathlib import Path
 
 if "--version" in sys.argv:
     print("agy 1.5.15")
     sys.exit(0)
 
-# ACP JSON-RPC over stdin/stdout
 session_id = "agy-sess-1"
 selected_model = ""
-denied_tool = False
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -99,30 +98,38 @@ for raw in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 12}}})
             continue
 
-        # Handle Judge brief
+        # Handle Judge brief (strictly read-only, pure JSON!)
         if "Judge Brief" in prompt:
-            tid = os.environ["RUNWELD_TASK_ID"]
-            subprocess.run(
-                ["runweld", "judge", "verdict", "pass", tid, "--report", "All checks and review green", "--engine", "agy", "--predicted", "pass"],
-                check=True,
-            )
-            reply = f"Verdict pass recorded ({selected_model})."
+            assert "Read-only mode:" in prompt, "Judge MUST run with read_only=True"
+            assert "Do NOT invoke any `runweld` CLI commands" in prompt
+            payload = {
+                "verdict": "pass",
+                "report": "All checks, re-review, and E2E screenshots passed cleanly.",
+                "predicted": "pass",
+                "decisions": [],
+            }
+            reply = "Assessment complete.\n```json\n" + json.dumps(payload) + "\n```"
         elif "Verify Brief" in prompt:
-            tid = os.environ["RUNWELD_TASK_ID"]
-            m_cycle = re.search(r"--cycle (\d+)", prompt)
-            m_head = re.search(r"--head ([0-9a-f]+)", prompt)
-            cap = Path(os.environ["RUNWELD_TASK_PATH"]) / "artifacts" / "verify-1.txt"
-            cap.parent.mkdir(parents=True, exist_ok=True)
-            cap.write_text("case 1 passed\n", encoding="utf-8")
-            subprocess.run(
-                [
-                    "runweld", "review", "verify", "result", tid,
-                    "--cycle", m_cycle.group(1), "--head", m_head.group(1),
-                    "--case", "1", "--outcome", "passed", "--capture", str(cap),
+            assert "Artifacts directory:" in prompt
+            assert "Do NOT invoke any `runweld` CLI commands" in prompt
+            art_dir = Path(os.environ["RUNWELD_TASK_PATH"]) / "artifacts"
+            art_dir.mkdir(parents=True, exist_ok=True)
+            # Save a minimal valid PNG header as screenshot evidence
+            shot = art_dir / "case-1.png"
+            shot.write_bytes(b"\x89PNG\r\n\x1a\nfake-e2e-screenshot")
+            payload = {
+                "summary": "Verified Done case #1 with screenshot.",
+                "results": [
+                    {
+                        "case": 1,
+                        "outcome": "passed",
+                        "capture": str(shot),
+                        "detail": None,
+                        "width": "1440",
+                    }
                 ],
-                check=True,
-            )
-            reply = "Verified case 1."
+            }
+            reply = "```json\n" + json.dumps(payload) + "\n```"
         elif "Planner Session" in prompt:
             reply = f"Planner reply on {selected_model}"
         elif "Task Manager" in prompt:
@@ -138,7 +145,7 @@ for raw in sys.stdin:
 '''
 
 FAKE_CODEX = r'''
-import json, os, re, subprocess, sys
+import json, os, sys
 from pathlib import Path
 
 if "--version" in sys.argv:
@@ -150,19 +157,35 @@ last_file = None
 if "-o" in sys.argv:
     last_file = Path(sys.argv[sys.argv.index("-o") + 1])
 
+sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
 print(json.dumps({"type": "thread.started", "thread_id": "codex-t-1"}), flush=True)
 
 if "Reviewer Brief" in prompt:
-    tid = os.environ["RUNWELD_TASK_ID"]
-    m = re.search(r"runweld review complete (\S+) --assignment (\S+) --range ([^\s`]+)", prompt)
-    assert m, f"missing review complete cmd in {prompt}"
-    subprocess.run(
-        ["runweld", "review", "complete", m.group(1), "--assignment", m.group(2), "--range", m.group(3)],
-        check=True,
-    )
-    reply = "Review clean: 0 defects."
+    # Strictly assert true read-only sandbox!
+    assert sandbox == "read-only", f"Reviewer MUST run with sandbox=read-only, got {sandbox!r}"
+    assert "Do NOT invoke any `runweld` CLI commands" in prompt
+    marker = Path(os.environ["RUNWELD_TASK_PATH"]) / ".reviewer-count"
+    count = int(marker.read_text()) if marker.is_file() else 0
+    marker.write_text(str(count + 1))
+    if count == 0 and os.environ.get("RUNWELD_TASK_ID") == "parallel-demo":
+        # First review finds a defect to exercise the full IoC fix loop!
+        payload = {
+            "summary": "Found 1 minor defect in src/a.py.",
+            "findings": [
+                {
+                    "kind": "defect",
+                    "where": "src/a.py:2",
+                    "text": "Export FIXED_FLAG in src/a.py",
+                }
+            ],
+        }
+    else:
+        payload = {
+            "summary": "Clean review: 0 defects.",
+            "findings": [],
+        }
+    reply = "Review complete.\n```json\n" + json.dumps(payload) + "\n```"
 else:
-    sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
     reply = f"codex-ok sandbox={sandbox}"
 
 print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": reply}}), flush=True)
@@ -172,7 +195,7 @@ if last_file:
 '''
 
 FAKE_OPENCODE = r'''
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 
 if "--version" in sys.argv:
@@ -182,34 +205,104 @@ if "--version" in sys.argv:
 prompt = sys.stdin.read()
 print(json.dumps({"type": "step_start", "sessionID": "oc-sess-42"}), flush=True)
 
-if "Implementer Brief" in prompt:
-    tid = os.environ["RUNWELD_TASK_ID"]
+def git_commit_paths(msg, paths):
+    for _ in range(25):
+        r1 = subprocess.run(["git", "add", *paths], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r1.returncode == 0:
+            r2 = subprocess.run(["git", "commit", "-m", msg, "--", *paths], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if r2.returncode == 0:
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        time.sleep(0.1)
+    raise RuntimeError(f"git commit failed for {paths}")
+
+if "failed validation" in prompt and "implementer_phase" in prompt:
+    # Auto-repair turn for Phase 2!
+    payload = {
+        "status": "done",
+        "became": "Implemented src/b.py cleanly (repaired JSON)",
+        "commits": [],  # Also tests commit auto-inference from Git!
+        "checks": {"scripts/check": "passed"},
+        "interfaces": "VALUE_2",
+        "decisions": [],
+    }
+    reply = "```json\n" + json.dumps(payload) + "\n```"
+elif "Implementer Brief" in prompt:
+    assert "Do NOT invoke any `runweld` CLI commands" in prompt
     m_phase = re.search(r"Phase (\d+):", prompt)
     m_terr = re.search(r"\*\*Territory:\*\*\s*(.+)", prompt)
+    m_grants = re.search(r"\*\*Grants:\*\*\s*(.+)", prompt)
     assert m_phase and m_terr
-    phase_n = m_phase.group(1)
+    phase_n = int(m_phase.group(1))
     rel_file = m_terr.group(1).strip().split(",")[0].strip()
-    target = Path.cwd() / rel_file
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(f"# implemented by phase {phase_n}\nVALUE_{phase_n} = {phase_n}\n", encoding="utf-8")
-    # Retry briefly on concurrent git index.lock across parallel phases
-    for _ in range(15):
-        r1 = subprocess.run(["git", "add", rel_file], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if r1.returncode == 0:
-            r2 = subprocess.run(["git", "commit", "-m", f"feat: phase {phase_n}", "--", rel_file], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if r2.returncode == 0:
-                break
-        import time; time.sleep(0.1)
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    subprocess.run(
-        [
-            "runweld", "build", "phase", "report", phase_n, tid,
-            "--became", f"Implemented {rel_file}", "--commit", sha,
-            "--check", "scripts/check", "passed",
-        ],
-        check=True,
-    )
-    reply = f"Phase {phase_n} committed at {sha[:8]}"
+    grants = m_grants.group(1).strip() if m_grants else "none"
+
+    if os.environ.get("RUNWELD_TASK_ID") == "blocked-demo" and "shared.py" not in grants:
+        payload = {
+            "status": "blocked",
+            "reason": "needs_grant",
+            "question": "Need permission to edit shared.py for shared constant",
+            "paths": ["shared.py"],
+            "partial_became": "Analyzed territory; waiting for shared.py grant",
+        }
+        reply = "Blocked.\n```json\n" + json.dumps(payload) + "\n```"
+    else:
+        target = Path.cwd() / rel_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"# implemented by phase {phase_n}\nVALUE_{phase_n} = {phase_n}\n", encoding="utf-8")
+        paths_to_commit = [rel_file]
+        if os.environ.get("RUNWELD_TASK_ID") == "blocked-demo" and "shared.py" in grants:
+            sh = Path.cwd() / "shared.py"
+            sh.write_text("SHARED = True\n", encoding="utf-8")
+            paths_to_commit.append("shared.py")
+        sha = git_commit_paths(f"feat: phase {phase_n}", paths_to_commit)
+        if phase_n == 2 and os.environ.get("RUNWELD_TASK_ID") == "parallel-demo":
+            # Intentionally return malformed (non-JSON) output first to exercise 1-turn auto-repair!
+            reply = "I finished phase 2 and committed it, forgot JSON block!"
+        else:
+            payload = {
+                "status": "done",
+                "became": f"Implemented {rel_file}",
+                "commits": [sha],
+                "checks": {"scripts/check": "passed"},
+                "interfaces": f"VALUE_{phase_n}",
+                "decisions": [
+                    {
+                        "question": "Keep constant uppercase?",
+                        "source": "src/a.py",
+                        "answer": "Yes",
+                        "why": "Matches Python convention",
+                        "cost": "Trivial rename",
+                    }
+                ] if phase_n == 1 else [],
+            }
+            reply = "Done.\n```json\n" + json.dumps(payload) + "\n```"
+elif "Fix Brief" in prompt:
+    assert "Do NOT invoke any `runweld` CLI commands" in prompt
+    p = Path.cwd() / "src" / "a.py"
+    p.write_text(p.read_text(encoding="utf-8") + "FIXED_FLAG = True\n", encoding="utf-8")
+    sha = git_commit_paths("fix: export FIXED_FLAG in src/a.py", ["src/a.py"])
+    payload = {
+        "status": "done",
+        "became": "Exported FIXED_FLAG in src/a.py",
+        "commits": [sha],
+    }
+    reply = "Fixed.\n```json\n" + json.dumps(payload) + "\n```"
+elif "Land Brief" in prompt:
+    assert "Do NOT invoke any `runweld` CLI commands" in prompt
+    # Keep tree identical to verified backup and return real Markdown human review guide
+    payload = {
+        "guide": (
+            "# Review Guide — parallel-demo\n\n"
+            "## What to check\n"
+            "- Open `src/a.py` and `src/b.py` (including `FIXED_FLAG = True`).\n"
+            "- Inspect E2E screenshot `artifacts/case-1.png`.\n\n"
+            "## Recorded decisions\n"
+            "- DEC-1: Kept constant uppercase.\n"
+        ),
+        "merge_message": None,
+        "commits_shaped": True,
+    }
+    reply = "Land complete.\n```json\n" + json.dumps(payload) + "\n```"
 else:
     ro = "OPENCODE_CONFIG_CONTENT" in os.environ
     reply = f"opencode-ok readonly={ro}"
@@ -283,7 +376,9 @@ async def main() -> None:
         runner_names = [r["name"] for r in tools_out["runners"]]
         assert runner_names == ["agy", "codex", "opencode"], runner_names
 
-        # 3. Full E2E autonomous parallel 2-phase DAG -> Review (parallel checks+codex+agy) -> Judge -> Land -> Human Gate
+        # 3. Full Pure-IoC E2E: parallel 2-phase DAG (with auto-repair + commit inference) ->
+        #    Review (checks + RO codex defect + agy E2E screenshot) -> auto-Fix -> clean Re-review ->
+        #    RO Judge pass -> Lander real guide -> Human Gate -> Accept -> Finish cleanup!
         factory_dir = tmp / "factory"
         repo = make_repo(tmp, "demo")
         run_cli(
@@ -323,11 +418,9 @@ async def main() -> None:
         orch.subscribe(events.append)
 
         tref, _ = db.get_task(pref.id, "parallel-demo")
-        # Interactive planner chat turn
         chat_res = await orch.send_chat(tref, "Let's plan this task")
         assert chat_res["ok"] and "Planner reply" in chat_res["message"]["text"]
 
-        # Skip discovery, approve spec & 2-phase parallel plan
         run_cli(["grill", "skip", "--reason", "clear"], cwd=tree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--reason", "none"], cwd=tree, state_dir=sdir, check=True)
         run_cli(["spec", "start"], cwd=tree, state_dir=sdir, check=True)
@@ -351,28 +444,83 @@ async def main() -> None:
         rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
 
-        # Drive autonomously through parallel Build -> parallel Review -> Judge -> Land -> Human Gate!
         run_res = await orch.drive_task(tref)
         assert run_res["ok"], f"drive failed: {run_res}"
         assert run_res["outcome"] == "waiting_human", run_res
         assert run_res["stage"] == "human-gate", run_res
 
-        assert (tree / "src" / "a.py").is_file()
+        assert "FIXED_FLAG = True" in (tree / "src" / "a.py").read_text(encoding="utf-8")
         assert (tree / "src" / "b.py").is_file()
         assert (tree / "docs" / "spec").is_dir()
+        assert (tdir / "artifacts" / "case-1.png").is_file()
+        assert "Inspect E2E screenshot" in (tdir / "guide.md").read_text(encoding="utf-8")
+        assert (tdir / "briefs").is_dir() and (tdir / "logs").is_dir()
+
+        # Verify auto-repair fired on Phase 2 and succeeded
+        assert any(ev["type"] == "attempt.repairing" and ev["subkey"] == "phase-2" for ev in events), events
 
         # Manager read-only Q&A works at human-gate
         mgr_res = await orch.ask_manager(tref, "How did it go?")
         assert mgr_res["ok"] and "Manager status" in mgr_res["message"]["text"]
 
-        # Verify SQLite telemetry recorded every stage/role attempt with real token totals!
+        # Verify SQLite telemetry recorded every role including lander + structured result_json!
         attempts = db.list_attempts(tref.pk)
         roles_seen = {a["role"] for a in attempts}
-        assert {"planner", "implementer", "checks", "reviewer", "verifier", "judge", "manager"} <= roles_seen, roles_seen
-        assert all(a["status"] == "done" for a in attempts), attempts
+        assert {"planner", "implementer", "checks", "reviewer", "verifier", "judge", "lander", "manager"} <= roles_seen, roles_seen
+        structured_attempts = [a for a in attempts if a["role"] in ("implementer", "reviewer", "verifier", "judge", "lander") and a["result_json"]]
+        assert len(structured_attempts) >= 6, structured_attempts
         assert sum(a["input_tokens"] + a["output_tokens"] for a in attempts) > 0
-        assert any(ev["type"] == "attempt.started" for ev in events)
         assert any(ev["type"] == "run.finished" for ev in events)
+
+        # Accept & Finish -> verify ephemeral briefs/ & logs/ are cleaned up, durable files + screenshots preserved!
+        run_cli(["human-gate", "accept", "parallel-demo", "--by", "Oleg", "--words", "ship it"], cwd=tree, state_dir=sdir, check=True)
+        fin = json.loads(run_cli(["finish", "apply", "parallel-demo", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert fin["status"] == "merged", fin
+        assert "briefs" in fin["cleaned_ephemeral"] and "logs" in fin["cleaned_ephemeral"], fin
+        assert not (tdir / "briefs").exists()
+        assert not (tdir / "logs").exists()
+        for durable in ("run.toml", "spec.md", "plan.md", "summary.md", "guide.md", "judge.md"):
+            assert (tdir / durable).is_file(), f"missing durable artifact {durable}"
+        assert (tdir / "artifacts" / "case-1.png").is_file(), "E2E screenshot must be preserved after finish"
+
+        # 4. Blocked implementer (`needs_grant`) -> pauses cleanly as waiting_human -> grant -> resumes & completes!
+        b_started = json.loads(
+            run_cli(["task", "start", "blocked-demo", "--goal", "Test needs_grant pause/resume", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+        )
+        b_tree, b_tdir = Path(b_started["worktree"]), Path(b_started["task_dir"])
+        run_cli(["grill", "skip", "--reason", "clear"], cwd=b_tree, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "--reason", "none"], cwd=b_tree, state_dir=sdir, check=True)
+        run_cli(["spec", "start"], cwd=b_tree, state_dir=sdir, check=True)
+        run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "ok"], cwd=b_tree, state_dir=sdir, check=True)
+        run_cli(["plan", "start"], cwd=b_tree, state_dir=sdir, check=True)
+        (b_tdir / "plan.md").write_text(
+            "# Blocked Demo\n\nGate: small\n\n## Phases\n\n"
+            "### Phase 1: Module C\nTerritory: src/c.py\nWaits: none\n\n"
+            "## Done\n\n1. Module C exists — you check\n",
+            encoding="utf-8",
+        )
+        (b_tdir / "summary.md").write_text("One phase needing grant.\n", encoding="utf-8")
+        run_cli(["plan", "compile"], cwd=b_tree, state_dir=sdir, check=True)
+        b_rev = json.loads(run_cli(["plan", "review", "--json"], cwd=b_tree, state_dir=sdir, check=True).stdout)["revision"]
+        run_cli(["plan", "approve", "--revision", b_rev, "--by", "Oleg", "--words", "go"], cwd=b_tree, state_dir=sdir, check=True)
+
+        b_tref, _ = db.get_task(pref.id, "blocked-demo")
+        b_res1 = await orch.drive_task(b_tref)
+        assert b_res1["ok"] and b_res1["outcome"] == "waiting_human" and b_res1["stage"] == "build", b_res1
+
+        nxt_blocked = json.loads(run_cli(["next", "blocked-demo", "--json"], cwd=b_tree, state_dir=sdir, check=True).stdout)
+        assert nxt_blocked.get("build_blocker") and nxt_blocked["build_blocker"]["reason"] == "needs_grant", nxt_blocked
+        assert nxt_blocked["actions"][0]["kind"] == "ask" and nxt_blocked["actions"][0]["checkpoint"] == "build-blocker", nxt_blocked["actions"]
+        assert any(ev["type"] == "task.blocked" and ev["task_id"] == "blocked-demo" for ev in events)
+
+        # Grant requested path and resume autonomous run -> reaches human-gate cleanly!
+        run_cli(["build", "grant", "1", "shared.py", "blocked-demo"], cwd=b_tree, state_dir=sdir, check=True)
+        nxt_unblocked = json.loads(run_cli(["next", "blocked-demo", "--json"], cwd=b_tree, state_dir=sdir, check=True).stdout)
+        assert nxt_unblocked.get("build_blocker") is None, nxt_unblocked
+
+        b_res2 = await orch.drive_task(b_tref)
+        assert b_res2["ok"] and b_res2["outcome"] == "waiting_human" and b_res2["stage"] == "human-gate", b_res2
+        assert (b_tree / "src" / "c.py").is_file() and (b_tree / "shared.py").is_file()
 
 asyncio.run(main())
 print("ok")

@@ -9,7 +9,7 @@
 
 {{items_block}}
 
-Report with: `runweld build round report {{task_id}} --became "..." [--commit <sha>]`
+{{output_instructions}}
 
 ---
 

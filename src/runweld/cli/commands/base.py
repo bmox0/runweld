@@ -38,6 +38,7 @@ from runweld.state.schema import (
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     atomic_write_text,
+    cleanup_ephemeral_task_files,
     effective_task_run,
     list_project_tasks,
     load_state,
@@ -430,9 +431,11 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
     by = require_single_line(args.by, "--by")
     reason = require_nonempty(args.reason, "--reason")
 
+    cleaned_ephemeral: list[str] = []
     with mutate_state(tref) as st:
         if st["status"] == outcome_kind:
             outcome = st["outcome"]
+            cleaned_ephemeral = cleanup_ephemeral_task_files(tref.task_dir)
         elif st["status"] != "active":
             raise RunweldError(
                 "already-closed",
@@ -440,6 +443,7 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
                 "a closed or merged task cannot change outcome",
             )
         else:
+            cleaned_ephemeral = cleanup_ephemeral_task_files(tref.task_dir)
             outcome = {
                 "kind": outcome_kind,
                 "stage": st["stage"],
@@ -449,10 +453,19 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
             }
             st["status"] = outcome_kind
             st["outcome"] = outcome
-            record_history(st, f"task.{outcome_kind}", f"by {by}: {reason}")
+            detail = f"by {by}: {reason}"
+            if cleaned_ephemeral:
+                detail += f" (cleaned: {', '.join(cleaned_ephemeral)})"
+            record_history(st, f"task.{outcome_kind}", detail)
 
     return _emit(
-        {"project": tref.project.key, "id": tref.task_id, "status": outcome_kind, "outcome": outcome},
+        {
+            "project": tref.project.key,
+            "id": tref.task_id,
+            "status": outcome_kind,
+            "outcome": outcome,
+            "cleaned_ephemeral": cleaned_ephemeral,
+        },
         as_json=args.json,
         lines=[f"Task `{tref.task_id}` marked `{outcome_kind}` at stage `{outcome['stage']}`."],
     )

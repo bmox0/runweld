@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import tempfile
 import tomllib
@@ -31,6 +32,21 @@ from runweld.state.schema import (
 )
 
 TASK_RUN_FILENAME = "run.toml"
+EPHEMERAL_TASK_DIRS = ("briefs", "logs")
+
+
+def cleanup_ephemeral_task_files(task_dir: Path) -> list[str]:
+    """Remove ephemeral per-task directories (`briefs/`, `logs/`) without touching permanent artifacts."""
+    removed: list[str] = []
+    for name in EPHEMERAL_TASK_DIRS:
+        target = task_dir / name
+        if target.is_symlink():
+            target.unlink()
+            removed.append(name)
+        elif target.is_dir():
+            shutil.rmtree(target, ignore_errors=False)
+            removed.append(name)
+    return removed
 
 
 def _open_direct_file(name: str, flags: int) -> int:

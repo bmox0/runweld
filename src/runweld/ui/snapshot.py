@@ -174,6 +174,7 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         "totals": totals,
         "messages": messages,
         "build_handoff": st.get("build_handoff"),
+        "build_blocker": st.get("build_blocker"),
         "needs_human": needs_human,
         "checkpoint": first_ask.get("checkpoint") if first_ask else None,
         "checkpoint_label": (first_ask.get("checkpoint") or st.get("stage")) if first_ask else None,

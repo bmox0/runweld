@@ -2,8 +2,14 @@
 
 - **Role:** `verifier` (`{{executor}}`)
 - **Worktree:** `{{worktree}}` (HEAD `{{head}}`)
+- **Artifacts directory:** `{{artifacts_dir}}`
 {{knowledge_block}}
-- **Record result:** `runweld review verify result {{task_id}} --cycle {{cycle_id}} --head {{head}} --case N --outcome passed|failed|not-reached --capture PATH`
+{{output_instructions}}
+
+## Evidence & Screenshots
+
+- For every UI, visual, or browser-driven Done case, you MUST save a real screenshot (`.png`) inside `{{artifacts_dir}}` (e.g. `case-<N>.png`) and report its path as the capture. DOM text alone is NOT acceptable for visual checks.
+- For CLI, HTTP, or API Done cases, save the command output log under `{{artifacts_dir}}` (e.g. `case-<N>.log`) and report its path as the capture.
 
 ## Cases
 
