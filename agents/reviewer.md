@@ -1,12 +1,10 @@
 ---
 name: reviewer
-description: A fresh review of a commit range. Dispatch with the range, the plan when there is one, and where the project's rules live.
+description: Performs a fresh read-only review of a commit range against the project's rules, spec, and plan.
 ---
 
-Read the project’s `AGENTS.md` and the assigned executor in your brief.
-Dispatch follows [SESSIONS.md](../references/SESSIONS.md).
+Read the project's `AGENTS.md`, the spec, and the plan before reviewing.
 
-Follow `runweld review` on the range you are given. You change no file: the
-fixes go to an implementer. Your final message is the three lists. With a brief,
-record findings and then `review complete`, including on a clean or empty range.
-Return one line.
+Inspect the given commit range in read-only mode. Change no files and create no commits: fixes belong to an implementer.
+
+Report every finding clearly classified as a `defect`, `question`, or `suggestion`, with an exact `path:line` location for every `defect`. Return an empty findings list when the range is clean.

@@ -157,25 +157,27 @@ def cmd_grill_skip(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
-    reason = require_nonempty(args.reason, "--reason")
+    by = require_nonempty(args.by, "--by")
+    words = require_nonempty(args.words, "--words")
+    reason = require_nonempty(args.reason, "--reason") if getattr(args, "reason", None) else words
     with mutate_state(task_ref) as st:
         require_stage(st, "grill")
         if st["bug"]:
             raise RunweldError("cannot-skip-bug", "bug reproduction cannot be skipped", f"use `runweld grill bug start {tid}`")
-        if st["route"]["grill"] == "take":
-            raise RunweldError("route-required", "grill is required by task route (`take`) and cannot be skipped", f"run `runweld grill start {tid}`")
         bucket = st["discovery"]["grill"]
         open_qs = has_open_questions(bucket)
         if open_qs:
             raise RunweldError("open-questions", "cannot skip grill while open questions remain", "clear answered questions first")
         bucket["status"] = "skipped"
         bucket["reason"] = reason
+        bucket["skipped_by"] = by
+        bucket["skipped_words"] = words
         next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
-        transition(st, next_stage, action="grill.skip", detail=reason)
+        transition(st, next_stage, action="grill.skip", detail=f"by {by}: {reason}")
     return _emit(
         {"id": tid, "stage": next_stage, "grill": bucket},
         as_json=args.json,
-        msg=f"Grill skipped for `{tid}`. Next stage: `{next_stage}`.",
+        msg=f"Grill skipped for `{tid}` by {by}. Next stage: `{next_stage}`.",
     )
 
 
@@ -342,7 +344,7 @@ def cmd_prototype_done(args: Any) -> int:
             raise RunweldError(
                 "missing-artifact",
                 "completing a prototype requires an existing `--artifact PATH` (or saved artifact)",
-                f"pass `--artifact <path>` pointing to the prototype file or use `runweld prototype skip {tid} --reason ...`",
+                f"pass `--artifact <path>` pointing to the prototype file or use `runweld prototype skip {tid} --by \"<Human>\" --words \"...\"`",
             )
         bucket["result"] = result
         bucket["artifact"] = artifact
@@ -359,19 +361,21 @@ def cmd_prototype_skip(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
-    reason = require_nonempty(args.reason, "--reason")
+    by = require_nonempty(args.by, "--by")
+    words = require_nonempty(args.words, "--words")
+    reason = require_nonempty(args.reason, "--reason") if getattr(args, "reason", None) else words
     with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
-        if st["route"]["prototype"] == "take":
-            raise RunweldError("route-required", "prototype is required by task route (`take`) and cannot be skipped", f"run `runweld prototype start {tid}`")
         bucket = st["discovery"]["prototype"]
         if has_open_questions(bucket):
             raise RunweldError("open-questions", "cannot skip prototype while open questions remain", "clear answered questions first")
         bucket["status"] = "skipped"
         bucket["reason"] = reason
-        transition(st, "spec", action="prototype.skip", detail=reason)
+        bucket["skipped_by"] = by
+        bucket["skipped_words"] = words
+        transition(st, "spec", action="prototype.skip", detail=f"by {by}: {reason}")
     return _emit(
         {"id": tid, "stage": "spec", "prototype": bucket},
         as_json=args.json,
-        msg=f"Prototype skipped for `{tid}`. Next stage: `spec`.",
+        msg=f"Prototype skipped for `{tid}` by {by}. Next stage: `spec`.",
     )

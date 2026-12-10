@@ -13,9 +13,8 @@
 ## Rules
 
 - Guide the human through the current stage (`{{stage}}`) clearly and concisely in the human's language.
-- **Do NOT invoke any `runweld` CLI commands** — the Runweld engine owns all state transitions, validation (`spec check`, `plan compile`), handoffs, and approvals.
-- Never self-approve `spec`, `plan`, or `human-gate` — wait for explicit human approval.
-- When on `spec`, write `{{spec_file}}` directly (unless no product rules change). When on `plan`, write `{{plan_file}}` and `{{summary_file}}` directly. Runweld validates them automatically after your turn.
+- Never self-approve stages (`spec`, `plan`, or `human-gate`) — wait for explicit human approval.
+- Write `{{spec_file}}` directly on disk when on `spec` (unless no product rules change), and write `{{plan_file}}` and `{{summary_file}}` directly on disk when on `plan`; validation runs automatically after your turn.
 
 {{handoff_block}}
 

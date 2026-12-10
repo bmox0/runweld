@@ -10,9 +10,11 @@ from typing import Any
 from runweld.engine.machine import require_registered
 from runweld.engine.runner import TaskOrchestrator
 from runweld.errors import RunweldError
+from runweld.factory.config import DEFAULT_RETENTION_DAYS, factory_retention_days
 from runweld.factory.models import TaskRef
 from runweld.runners import DEFAULT_REGISTRY, test_runner_connection
-from runweld.state.store import load_state, resolve_task_ref
+from runweld.state import db
+from runweld.state.store import load_state, resolve_project_ref, resolve_task_ref
 
 
 def _emit(payload: Any, *, as_json: bool, lines: list[str]) -> int:
@@ -239,9 +241,9 @@ def cmd_session(args: Any) -> int:
                 print(f"Handoff failed: {res.get('error') or 'unknown error'}")
             continue
         if line == "/skip" or line.startswith("/skip "):
-            reason = line[len("/skip"):].strip() or "Skipped"
+            words = line[len("/skip"):].strip() or "Skipped"
             try:
-                res = asyncio.run(orch.skip_stage(tref, reason=reason))
+                res = asyncio.run(orch.skip_stage(tref, reason=words, by="Human", words=words))
             except RunweldError as exc:
                 print(f"Error ({exc.code}): {exc.message}")
                 continue
@@ -322,7 +324,10 @@ def cmd_approve(args: Any) -> int:
 def cmd_skip(args: Any) -> int:
     tref = _resolve_task(args)
     orch = _make_orchestrator(args, quiet=True)
-    res = asyncio.run(orch.skip_stage(tref, reason=args.reason))
+    by = getattr(args, "by", None) or "Human"
+    reason = args.reason
+    words = getattr(args, "words", None) or reason
+    res = asyncio.run(orch.skip_stage(tref, reason=reason, by=by, words=words))
     lines = [f"Skipped `{res.get('skipped_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}"]
     _emit(res, as_json=args.json, lines=lines)
     return 0 if res.get("ok") else 1
@@ -342,3 +347,61 @@ def cmd_handoff(args: Any) -> int:
         lines = [f"Handoff failed for `{tref.task_id}`: {res.get('error') or 'unknown error'}"]
     _emit(res, as_json=args.json, lines=lines)
     return 0 if res.get("ok") else 1
+
+
+def _default_prune_retention_days() -> int:
+    pref = resolve_project_ref(required=False)
+    if pref is not None:
+        return factory_retention_days(pref.factory)
+    factories = db.list_factories()
+    if len(factories) == 1:
+        return factory_retention_days(factories[0])
+    return DEFAULT_RETENTION_DAYS
+
+
+def cmd_admin_prune(args: Any) -> int:
+    days_arg = getattr(args, "days", None)
+    if days_arg is not None:
+        if days_arg < 0:
+            raise RunweldError(
+                "bad-days",
+                f"--days must be >= 0, got {days_arg}",
+                "pass a non-negative integer (0 disables pruning)",
+            )
+        retention_days = days_arg
+    else:
+        retention_days = _default_prune_retention_days()
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    from runweld.engine.report import prune_expired_ephemeral_files
+
+    pruned = prune_expired_ephemeral_files(
+        retention_days=retention_days,
+        dry_run=dry_run,
+    )
+    payload = {
+        "retention_days": retention_days,
+        "dry_run": dry_run,
+        "count": len(pruned),
+        "pruned": pruned,
+    }
+    if retention_days == 0:
+        lines = ["Pruning disabled (retention_days=0)."]
+    else:
+        verb = "Would prune" if dry_run else "Pruned"
+        lines = [f"{verb} {len(pruned)} expired task(s) (retention_days={retention_days})."]
+        for item in pruned:
+            if item.get("project") and item.get("task_id"):
+                label = f"{item['project']}:{item['task_id']}"
+            else:
+                label = (
+                    item.get("task_uid")
+                    or item.get("task_id")
+                    or item.get("id")
+                    or item.get("task_dir")
+                    or str(item)
+                )
+            dirs = item.get("removed") or item.get("dirs") or []
+            suffix = f" ({', '.join(str(d) for d in dirs)})" if dirs else ""
+            lines.append(f"  - {label}{suffix}")
+    return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)

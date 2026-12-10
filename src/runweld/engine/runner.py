@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any, Awaitable, Callable
 
 from runweld.cli.commands.build_review import (
@@ -43,14 +44,15 @@ from runweld.git_ops.verify import (
     commit_is_after_base,
     dirty_paths,
     git,
+    git_common_dir,
     head_sha,
     path_inside_roots,
 )
 from runweld.git_ops.worktree import run_task_setup
-from runweld.guides.loader import load_role_guide, load_stage_guide, package_repo_root, read_guide_file
+from runweld.guides.loader import load_role_guide, load_stage_guide, package_repo_root
 from runweld.prompts import render_prompt
 from runweld.runners import DEFAULT_REGISTRY, RunEvent, RunRequest, RunResult, RunnerRegistry
-from runweld.runners.base import clean_subprocess_env, terminate_process_group
+from runweld.runners.base import clean_subprocess_env, resolve_binary, terminate_process_group
 from runweld.state import db
 from runweld.state.schema import resolve_role_executor, utc_now
 from runweld.state.store import (
@@ -76,6 +78,34 @@ def _fmt_exec(ec: dict[str, Any]) -> str:
 
 def _knowledge_block(project_knowledge: dict[str, Any]) -> str:
     return "\n".join(project_knowledge_lines(project_knowledge))
+
+
+_SANDBOX_LINK_RE = re.compile(r"\]\(\s*sandbox:(/+)")
+
+
+def _sanitize_guide_markdown(text: str) -> str:
+    """Strip Codex-style `sandbox:/...` URL prefixes from Markdown file links."""
+    return _SANDBOX_LINK_RE.sub(r"](\1", text)
+
+
+def _worktree_git_writable_dirs(tree: Path) -> list[str]:
+    """Return Git metadata directories required for `git commit`/`rebase` inside a linked worktree."""
+    if not tree.is_dir():
+        return []
+    dirs: list[str] = []
+    try:
+        common = git_common_dir(tree).resolve()
+        if common.is_dir():
+            dirs.append(str(common))
+    except RunweldError:
+        pass
+    proc = git("rev-parse", "--git-dir", cwd=tree, check=False)
+    if proc.returncode == 0 and proc.stdout.strip():
+        raw_gd = Path(proc.stdout.strip())
+        gd = (raw_gd if raw_gd.is_absolute() else (tree / raw_gd)).resolve()
+        if gd.is_dir() and str(gd) not in dirs:
+            dirs.append(str(gd))
+    return dirs
 
 
 def _format_history(messages: list[dict[str, Any]], *, limit: int = 20) -> str:
@@ -263,6 +293,7 @@ class TaskOrchestrator:
         prompt: str,
         system_prompt: str = "",
         read_only: bool = False,
+        full_access: bool = False,
         cycle_id: int = 1,
         is_initial_review: bool | None = None,
         resume_session: str | None = None,
@@ -279,6 +310,13 @@ class TaskOrchestrator:
                 "unknown-runner",
                 f"no CLI runner registered for provider {provider!r} (role `{role}`)",
                 f"registered runners: {', '.join(self.registry.list_names())}",
+            )
+        bin_override = self.binary_overrides.get(runner.name)
+        if not resolve_binary(runner.binary, bin_override):
+            raise RunweldError(
+                "missing-runner-binary",
+                f"CLI binary `{bin_override or runner.binary}` for provider `{runner.name}` (role `{role}`) not found in PATH",
+                "install the CLI or update executors via `runweld admin executor set`",
             )
 
         logs_dir = task_ref.task_dir / "logs"
@@ -305,9 +343,16 @@ class TaskOrchestrator:
         )
 
         tree = task_worktree_path(task_ref, st)
-        add_dirs = [str(task_ref.task_dir)]
+        effective_full_access = bool(full_access and not read_only)
+        add_dirs: list[str] = []
+        raw_dirs: list[str] = [str(task_ref.task_dir)]
         if task_ref.project.factory.root.is_dir():
-            add_dirs.append(str(task_ref.project.factory.root))
+            raw_dirs.append(str(task_ref.project.factory.root))
+        if not read_only and not effective_full_access:
+            raw_dirs.extend(_worktree_git_writable_dirs(tree))
+        for d in raw_dirs:
+            if d and d not in add_dirs:
+                add_dirs.append(d)
 
         log_handle = log_path.open("a", encoding="utf-8")
 
@@ -354,10 +399,11 @@ class TaskOrchestrator:
             model=model or None,
             effort=effort or None,
             read_only=read_only,
+            full_access=effective_full_access,
             add_dirs=add_dirs,
             resume_session=resume_session if runner.capabilities.supports_resume else None,
             env=self._runner_env(task_ref, st),
-            binary_override=self.binary_overrides.get(runner.name),
+            binary_override=bin_override,
             cancel_event=cancel_event,
         )
         try:
@@ -397,6 +443,7 @@ class TaskOrchestrator:
         validator: StructuredValidator,
         brief_path: Path | None = None,
         read_only: bool = False,
+        full_access: bool = False,
         cycle_id: int = 1,
         is_initial_review: bool | None = None,
         resume_session: str | None = None,
@@ -420,6 +467,7 @@ class TaskOrchestrator:
                 role=role,
                 prompt=current_prompt,
                 read_only=read_only,
+                full_access=full_access,
                 cycle_id=cycle_id,
                 is_initial_review=is_initial_review,
                 resume_session=resume_sid,
@@ -875,7 +923,6 @@ class TaskOrchestrator:
             knowledge_block=_knowledge_block(kn),
             existing_handoff=existing_handoff,
             conversation_history=_format_history(recent_msgs, limit=40) or "(no new messages)",
-            handoff_guide=read_guide_file("workflow/handoff/GUIDE.md").strip(),
             output_instructions=format_output_schema("handoff"),
         )
 
@@ -1070,8 +1117,15 @@ class TaskOrchestrator:
             "run": run_res,
         }
 
-    async def skip_stage(self, task_ref: TaskRef, *, reason: str = "Skipped") -> dict[str, Any]:
-        """Skip an optional discovery stage (`grill` feature or `prototype`)."""
+    async def skip_stage(
+        self,
+        task_ref: TaskRef,
+        *,
+        reason: str = "Skipped",
+        by: str = "Human",
+        words: str | None = None,
+    ) -> dict[str, Any]:
+        """Skip an optional discovery stage (`grill` feature or `prototype`) with explicit human attribution."""
         st = load_state(task_ref)
         if st["status"] != "active":
             raise RunweldError("task-closed", f"task `{task_ref.task_id}` is `{st['status']}`")
@@ -1079,13 +1133,24 @@ class TaskOrchestrator:
         tid = task_ref.task_id
         tree = task_worktree_path(task_ref, st)
         env = self._runner_env(task_ref, st)
+        clean_by = (by or "").strip() or "Human"
+        clean_words = (words or "").strip() or (reason or "").strip() or "Skipped"
+        clean_reason = (reason or "").strip() or clean_words
 
         if stage == "grill":
             if st["bug"]:
                 raise RunweldError("cannot-skip-bug", "bug tasks cannot skip `grill bug`")
-            _c, out, _e = await self._run_cli(["grill", "skip", tid, "--reason", reason, "--json"], cwd=tree, env_extra=env)
+            _c, out, _e = await self._run_cli(
+                ["grill", "skip", tid, "--by", clean_by, "--words", clean_words, "--reason", clean_reason, "--json"],
+                cwd=tree,
+                env_extra=env,
+            )
         elif stage == "prototype":
-            _c, out, _e = await self._run_cli(["prototype", "skip", tid, "--reason", reason, "--json"], cwd=tree, env_extra=env)
+            _c, out, _e = await self._run_cli(
+                ["prototype", "skip", tid, "--by", clean_by, "--words", clean_words, "--reason", clean_reason, "--json"],
+                cwd=tree,
+                env_extra=env,
+            )
         else:
             raise RunweldError(
                 "not-skippable",
@@ -1704,6 +1769,7 @@ class TaskOrchestrator:
                         raw_text=r,
                     ),
                     read_only=False,
+                    full_access=True,
                     cycle_id=cycle["id"],
                     cancel_event=cancel,
                 )
@@ -1943,8 +2009,6 @@ class TaskOrchestrator:
             verdict_summary=last.get("report") or "Passed verification.",
             manual_cases_block=manual_cases_block,
             decisions_block=decisions_block,
-            land_guide=read_guide_file("workflow/land/GUIDE.md").strip(),
-            human_guide_ref=read_guide_file("workflow/build/references/human-guide.md").strip(),
             output_instructions=format_output_schema("lander", require_merge_message=require_merge_message),
         )
         atomic_write_text(land_brief_path, land_prompt)
@@ -1984,8 +2048,9 @@ class TaskOrchestrator:
                 msg_args = ["--message", l_parsed["merge_message"]]
             elif require_merge_message:
                 msg_args = ["--message", f"{st_hg['id']}: {st_hg['goal'][:72]}"]
+            clean_guide = _sanitize_guide_markdown(l_parsed["guide"])
             await self._run_cli(
-                ["human-gate", "page", "write", tid, "--guide", l_parsed["guide"], *msg_args],
+                ["human-gate", "page", "write", tid, "--guide", clean_guide, *msg_args],
                 cwd=tree,
                 env_extra=env,
             )

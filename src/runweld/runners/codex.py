@@ -16,14 +16,21 @@ from runweld.runners.base import (
     RunResult,
     RunUsage,
     RunnerCapabilities,
+    STREAM_LIMIT,
     clean_subprocess_env,
+    read_stream_line,
     resolve_binary,
     terminate_process_group,
 )
 
 
 def codex_args(req: RunRequest, *, last_file: Path, effort: str | None) -> list[str]:
-    sandbox = "read-only" if req.read_only else "workspace-write"
+    if req.read_only:
+        sandbox = "read-only"
+    elif req.full_access:
+        sandbox = "danger-full-access"
+    else:
+        sandbox = "workspace-write"
     if req.resume_session:
         args = ["exec", "resume", "--json", "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
     else:
@@ -82,6 +89,7 @@ class CodexRunner(BaseRunner):
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    limit=STREAM_LIMIT,
                     start_new_session=True,
                 )
             except OSError as exc:
@@ -97,7 +105,7 @@ class CodexRunner(BaseRunner):
 
             async def read_stderr() -> None:
                 while True:
-                    line = await proc.stderr.readline()
+                    line = await read_stream_line(proc.stderr)
                     if not line:
                         break
                     stderr_lines.append(line.decode("utf-8", "replace").rstrip())
@@ -105,7 +113,7 @@ class CodexRunner(BaseRunner):
             async def read_stdout() -> None:
                 nonlocal session_id, last_message
                 while True:
-                    raw = await proc.stdout.readline()
+                    raw = await read_stream_line(proc.stdout)
                     if not raw:
                         break
                     line = raw.decode("utf-8", "replace").strip()

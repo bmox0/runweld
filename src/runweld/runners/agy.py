@@ -15,7 +15,9 @@ from runweld.runners.base import (
     RunResult,
     RunUsage,
     RunnerCapabilities,
+    STREAM_LIMIT,
     clean_subprocess_env,
+    read_stream_line,
     resolve_binary,
     terminate_process_group,
 )
@@ -199,6 +201,7 @@ class AgyRunner(BaseRunner):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=STREAM_LIMIT,
                 start_new_session=True,
             )
         except OSError as exc:
@@ -222,80 +225,83 @@ class AgyRunner(BaseRunner):
 
         async def read_stderr() -> None:
             while True:
-                line = await proc.stderr.readline()
+                line = await read_stream_line(proc.stderr)
                 if not line:
                     break
                 stderr_lines.append(line.decode("utf-8", "replace").rstrip())
 
         async def read_stdout() -> None:
             nonlocal tool_since
-            while True:
-                raw = await proc.stdout.readline()
-                if not raw:
-                    break
-                line = raw.decode("utf-8", "replace").strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError:
-                    emit(RunEvent(kind="status", text=line))
-                    continue
-                if not isinstance(msg, dict):
-                    continue
-                if rpc.settle(msg):
-                    continue
-                method = msg.get("method")
-                params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-                if method == "session/update":
-                    upd = params.get("update") if isinstance(params.get("update"), dict) else {}
-                    kind = upd.get("sessionUpdate")
-                    if kind == "agent_message_chunk":
-                        content = upd.get("content") if isinstance(upd.get("content"), dict) else {}
-                        txt = str(content.get("text") or "")
-                        if txt:
-                            if tool_since:
-                                answer_chunks.clear()
-                                tool_since = False
-                            answer_chunks.append(txt)
-                            emit(RunEvent(kind="text", text=txt, delta=True))
-                    elif kind == "agent_thought_chunk":
-                        content = upd.get("content") if isinstance(upd.get("content"), dict) else {}
-                        txt = str(content.get("text") or "")
-                        if txt:
-                            emit(RunEvent(kind="thinking", text=txt, delta=True))
-                    elif kind in ("tool_call", "tool_call_update"):
-                        tid = str(upd.get("toolCallId") or "")
-                        tname = str(upd.get("name") or "tool")
-                        targs = upd.get("rawInput") or upd.get("args") or {}
-                        if not isinstance(targs, dict):
-                            targs = {}
-                        tool_since = True
-                        if kind == "tool_call":
-                            emit(RunEvent(kind="tool", tool_id=tid, text=_describe_tool(tname, targs)))
-                        st = str(upd.get("status") or "")
-                        if st in ("completed", "failed"):
-                            why = denied_reasons.get(tid, "")
-                            emit(
-                                RunEvent(
-                                    kind="tool_result",
-                                    tool_id=tid,
-                                    ok=(st == "completed" and not why),
-                                    text=why or str(upd.get("output") or "")[:400],
+            try:
+                while True:
+                    raw = await read_stream_line(proc.stdout)
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        emit(RunEvent(kind="status", text=line))
+                        continue
+                    if not isinstance(msg, dict):
+                        continue
+                    if rpc.settle(msg):
+                        continue
+                    method = msg.get("method")
+                    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                    if method == "session/update":
+                        upd = params.get("update") if isinstance(params.get("update"), dict) else {}
+                        kind = upd.get("sessionUpdate")
+                        if kind == "agent_message_chunk":
+                            content = upd.get("content") if isinstance(upd.get("content"), dict) else {}
+                            txt = str(content.get("text") or "")
+                            if txt:
+                                if tool_since:
+                                    answer_chunks.clear()
+                                    tool_since = False
+                                answer_chunks.append(txt)
+                                emit(RunEvent(kind="text", text=txt, delta=True))
+                        elif kind == "agent_thought_chunk":
+                            content = upd.get("content") if isinstance(upd.get("content"), dict) else {}
+                            txt = str(content.get("text") or "")
+                            if txt:
+                                emit(RunEvent(kind="thinking", text=txt, delta=True))
+                        elif kind in ("tool_call", "tool_call_update"):
+                            tid = str(upd.get("toolCallId") or "")
+                            tname = str(upd.get("name") or "tool")
+                            targs = upd.get("rawInput") or upd.get("args") or {}
+                            if not isinstance(targs, dict):
+                                targs = {}
+                            tool_since = True
+                            if kind == "tool_call":
+                                emit(RunEvent(kind="tool", tool_id=tid, text=_describe_tool(tname, targs)))
+                            st = str(upd.get("status") or "")
+                            if st in ("completed", "failed"):
+                                why = denied_reasons.get(tid, "")
+                                emit(
+                                    RunEvent(
+                                        kind="tool_result",
+                                        tool_id=tid,
+                                        ok=(st == "completed" and not why),
+                                        text=why or str(upd.get("output") or "")[:400],
+                                    )
                                 )
-                            )
-                elif method == "session/request_permission" and "id" in msg:
-                    tcall = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
-                    tid = str(tcall.get("toolCallId") or "")
-                    if req.read_only:
-                        ok_perm, reason = _is_readonly_allowed(tcall)
-                    else:
-                        ok_perm, reason = True, ""
-                    if not ok_perm and tid:
-                        denied_reasons[tid] = reason
-                    rpc.respond(msg["id"], _permission_outcome(params.get("options"), ok_perm))
-                elif method and "id" in msg:
-                    rpc.fail(msg["id"], f"Runweld does not implement {method}")
+                    elif method == "session/request_permission" and "id" in msg:
+                        tcall = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+                        tid = str(tcall.get("toolCallId") or "")
+                        if req.read_only:
+                            ok_perm, reason = _is_readonly_allowed(tcall)
+                        else:
+                            ok_perm, reason = True, ""
+                        if not ok_perm and tid:
+                            denied_reasons[tid] = reason
+                        rpc.respond(msg["id"], _permission_outcome(params.get("options"), ok_perm))
+                    elif method and "id" in msg:
+                        rpc.fail(msg["id"], f"Runweld does not implement {method}")
+            finally:
+                rpc.close("agy ACP stream closed unexpectedly")
 
         async def cancel_watcher() -> None:
             nonlocal stopped
@@ -342,7 +348,14 @@ class AgyRunner(BaseRunner):
                 eff = self.effort_for(req.effort)
                 chosen = agy_model_id(req.model, eff, available_models)
                 if chosen and session_id:
-                    await rpc.request("session/set_model", {"sessionId": session_id, "modelId": chosen}, timeout=30.0)
+                    try:
+                        await rpc.request("session/set_model", {"sessionId": session_id, "modelId": chosen}, timeout=30.0)
+                    except Exception as exc:
+                        if available_models and "Available models:" not in str(exc):
+                            raise RuntimeError(
+                                f"{exc}. Available models: {', '.join(available_models)}"
+                            ) from exc
+                        raise
 
                 prompt_text = req.prompt
                 if req.read_only:

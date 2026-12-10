@@ -23,7 +23,7 @@ from runweld.engine.machine import (
     transition,
 )
 from runweld.errors import RunweldError
-from runweld.factory.config import load_project_knowledge
+from runweld.factory.config import factory_retention_days, load_project_knowledge
 from runweld.factory.models import TaskRef
 from runweld.git_ops.land_finish import (
     create_land_backup,
@@ -675,33 +675,34 @@ def _finalize_branches(project: Path, st: dict[str, Any]) -> tuple[list[str], bo
 
 
 def _complete_merge_and_cleanup(task_ref: TaskRef, st: dict[str, Any]) -> dict[str, Any]:
-    from runweld.state.store import cleanup_ephemeral_task_files
-
     leftovers = cleanup_task_worktree(task_ref, st)
     deleted_backups: list[str] = []
     deleted_branch = False
     if not leftovers:
         deleted_backups, deleted_branch = _finalize_branches(task_ref.project.checkout, st)
-    cleaned_ephemeral = cleanup_ephemeral_task_files(task_ref.task_dir)
-    ephemeral_count = (
-        len(cleaned_ephemeral)
-        if isinstance(cleaned_ephemeral, (list, tuple, set, dict))
-        else cleaned_ephemeral
-    )
     st["status"] = "merged"
     st["finish"]["merged_at"] = utc_now()
     st["finish"]["cleanup_pending"] = leftovers
     record_history(
         st,
         "finish.merged",
-        f"leftovers={len(leftovers)} deleted_branch={deleted_branch} cleaned_ephemeral={ephemeral_count}",
+        f"leftovers={len(leftovers)} deleted_branch={deleted_branch}",
     )
     return {
         "deleted_backups": deleted_backups,
         "deleted_branch": deleted_branch,
         "cleanup_pending": leftovers,
-        "cleaned_ephemeral": cleaned_ephemeral,
     }
+
+
+def _write_report_and_prune(task_ref: TaskRef, final_state: dict[str, Any]) -> tuple[Path, list[dict[str, Any]]]:
+    from runweld.engine.report import prune_expired_ephemeral_files, write_task_report
+
+    report_path = write_task_report(task_ref, final_state)
+    pruned = prune_expired_ephemeral_files(
+        retention_days=factory_retention_days(task_ref.project.factory),
+    )
+    return report_path, pruned
 
 
 def cmd_finish_apply(args: Any) -> int:
@@ -709,6 +710,7 @@ def cmd_finish_apply(args: Any) -> int:
     require_registered(task_ref.project)
     project = task_ref.project.checkout
     tid = task_ref.task_id
+    final_state: dict[str, Any] = {}
     with mutate_state(task_ref) as st:
         require_stage(st, "finish")
         acc = st["human_gate"].get("acceptance")
@@ -736,14 +738,24 @@ def cmd_finish_apply(args: Any) -> int:
         msg = (st["human_gate"].get("page") or {}).get("message")
         merge_info = local_merge(project, branch=st["branch"], target=fin["target"], how=how, message=msg)
         cleanup = _complete_merge_and_cleanup(task_ref, st)
-        payload = {"id": tid, "status": "merged", **merge_info, **cleanup}
+        final_state = json.loads(json.dumps(st))
 
-    lines = [f"Merged `{st['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
+    report_path, pruned = _write_report_and_prune(task_ref, final_state)
+    payload = {
+        "id": tid,
+        "status": "merged",
+        **merge_info,
+        **cleanup,
+        "report": str(report_path),
+        "pruned": pruned,
+    }
+    lines = [f"Merged `{final_state['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
     if cleanup["cleanup_pending"]:
         lines.append(f"Cleanup pending (unknown ignored files): {', '.join(cleanup['cleanup_pending'])}")
         lines.append(f"Remove them and run `runweld finish cleanup {tid}`.")
     else:
         lines.append("Worktree and allocated runtime cleaned up. Task complete.")
+    lines.append(f"Report: {report_path}")
     return _emit(payload, as_json=args.json, lines=lines)
 
 
@@ -771,15 +783,24 @@ def cmd_finish_confirm(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
+    final_state: dict[str, Any] = {}
     with mutate_state(task_ref) as st:
         require_stage(st, "finish")
         if not st["finish"].get("request_url"):
             raise RunweldError("no-request-url", "link the PR/MR URL before confirming merge", f"run `runweld finish link {tid} <URL>`")
         cleanup = _complete_merge_and_cleanup(task_ref, st)
-    lines = [f"Confirmed merge of `{tid}` ({st['finish']['request_url']})."]
+        final_state = json.loads(json.dumps(st))
+
+    report_path, pruned = _write_report_and_prune(task_ref, final_state)
+    lines = [f"Confirmed merge of `{tid}` ({final_state['finish']['request_url']})."]
     if cleanup["cleanup_pending"]:
         lines.append(f"Cleanup pending: {', '.join(cleanup['cleanup_pending'])}. Run `runweld finish cleanup {tid}`.")
-    return _emit({"id": tid, "status": "merged", **cleanup}, as_json=args.json, lines=lines)
+    lines.append(f"Report: {report_path}")
+    return _emit(
+        {"id": tid, "status": "merged", **cleanup, "report": str(report_path), "pruned": pruned},
+        as_json=args.json,
+        lines=lines,
+    )
 
 
 def cmd_finish_cleanup(args: Any) -> int:

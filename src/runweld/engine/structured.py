@@ -1042,13 +1042,13 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
         elif effective_stage == "spec":
             stage_notes = (
                 "- **Current stage (`spec`):** write `spec.md` directly on disk (or set `\"no_spec_changes\": true` if no product rules change).\n"
-                "- Runweld automatically validates `spec.md` after your turn — do NOT run `runweld spec check` or `runweld spec approve`.\n"
+                "- Validation runs automatically after your turn.\n"
                 "- Set `stage_action` to `\"ready\"` once `spec.md` is ready for human approval (or `no_spec_changes` is `true`) and `questions` is `[]`."
             )
         elif effective_stage == "plan":
             stage_notes = (
                 "- **Current stage (`plan`):** write `plan.md` and `summary.md` directly on disk.\n"
-                "- Runweld automatically compiles and validates `plan.md` after your turn — do NOT run `runweld plan compile` or `runweld plan approve`.\n"
+                "- Plan compilation runs automatically after your turn.\n"
                 "- Set `stage_action` to `\"ready\"` once `plan.md` and `summary.md` are written and `questions` is `[]`."
             )
         else:
@@ -1073,7 +1073,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "- `questions` is an optional list of non-empty strings (`[]` when none remain).\n"
             "- `settled`, `artifact`, and `repro_command` are optional strings or `null`; `no_spec_changes` is an optional boolean (default `false`).\n"
             f"{stage_notes}\n"
-            "- **Never run `runweld` CLI commands and never self-approve** — Runweld automatically validates `spec.md`/`plan.md`, saves progress, and waits for explicit human approval."
+            "- **Never self-approve** — wait for explicit human approval."
         )
 
     if kind == "handoff":
@@ -1084,7 +1084,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "summary": "<concise single-line summary of the handoff>"\n'
             "}\n"
             "```\n"
-            "- `handoff_markdown` is REQUIRED and must be a complete Markdown handoff following `workflow/handoff/GUIDE.md`, covering:\n"
+            "- `handoff_markdown` is REQUIRED and must be a complete Markdown handoff covering:\n"
             "  - **Goal** (one sentence)\n"
             "  - **Repository** (absolute path, not branch)\n"
             "  - **Decided & why** (every decision with its rationale)\n"
@@ -1094,19 +1094,17 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "  - **Open items / next stage entry**\n"
             "  - **Receipts** (`path:line`, commit SHA, or command for every checkable claim; no secrets)\n"
             "- `summary` is REQUIRED and must be a non-empty **single-line** string.\n"
-            "- **Read-only mode:** do NOT edit repository files, do NOT create commits, and do NOT invoke `runweld` CLI commands."
+            "- **Read-only mode:** do NOT edit repository files or create commits."
         )
 
     raise ValueError(f"Unknown structured output schema kind: {kind!r}")
 
 
 def format_output_schema(kind: str, **context: Any) -> str:
-    """Return a Markdown section instructing an agent to emit a validated JSON block without calling runweld CLI."""
+    """Return a Markdown section instructing an agent to emit a validated JSON block."""
     body = _schema_body(kind, context)
     return (
         "## Required Output Format\n\n"
-        "**Do NOT invoke any `runweld` CLI commands.** The Runweld orchestrator records all state transitions, "
-        "findings, results, and verdicts automatically from your structured response.\n\n"
         "End your final response with a **single** fenced ```` ```json ```` block matching this exact schema:\n\n"
         f"{body}\n"
     )
@@ -1128,6 +1126,5 @@ def format_repair_prompt(kind: str, errors: list[str], previous_output: str = ""
         f"Your previous `{kind}` structured JSON output failed validation with the following error(s):\n\n"
         f"{err_lines}\n"
         f"{snippet_block}\n"
-        "**Do NOT invoke any `runweld` CLI commands.** Fix every error above and reply with ONLY a single "
-        f"corrected ```` ```json ```` block matching the `{kind}` schema.\n"
+        f"Fix every error above and reply with ONLY a single corrected ```` ```json ```` block matching the `{kind}` schema.\n"
     )

@@ -98,10 +98,10 @@ for raw in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 12}}})
             continue
 
-        # Handle Judge brief (strictly read-only, pure JSON!)
+        # Handle Judge brief (strictly read-only, pure JSON, blind to runweld!)
         if "Judge Brief" in prompt:
             assert "Read-only mode:" in prompt, "Judge MUST run with read_only=True"
-            assert "Do NOT invoke any `runweld` CLI commands" in prompt
+            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
             payload = {
                 "verdict": "pass",
                 "report": "All checks, re-review, and E2E screenshots passed cleanly.",
@@ -111,7 +111,7 @@ for raw in sys.stdin:
             reply = "Assessment complete.\n```json\n" + json.dumps(payload) + "\n```"
         elif "Verify Brief" in prompt:
             assert "Artifacts directory:" in prompt
-            assert "Do NOT invoke any `runweld` CLI commands" in prompt
+            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
             art_dir = Path(os.environ["RUNWELD_TASK_PATH"]) / "artifacts"
             art_dir.mkdir(parents=True, exist_ok=True)
             # Save a minimal valid PNG header as screenshot evidence
@@ -167,9 +167,9 @@ sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
 print(json.dumps({"type": "thread.started", "thread_id": "codex-t-1"}), flush=True)
 
 if "Reviewer Brief" in prompt:
-    # Strictly assert true read-only sandbox!
+    # Strictly assert true read-only sandbox and worker blindness!
     assert sandbox == "read-only", f"Reviewer MUST run with sandbox=read-only, got {sandbox!r}"
-    assert "Do NOT invoke any `runweld` CLI commands" in prompt
+    assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
     marker = Path(os.environ["RUNWELD_TASK_PATH"]) / ".reviewer-count"
     count = int(marker.read_text()) if marker.is_file() else 0
     marker.write_text(str(count + 1))
@@ -233,7 +233,7 @@ if "failed validation" in prompt and "implementer_phase" in prompt:
     }
     reply = "```json\n" + json.dumps(payload) + "\n```"
 elif "Implementer Brief" in prompt:
-    assert "Do NOT invoke any `runweld` CLI commands" in prompt
+    assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
     m_phase = re.search(r"Phase (\d+):", prompt)
     m_terr = re.search(r"\*\*Territory:\*\*\s*(.+)", prompt)
     m_grants = re.search(r"\*\*Grants:\*\*\s*(.+)", prompt)
@@ -283,7 +283,7 @@ elif "Implementer Brief" in prompt:
             }
             reply = "Done.\n```json\n" + json.dumps(payload) + "\n```"
 elif "Fix Brief" in prompt:
-    assert "Do NOT invoke any `runweld` CLI commands" in prompt
+    assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
     p = Path.cwd() / "src" / "a.py"
     p.write_text(p.read_text(encoding="utf-8") + "FIXED_FLAG = True\n", encoding="utf-8")
     sha = git_commit_paths("fix: export FIXED_FLAG in src/a.py", ["src/a.py"])
@@ -294,14 +294,14 @@ elif "Fix Brief" in prompt:
     }
     reply = "Fixed.\n```json\n" + json.dumps(payload) + "\n```"
 elif "Land Brief" in prompt:
-    assert "Do NOT invoke any `runweld` CLI commands" in prompt
-    # Keep tree identical to verified backup and return real Markdown human review guide
+    assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
+    # Keep tree identical to verified backup and return real Markdown human review guide (with sandbox: link to verify sanitization)
     payload = {
         "guide": (
             "# Review Guide — parallel-demo\n\n"
             "## What to check\n"
             "- Open `src/a.py` and `src/b.py` (including `FIXED_FLAG = True`).\n"
-            "- Inspect E2E screenshot `artifacts/case-1.png`.\n\n"
+            "- Inspect E2E screenshot [case-1](sandbox:/tmp/case-1.png) (`artifacts/case-1.png`).\n\n"
             "## Recorded decisions\n"
             "- DEC-1: Kept constant uppercase.\n"
         ),
@@ -427,8 +427,8 @@ async def main() -> None:
         chat_res = await orch.send_chat(tref, "Let's plan this task")
         assert chat_res["ok"] and "Planner reply" in chat_res["message"]["text"]
 
-        run_cli(["grill", "skip", "--reason", "clear"], cwd=tree, state_dir=sdir, check=True)
-        run_cli(["prototype", "skip", "--reason", "none"], cwd=tree, state_dir=sdir, check=True)
+        run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=tree, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=tree, state_dir=sdir, check=True)
         run_cli(["spec", "start"], cwd=tree, state_dir=sdir, check=True)
         (tdir / "spec.md").write_text(
             "# Parallel Spec\n\n## Why\nShip fast.\n\n## Spec\n+ core#ab\nAbout: Core\nProvide modules A and B.\nWhy: Needed.\nDone: Both exist.\n",
@@ -459,7 +459,9 @@ async def main() -> None:
         assert (tree / "src" / "b.py").is_file()
         assert (tree / "docs" / "spec").is_dir()
         assert (tdir / "artifacts" / "case-1.png").is_file()
-        assert "Inspect E2E screenshot" in (tdir / "guide.md").read_text(encoding="utf-8")
+        guide_text = (tdir / "guide.md").read_text(encoding="utf-8")
+        assert "Inspect E2E screenshot" in guide_text
+        assert "sandbox:/" not in guide_text and "[case-1](/tmp/case-1.png)" in guide_text, guide_text
         assert (tdir / "briefs").is_dir() and (tdir / "logs").is_dir()
 
         # Verify auto-repair fired on Phase 2 and succeeded
@@ -478,14 +480,14 @@ async def main() -> None:
         assert sum(a["input_tokens"] + a["output_tokens"] for a in attempts) > 0
         assert any(ev["type"] == "run.finished" for ev in events)
 
-        # Accept & Finish -> verify ephemeral briefs/ & logs/ are cleaned up, durable files + screenshots preserved!
+        # Accept & Finish -> verify deterministic report.md is generated and briefs/logs are retained under TTL!
         run_cli(["human-gate", "accept", "parallel-demo", "--by", "Oleg", "--words", "ship it"], cwd=tree, state_dir=sdir, check=True)
         fin = json.loads(run_cli(["finish", "apply", "parallel-demo", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert fin["status"] == "merged", fin
-        assert "briefs" in fin["cleaned_ephemeral"] and "logs" in fin["cleaned_ephemeral"], fin
-        assert not (tdir / "briefs").exists()
-        assert not (tdir / "logs").exists()
-        for durable in ("run.toml", "spec.md", "plan.md", "summary.md", "guide.md", "judge.md"):
+        assert (tdir / "report.md").is_file(), "deterministic report.md must be written on finish"
+        assert "parallel-demo" in (tdir / "report.md").read_text(encoding="utf-8")
+        assert (tdir / "briefs").is_dir() and (tdir / "logs").is_dir(), "fresh task retains briefs/ and logs/ under 30d TTL"
+        for durable in ("run.toml", "spec.md", "plan.md", "summary.md", "guide.md", "judge.md", "report.md"):
             assert (tdir / durable).is_file(), f"missing durable artifact {durable}"
         assert (tdir / "artifacts" / "case-1.png").is_file(), "E2E screenshot must be preserved after finish"
 
@@ -494,8 +496,8 @@ async def main() -> None:
             run_cli(["task", "start", "blocked-demo", "--goal", "Test needs_grant pause/resume", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
         b_tree, b_tdir = Path(b_started["worktree"]), Path(b_started["task_dir"])
-        run_cli(["grill", "skip", "--reason", "clear"], cwd=b_tree, state_dir=sdir, check=True)
-        run_cli(["prototype", "skip", "--reason", "none"], cwd=b_tree, state_dir=sdir, check=True)
+        run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=b_tree, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["spec", "start"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "ok"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=b_tree, state_dir=sdir, check=True)

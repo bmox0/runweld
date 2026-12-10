@@ -73,7 +73,7 @@ for raw in sys.stdin:
 
         if "Handoff Synthesis" in prompt:
             assert "Read-only mode:" in prompt, "Handoff MUST run with read_only=True"
-            assert "Do NOT invoke any `runweld` CLI commands" in prompt
+            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
             payload = {
                 "handoff_markdown": (
                     "# Handoff — full-ioc\n\n"
@@ -89,7 +89,7 @@ for raw in sys.stdin:
             reply = "Manager report: greeting helper implemented, reviewed, and landed cleanly."
         elif "Judge Brief" in prompt:
             assert "Read-only mode:" in prompt, "Judge MUST run with read_only=True"
-            assert "Do NOT invoke any `runweld` CLI commands" in prompt
+            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
             payload = {
                 "verdict": "pass",
                 "report": "Checks and review passed cleanly.",
@@ -130,7 +130,7 @@ for raw in sys.stdin:
                 payload = {"reply": "Repaired.", "stage_action": "continue", "questions": []}
             reply = "```json\n" + json.dumps(payload) + "\n```"
         elif "Planner Session" in prompt:
-            assert "Do NOT invoke any `runweld` CLI commands" in prompt
+            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower()
             user_part = prompt.split("## Human message", 1)[-1]
             if "**Current stage:** `grill`" in prompt:
                 if "Start grill" in user_part:
@@ -209,7 +209,7 @@ prompt = sys.stdin.read()
 last_file = Path(sys.argv[sys.argv.index("-o") + 1]) if "-o" in sys.argv else None
 sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
 assert sandbox == "read-only", f"Reviewer must be read-only, got {sandbox!r}"
-assert "Do NOT invoke any `runweld` CLI commands" in prompt
+assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
 
 payload = {"summary": "Clean review: 0 defects.", "findings": []}
 reply = "```json\n" + json.dumps(payload) + "\n```"
@@ -229,7 +229,7 @@ if "--version" in sys.argv:
     sys.exit(0)
 
 prompt = sys.stdin.read()
-assert "Do NOT invoke any `runweld` CLI commands" in prompt
+assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
 print(json.dumps({"type": "step_start", "sessionID": "oc-1"}), flush=True)
 
 if "Implementer Brief" in prompt:
@@ -403,8 +403,8 @@ with tempfile.TemporaryDirectory() as td:
 
     fin = json.loads(run_cli(["finish", "apply", "full-ioc", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert fin["status"] == "merged", fin
-    assert not (tdir / "briefs").exists() and not (tdir / "logs").exists()
-    for durable in ("run.toml", "handoff.md", "spec.md", "plan.md", "summary.md", "guide.md", "judge.md"):
+    assert (tdir / "briefs").is_dir() and (tdir / "logs").is_dir(), "freshly finished task keeps briefs/ and logs/ under TTL"
+    for durable in ("run.toml", "handoff.md", "spec.md", "plan.md", "summary.md", "guide.md", "judge.md", "report.md"):
         assert (tdir / durable).is_file(), f"missing durable file {durable}"
 
 print("ok")

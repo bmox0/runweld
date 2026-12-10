@@ -14,7 +14,7 @@ from runweld.engine.machine import (
     require_registered,
 )
 from runweld.errors import RunweldError
-from runweld.factory.config import load_project_knowledge
+from runweld.factory.config import factory_retention_days, load_project_knowledge
 from runweld.factory.models import state_dir
 from runweld.git_ops.verify import has_head_commit, resolve_commit
 from runweld.git_ops.worktree import create_task_workspace, run_task_setup
@@ -31,14 +31,12 @@ from runweld.state.schema import (
     today_utc,
     utc_now,
     validate_executors,
-    validate_route,
     validate_task_id,
     validate_workspace_mode,
 )
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     atomic_write_text,
-    cleanup_ephemeral_task_files,
     effective_task_run,
     list_project_tasks,
     load_state,
@@ -114,14 +112,7 @@ def cmd_task_start(args: Any) -> int:
             val = getattr(args, f"{role}_{field}", None)
             if val:
                 run_cfg["executors"][role][field] = require_single_line(val, f"--{role}-{field}")
-
-    route = validate_route(run_cfg.get("route"))
-    if args.grill_route:
-        route["grill"] = args.grill_route
-    if args.prototype_route:
-        route["prototype"] = args.prototype_route
-    route = validate_route(route)
-    run_cfg["route"] = dict(route)
+    run_cfg.pop("route", None)
 
     runtime_cfg = run_cfg.setdefault("runtime", {})
     workspace_mode = validate_workspace_mode(getattr(args, "workspace", None) or runtime_cfg.get("workspace"))
@@ -150,7 +141,6 @@ def cmd_task_start(args: Any) -> int:
         base=base_sha,
         worktree=str(tree),
         run_config=run_cfg,
-        route=route,
         workspace=workspace_mode,
         original_branch=original_branch,
     )
@@ -431,11 +421,10 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
     by = require_single_line(args.by, "--by")
     reason = require_nonempty(args.reason, "--reason")
 
-    cleaned_ephemeral: list[str] = []
+    final_state: dict[str, Any] = {}
     with mutate_state(tref) as st:
         if st["status"] == outcome_kind:
             outcome = st["outcome"]
-            cleaned_ephemeral = cleanup_ephemeral_task_files(tref.task_dir)
         elif st["status"] != "active":
             raise RunweldError(
                 "already-closed",
@@ -443,7 +432,6 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
                 "a closed or merged task cannot change outcome",
             )
         else:
-            cleaned_ephemeral = cleanup_ephemeral_task_files(tref.task_dir)
             outcome = {
                 "kind": outcome_kind,
                 "stage": st["stage"],
@@ -453,10 +441,15 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
             }
             st["status"] = outcome_kind
             st["outcome"] = outcome
-            detail = f"by {by}: {reason}"
-            if cleaned_ephemeral:
-                detail += f" (cleaned: {', '.join(cleaned_ephemeral)})"
-            record_history(st, f"task.{outcome_kind}", detail)
+            record_history(st, f"task.{outcome_kind}", f"by {by}: {reason}")
+        final_state = json.loads(json.dumps(st))
+
+    from runweld.engine.report import prune_expired_ephemeral_files, write_task_report
+
+    report_path = write_task_report(tref, final_state)
+    pruned = prune_expired_ephemeral_files(
+        retention_days=factory_retention_days(tref.project.factory),
+    )
 
     return _emit(
         {
@@ -464,10 +457,14 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
             "id": tref.task_id,
             "status": outcome_kind,
             "outcome": outcome,
-            "cleaned_ephemeral": cleaned_ephemeral,
+            "report": str(report_path),
+            "pruned": pruned,
         },
         as_json=args.json,
-        lines=[f"Task `{tref.task_id}` marked `{outcome_kind}` at stage `{outcome['stage']}`."],
+        lines=[
+            f"Task `{tref.task_id}` marked `{outcome_kind}` at stage `{outcome['stage']}`.",
+            f"Report: {report_path}",
+        ],
     )
 
 

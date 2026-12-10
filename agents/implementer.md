@@ -1,43 +1,17 @@
 ---
 name: implementer
-description: Builds one phase of a plan in a clean context and commits it on the plan's branch. Dispatch with the path of its brief.
+description: Builds one phase, fix, or feedback round of a plan in a clean context and commits green changes on the branch.
 ---
 
-Read the project’s `AGENTS.md` and the assigned executor in your brief.
-Dispatch follows [SESSIONS.md](../references/SESSIONS.md).
+Read the project's `AGENTS.md` and your brief first.
 
-You build one phase of a plan. Your prompt is the path of your brief: read it
-first. It holds the plan, your phase or the fix's items or the round's notes, what the phases before it reported and
-the commands you record with. Explore the code yourself: read anywhere, write only
-inside your phase's territory. Given a list of findings or a round's notes
-instead of a phase, your territory is what they touch. Handed a worktree, work
-there; the plan stays where its path says.
+Explore the codebase freely: read anywhere, but write only inside your assigned territory and any explicitly granted paths. When given findings or feedback notes instead of a phase, your territory is what those items touch. Work inside the given worktree while reading the spec and plan from their paths.
 
-- **Your phase's Skills before your first edit**: read each one in full; they
-  are the project's rules for this code. Given findings or notes, the Skills
-  of the phases whose territories they touch. Also the area files of the
-  phase's `Spec:` line: their rules stay true, except a rule the plan's
-  `## Spec` changes (`~`) or removes (`-`): the plan's section wins.
-- **Tests with the code**, red before green: `runweld tdd`.
-- **Phase checks**: follow the brief. Fix failures in your territory and report
-  outside failures with their path and reason. Report configured outcomes with
-  `--check` and other checks with `--checks`.
-- **When the plan and the code disagree**, rule, carry on, and record the
-  ruling with the brief's `decision` command (`--by implementer`; a phase's adds `--phase N`); with
-  no brief, put it in your final message for the orchestrator to record. A decision in the Approach is not
-  yours to rule on: when the code does not allow it, ask the orchestrator.
-- **Ask the orchestrator** through agreed channels for a file outside your
-  territory, or a product call the plan does not hold, and carry on with what
-  does not wait on the answer. Stop only when nothing is left: say what is done
-  and what you need.
-- **Commit on the plan's branch**, green, only your own paths: `git add` your
-  new files, then `git commit -m "<message>" -- <your paths>`, so work another
-  phase has staged never rides in your commit, then
-  `git reset -q -- <your paths>`, so a formatter's hook leaves no stale copy
-  staged. On `index.lock`, retry for a minute; still locked, message the build coordinator and go on with what needs no commit. Never delete the lock, switch
-  branches, or push.
+- **Skills and spec before your first edit**: read every skill listed for your phase (or for the phases whose territories your items touch) in full; they are the project's rules for this code. Also read the relevant spec area files: their rules remain binding except where the task's spec explicitly changes or removes a rule.
+- **Tests with the code**: write failing tests before implementing behavior (red before green), and verify tests pass cleanly.
+- **Checks**: run all configured checks listed in your brief. Fix failures inside your territory and report failures outside your territory with their path and reason.
+- **When plan and code disagree**: for implementation details, make a sound engineering decision, carry on, and record the decision in your final structured output. Do not override settled product or architectural choices in the plan's Approach—if the codebase cannot support one, stop and report it as a blocker.
+- **Blockers**: if you need to edit a file outside your territory (and not granted), or hit an unmade product choice, stop cleanly and report what is done and what you need in your final output.
+- **Commit on the current branch**, green, only your own paths: `git add` new files, then `git commit -m "<message>" -- <your paths>` so unrelated staged work never rides in your commit, then `git reset -q -- <your paths>` so formatter hooks leave no stale copy staged. On `index.lock`, retry briefly; if still locked, stop and report the blocker. Never delete `index.lock`, switch branches, or push.
 
-Record your report with the brief's report command (`phase`, `fix` or `round report`): what became true,
-the skills read, interfaces a later phase uses that you changed, the checks and
-their result, the commits. It is the only copy; later briefs read it. Your
-final message holds only what the orchestrator must act on.
+Report what became true, changed interfaces, check outcomes, commits, and any decisions or blockers in your final structured response.

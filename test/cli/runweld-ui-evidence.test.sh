@@ -23,9 +23,10 @@ from runweld.ui.snapshot import _read_optional_text
 
 
 def start_task(repo, task_id, sdir):
-    args = ["task", "start", task_id, "--goal", "Read recorded evidence",
-            "--grill-route", "skip", "--prototype-route", "take", "--json"]
-    return Path(json.loads(run_cli(args, cwd=repo, state_dir=sdir, check=True).stdout)["task_dir"])
+    args = ["task", "start", task_id, "--goal", "Read recorded evidence", "--json"]
+    started = json.loads(run_cli(args, cwd=repo, state_dir=sdir, check=True).stdout)
+    run_cli(["grill", "skip", task_id, "--by", "Oleg", "--words", "skip grill"], cwd=repo, state_dir=sdir, check=True)
+    return Path(started["task_dir"])
 
 
 with tempfile.TemporaryDirectory() as tmp:

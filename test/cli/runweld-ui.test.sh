@@ -126,26 +126,30 @@ with tempfile.TemporaryDirectory() as td:
         # 3. Create tasks across BOTH projects (including one waiting on human in personal/other-app)
         a = json.loads(
             run_cli(
-                ["task", "start", "feat-spec", "--goal", "Waiting on spec approval", "--grill-route", "skip", "--prototype-route", "skip", "--json"],
+                ["task", "start", "feat-spec", "--goal", "Waiting on spec approval", "--json"],
                 cwd=repo,
                 state_dir=sdir,
                 check=True,
             ).stdout
         )
         tdir_a = Path(a["task_dir"])
+        run_cli(["grill", "skip", "feat-spec", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "feat-spec", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["spec", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "spec.md").write_text("# Spec\n\n## Why\nИсходный текст.\n\n## Spec\nnone\n", encoding="utf-8")
         run_cli(["spec", "check", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
 
         b = json.loads(
             run_cli(
-                ["task", "start", "feat-build", "--goal", "Cruising in build", "--grill-route", "skip", "--prototype-route", "skip", "--json"],
+                ["task", "start", "feat-build", "--goal", "Cruising in build", "--json"],
                 cwd=repo,
                 state_dir=sdir,
                 check=True,
             ).stdout
         )
         tdir_b = Path(b["task_dir"])
+        run_cli(["grill", "skip", "feat-build", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "feat-build", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["spec", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "spec.md").write_bytes((tdir_a / "spec.md").read_bytes())
         run_cli(["spec", "check", "feat-build"], cwd=repo, state_dir=sdir, check=True)
@@ -688,10 +692,11 @@ assert.deepEqual(failures, []);
         assert review_task["next_actions"][0]["summary"] == "The task's workflow records are incomplete."
         manifest.write_bytes(manifest_bytes)
 
-        for stage, routes in (("grill", ["take", "skip"]), ("prototype", ["skip", "take"])):
+        for stage in ("grill", "prototype"):
             tid = f"ask-{stage}"
-            run_cli(["task", "start", tid, "--goal", "Open question",
-                     "--grill-route", routes[0], "--prototype-route", routes[1]], cwd=repo, state_dir=sdir, check=True)
+            run_cli(["task", "start", tid, "--goal", "Open question"], cwd=repo, state_dir=sdir, check=True)
+            if stage == "prototype":
+                run_cli(["grill", "skip", tid, "--by", "Oleg", "--words", "skip grill"], cwd=repo, state_dir=sdir, check=True)
             run_cli([stage, "start", tid], cwd=repo, state_dir=sdir, check=True)
             run_cli([stage, "save", tid, "--question", "Keep this exact question?"], cwd=repo, state_dir=sdir, check=True)
         _, _, questions_body = http_get(f"{base_url}/api/state")

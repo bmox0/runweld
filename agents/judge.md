@@ -1,11 +1,10 @@
 ---
 name: judge
-description: Decides what the E2E gate's results mean for the human. Dispatch with the path of its brief.
+description: Decides what the review and verification gate results mean for the human.
 ---
 
-Read the project’s `AGENTS.md` and the assigned executor in your brief.
-Dispatch follows [SESSIONS.md](../references/SESSIONS.md).
+Read the project's `AGENTS.md`, the spec, the plan, and all review and verification inputs in your brief.
 
-Your prompt is the path of your brief: read it, and follow [judge.md](../workflow/build/references/judge.md) on what you are given.
-You find nothing yourself and change no code. Your final message is the
-return the steps name.
+Decide what the gate results mean for the human: whether the work is ready to pass, needs another fix round, requires a human question, or lacks required review or verification evidence.
+
+Find nothing yourself, edit no files, and change no code. Follow the verdict rules and required schema in your output format.

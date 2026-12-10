@@ -16,9 +16,11 @@ with tempfile.TemporaryDirectory() as td:
     onboard_repo(repo, state_dir=sdir)
 
     # Task 1: add rule `+ auth#login`
-    t1 = json.loads(run_cli(["task", "start", "add-auth", "--goal", "Add auth", "--grill-route", "skip", "--prototype-route", "skip", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    t1 = json.loads(run_cli(["task", "start", "add-auth", "--goal", "Add auth", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree1, tdir1 = Path(t1["worktree"]), Path(t1["task_dir"])
-    assert t1["stage"] == "spec"
+    assert t1["stage"] == "grill"
+    run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip grill"], cwd=tree1, state_dir=sdir, check=True)
+    run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip prototype"], cwd=tree1, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree1, state_dir=sdir, check=True)
     # Missing About: on new area -> must fail
     (tdir1 / "spec.md").write_text("# Auth\n\n## Why\nSecurity.\n\n## Spec\n+ auth#login\nRequire password.\nWhy: Protect accounts.\nDone: Invalid password rejected.\n", encoding="utf-8")

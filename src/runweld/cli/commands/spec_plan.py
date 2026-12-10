@@ -659,7 +659,7 @@ def cmd_plan_approve(args: Any) -> int:
         f"  primary:   {prim} (coordinator, first review, judge)",
         f"  secondary: {sec} (implementer, fixes, verify, re-review)",
         f"Build is now open (`stage = build`).",
-        f"Next: run `runweld build start {tid}` or `runweld next {tid}`.",
+        f"Next: run `runweld run {tid}` (autonomous IoC build -> review -> judge -> land) or `runweld next {tid}`.",
     ]
 
     return _emit(

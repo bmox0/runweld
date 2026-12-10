@@ -11,6 +11,8 @@ import shutil
 import signal
 from typing import Any, Awaitable, Callable, Protocol
 
+STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB asyncio StreamReader line limit
+
 
 @dataclass(frozen=True)
 class RunnerCapabilities:
@@ -53,6 +55,7 @@ class RunRequest:
     model: str | None = None
     effort: str | None = None
     read_only: bool = False
+    full_access: bool = False
     add_dirs: list[str] = field(default_factory=list)
     resume_session: str | None = None
     env: dict[str, str] = field(default_factory=dict)
@@ -126,6 +129,27 @@ def resolve_binary(default_name: str, override: str | None = None) -> str | None
         p = Path(candidate).expanduser()
         return str(p) if p.is_file() and os.access(p, os.X_OK) else None
     return shutil.which(candidate)
+
+
+async def read_stream_line(stream: asyncio.StreamReader) -> bytes:
+    """Read one line safely; if a line exceeds the stream limit, drain it without losing subsequent lines."""
+    discarding = False
+    while True:
+        try:
+            line = await stream.readuntil(b"\n")
+        except asyncio.IncompleteReadError as exc:
+            return b"" if discarding else exc.partial
+        except asyncio.LimitOverrunError as exc:
+            discarding = True
+            if exc.consumed > 0:
+                await stream.readexactly(exc.consumed)
+            else:
+                await stream.read(1)
+            continue
+        if discarding:
+            discarding = False
+            continue
+        return line
 
 
 def kill_process_group(proc: asyncio.subprocess.Process) -> None:

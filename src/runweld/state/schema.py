@@ -196,27 +196,9 @@ def validate_env_files(value: Any) -> list[str]:
     return cleaned
 
 
-def validate_route(route: dict[str, Any] | None) -> dict[str, str]:
-    resolved = {"grill": "ask", "prototype": "ask"}
-    if route is None:
-        return resolved
-    if not isinstance(route, dict):
-        raise RunweldError("bad-route", "[route] must be a table", "fix [route] in config")
-    for k, v in route.items():
-        if k not in ("grill", "prototype"):
-            raise RunweldError(
-                "bad-route",
-                f"unknown route stage {k!r} (only grill and prototype are optional)",
-                "remove unsupported keys from [route]",
-            )
-        if v not in ROUTE_VALUES:
-            raise RunweldError(
-                "bad-route",
-                f"invalid route value {v!r} for {k} (expected ask|take|skip)",
-                f"set [route].{k} to ask, take, or skip",
-            )
-        resolved[k] = v
-    return resolved
+def validate_route(_route: dict[str, Any] | None = None) -> dict[str, str]:
+    """Deprecated legacy helper kept for backward compatibility (routes are no longer used)."""
+    return {"grill": "ask", "prototype": "ask"}
 
 
 def initial_task_state(
@@ -229,24 +211,16 @@ def initial_task_state(
     base: str,
     worktree: str,
     run_config: dict[str, Any],
-    route: dict[str, str],
+    route: dict[str, str] | None = None,
     workspace: str = "worktree",
     original_branch: str | None = None,
 ) -> dict[str, Any]:
     """Create the initial state.json document for a brand-new task."""
+    _ = route  # Deprecated; tasks always start at `grill` and require explicit confirmation to skip.
     now = utc_now()
-    # Determine initial stage:
-    # - Bugs always start at grill (specifically `grill bug`)
-    # - Features skip grill/prototype if route explicitly says "skip"
-    if bug:
-        stage = "grill"
-    elif route["grill"] == "skip":
-        stage = "spec" if route["prototype"] == "skip" else "prototype"
-    else:
-        stage = "grill"
-
-    grill_status = "skipped" if (not bug and route["grill"] == "skip") else "pending"
-    proto_status = "skipped" if (bug or route["prototype"] == "skip") else "pending"
+    stage = "grill"
+    grill_status = "pending"
+    proto_status = "skipped" if bug else "pending"
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -263,7 +237,6 @@ def initial_task_state(
         "stage": stage,
         "status": "active",
         "outcome": None,
-        "route": dict(route),
         "run": run_config,
         "build_handoff": None,
         "build_blocker": None,
@@ -285,7 +258,7 @@ def initial_task_state(
                 "status": grill_status,
                 "result": None,
                 "questions": [],
-                "reason": "skipped by route" if grill_status == "skipped" else None,
+                "reason": None,
             },
             "bug": {
                 "status": "pending" if bug else "not-applicable",
@@ -299,7 +272,7 @@ def initial_task_state(
                 "result": None,
                 "questions": [],
                 "artifact": None,
-                "reason": ("bug task" if bug else "skipped by route") if proto_status == "skipped" else None,
+                "reason": "bug task" if bug else None,
             },
         },
         "spec": {

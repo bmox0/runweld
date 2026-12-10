@@ -1344,26 +1344,6 @@
                   </select>
                 </div>
               </div>
-              <div class="form-grid-2">
-                <div class="form-field">
-                  <label for="nt-grill">Grill stage</label>
-                  <select id="nt-grill" v-model="newTaskForm.grill_route" class="rw-select">
-                    <option value="">Project default</option>
-                    <option value="ask">Ask</option>
-                    <option value="take">Take</option>
-                    <option value="skip">Skip</option>
-                  </select>
-                </div>
-                <div class="form-field">
-                  <label for="nt-proto">Prototype stage</label>
-                  <select id="nt-proto" v-model="newTaskForm.prototype_route" class="rw-select">
-                    <option value="">Project default</option>
-                    <option value="ask">Ask</option>
-                    <option value="take">Take</option>
-                    <option value="skip">Skip</option>
-                  </select>
-                </div>
-              </div>
               <label class="rw-check">
                 <input type="checkbox" v-model="newTaskForm.bug" />
                 <span>Bug fix workflow (reproduce first before planning)</span>
@@ -1538,24 +1518,6 @@
                   <input v-model="projectForm.finish_target" class="rw-input rw-mono" placeholder="main" />
                 </div>
               </div>
-              <div class="form-grid-2">
-                <div class="form-field">
-                  <label>Default grill route</label>
-                  <select v-model="projectForm.route_grill" class="rw-select">
-                    <option value="ask">ask</option>
-                    <option value="take">take</option>
-                    <option value="skip">skip</option>
-                  </select>
-                </div>
-                <div class="form-field">
-                  <label>Default prototype route</label>
-                  <select v-model="projectForm.route_prototype" class="rw-select">
-                    <option value="ask">ask</option>
-                    <option value="take">take</option>
-                    <option value="skip">skip</option>
-                  </select>
-                </div>
-              </div>
             </template>
 
             <template v-else-if="settingsTab === 'env'">
@@ -1659,20 +1621,6 @@
               </div>
               <p v-if="roleTestResults['fac-' + role.key]" class="text-[11.5px] mono"
                 :style="{ color: roleTestResults['fac-' + role.key].ok ? 'var(--ok)' : 'var(--ac)' }">{{ roleTestResults['fac-' + role.key].text }}</p>
-            </div>
-            <div class="form-grid-2">
-              <div class="form-field">
-                <label>Default grill route</label>
-                <select v-model="factoryForm.route_grill" class="rw-select">
-                  <option value="ask">ask</option><option value="take">take</option><option value="skip">skip</option>
-                </select>
-              </div>
-              <div class="form-field">
-                <label>Default prototype route</label>
-                <select v-model="factoryForm.route_prototype" class="rw-select">
-                  <option value="ask">ask</option><option value="take">take</option><option value="skip">skip</option>
-                </select>
-              </div>
             </div>
           </div>
           <footer class="drawer-footer">
@@ -2735,7 +2683,7 @@
         const toolTestingRole = ref('');
         const roleTestResults = ref({});
         const newTaskIdTouched = ref(false);
-        const newTaskForm = ref({ project: '', goal: '', id: '', workspace: '', grill_route: '', prototype_route: '', bug: false });
+        const newTaskForm = ref({ project: '', goal: '', id: '', workspace: '', bug: false });
         const onboardForm = ref({ path: '', factory: '', slug: '', phase_checks: '', full_checks: '' });
         const settingsProjectKey = ref('');
         const settingsFactoryName = ref('');
@@ -2748,15 +2696,12 @@
           checks_phase: '', checks_full: '', checks_required: '',
           workspace: 'worktree', setup: '', env_files: '', dev: '', url: '', port: false, data_dir: false,
           finish_how: 'ff-only', finish_target: 'main',
-          route_grill: 'ask', route_prototype: 'ask',
         });
         const envForm = ref({ path: '', env: [], accounts: [] });
         const knowledgeForm = ref({ agents_md: '', lessons_md: '' });
         const factoryForm = ref({
           name: '',
           executors: emptyExecutorsMap(),
-          route_grill: 'ask',
-          route_prototype: 'ask',
         });
         const artifactSelections = ref({});
         const artifactGroupStates = ref({});
@@ -3309,7 +3254,7 @@
         function openNewTaskDrawer(projectKey = '') {
           const defaultProj = projectKey || task.value?.project_key || selectedProjectKey.value || projects.value[0]?.key || '';
           newTaskIdTouched.value = false;
-          newTaskForm.value = { project: defaultProj, goal: '', id: '', workspace: '', grill_route: '', prototype_route: '', bug: false };
+          newTaskForm.value = { project: defaultProj, goal: '', id: '', workspace: '', bug: false };
           return openAppDrawer('new-task');
         }
         function onNewTaskGoalInput() {
@@ -3325,8 +3270,6 @@
               goal: newTaskForm.value.goal.trim(),
               bug: Boolean(newTaskForm.value.bug),
               ...(newTaskForm.value.workspace ? { workspace: newTaskForm.value.workspace } : {}),
-              ...(newTaskForm.value.grill_route ? { grill_route: newTaskForm.value.grill_route } : {}),
-              ...(newTaskForm.value.prototype_route ? { prototype_route: newTaskForm.value.prototype_route } : {}),
             };
             const created = await apiRequest('POST', '/api/tasks', payload);
             await pollState(true);
@@ -3406,8 +3349,6 @@
               data_dir: Boolean(eff.runtime?.data_dir),
               finish_how: eff.finish?.how || 'ff-only',
               finish_target: eff.finish?.target || 'main',
-              route_grill: eff.route?.grill || 'ask',
-              route_prototype: eff.route?.prototype || 'ask',
             };
             envForm.value = {
               path: env.path || '',
@@ -3462,10 +3403,6 @@
                   how: projectForm.value.finish_how,
                   target: projectForm.value.finish_target.trim() || 'main',
                 },
-                route: {
-                  grill: projectForm.value.route_grill,
-                  prototype: projectForm.value.route_prototype,
-                },
               });
               projectEffectiveExecutors.value = res.effective?.executors || projectEffectiveExecutors.value;
               drawerStatus.value = { ok: true, text: 'Project configuration saved.' };
@@ -3503,7 +3440,7 @@
         async function openFactorySettings(factoryName) {
           if (!factoryName) return;
           roleTestResults.value = {};
-          factoryForm.value = { name: factoryName, executors: emptyExecutorsMap(), route_grill: 'ask', route_prototype: 'ask' };
+          factoryForm.value = { name: factoryName, executors: emptyExecutorsMap() };
           await openAppDrawer('factory-settings');
           if (!runnersInfo.value.length) loadTools();
           try {
@@ -3517,8 +3454,6 @@
             factoryForm.value = {
               name: factoryName,
               executors: exMap,
-              route_grill: cfg.route?.grill || 'ask',
-              route_prototype: cfg.route?.prototype || 'ask',
             };
           } catch (err) {
             drawerStatus.value = { ok: false, text: err.message || 'Could not load factory configuration.' };
@@ -3542,7 +3477,6 @@
             await apiRequest('PUT', '/api/factory/config', {
               name: factoryForm.value.name,
               executors,
-              route: { grill: factoryForm.value.route_grill, prototype: factoryForm.value.route_prototype },
             });
             drawerStatus.value = { ok: true, text: 'Factory defaults saved.' };
             pollState(true);

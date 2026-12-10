@@ -131,8 +131,13 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             if g["status"] == "pending":
                 actions.append(_act("work", "Read the grill interview guide", command="runweld grill guide", role="coordinator"))
                 actions.append(_act("run", "Start grill interview with the human", command=f"runweld grill start {tid}"))
-                if st["route"]["grill"] != "take":
-                    actions.append(_act("run", "Or skip grill if requirements are already crystal clear", command=f"runweld grill skip {tid} --reason \"...\""))
+                actions.append(
+                    _act(
+                        "run",
+                        "Or skip grill only after explicit human confirmation",
+                        command=f'runweld grill skip {tid} --by "<Human>" --words "<unchanged human words>"',
+                    )
+                )
             else:
                 if g["questions"]:
                     actions.append(_act("ask", f"Ask human open question(s): {'; '.join(g['questions'])}", checkpoint="grill-questions"))
@@ -147,8 +152,13 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         if p["status"] == "pending":
             actions.append(_act("work", "Offer the prototype options from the guide", command="runweld prototype guide", role="coordinator"))
             actions.append(_act("run", "Start prototyping", command=f"runweld prototype start {tid}"))
-            if st["route"]["prototype"] != "take":
-                actions.append(_act("run", "Or skip prototype if design risk is low", command=f"runweld prototype skip {tid} --reason \"...\""))
+            actions.append(
+                _act(
+                    "run",
+                    "Or skip prototype only after explicit human confirmation",
+                    command=f'runweld prototype skip {tid} --by "<Human>" --words "<unchanged human words>"',
+                )
+            )
         else:
             if p["questions"]:
                 actions.append(_act("ask", f"Resolve prototype question(s): {'; '.join(p['questions'])}", checkpoint="prototype-questions"))
@@ -224,6 +234,14 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 phase_arg = str(phase_n) if phase_n is not None else "<N>"
                 cmd = f"runweld build grant {phase_arg} {paths[0]} {tid}"
             actions.append(_act("ask", summary, command=cmd, checkpoint="build-blocker"))
+        else:
+            actions.append(
+                _act(
+                    "run",
+                    "Drive autonomous build -> review -> judge -> land via Runweld engine (recommended)",
+                    command=f"runweld run {tid}",
+                )
+            )
         rnd = _open_round(st)
         if rnd:
             if not rnd.get("report"):
@@ -255,7 +273,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 elif ph["status"] == "waiting":
                     if all(w in done_nums for w in ph["waits"]):
                         actions.append(_act("run", f"Start ready Phase {ph['n']} ({ph['title']})", command=f"runweld build phase start {ph['n']} {tid}", role=f"secondary: {sec_label}"))
-            if not actions and phases and len(done_nums) == len(phases):
+            if phases and len(done_nums) == len(phases):
                 actions.append(_act("run", "All phases done — apply spec and open parallel review cycle", command=f"runweld review start {tid}"))
 
     # Stage 6: review (PARALLEL checks + reviewer + verify; bounded fix loop)

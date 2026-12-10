@@ -18,9 +18,38 @@ from runweld.state.schema import (
     utc_now,
     validate_env_files,
     validate_executors,
-    validate_route,
     validate_workspace_mode,
 )
+
+DEFAULT_RETENTION_DAYS = 30
+
+
+def parse_retention_days(cfg: dict[str, Any] | None) -> int:
+    """Extract and validate `[cleanup].retention_days` (or legacy top-level `retention_days`)."""
+    if not isinstance(cfg, dict):
+        return DEFAULT_RETENTION_DAYS
+    cleanup = cfg.get("cleanup")
+    raw: Any = None
+    if isinstance(cleanup, dict) and "retention_days" in cleanup:
+        raw = cleanup.get("retention_days")
+    elif cleanup is not None and not isinstance(cleanup, dict):
+        raise RunweldError(
+            "bad-cleanup-config",
+            "[cleanup] must be a TOML table",
+            "set `[cleanup]` with `retention_days = 30` in factory.toml",
+        )
+    elif "retention_days" in cfg:
+        raw = cfg.get("retention_days")
+
+    if raw is None:
+        return DEFAULT_RETENTION_DAYS
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise RunweldError(
+            "bad-cleanup-config",
+            f"invalid retention_days {raw!r} (expected integer >= 0)",
+            "set `[cleanup].retention_days` to a non-negative integer (0 disables automatic pruning)",
+        )
+    return raw
 
 
 def _toml_str(value: str) -> str:
@@ -75,10 +104,9 @@ def format_factory_toml(cfg: dict[str, Any]) -> str:
                     lines.append(f"{key} = {_toml_val(ec[key])}")
             lines.append("")
 
-    route = cfg.get("route") or {"grill": "ask", "prototype": "ask"}
-    lines.append("[route]")
-    lines.append(f"grill = {_toml_val(route.get('grill', 'ask'))}")
-    lines.append(f"prototype = {_toml_val(route.get('prototype', 'ask'))}")
+    retention_days = parse_retention_days(cfg)
+    lines.append("[cleanup]")
+    lines.append(f"retention_days = {_toml_val(retention_days)}")
     lines.append("")
     return "\n".join(lines)
 
@@ -134,13 +162,6 @@ def format_project_toml(cfg: dict[str, Any]) -> str:
     lines.append(f"delete_branch = {_toml_val(bool(finish.get('delete_branch', True)))}")
     lines.append("")
 
-    if cfg.get("route"):
-        route = cfg["route"]
-        lines.append("[route]")
-        lines.append(f"grill = {_toml_val(route.get('grill', 'ask'))}")
-        lines.append(f"prototype = {_toml_val(route.get('prototype', 'ask'))}")
-        lines.append("")
-
     return "\n".join(lines)
 
 
@@ -174,8 +195,17 @@ def read_factory_config(factory: FactoryRef, *, required: bool = True) -> dict[s
     data.setdefault("schema_version", SCHEMA_VERSION)
     data.setdefault("name", factory.name)
     data.setdefault("executors", {})
-    data["route"] = validate_route(data.get("route"))
+    data.pop("route", None)  # Silently ignore legacy route table if present.
+    data["cleanup"] = {"retention_days": parse_retention_days(data)}
     return data
+
+
+def factory_retention_days(factory: FactoryRef) -> int:
+    """Return validated ephemeral-file retention TTL (days) for a factory (default 30; 0 disables)."""
+    cfg = read_factory_config(factory, required=False)
+    if cfg is None:
+        return DEFAULT_RETENTION_DAYS
+    return parse_retention_days(cfg)
 
 
 def write_factory_config(factory: FactoryRef, cfg: dict[str, Any]) -> Path:
@@ -197,11 +227,13 @@ def read_project_file(project: ProjectRef, *, required: bool = True) -> dict[str
                 f"run `runweld project onboard --factory {project.factory.name} --slug {project.slug}`",
             )
         return None
-    return _read_toml_file(
+    data = _read_toml_file(
         path,
         code="bad-project-config",
         fix=f"fix TOML syntax in {path}",
     )
+    data.pop("route", None)  # Silently ignore legacy route table if present.
+    return data
 
 
 def write_project_file(project: ProjectRef, cfg: dict[str, Any]) -> Path:
@@ -318,7 +350,6 @@ def load_effective_project_config(project: ProjectRef, *, required: bool = True)
         return None
 
     executors = _merge_executors(fcfg.get("executors") or {}, pcfg.get("executors") or {})
-    route = validate_route(pcfg.get("route") if "route" in pcfg else fcfg.get("route"))
 
     checks = pcfg.get("checks") or {"phase": [], "full": [], "required": []}
     runtime = pcfg.get("runtime") or {"setup": "", "port": False, "data_dir": False}
@@ -376,7 +407,6 @@ def load_effective_project_config(project: ProjectRef, *, required: bool = True)
         "checks": out_checks,
         "runtime": out_runtime,
         "finish": out_finish,
-        "route": route,
     }
 
 

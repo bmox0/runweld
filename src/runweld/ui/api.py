@@ -15,6 +15,7 @@ from runweld.errors import RunweldError
 from runweld.factory.config import (
     load_effective_project_config,
     load_project_knowledge,
+    parse_retention_days,
     read_factory_config,
     read_local_secrets,
     read_project_file,
@@ -33,7 +34,6 @@ from runweld.state.schema import (
     NOTE_CAUSES,
     validate_env_files,
     validate_executors,
-    validate_route,
     validate_workspace_mode,
 )
 from runweld.state.store import (
@@ -196,8 +196,9 @@ def api_put_factory_config(body: dict[str, Any]) -> dict[str, Any]:
         if problems:
             raise RunweldError("bad-executors", "; ".join(problems))
         cfg["executors"] = body["executors"]
-    if "route" in body:
-        cfg["route"] = validate_route(body["route"])
+    if "cleanup" in body or "retention_days" in body:
+        cfg["cleanup"] = {"retention_days": parse_retention_days(body)}
+    cfg.pop("route", None)
     write_factory_config(fref, cfg)
     return {"ok": True, "name": fref.name, "config": read_factory_config(fref, required=True)}
 
@@ -265,9 +266,7 @@ def api_put_project_config(body: dict[str, Any]) -> dict[str, Any]:
             "delete_branch": bool(fn.get("delete_branch", True)),
         }
 
-    if "route" in body:
-        cfg["route"] = validate_route(body["route"])
-
+    cfg.pop("route", None)
     write_project_file(pref, cfg)
     eff = load_effective_project_config(pref, required=True)
     return {"ok": True, "project": pref.key, "effective": eff}
@@ -348,10 +347,6 @@ def api_create_task(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
         args.append("--bug")
     if body.get("workspace"):
         args.extend(["--workspace", str(body["workspace"])])
-    if body.get("grill_route"):
-        args.extend(["--grill-route", str(body["grill_route"])])
-    if body.get("prototype_route"):
-        args.extend(["--prototype-route", str(body["prototype_route"])])
     if body.get("finish_how"):
         args.extend(["--finish-how", str(body["finish_how"])])
     if body.get("finish_target"):
@@ -408,9 +403,17 @@ def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
     words = str(body.get("words") or "Approved in Runweld UI").strip() or "Approved in Runweld UI"
 
     if action == "grill_skip":
-        res = _run_cli_json(["grill", "skip", tref.task_id, "--reason", str(body.get("reason") or "Skipped in UI")], cwd=cwd)
+        skip_words = str(body.get("words") or body.get("reason") or "Skipped in Runweld UI").strip() or "Skipped in Runweld UI"
+        args = ["grill", "skip", tref.task_id, "--by", by, "--words", skip_words]
+        if body.get("reason"):
+            args.extend(["--reason", str(body["reason"]).strip()])
+        res = _run_cli_json(args, cwd=cwd)
     elif action == "prototype_skip":
-        res = _run_cli_json(["prototype", "skip", tref.task_id, "--reason", str(body.get("reason") or "Skipped in UI")], cwd=cwd)
+        skip_words = str(body.get("words") or body.get("reason") or "Skipped in Runweld UI").strip() or "Skipped in Runweld UI"
+        args = ["prototype", "skip", tref.task_id, "--by", by, "--words", skip_words]
+        if body.get("reason"):
+            args.extend(["--reason", str(body["reason"]).strip()])
+        res = _run_cli_json(args, cwd=cwd)
     elif action == "spec_approve":
         args = ["spec", "approve", tref.task_id, "--by", by, "--words", words]
         if body.get("none"):

@@ -16,7 +16,6 @@ from runweld.state.schema import (
     FINISH_MODES,
     HANDOFF_KINDS,
     NOTE_CAUSES,
-    ROUTE_VALUES,
     VERIFY_OUTCOMES,
     WORKSPACE_MODES,
 )
@@ -67,7 +66,7 @@ def build_parser() -> TreeParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Factory repository layout (git-tracked, portable across machines):
   <factory>/
-    factory.toml                     # default executors & routes
+    factory.toml                     # default executors & cleanup settings
     shared/lessons.md                # shared lessons for all projects
     projects/<slug>/project.toml     # remote, checks, runtime, finish, executor overrides
     projects/<slug>/AGENTS.md        # project agent instructions (zero target-repo footprint)
@@ -88,8 +87,6 @@ Examples:
     p_fac_init.add_argument("name", metavar="NAME", help="lowercase factory name (e.g. work, personal)")
     p_fac_init.add_argument("path", metavar="PATH", help="path to the factory repository directory")
     _add_executor_flags(p_fac_init)
-    p_fac_init.add_argument("--grill-route", choices=ROUTE_VALUES, help="default grill route (ask|take|skip)")
-    p_fac_init.add_argument("--prototype-route", choices=ROUTE_VALUES, help="default prototype route (ask|take|skip)")
     _add_json(p_fac_init)
     p_fac_init.set_defaults(handler=factory.cmd_factory_init)
 
@@ -241,8 +238,6 @@ Examples:
     p_ts.add_argument("--finish-target", help="override target branch")
     p_ts.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None)
-    p_ts.add_argument("--grill-route", choices=ROUTE_VALUES, help="grill route override (ask|take|skip)")
-    p_ts.add_argument("--prototype-route", choices=ROUTE_VALUES, help="prototype route override (ask|take|skip)")
     _add_executor_flags(p_ts)
     _add_json(p_ts)
     p_ts.set_defaults(handler=base.cmd_task_start)
@@ -289,8 +284,8 @@ Examples:
         kind = "completed" if outcome_cmd == "complete" else "cancelled"
         p_tc.set_defaults(handler=lambda a, k=kind: base.cmd_task_close(a, outcome_kind=k))
 
-    # 6. admin {update|run|executor}
-    p_adm = top.add_parser("admin", help="CLI updates, run config checks, and executor inspection")
+    # 6. admin {update|run|executor|prune}
+    p_adm = top.add_parser("admin", help="CLI updates, run config checks, executor inspection, and cleanup pruning")
     s_adm = p_adm.add_subparsers(dest="l2", metavar="GROUP", required=True)
 
     p_au = s_adm.add_parser("update", help="update the installed CLI")
@@ -312,6 +307,17 @@ Examples:
     _add_opt_id(p_aes)
     _add_json(p_aes)
     p_aes.set_defaults(handler=base.cmd_admin_executor_show)
+
+    p_ap = s_adm.add_parser("prune", help="prune expired ephemeral task files (briefs/ and logs/)")
+    p_ap.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="retention window in days (default: factory retention_days or 30; 0 disables)",
+    )
+    p_ap.add_argument("--dry-run", action="store_true", help="report what would be pruned without deleting files")
+    _add_json(p_ap)
+    p_ap.set_defaults(handler=runtime_ops.cmd_admin_prune)
 
     # 7. ui (global multi-project desktop dashboard daemon)
     p_ui = top.add_parser(
@@ -413,6 +419,8 @@ Examples:
     # 12. skip (skip optional discovery stages)
     p_skip = top.add_parser("skip", help="skip an optional discovery stage (`grill` feature or `prototype`)")
     _add_opt_id(p_skip)
+    p_skip.add_argument("--by", default="Human", help="human confirming the skip (default: Human)")
+    p_skip.add_argument("--words", default=None, help="human's exact confirmation words (defaults to --reason)")
     p_skip.add_argument("--reason", default="Skipped", help="reason for skipping (default: Skipped)")
     _add_json(p_skip)
     p_skip.set_defaults(handler=runtime_ops.cmd_skip)
@@ -453,9 +461,11 @@ Examples:
     _add_json(p_gr_d)
     p_gr_d.set_defaults(handler=discovery.cmd_grill_done)
 
-    p_gr_sk = s_gr.add_parser("skip", help="skip grill for a clear feature task")
+    p_gr_sk = s_gr.add_parser("skip", help="skip grill with explicit human confirmation")
     _add_opt_id(p_gr_sk)
-    p_gr_sk.add_argument("--reason", required=True, help="why grill is not needed")
+    p_gr_sk.add_argument("--by", required=True, help="human confirming the skip")
+    p_gr_sk.add_argument("--words", required=True, help="human's exact words confirming grill skip")
+    p_gr_sk.add_argument("--reason", default=None, help="optional reason summary (defaults to --words)")
     _add_json(p_gr_sk)
     p_gr_sk.set_defaults(handler=discovery.cmd_grill_skip)
 
@@ -519,9 +529,11 @@ Examples:
     _add_json(p_pr_d)
     p_pr_d.set_defaults(handler=discovery.cmd_prototype_done)
 
-    p_pr_sk = s_pr.add_parser("skip", help="skip prototype")
+    p_pr_sk = s_pr.add_parser("skip", help="skip prototype with explicit human confirmation")
     _add_opt_id(p_pr_sk)
-    p_pr_sk.add_argument("--reason", required=True, help="why prototype is not needed")
+    p_pr_sk.add_argument("--by", required=True, help="human confirming the skip")
+    p_pr_sk.add_argument("--words", required=True, help="human's exact words confirming prototype skip")
+    p_pr_sk.add_argument("--reason", default=None, help="optional reason summary (defaults to --words)")
     _add_json(p_pr_sk)
     p_pr_sk.set_defaults(handler=discovery.cmd_prototype_skip)
 

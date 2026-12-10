@@ -26,7 +26,6 @@ from runweld.state.schema import (
     SCHEMA_VERSION,
     validate_env_files,
     validate_executors,
-    validate_route,
     validate_task_id,
     validate_workspace_mode,
 )
@@ -202,12 +201,6 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     lines.append(f"delete_branch = {_toml_val(bool(finish.get('delete_branch', True)))}")
     lines.append("")
 
-    route = cfg.get("route", {"grill": "ask", "prototype": "ask"})
-    lines.append("[route]")
-    lines.append(f"grill = {_toml_val(route.get('grill', 'ask'))}")
-    lines.append(f"prototype = {_toml_val(route.get('prototype', 'ask'))}")
-    lines.append("")
-
     extra_run = cfg.get("run")
     if isinstance(extra_run, dict) and extra_run:
         lines.append("[run]")
@@ -273,7 +266,6 @@ def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
             "delete_backups": bool(finish.get("delete_backups", True)),
             "delete_branch": bool(finish.get("delete_branch", True)),
         },
-        "route": validate_route(data.get("route")),
     }
     if isinstance(data.get("run"), dict) and data["run"]:
         out["run"] = dict(data["run"])

@@ -32,8 +32,8 @@ with tempfile.TemporaryDirectory() as td:
     assert {t["id"] for t in rn["tasks"]} == {"feat-search", "fix-greet"}
 
     # --- TAB A: full rails including review finding + fix + combined judge round+question + hybrid land + ff-only merge + cleanup_pending ---
-    run_cli(["grill", "skip", "--reason", "Clear"], cwd=tree_a, state_dir=sdir, check=True)
-    run_cli(["prototype", "skip", "--reason", "Backend only"], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["grill", "skip", "--by", "Oleg", "--words", "Clear"], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["prototype", "skip", "--by", "Oleg", "--words", "Backend only"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree_a, state_dir=sdir, check=True)
     spec_draft = tdir_a / "spec-draft.md"
     spec_draft.write_text(

@@ -22,24 +22,27 @@
 
 ## Instructions
 
-1. **Shape commits (history only, never the code):** Inspect `git log {{base_sha}}..{{head}}` and `git diff --stat {{base_sha}}..{{head}}` on `{{branch}}`. Organize or squash working commits cleanly on `{{branch}}` if appropriate (one commit by default, or a small sequence cut by meaning). Strictly keep the final Git tree identical to the verified backup tree at `{{head}}` — do not alter code, leave dirty/untracked files, or drop changes.
-2. **Author the human review guide:** Write a clear, actionable human review guide covering:
-   - What to open and check (URLs, artifacts, screenshots, or worktree paths) and how to respond.
-   - Every manual Done case listed above (plus any small-gate or build-decided behavior checks).
-   - Recorded agent decisions, limits on checks, and any deferred or open items awaiting human choice.
-   - If finish mode is `no-ff` or `merge-request`, include a concise merge/PR message.
-3. **Output:** Follow the output instructions below.
+### 1. Shape commits (history only, never the code)
+
+- Inspect `git log {{base_sha}}..{{head}}` and `git diff --stat {{base_sha}}..{{head}}` on `{{branch}}` inside `{{worktree}}`.
+- Rewrite commit history cleanly on `{{branch}}` using standard Git commands (e.g., `git reset --soft {{base_sha}}`, staging logical file groups, and creating clean commits).
+- Default to **one commit**. Split into **a few commits** only when the diff has distinct logical parts a reviewer reads separately (for example, core logic and UI on top, a migration and its usage, or a refactor and the feature built on it). Cut by meaning, never by implementation phase or review round; each commit should hold coherent whole files and build on the commits before it.
+- Write concise, descriptive commit messages explaining what changed and why.
+- Strictly preserve the exact verified Git tree at `{{head}}` (`git diff {{head}}` must be empty). Never alter code, leave dirty or untracked files, stash or drop changes, switch branches, or push.
+
+### 2. Author the human review guide
+
+- Write a clear, actionable Markdown guide in the language of the task.
+- State the exact URL, artifact, screenshot, or worktree path to open, how to inspect it, and how to respond.
+- When linking to local files or screenshots in Markdown, use plain absolute file paths (e.g. `[Screenshot](/abs/path/to/file.png)`) — NEVER add a `sandbox:` URL prefix.
+- Include two level-four (`####`) Markdown headings:
+  1. **Checks for the human:** list each manual check on its own line as `- **Done N** action → visible result`. Cover every manual Done case listed above, and add `Check N` entries for notable behavior decided during implementation. Use `- —` if there are none.
+  2. **Open decisions & deferred items:** one bullet per outstanding human decision or recorded agent decision worth reviewing, naming the item ID, impact, choices, and anything deferred if accepted. Use `- —` if there are none.
+- Note any limits on automated checks and whether later changes touched any flagged result.
+- If finish mode is `no-ff` or `merge-request`, provide a concise, well-structured `merge_message` for the merge commit or pull request.
+
+### 3. Output
+
+Follow the output instructions below.
 
 {{output_instructions}}
-
----
-
-## Land guide
-
-{{land_guide}}
-
----
-
-## Human review guide reference
-
-{{human_guide_ref}}

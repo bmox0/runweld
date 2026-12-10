@@ -195,8 +195,8 @@ with tempfile.TemporaryDirectory() as td:
     # Spec drift detection & recovery
     beta = json.loads(run_cli(["task", "start", "beta", "--goal", "Spec drift tests", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree_b, tdir_b = Path(beta["worktree"]), Path(beta["task_dir"])
-    run_cli(["grill", "skip", "--reason", "Testing spec drift"], cwd=tree_b, state_dir=sdir, check=True)
-    run_cli(["prototype", "skip", "--reason", "Backend only"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["grill", "skip", "--by", "Oleg", "--words", "Testing spec drift"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["prototype", "skip", "--by", "Oleg", "--words", "Backend only"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree_b, state_dir=sdir, check=True)
     spec_v1 = (
         "# Alpha Rules\n\n## Why\nConsistent behavior.\n\n## Spec\n+ core#rule1\nAbout: Core rules\nMust return hi.\nWhy: Stable API.\nDone: greet() returns hi.\n"

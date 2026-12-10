@@ -9,6 +9,7 @@ from typing import Any
 from runweld import __version__
 from runweld.errors import RunweldError
 from runweld.factory.config import (
+    DEFAULT_RETENTION_DAYS,
     append_lesson,
     ensure_local_secrets_file,
     list_factory_project_configs,
@@ -29,7 +30,6 @@ from runweld.state.schema import (
     require_nonempty,
     require_single_line,
     validate_executors,
-    validate_route,
 )
 from runweld.state.store import resolve_project_ref
 
@@ -132,18 +132,13 @@ def cmd_factory_init(args: Any) -> int:
 
     existing_cfg = read_factory_config(fref, required=False) or {}
     executors = _extract_executors(args, existing_cfg.get("executors"))
-    route = validate_route(existing_cfg.get("route"))
-    if getattr(args, "grill_route", None):
-        route["grill"] = args.grill_route
-    if getattr(args, "prototype_route", None):
-        route["prototype"] = args.prototype_route
-    route = validate_route(route)
+    cleanup = existing_cfg.get("cleanup") or {"retention_days": DEFAULT_RETENTION_DAYS}
 
     cfg = {
         "schema_version": SCHEMA_VERSION,
         "name": name,
         "executors": executors,
-        "route": route,
+        "cleanup": cleanup,
     }
     cfg_path = write_factory_config(fref, cfg)
     registered = db.register_factory(name, root)
@@ -349,8 +344,6 @@ def cmd_project_onboard(args: Any) -> int:
         "runtime": runtime,
         "finish": finish,
     }
-    if existing_pcfg.get("route"):
-        pcfg["route"] = validate_route(existing_pcfg["route"])
 
     pref = db.register_project(fref.name, slug, checkout, remote_url=pcfg["remote"])
     cfg_path = write_project_file(pref, pcfg)

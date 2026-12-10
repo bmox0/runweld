@@ -143,11 +143,13 @@ def create_task_worktree(project: ProjectRef, task_id: str, base: str) -> tuple[
 
 
 def _ignored_files(tree: Path) -> set[str]:
-    out = git("status", "--ignored", "--porcelain=v1", "-uall", cwd=tree, check=False).stdout
+    out = git("status", "--ignored=matching", "--porcelain=v1", "-unormal", cwd=tree, check=False).stdout
     result: set[str] = set()
     for line in out.splitlines():
         if line.startswith("!! "):
-            result.add(norm_rel(line[3:].strip('"')))
+            rel = norm_rel(line[3:].strip('"').rstrip("/"))
+            if rel:
+                result.add(rel)
     return result
 
 
@@ -228,9 +230,32 @@ def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = 
     return info
 
 
-DISPOSABLE_CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+DISPOSABLE_CACHE_DIRS = frozenset(
+    {
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "node_modules",
+        ".pnpm-store",
+        "dist",
+        "out",
+        "build",
+        "coverage",
+        ".turbo",
+        ".vite",
+        ".cache",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".parcel-cache",
+        "DerivedData",
+        ".gradle",
+        "target",
+    }
+)
 DISPOSABLE_CACHE_NAMES = frozenset({".DS_Store"})
-DISPOSABLE_CACHE_SUFFIXES = (".pyc", ".pyo")
+DISPOSABLE_CACHE_SUFFIXES = (".pyc", ".pyo", ".tsbuildinfo")
 
 
 def _is_disposable_cache(rel: str) -> bool:
@@ -241,12 +266,55 @@ def _is_disposable_cache(rel: str) -> bool:
     return name in DISPOSABLE_CACHE_NAMES or name.endswith(DISPOSABLE_CACHE_SUFFIXES)
 
 
+def _is_covered_by(rel: str, roots: set[str]) -> bool:
+    norm = norm_rel(rel)
+    if not norm or not roots:
+        return False
+    if norm in roots:
+        return True
+    parts = norm.split("/")
+    for idx in range(1, len(parts)):
+        if "/".join(parts[:idx]) in roots:
+            return True
+    return False
+
+
+def _dir_leaf_unknowns(tree: Path, rel_dir: str, known_roots: set[str]) -> list[str] | None:
+    """Backward-compat check when older tasks recorded leaf files inside an ignored directory."""
+    target = tree / rel_dir
+    if target.is_symlink() or not target.is_dir():
+        return None
+    prefix = rel_dir + "/"
+    if not any(r.startswith(prefix) for r in known_roots):
+        return None
+    extra_unknown: list[str] = []
+    for root_str, dirnames, filenames in os.walk(target, followlinks=False):
+        root_path = Path(root_str)
+        kept_dirs: list[str] = []
+        for dname in dirnames:
+            dpath = root_path / dname
+            drel = norm_rel(str(dpath.relative_to(tree)))
+            if _is_covered_by(drel, known_roots) or _is_disposable_cache(drel):
+                continue
+            if dpath.is_symlink():
+                extra_unknown.append(drel)
+            else:
+                kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+        for fname in filenames:
+            fpath = root_path / fname
+            frel = norm_rel(str(fpath.relative_to(tree)))
+            if not (_is_covered_by(frel, known_roots) or _is_disposable_cache(frel)):
+                extra_unknown.append(frel)
+    return extra_unknown
+
+
 def cleanup_task_worktree(task_ref: TaskRef, state: dict[str, Any]) -> list[str]:
     """Remove managed/setup files, disposable caches, data_dir, and external worktree; return unknown blockers."""
     tree = task_ref.worktree
     alloc = state.get("alloc") or {}
-    setup_files = set(alloc.get("setup_files") or [])
-    managed_files = set(alloc.get("managed_files") or [])
+    setup_files = {norm_rel(p) for p in (alloc.get("setup_files") or []) if isinstance(p, str) and norm_rel(p)}
+    managed_files = {norm_rel(p) for p in (alloc.get("managed_files") or []) if isinstance(p, str) and norm_rel(p)}
     is_branch_mode = (
         state.get("workspace") == "branch"
         or tree.resolve() == task_ref.project.checkout.resolve()
@@ -258,12 +326,26 @@ def cleanup_task_worktree(task_ref: TaskRef, state: dict[str, Any]) -> list[str]
             if git("show-ref", "--verify", "--quiet", f"refs/heads/{target}", cwd=tree, check=False).returncode == 0:
                 git("checkout", target, cwd=tree, check=False)
     elif tree.is_dir():
+        known_roots = setup_files | managed_files
         ignored = _ignored_files(tree)
-        disposable = {p for p in ignored if _is_disposable_cache(p)}
-        unknown = sorted(ignored - setup_files - managed_files - disposable)
+        removable_ignored: set[str] = set()
+        unknown_list: list[str] = []
+        for rel in sorted(ignored):
+            if _is_covered_by(rel, known_roots) or _is_disposable_cache(rel):
+                removable_ignored.add(rel)
+                continue
+            leaf_unknowns = _dir_leaf_unknowns(tree, rel, known_roots)
+            if leaf_unknowns is not None:
+                if leaf_unknowns:
+                    unknown_list.extend(leaf_unknowns)
+                else:
+                    removable_ignored.add(rel)
+                continue
+            unknown_list.append(rel)
+        unknown = sorted(set(unknown_list))
         if unknown:
             return unknown
-        for rel in sorted(setup_files | managed_files | disposable, reverse=True):
+        for rel in sorted(known_roots | removable_ignored, reverse=True):
             target = tree / rel
             if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target, ignore_errors=True)
