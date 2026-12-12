@@ -347,7 +347,7 @@ assert.equal(drawer.patch.value, patch, 'ui#commit-inspection: the view shows th
 assert.equal(drawer.review.value.sha, sha);
 assert.equal(drawer.review.value.subject, '原文: Record the greeting');
 assert.equal(drawer.selectedFile.value.path, 'src/app.py');
-assert.equal(drawer.mode.value, 'unified');
+assert.equal(drawer.mode.value, 'split');
 assert.deepEqual(commit.commitRequests.map(([, method]) => method), ['GET']);
 assert.ok(commit.commitRequests[0][0].includes('project=work%2Fproject'));
 const download = await fetch(baseUrl + drawer.downloadUrl);
@@ -432,7 +432,7 @@ assert.equal(drawer.selectedHunk.value, 0);
 pane.scrollTop = 112;
 drawer.followHunk();
 assert.equal(drawer.selectedHunk.value, 1);
-await drawer.selectMode('split');
+await drawer.selectMode('unified');
 assert.equal(pane.scrollTop, 110, 'switching view returns to the current hunk');
 await drawer.selectFile(2);
 assert.equal(drawer.selectedFile.value.path, 'new.txt');

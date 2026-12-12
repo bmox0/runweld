@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import re
+import subprocess
 from typing import Any
+from urllib.parse import quote
 
 from runweld import __version__
 from runweld.engine.next_router import _route_task
@@ -16,6 +19,119 @@ from runweld.state import db
 from runweld.state.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor
 from runweld.state.store import effective_task_run, read_direct_bytes, sha256_json, task_worktree_path
 from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
+from runweld.ui.icons import discover_project_icon
+
+
+_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+_COMMIT_STATS_CACHE: dict[tuple[str, str], dict[str, Any] | None] = {}
+_COMMIT_STATS_CACHE_LIMIT = 1500
+
+
+def _parse_numstat_records(output: str) -> list[tuple[str, dict[str, Any]]]:
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for chunk in output.split("\x1e"):
+        chunk = chunk.strip("\r\n")
+        if not chunk:
+            continue
+        lines = chunk.splitlines()
+        head = lines[0]
+        if "\x1f" not in head:
+            continue
+        full_sha, subject = head.split("\x1f", 1)
+        full_sha = full_sha.strip()
+        if not full_sha:
+            continue
+        added = 0
+        removed = 0
+        files = 0
+        for row in lines[1:]:
+            if not row.strip() or "\t" not in row:
+                continue
+            parts = row.split("\t", 2)
+            if len(parts) < 3:
+                continue
+            files += 1
+            if parts[0].isdigit():
+                added += int(parts[0])
+            if parts[1].isdigit():
+                removed += int(parts[1])
+        parsed.append((full_sha, {"added": added, "removed": removed, "files": files, "subject": subject.strip()}))
+    return parsed
+
+
+def _run_git_numstat(repo_dir: Path, shas: list[str]) -> list[tuple[str, dict[str, Any]]]:
+    try:
+        proc = subprocess.run(
+            ["git", "show", "--numstat", "--format=%x1e%H%x1f%s", "--no-color", *shas],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return _parse_numstat_records(proc.stdout)
+
+
+def _collect_task_commit_stats(repo_dir: Path, st: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    raw_shas: list[str] = []
+    for phase in (st.get("plan") or {}).get("phases") or []:
+        for sha in (phase.get("report") or {}).get("commits") or []:
+            if isinstance(sha, str) and _HEX_SHA_RE.match(sha):
+                raw_shas.append(sha)
+    for rnd in st.get("rounds") or []:
+        for sha in (rnd.get("report") or {}).get("commits") or []:
+            if isinstance(sha, str) and _HEX_SHA_RE.match(sha):
+                raw_shas.append(sha)
+    for cyc in (st.get("review") or {}).get("cycles") or []:
+        for fix in cyc.get("fixes") or []:
+            for sha in (fix.get("report") or {}).get("commits") or []:
+                if isinstance(sha, str) and _HEX_SHA_RE.match(sha):
+                    raw_shas.append(sha)
+
+    unique_shas = list(dict.fromkeys(raw_shas))
+    if not unique_shas or not repo_dir.is_dir():
+        return {}
+
+    repo_key = str(repo_dir)
+    result: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for sha in unique_shas:
+        ckey = (repo_key, sha.lower())
+        if ckey in _COMMIT_STATS_CACHE:
+            cached = _COMMIT_STATS_CACHE[ckey]
+            if cached is not None:
+                result[sha] = cached
+        else:
+            missing.append(sha)
+
+    if missing:
+        records = _run_git_numstat(repo_dir, missing)
+        if not records and len(missing) > 1:
+            records = []
+            for sha in missing:
+                records.extend(_run_git_numstat(repo_dir, [sha]))
+        by_full = {full.lower(): stat for full, stat in records}
+        if len(_COMMIT_STATS_CACHE) > _COMMIT_STATS_CACHE_LIMIT:
+            _COMMIT_STATS_CACHE.clear()
+        for sha in missing:
+            low = sha.lower()
+            stat = by_full.get(low)
+            if stat is None:
+                for full_low, s in by_full.items():
+                    if full_low.startswith(low):
+                        stat = s
+                        break
+            _COMMIT_STATS_CACHE[(repo_key, low)] = stat
+            if stat is not None:
+                result[sha] = stat
+
+    return result
 
 
 def _read_optional_text(path: Path) -> str | None:
@@ -151,6 +267,8 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
     attempts = db.list_attempts(task_ref.pk)
     totals = _compute_attempt_totals(attempts)
     messages = db.list_messages(task_ref.pk)
+    git_dir = task_ref.project.checkout if task_ref.project.checkout.is_dir() else tree
+    commit_stats = _collect_task_commit_stats(git_dir, st)
 
     return {
         "uid": task_ref.full_id,
@@ -222,6 +340,7 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         },
         "human_gate": st.get("human_gate") or {},
         "finish": st.get("finish") or {},
+        "commit_stats": commit_stats,
         "history": history,
         "stage_history": stage_history,
         "artifacts": artifacts,
@@ -250,6 +369,7 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
             fcfg = {}
         raw_profiles = fcfg.get("profiles")
         raw_pipeline = fcfg.get("pipeline")
+        raw_cleanup = fcfg.get("cleanup")
         factories_payload.append(
             {
                 "name": f.name,
@@ -258,6 +378,7 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
                 "profiles": dict(raw_profiles) if isinstance(raw_profiles, dict) else {},
                 "default_profile": fcfg.get("default_profile"),
                 "pipeline": dict(raw_pipeline) if isinstance(raw_pipeline, dict) else {},
+                "cleanup": dict(raw_cleanup) if isinstance(raw_cleanup, dict) else {},
             }
         )
     projects_payload: list[dict[str, Any]] = []
@@ -294,16 +415,23 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
             pcfg = read_project_file(pref, required=False) or {}
         except (RunweldError, OSError):
             pcfg = {}
+        icon = discover_project_icon(pref.checkout) if checkout_exists else None
         projects_payload.append(
             {
                 "key": pref.key,
                 "factory": pref.factory.name,
                 "slug": pref.slug,
-                "name": pref.slug,
+                "name": pref.checkout.name if pref.checkout and pref.checkout.name else pref.slug,
                 "path": str(pref.checkout),
                 "branch": branch,
                 "checkout_exists": checkout_exists,
                 "profile": pcfg.get("profile"),
+                "executors_overrides": sorted((pcfg.get("executors") or {}).keys())
+                if isinstance(pcfg.get("executors"), dict)
+                else [],
+                "workspace": (pcfg.get("runtime") or {}).get("workspace") if isinstance(pcfg.get("runtime"), dict) else None,
+                "icon_source": icon.rel_path if icon else None,
+                "icon_url": f"/api/project/icon?project={quote(pref.key, safe='')}&v={icon.digest}" if icon else None,
                 "active_count": sum(1 for t in tasks if t["status"] == "active"),
                 "needs_human_count": sum(1 for t in tasks if t["needs_human"]),
                 "tasks": tasks,

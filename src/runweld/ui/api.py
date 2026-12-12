@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import threading
 from typing import Any
 
@@ -151,11 +154,54 @@ def _run_cli_json(args: list[str], *, cwd: Path) -> Any:
 # ---------------------------------------------------------------------------
 
 def api_get_tools(runtime: AsyncOrchestratorRuntime) -> dict[str, Any]:
+    from runweld.state.schema import utc_now
+
     probes = runtime.run_sync(DEFAULT_REGISTRY.probe_all(), timeout=15.0)
+    git_path = shutil.which("git")
     return {
         "tools": [p.to_dict() for p in probes],
         "runners": DEFAULT_REGISTRY.describe_all(),
+        "health": {
+            "checked_at": utc_now(),
+            "git": {"available": bool(git_path), "path": git_path or "Not found"},
+            "api": {"connected": True, "host": "127.0.0.1"},
+        },
     }
+
+
+def api_pick_directory() -> dict[str, Any]:
+    """Open a native local folder picker dialog on macOS for selecting a Git repository."""
+    if sys.platform != "darwin":
+        raise RunweldError(
+            "picker-unavailable",
+            "Native folder picker is only available on macOS.",
+            "paste or type the local repository path directly",
+        )
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", 'POSIX path of (choose folder with prompt "Select a local Git repository folder")'],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RunweldError(
+            "picker-unavailable",
+            f"Could not open folder picker: {exc}",
+            "paste or type the local repository path directly",
+        ) from None
+    if proc.returncode != 0:
+        err = (proc.stderr or "").strip()
+        if "-128" in err or "User canceled" in err:
+            return {"ok": True, "cancelled": True, "path": ""}
+        raise RunweldError(
+            "picker-failed",
+            err or "Folder picker did not return a path.",
+            "paste or type the local repository path directly",
+        )
+    chosen = (proc.stdout or "").strip().rstrip("/")
+    return {"ok": True, "cancelled": False, "path": chosen}
 
 
 def api_test_tool(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:

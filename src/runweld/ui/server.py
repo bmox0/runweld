@@ -31,6 +31,7 @@ from runweld.ui.api import (
     api_get_project_knowledge,
     api_get_tools,
     api_onboard_project,
+    api_pick_directory,
     api_put_factory_config,
     api_put_project_config,
     api_put_project_env,
@@ -44,6 +45,7 @@ from runweld.ui.api import (
 from runweld.ui.daemon import clear_daemon_meta, daemon_status, start_daemon, stop_daemon, write_daemon_meta
 from runweld.ui.editor import PatchEditor
 from runweld.ui.evidence import IMAGE_TYPES, index_evidence, load_ui_task, read_commit_patch
+from runweld.ui.icons import discover_project_icon
 from runweld.ui.snapshot import build_global_snapshot
 
 UI_DIR = Path(__file__).resolve().parent
@@ -414,6 +416,27 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "bad-request", "message": msg})
                 return
 
+            if path == "/api/project/icon":
+                try:
+                    params = parse_qs(url.query, max_num_fields=4)
+                    project_key = params["project"][0]
+                    if "/" not in project_key:
+                        raise FileNotFoundError
+                    fname, slug = project_key.split("/", 1)
+                    pref = db.get_project_by_key(fname, slug)
+                    if pref is None or not pref.checkout.is_dir():
+                        raise FileNotFoundError
+                    icon = discover_project_icon(pref.checkout)
+                    if icon is None:
+                        raise FileNotFoundError
+                    headers = {"X-Content-Type-Options": "nosniff"}
+                    if icon.content_type == "image/svg+xml":
+                        headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+                    self._send_bytes(HTTPStatus.OK, icon.data, icon.content_type, headers)
+                except (KeyError, FileNotFoundError, OSError):
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "no-icon"})
+                return
+
             if path == "/api/evidence":
                 self._send_evidence(url.query)
                 return
@@ -468,6 +491,8 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     res = api_put_project_knowledge(body)
                 elif method == "POST" and path == "/api/projects/onboard":
                     res = api_onboard_project(body)
+                elif method == "POST" and path == "/api/fs/pick-directory":
+                    res = api_pick_directory()
                 elif method == "POST" and path == "/api/tasks":
                     res = api_create_task(runtime, body)
                 elif method == "POST" and path == "/api/tasks/chat":
