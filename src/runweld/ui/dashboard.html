@@ -609,8 +609,8 @@
 
     /* Stretched 10-Stage Pill Timeline (NO drop shadow on active) */
     .stage-timeline {
-      flex: none; display: flex; align-items: center; gap: 4px; padding: 5px;
-      border-radius: 13px; border: 1px solid var(--line); background: var(--b1); overflow-x: auto;
+      flex: none; display: flex; align-items: center; gap: 4px; padding: 2px 0;
+      border-radius: 0; border: 1px solid transparent; background: transparent; overflow-x: auto;
     }
     .stage-step {
       flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
@@ -618,11 +618,11 @@
       font-size: 11.5px; font-weight: 550; color: var(--muted); white-space: nowrap; overflow: hidden;
       transition: background .12s ease, border-color .12s ease, color .12s ease;
     }
-    .stage-arrow { flex: none; color: var(--faint); font-size: 14px; line-height: 1; user-select: none; }
-    .stage-step:hover { background: var(--b2); color: var(--c); }
-    .stage-step.done { color: var(--ok); background: color-mix(in srgb, var(--ok) 9%, transparent); }
-    .stage-step.current { color: var(--bl); background: color-mix(in srgb, var(--bl) 10%, transparent); }
-    .stage-step.human { color: var(--ac); background: color-mix(in srgb, var(--ac) 10%, transparent); }
+    .stage-arrow { flex: none; color: var(--c); opacity: .78; font-size: 14px; font-weight: 600; line-height: 1; user-select: none; }
+    .stage-step:hover { background: var(--b3); color: var(--c); }
+    .stage-step.done { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, var(--b1)); }
+    .stage-step.current { color: var(--bl); background: color-mix(in srgb, var(--bl) 12%, var(--b1)); }
+    .stage-step.human { color: var(--ac); background: color-mix(in srgb, var(--ac) 12%, var(--b1)); }
     .stage-step.skipped { color: var(--faint); border-style: dashed; border-color: var(--line); }
     .stage-step.selected { border-color: currentColor; background: color-mix(in srgb, currentColor 14%, var(--b1)); font-weight: 650; }
     .stage-step.upcoming.selected, .stage-step.closed.selected { color: var(--c); border-color: var(--line-strong); background: var(--b3); }
@@ -1195,6 +1195,17 @@
               <path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
             </svg>
             <span>Add repository</span>
+          </button>
+          <button type="button" class="icon-btn bordered"
+            :title="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+            :aria-label="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+            @click="toggleTheme">
+            <svg v-if="theme === 'dark'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+            </svg>
           </button>
         </div>
       </header>
@@ -2285,6 +2296,9 @@
                       </svg>
                     </button>
                   </div>
+                  <div v-else-if="loading" class="project-hero-sub">
+                    <div class="skel-line" style="width:240px;height:12px;"></div>
+                  </div>
                 </div>
               </div>
               <div class="project-hero-actions">
@@ -2390,9 +2404,112 @@
         <div class="overview-scroll-body scroll-thin" @scroll.passive="onOverviewScroll">
         <div class="overview-wrap">
 
-          <div v-if="loading" class="empty-state-card" role="status" aria-live="polite">
-            <div class="rw-spinner" aria-hidden="true"></div>
+          <div v-if="loading" class="task-group" role="status" aria-live="polite" aria-busy="true">
             <span class="sr-only">Loading workspace…</span>
+            <div style="display:flex;align-items:center;gap:8px;padding:4px 6px;">
+              <div class="skel-line" style="width:110px;height:14px;"></div>
+            </div>
+
+            <!-- All Projects Skeleton (Cards / Table) -->
+            <template v-if="!selectedProjectKey">
+              <div v-if="projectViewMode === 'cards'" class="project-cards-grid">
+                <div v-for="i in 3" :key="'ps-' + i" class="project-dir-card" style="cursor:default;pointer-events:none;">
+                  <div class="project-dir-head">
+                    <div class="project-dir-left">
+                      <div class="skel-line" style="width:44px;height:44px;border-radius:11px;flex:none;"></div>
+                      <div style="flex:1;display:flex;flex-direction:column;gap:7px;">
+                        <div class="skel-line" style="width:58%;height:15px;"></div>
+                        <div class="skel-line" style="width:36%;height:18px;border-radius:999px;"></div>
+                      </div>
+                    </div>
+                    <div class="skel-line" style="width:30px;height:30px;border-radius:999px;flex:none;"></div>
+                  </div>
+                  <div class="skel-line" style="width:82%;height:11px;"></div>
+                  <div class="project-dir-stats-grid">
+                    <div v-for="j in 3" :key="'psc-' + j" class="project-stat-item">
+                      <div class="skel-line" style="width:52px;height:10px;"></div>
+                      <div class="skel-line" style="width:76px;height:12px;"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="task-table-wrap">
+                <table class="task-table">
+                  <thead>
+                    <tr>
+                      <th style="width:36%">Project</th>
+                      <th style="width:14%">Branch</th>
+                      <th style="width:15%">Waiting</th>
+                      <th style="width:15%">In Progress</th>
+                      <th style="width:14%">Completed</th>
+                      <th style="width:6%"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="i in 4" :key="'pt-' + i" style="cursor:default;">
+                      <td>
+                        <div style="display:flex;align-items:center;gap:10px;">
+                          <div class="skel-line" style="width:28px;height:28px;border-radius:7px;flex:none;"></div>
+                          <div style="flex:1;display:flex;flex-direction:column;gap:5px;">
+                            <div class="skel-line" style="width:44%;height:13px;"></div>
+                            <div class="skel-line" style="width:72%;height:10px;"></div>
+                          </div>
+                        </div>
+                      </td>
+                      <td><div class="skel-line" style="width:64px;height:12px;"></div></td>
+                      <td><div class="skel-line" style="width:82px;height:12px;"></div></td>
+                      <td><div class="skel-line" style="width:82px;height:12px;"></div></td>
+                      <td><div class="skel-line" style="width:82px;height:12px;"></div></td>
+                      <td style="text-align:right;"><div class="skel-line" style="width:28px;height:28px;border-radius:999px;margin-left:auto;"></div></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+
+            <!-- Project Tasks Skeleton (Cards / Table) -->
+            <template v-else>
+              <div v-if="viewMode === 'cards'" class="task-cards-grid">
+                <div v-for="i in 3" :key="'ts-' + i" class="task-card" style="cursor:default;pointer-events:none;min-height:124px;">
+                  <div class="task-card-head">
+                    <div class="skel-line" style="width:66%;height:14px;"></div>
+                    <div class="skel-line" style="width:64px;height:20px;border-radius:999px;"></div>
+                  </div>
+                  <div class="skel-line" style="width:88%;height:11px;"></div>
+                  <div class="task-card-foot">
+                    <div class="skel-line" style="width:86px;height:11px;"></div>
+                    <div class="skel-line" style="width:62px;height:11px;"></div>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="task-table-wrap">
+                <table class="task-table">
+                  <thead>
+                    <tr>
+                      <th style="width:42%">Task</th>
+                      <th style="width:16%">Stage</th>
+                      <th style="width:18%">Branch</th>
+                      <th style="width:12%">Status</th>
+                      <th style="width:12%">Created</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="i in 4" :key="'tt-' + i" style="cursor:default;">
+                      <td>
+                        <div style="display:flex;flex-direction:column;gap:6px;">
+                          <div class="skel-line" style="width:58%;height:13px;"></div>
+                          <div class="skel-line" style="width:34%;height:10px;"></div>
+                        </div>
+                      </td>
+                      <td><div class="skel-line" style="width:74px;height:18px;border-radius:999px;"></div></td>
+                      <td><div class="skel-line" style="width:96px;height:12px;"></div></td>
+                      <td><div class="skel-line" style="width:68px;height:18px;border-radius:999px;"></div></td>
+                      <td><div class="skel-line" style="width:64px;height:12px;"></div></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
           </div>
 
           <!-- ALL PROJECTS: Collapsible Factory Groups with Project Cards / Table -->
