@@ -211,7 +211,10 @@ def commit_file(rel, content, msg):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
     subprocess.run(["git", "add", rel], check=True)
-    subprocess.run(["git", "commit", "-m", msg, "--", rel], check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", "commit", "-m", msg, "--", rel],
+        check=True,
+    )
     return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 
 if "Implementer Brief" in prompt:
