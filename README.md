@@ -37,27 +37,31 @@ To update later, run `runweld admin update cli`.
 From a local Runweld source checkout, run `./scripts/install-runweld`.
 [Installation and updates](docs/cli.md#update-the-cli)
 
-### 2. Initialize a factory & onboard a repository (zero repo footprint)
+### 2. Initialize or clone a factory & onboard a repository (zero repo footprint)
 
-Create one or more git-backed factory repositories (for example, `work` and `personal`) to hold project configs, agent instructions (`AGENTS.md`), and accumulated lessons (`lessons.md`) outside your target codebases:
+All factories live under a single unified directory (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`). Create a new factory or clone an existing remote one:
 
 ```sh
-runweld factory init personal ~/repos/personal-factory \
-  --primary-provider anthropic --primary-model claude-opus-4 \
-  --secondary-provider anthropic --secondary-model claude-sonnet-4
+# Create a new factory under <factories_root>/personal:
+runweld factory init personal \
+  --primary-provider codex --primary-model gpt-5.4 \
+  --secondary-provider codex --secondary-model gpt-5.4-mini
+
+# Or clone an existing factory repo on a new laptop or server:
+runweld factory clone work git@github.com:org/work-factory.git
 ```
 
-Then onboard any Git checkout with **zero files written inside the target repository** (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits):
+Then onboard (or link) any Git checkout with **zero files written inside the target repository** (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits):
 
 ```sh
 cd ~/src/reports
-runweld project onboard --factory personal
+runweld project onboard --factory personal   # or: runweld project link --factory work
 ```
 
-- **Tracked in your factory repo:** `factory.toml`, `shared/lessons.md`, and `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
+- **Tracked in your factory repo (`<factories_root>/<name>/`):** `factory.toml`, `shared/lessons.md`, and `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
 - **Kept machine-local (`~/.local/state/runweld/`):** `runweld.db` (SQLite WAL), external worktrees (`trees/`), task drafts (`tasks/`), `0600` local test credentials (`local/`), and UI daemon metadata.
 - **Kept in the target repo:** only product code and product specs (`docs/spec/`, `CONTEXT.md`, `docs/adr/`).
-[Checkout configuration](workflow/run-file/references/project-config.md)
+[Factory setup and onboarding](workflow/run-file/references/project-config.md)
 
 ### 3. Run a task
 

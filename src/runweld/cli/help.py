@@ -27,7 +27,7 @@ Start here:
 
 Base commands (13):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
-  factory      Manage git-backed factory knowledge repos (`init`, `add`, `list`, `show`, `remove`)
+  factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
   next         Route to what is due next (auto-detects task in worktree or summarizes globally)
   task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `handoff`, `complete`, `cancel`)
@@ -52,29 +52,41 @@ Workflow stages (9, strictly ordered by State Machine):
   finish       Stage 9: merge / PR & cleanup (`apply|link|confirm|cleanup|guide`)
 
 Examples:
-  runweld factory init personal ~/repos/personal-factory
+  runweld factory root
+  runweld factory init personal
+  runweld factory clone work git@github.com:org/work-factory.git
   runweld project onboard --factory personal
-  runweld admin profile add codex --primary-provider codex --primary-model o3 --secondary-provider codex --secondary-model o4-mini --default
+  runweld project link --factory work
+  runweld admin profile add codex --primary-provider codex --primary-model gpt-5.4 --secondary-provider codex --secondary-model gpt-5.4-mini --default
   runweld admin profile list
   runweld admin profile use codex --project
   runweld task start report-search --goal "Find reports by title" --profile codex
   runweld session report-search
   runweld next report-search --details
   runweld ui
+  runweld help guide install
   runweld help plan approve
 """
 
 AGENT_HELP = """# Runweld v9 Agent Guide
 
 1. Always start or resume with `runweld next [TASK_ID] [--details] [--json]`.
-2. Target repositories stay zero-footprint (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits).
-   - Project configs, `AGENTS.md`, and `lessons.md` live in your git-backed Factory repository.
-   - Isolated task worktrees, artifacts, local secrets, and SQLite WAL state live under `$RUNWELD_STATE_DIR` (`~/.local/state/runweld`).
+2. Three-layer storage model (zero target-repo footprint — no `runweld.lock`, no `.runweld/`, no `.gitignore` edits):
+   - **CLI engine (`runweld`)**: installed program only; never stores user factory configs.
+   - **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL `runweld.db`, isolated task worktrees (`trees/`), local run history (`tasks/`), `0600` test credentials (`local/`), and UI daemon metadata. Machine-specific and never committed to Git.
+   - **Unified portable factories (`factories_root`, default `~/.local/state/runweld/factories` or `$RUNWELD_FACTORIES_DIR`)**: each factory lives in `<factories_root>/<name>/` with `factory.toml`, `shared/lessons.md`, and `projects/<slug>/{{project.toml,AGENTS.md,lessons.md}}` (portable across laptops and servers, zero machine-local paths).
    - Product specs (`docs/spec/`), `CONTEXT.md`, and ADRs stay inside the target repository with the code.
-3. First-time setup & project onboarding (`runweld help guide factory`):
-   - Init or register a factory: `runweld factory init <name> <path> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2` (or `runweld factory add <name> <path>`).
-   - Preview onboarding in a repo: `runweld project onboard --check` (read-only; confirm checks & executors with the human).
-   - Apply onboarding: `runweld project onboard --factory <name>` (or `runweld project link --factory <name>` on another machine).
+3. Installing or setting up a factory & onboarding projects (`runweld help guide install` / `runweld help guide factory`):
+   - When the human asks to "install/set up a factory" on this machine or server:
+     a. Inspect the unified storage root with `runweld factory root` (change via `runweld factory root <path>` if the human prefers a custom folder).
+     b. Ask whether to **create a new factory** or **clone an existing remote factory repo**:
+        - Clone existing (reproducible server/laptop setup): `runweld factory clone <name> <git-url>` (clones into `<factories_root>/<name>`, validates `factory.toml`, registers it, and lists `defined_projects`).
+        - Create new: probe installed runners with `runweld tools check`, confirm primary/secondary provider & model with the human, then run `runweld factory init <name> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2` (defaults to `<factories_root>/<name>`).
+        - Register an already-cloned folder outside `factories_root`: `runweld factory add <name> <path>`.
+     c. Link or onboard repositories:
+        - If the cloned factory already defines projects (`runweld factory show <name>`), run `runweld project link --factory <name>` inside each local repo checkout (auto-matches by `git remote`).
+        - For a brand-new repository, run `runweld project onboard --check` (read-only; confirm checks & executors with the human), then `runweld project onboard --factory <name>`.
+     d. Start or open the dashboard via `runweld ui` so the human can manage tasks visually.
    - Knowledge & secrets: edit `<factory>/projects/<slug>/AGENTS.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
    - Executor profiles: manage named presets in `factory.toml` via `runweld admin profile list|add|use` and start tasks with `runweld task start <id> --goal "..." --profile <name>`.
 4. Stages are strictly enforced in order:

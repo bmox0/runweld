@@ -130,7 +130,12 @@ def _run_cli_sync(args: list[str], *, cwd: Path) -> tuple[int, str, str]:
     from runweld.runners.base import clean_subprocess_env
 
     bin_path = str((package_repo_root() / "bin" / "runweld").resolve())
-    env = clean_subprocess_env({"RUNWELD_STATE_DIR": os.environ["RUNWELD_STATE_DIR"]} if os.environ.get("RUNWELD_STATE_DIR") else None)
+    overrides: dict[str, str] = {}
+    if os.environ.get("RUNWELD_STATE_DIR"):
+        overrides["RUNWELD_STATE_DIR"] = os.environ["RUNWELD_STATE_DIR"]
+    if os.environ.get("RUNWELD_FACTORIES_DIR"):
+        overrides["RUNWELD_FACTORIES_DIR"] = os.environ["RUNWELD_FACTORIES_DIR"]
+    env = clean_subprocess_env(overrides or None)
     proc = subprocess.run(
         [bin_path, *args],
         cwd=str(cwd),
@@ -169,17 +174,26 @@ def api_get_tools(runtime: AsyncOrchestratorRuntime) -> dict[str, Any]:
     }
 
 
-def api_pick_directory() -> dict[str, Any]:
-    """Open a native local folder picker dialog on macOS for selecting a Git repository."""
+_PICKER_PROMPTS = {
+    "repo": "Select a local Git repository folder",
+    "factories_root": "Select the unified directory for Runweld factories",
+    "factory": "Select an existing Runweld factory folder",
+}
+
+
+def api_pick_directory(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Open a native local folder picker dialog on macOS."""
     if sys.platform != "darwin":
         raise RunweldError(
             "picker-unavailable",
             "Native folder picker is only available on macOS.",
-            "paste or type the local repository path directly",
+            "paste or type the local path directly",
         )
+    kind = str((body or {}).get("kind") or "repo").strip()
+    prompt = _PICKER_PROMPTS.get(kind, _PICKER_PROMPTS["repo"])
     try:
         proc = subprocess.run(
-            ["osascript", "-e", 'POSIX path of (choose folder with prompt "Select a local Git repository folder")'],
+            ["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -416,6 +430,85 @@ def api_put_project_knowledge(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "project": pref.key, **load_project_knowledge(pref)}
 
 
+def api_put_factories_root(body: dict[str, Any]) -> dict[str, Any]:
+    if body.get("reset"):
+        db.set_factories_root(None)
+    else:
+        raw = str(body.get("path") or "").strip()
+        if not raw:
+            raise RunweldError("missing-path", "factories_root path is required (or pass reset: true)")
+        db.set_factories_root(Path(raw))
+    froot, source = db.get_factories_root()
+    return {"ok": True, "factories_root": str(froot), "source": source}
+
+
+def api_init_factory(body: dict[str, Any]) -> dict[str, Any]:
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise RunweldError("missing-name", "factory name is required")
+    args = ["factory", "init", name]
+    custom_path = str(body.get("path") or "").strip()
+    if custom_path:
+        args.append(custom_path)
+    primary = body.get("primary") or {}
+    secondary = body.get("secondary") or {}
+    if isinstance(primary, dict):
+        if primary.get("provider"):
+            args.extend(["--primary-provider", str(primary["provider"]).strip()])
+        if primary.get("model"):
+            args.extend(["--primary-model", str(primary["model"]).strip()])
+        if primary.get("effort"):
+            args.extend(["--primary-effort", str(primary["effort"]).strip()])
+    if isinstance(secondary, dict):
+        if secondary.get("provider"):
+            args.extend(["--secondary-provider", str(secondary["provider"]).strip()])
+        if secondary.get("model"):
+            args.extend(["--secondary-model", str(secondary["model"]).strip()])
+        if secondary.get("effort"):
+            args.extend(["--secondary-effort", str(secondary["effort"]).strip()])
+    return _run_cli_json(args, cwd=Path.cwd())
+
+
+def api_clone_factory(body: dict[str, Any]) -> dict[str, Any]:
+    name = str(body.get("name") or "").strip()
+    url = str(body.get("url") or "").strip()
+    if not name or not url:
+        raise RunweldError("missing-fields", "both factory `name` and `url` are required")
+    args = ["factory", "clone", name, url]
+    custom_path = str(body.get("path") or "").strip()
+    if custom_path:
+        args.append(custom_path)
+    branch = str(body.get("branch") or "").strip()
+    if branch:
+        args.extend(["--branch", branch])
+    return _run_cli_json(args, cwd=Path.cwd())
+
+
+def api_add_factory(body: dict[str, Any]) -> dict[str, Any]:
+    name = str(body.get("name") or "").strip()
+    path = str(body.get("path") or "").strip()
+    if not name or not path:
+        raise RunweldError("missing-fields", "both factory `name` and `path` are required")
+    return _run_cli_json(["factory", "add", name, path], cwd=Path.cwd())
+
+
+def api_link_project(body: dict[str, Any]) -> dict[str, Any]:
+    repo_path = Path(str(body.get("path") or "")).expanduser().resolve()
+    factory_name = str(body.get("factory") or "").strip()
+    slug = str(body.get("slug") or "").strip()
+    if not repo_path.is_dir():
+        raise RunweldError("bad-path", f"directory does not exist: {repo_path}")
+    args = ["project", "link"]
+    if factory_name:
+        args.extend(["--factory", factory_name])
+    if slug:
+        args.extend(["--slug", slug])
+    res = _run_cli_json(args, cwd=repo_path)
+    if isinstance(res, dict) and not res.get("project") and res.get("key"):
+        res["project"] = res["key"]
+    return res
+
+
 def api_onboard_project(body: dict[str, Any]) -> dict[str, Any]:
     repo_path = Path(str(body.get("path") or "")).expanduser().resolve()
     factory_name = str(body.get("factory") or "").strip()
@@ -433,7 +526,10 @@ def api_onboard_project(body: dict[str, Any]) -> dict[str, Any]:
         args.extend(["--full-check", str(ck)])
     for ck in body.get("required_checks") or []:
         args.extend(["--required-check", str(ck)])
-    return _run_cli_json(args, cwd=repo_path)
+    res = _run_cli_json(args, cwd=repo_path)
+    if isinstance(res, dict) and not res.get("project") and res.get("key"):
+        res["project"] = res["key"]
+    return res
 
 
 # ---------------------------------------------------------------------------

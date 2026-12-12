@@ -9,7 +9,14 @@ import sqlite3
 from typing import Any, Callable, Iterator
 
 from runweld.errors import RunweldError
-from runweld.factory.models import FactoryRef, ProjectRef, TaskRef, db_path
+from runweld.factory.models import (
+    FactoryRef,
+    ProjectRef,
+    TaskRef,
+    db_path,
+    default_factories_root,
+    factories_root_from_env,
+)
 from runweld.state.schema import SCHEMA_VERSION, utc_now
 
 SCHEMA_SQL = """
@@ -165,6 +172,45 @@ def readonly(db_file: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 def _row_to_factory(row: sqlite3.Row) -> FactoryRef:
     return FactoryRef(name=row["name"], root=Path(row["path"]))
+
+
+def get_setting(key: str, *, db_file: Path | None = None) -> str | None:
+    with readonly(db_file) as conn:
+        row = conn.execute("SELECT value FROM schema_meta WHERE key = ?", (f"setting:{key}",)).fetchone()
+    return str(row["value"]) if row is not None else None
+
+
+def set_setting(key: str, value: str | None, *, db_file: Path | None = None) -> None:
+    full_key = f"setting:{key}"
+    with transaction(db_file) as conn:
+        if value is None or not str(value).strip():
+            conn.execute("DELETE FROM schema_meta WHERE key = ?", (full_key,))
+        else:
+            conn.execute(
+                "INSERT INTO schema_meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (full_key, str(value).strip()),
+            )
+
+
+def get_factories_root(*, db_file: Path | None = None) -> tuple[Path, str]:
+    """Return `(factories_root_path, source)` where source is `env`, `configured`, or `default`."""
+    env_root = factories_root_from_env()
+    if env_root is not None:
+        return env_root, "env"
+    stored = get_setting("factories_root", db_file=db_file)
+    if stored:
+        return Path(stored).expanduser().resolve(), "configured"
+    return default_factories_root(), "default"
+
+
+def set_factories_root(path: Path | None, *, db_file: Path | None = None) -> Path:
+    if path is None:
+        set_setting("factories_root", None, db_file=db_file)
+        return default_factories_root()
+    resolved = path.expanduser().resolve()
+    set_setting("factories_root", str(resolved), db_file=db_file)
+    return resolved
 
 
 def _row_to_project(row: sqlite3.Row) -> ProjectRef:

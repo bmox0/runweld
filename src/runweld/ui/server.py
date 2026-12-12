@@ -23,6 +23,8 @@ from runweld.state import db
 from runweld.state.store import infer_task_from_cwd, resolve_project_ref, resolve_task_ref
 from runweld.ui.api import (
     AsyncOrchestratorRuntime,
+    api_add_factory,
+    api_clone_factory,
     api_create_task,
     api_get_attempt_log,
     api_get_factory_config,
@@ -30,8 +32,11 @@ from runweld.ui.api import (
     api_get_project_env,
     api_get_project_knowledge,
     api_get_tools,
+    api_init_factory,
+    api_link_project,
     api_onboard_project,
     api_pick_directory,
+    api_put_factories_root,
     api_put_factory_config,
     api_put_project_config,
     api_put_project_env,
@@ -481,6 +486,14 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 body = self._read_json_body()
                 if method == "POST" and path == "/api/tools/test":
                     res = api_test_tool(runtime, body)
+                elif method == "PUT" and path == "/api/settings/factories-root":
+                    res = api_put_factories_root(body)
+                elif method == "POST" and path == "/api/factories/init":
+                    res = api_init_factory(body)
+                elif method == "POST" and path == "/api/factories/clone":
+                    res = api_clone_factory(body)
+                elif method == "POST" and path == "/api/factories/add":
+                    res = api_add_factory(body)
                 elif method == "PUT" and path == "/api/factory/config":
                     res = api_put_factory_config(body)
                 elif method == "PUT" and path == "/api/project/config":
@@ -491,8 +504,10 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     res = api_put_project_knowledge(body)
                 elif method == "POST" and path == "/api/projects/onboard":
                     res = api_onboard_project(body)
+                elif method == "POST" and path == "/api/projects/link":
+                    res = api_link_project(body)
                 elif method == "POST" and path == "/api/fs/pick-directory":
-                    res = api_pick_directory()
+                    res = api_pick_directory(body)
                 elif method == "POST" and path == "/api/tasks":
                     res = api_create_task(runtime, body)
                 elif method == "POST" and path == "/api/tasks/chat":

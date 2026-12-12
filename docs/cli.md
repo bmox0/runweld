@@ -2,7 +2,7 @@
 
 Runweld v9 uses a **Global Factory** model with a strict **stage-first tree** (`runweld <base|stage> <action> [subaction]`) covering **16 top-level commands** (7 base commands + 9 ordered workflow stages) and **zero footprint in target repositories** (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits).
 
-- **Factory Git repo(s)** (e.g. `~/repos/work-factory`, `~/repos/personal-factory`): store long-lived `factory.toml`, `shared/lessons.md`, and per-project `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
+- **Unified portable factories** (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`): each factory lives in `<factories_root>/<name>/` (optionally its own Git repository) storing `factory.toml`, `shared/lessons.md`, and per-project `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
 - **Machine-local runtime** (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`): stores `runweld.db` (SQLite WAL), external task worktrees (`trees/`), task working files (`tasks/`), machine-local test credentials (`local/`), and UI daemon metadata (`daemon.json`).
 - **Target repositories**: remain clean; only product code and product documentation (`docs/spec/`, `CONTEXT.md`, `docs/adr/`) live there.
 
@@ -11,7 +11,7 @@ Inside a task worktree, both project and `TASK_ID` are auto-detected from `cwd`.
 ## Base commands (7)
 
 - `runweld help [PATH...]` — uniform terminal help (`help <cmd> [sub]` == `<cmd> [sub] --help`), `help agents`, `help guide <topic>`, `help role <implementer|reviewer|judge>`
-- `runweld factory init|add|list|show|remove` — initialize, register, inspect, or unregister git-backed factory knowledge repositories
+- `runweld factory root|init|clone|add|list|show|remove` — configure the unified factories directory, initialize or clone git-backed factory knowledge repositories, or inspect/unregister them
 - `runweld project onboard|link|unlink|list|show|secrets|lesson` — onboard or link Git checkouts into a factory (zero files written to target repo), manage `0600` local test credentials (`secrets`), and record institutional lessons (`lesson add|list`)
 - `runweld next [TASK_ID] [-p PROJECT] [--details] [--json]` — progressive-disclosure router showing current stage, effective executors, ready parallel actions, factory knowledge (`AGENTS.md`, `lessons.md`), and verbatim stage instructions; outside a repo, summarizes active work globally
 - `runweld task start|list|status|setup|path|handoff|complete|cancel` — manage isolated tasks, external worktrees, per-task `run.toml`, herdr/session build handoff, and early closure
@@ -32,8 +32,10 @@ Inside a task worktree, both project and `TASK_ID` are auto-detected from `cwd`.
 
 ## Start or resume a task
 
-- Initialize a factory: `runweld factory init work ~/repos/work-factory --primary-provider ... --primary-model ... --secondary-provider ... --secondary-model ...`
-- Onboard a repo (zero files written to repo): `runweld project onboard --factory work`
+- Inspect or set the unified factories directory: `runweld factory root [PATH | --reset]`
+- Initialize a factory (default `<factories_root>/<name>`): `runweld factory init work --primary-provider ... --primary-model ... --secondary-provider ... --secondary-model ...`
+- Clone an existing factory on a new machine/server: `runweld factory clone work <git-url>`
+- Onboard or link a repo (zero files written to repo): `runweld project onboard --factory work` (or `runweld project link --factory work`)
 - Start a task: `runweld task start <id> --goal "<goal>" [--bug]`
 - List active tasks (project-scoped in a repo, global outside): `runweld task list [--all] [--all-projects]`
 - Inspect what is due next: `runweld next [TASK_ID] [--details] [--json]`

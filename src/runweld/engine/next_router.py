@@ -466,7 +466,8 @@ def cmd_next(args: Any) -> int:
             factories = db.list_factories()
             actions: list[dict[str, Any]] = []
             if not factories:
-                actions.append(_act("run", "Initialize a factory repository first", command="runweld factory init <name> <path>"))
+                actions.append(_act("run", "Initialize a new factory in the unified factories directory", command="runweld factory init personal"))
+                actions.append(_act("run", "Or clone an existing remote factory repository", command="runweld factory clone <name> <git-url>"))
             else:
                 actions.append(_act("run", "Inspect onboarding requirements for this repository", command="runweld project onboard --check"))
                 actions.append(_act("ask", "Onboard or link this repository into a factory (zero files written to repo)", command="runweld project onboard", checkpoint="onboard"))
@@ -475,10 +476,12 @@ def cmd_next(args: Any) -> int:
                 onboard_guide = read_guide_file(onboard_guide_ref)
             except RunweldError:
                 onboard_guide = None
+            froot, _ = db.get_factories_root()
             payload = {
                 "scope": "project",
                 "project": str(repo),
                 "stage": "onboard",
+                "factories_root": str(froot),
                 "actions": actions,
                 "guide_source": onboard_guide_ref,
                 "guide": onboard_guide,
@@ -493,11 +496,16 @@ def cmd_next(args: Any) -> int:
                 onboard_guide = read_guide_file(onboard_guide_ref)
             except RunweldError:
                 onboard_guide = None
+            froot, _ = db.get_factories_root()
             payload = {
                 "scope": "global",
+                "factories_root": str(froot),
                 "factories": [],
                 "tasks": [],
-                "actions": [_act("run", "Initialize your first Runweld factory repository", command="runweld factory init personal ~/repos/personal-factory")],
+                "actions": [
+                    _act("run", "Initialize your first Runweld factory in the unified factories directory", command="runweld factory init personal"),
+                    _act("run", "Or clone an existing factory repository from Git", command="runweld factory clone work <git-url>"),
+                ],
                 "guide_source": onboard_guide_ref,
                 "guide": onboard_guide,
             }

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
+import subprocess
 from typing import Any
 
 from runweld import __version__
@@ -123,12 +125,49 @@ def _extract_executors(args: Any, prev: dict[str, Any] | None = None) -> dict[st
 
 
 # ---------------------------------------------------------------------------
-# factory {init|add|list|show|remove}
+# factory {root|init|clone|add|list|show|remove}
 # ---------------------------------------------------------------------------
+
+def cmd_factory_root(args: Any) -> int:
+    if getattr(args, "reset", False):
+        updated = db.set_factories_root(None)
+        froot, source = db.get_factories_root()
+        payload = {
+            "factories_root": str(froot),
+            "source": source,
+            "reset": True,
+            "configured": str(updated),
+        }
+        lines = [f"Reset factories root to default: {froot} ({source})"]
+        return _emit(payload, as_json=args.json, lines=lines)
+    if getattr(args, "path", None):
+        updated = db.set_factories_root(Path(args.path))
+        froot, source = db.get_factories_root()
+        payload = {
+            "factories_root": str(froot),
+            "source": source,
+            "configured": str(updated),
+        }
+        lines = [f"Set factories root: {updated}"]
+        if source == "env":
+            lines.append(f"Note: $RUNWELD_FACTORIES_DIR overrides this setting ({froot}).")
+        return _emit(payload, as_json=args.json, lines=lines)
+    froot, source = db.get_factories_root()
+    payload = {
+        "factories_root": str(froot),
+        "source": source,
+        "exists": froot.is_dir(),
+    }
+    return _emit(payload, as_json=args.json, lines=[f"Factories root: {froot} ({source})"])
+
 
 def cmd_factory_init(args: Any) -> int:
     name = validate_slug(args.name, "factory")
-    root = Path(args.path).expanduser().resolve()
+    if getattr(args, "path", None):
+        root = Path(args.path).expanduser().resolve()
+    else:
+        froot, _ = db.get_factories_root()
+        root = (froot / name).resolve()
     fref = FactoryRef(name=name, root=root)
 
     existing_cfg = read_factory_config(fref, required=False) or {}
@@ -166,6 +205,94 @@ def cmd_factory_init(args: Any) -> int:
         lines.append(
             f"  defaults: primary={_fmt_executor(executors['primary'])} · secondary={_fmt_executor(executors['secondary'])}"
         )
+    return _emit(payload, as_json=args.json, lines=lines)
+
+
+def cmd_factory_clone(args: Any) -> int:
+    name = validate_slug(args.name, "factory")
+    url = require_single_line(require_nonempty(args.url, "url"), "url")
+    if db.get_factory(name) is not None:
+        raise RunweldError(
+            "factory-exists",
+            f"factory {name!r} is already registered",
+            f"use a different name or run `runweld factory remove {name}` first",
+        )
+    if getattr(args, "path", None):
+        target = Path(args.path).expanduser().resolve()
+    else:
+        froot, _ = db.get_factories_root()
+        target = (froot / name).resolve()
+
+    existed_before = target.exists()
+    if existed_before:
+        if target.is_dir() and any(target.iterdir()):
+            if (target / "factory.toml").is_file():
+                raise RunweldError(
+                    "factory-dir-exists",
+                    f"directory {target} already contains a factory.toml",
+                    f"register the existing checkout with `runweld factory add {name} {target}`",
+                )
+            raise RunweldError(
+                "factory-dir-not-empty",
+                f"target directory {target} already exists and is not empty",
+                "choose an empty destination path or remove the existing directory",
+            )
+        if not target.is_dir():
+            raise RunweldError(
+                "bad-factory-path",
+                f"target path {target} exists and is not a directory",
+                "choose a directory path under your factories root",
+            )
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["git", "clone"]
+    branch = getattr(args, "branch", None)
+    if branch:
+        cmd.extend(["--branch", require_single_line(branch, "--branch")])
+    cmd.extend([url, str(target)])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        if not existed_before and target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        detail = (proc.stderr or proc.stdout or "").strip() or f"git clone exited {proc.returncode}"
+        raise RunweldError("git-clone-failed", f"failed to clone factory {name!r}: {detail}", "check the Git URL, credentials, and branch")
+
+    fref = FactoryRef(name=name, root=target)
+    try:
+        cfg = read_factory_config(fref, required=True)
+    except RunweldError:
+        if not existed_before and target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        raise RunweldError(
+            "missing-factory-config",
+            f"cloned repository from {url!r} does not contain factory.toml",
+            f"clone a Runweld factory repo or initialize a new one with `runweld factory init {name}`",
+        ) from None
+
+    registered = db.register_factory(name, target)
+    defined = list_factory_project_configs(registered)
+    defined_summary = [
+        {"slug": d.get("slug", ""), "remote": d.get("remote", "")}
+        for d in defined
+        if d.get("slug")
+    ]
+    payload = {
+        "name": registered.name,
+        "path": str(registered.root),
+        "url": url,
+        "config": str(registered.config_path),
+        "settings": cfg,
+        "defined_projects": defined_summary,
+    }
+    lines = [
+        f"Cloned and registered factory `{registered.name}` -> {registered.root}",
+        f"  config:  {registered.config_path}",
+    ]
+    if defined_summary:
+        lines.append("  defined: " + ", ".join(p["slug"] for p in defined_summary))
+        lines.append(f"  next:    cd <repo-checkout> && runweld project link --factory {registered.name}")
+    else:
+        lines.append(f"  next:    cd <repo-checkout> && runweld project onboard --factory {registered.name}")
     return _emit(payload, as_json=args.json, lines=lines)
 
 

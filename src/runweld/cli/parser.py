@@ -81,36 +81,54 @@ def build_parser() -> TreeParser:
     p_help.add_argument("path", nargs="*", metavar="PATH", help="command path, `agents`, `guide <topic>`, or `role <name>`")
     p_help.set_defaults(handler=lambda a: cmd_help(root, a))
 
-    # 2. factory {init|add|list|show|remove}
+    # 2. factory {root|init|clone|add|list|show|remove}
     p_fac = top.add_parser(
         "factory",
         help="manage git-backed factory knowledge repositories",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Factory repository layout (git-tracked, portable across machines):
-  <factory>/
-    factory.toml                     # default executors & cleanup settings
-    shared/lessons.md                # shared lessons for all projects
-    projects/<slug>/project.toml     # remote, checks, runtime, finish, executor overrides
-    projects/<slug>/AGENTS.md        # project agent instructions (zero target-repo footprint)
-    projects/<slug>/lessons.md       # accumulated lessons for this project
+        epilog="""Unified factories root (default ~/.local/state/runweld/factories, or $RUNWELD_FACTORIES_DIR):
+  <factories_root>/
+    <name>/
+      factory.toml                     # default executors, profiles & cleanup settings
+      shared/lessons.md                # shared lessons for all projects
+      projects/<slug>/project.toml     # remote, checks, runtime, finish, executor overrides
+      projects/<slug>/AGENTS.md        # project agent instructions (zero target-repo footprint)
+      projects/<slug>/lessons.md       # accumulated lessons for this project
 
 Examples:
-  runweld factory init personal ~/repos/personal-factory \\
-    --primary-provider anthropic --primary-model claude-opus-4 \\
-    --secondary-provider anthropic --secondary-model claude-sonnet-4
-  runweld factory add work ~/repos/work-factory
+  runweld factory root                                      # inspect unified factories directory
+  runweld factory root ~/Documents/Runweld                  # optional custom directory for factories
+  runweld factory init personal \\
+    --primary-provider codex --primary-model gpt-5.4 \\
+    --secondary-provider codex --secondary-model gpt-5.4-mini
+  runweld factory clone work git@github.com:org/work-factory.git
+  runweld factory add custom ~/custom-factory               # register an existing local clone
   runweld factory list
   runweld factory show personal
   runweld help guide factory""",
     )
     s_fac = p_fac.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
-    p_fac_init = s_fac.add_parser("init", help="initialize a factory repository directory and register it")
+    p_fac_root = s_fac.add_parser("root", help="inspect or configure the unified factories storage directory")
+    p_fac_root.add_argument("path", nargs="?", metavar="PATH", help="set the unified directory where factories are created/cloned")
+    p_fac_root.add_argument("--reset", action="store_true", help="reset back to default ($RUNWELD_STATE_DIR/factories)")
+    _add_json(p_fac_root)
+    p_fac_root.set_defaults(handler=factory.cmd_factory_root)
+
+    p_fac_init = s_fac.add_parser("init", help="initialize a factory repository (default: <factories_root>/<name>) and register it")
     p_fac_init.add_argument("name", metavar="NAME", help="lowercase factory name (e.g. work, personal)")
-    p_fac_init.add_argument("path", metavar="PATH", help="path to the factory repository directory")
+    p_fac_init.add_argument("path", nargs="?", metavar="PATH", help="optional custom path (defaults to <factories_root>/<name>)")
     _add_executor_flags(p_fac_init)
     _add_json(p_fac_init)
     p_fac_init.set_defaults(handler=factory.cmd_factory_init)
+
+    p_fac_clone = s_fac.add_parser("clone", help="clone a remote git factory repo into <factories_root>/<name> and register it")
+    p_fac_clone.add_argument("name", metavar="NAME", help="lowercase factory name (e.g. work, personal)")
+    p_fac_clone.add_argument("url", metavar="URL", help="Git URL (or path) of the factory repository to clone")
+    p_fac_clone.add_argument("path", nargs="?", metavar="PATH", help="optional custom path (defaults to <factories_root>/<name>)")
+    p_fac_clone.add_argument("--branch", help="optional Git branch or tag to check out")
+    _add_json(p_fac_clone)
+    p_fac_clone.set_defaults(handler=factory.cmd_factory_clone)
 
     p_fac_add = s_fac.add_parser("add", help="register an existing factory repository clone on this machine")
     p_fac_add.add_argument("name", metavar="NAME", help="lowercase factory name")

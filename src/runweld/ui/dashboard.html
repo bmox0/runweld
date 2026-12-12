@@ -1304,6 +1304,54 @@
           <section class="settings-section">
             <div class="settings-sec-head">
               <div>
+                <h2 class="settings-sec-title">Storage</h2>
+                <div class="settings-sec-meta">Unified directory for portable factories and machine-local runtime state</div>
+              </div>
+              <span v-if="factoriesRootSource === 'env'" class="tag tag-mono">RUNWELD_FACTORIES_DIR</span>
+              <span v-else-if="factoriesRootSource === 'configured'" class="tag tag-ok">Custom path</span>
+              <span v-else class="tag">Default</span>
+            </div>
+            <div class="settings-card">
+              <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+                <div>
+                  <div class="settings-row-label">Factories directory</div>
+                  <div class="settings-row-desc">New and cloned factories are stored under this single folder (<code>&lt;root&gt;/&lt;factory&gt;</code>).</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <input v-model="factoriesRootInput" class="rw-input mono" style="flex:1;min-width:260px;"
+                    :disabled="factoriesRootSource === 'env' || savingFactoriesRoot"
+                    placeholder="~/.local/state/runweld/factories" aria-label="Factories directory" />
+                  <button type="button" class="btn btn-sm" :disabled="pickingDirectory || factoriesRootSource === 'env'"
+                    @click="pickDirectoryFor('factories_root')">
+                    {{ pickingDirectory ? 'Opening…' : 'Choose…' }}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ac"
+                    :disabled="savingFactoriesRoot || factoriesRootSource === 'env' || !factoriesRootInput.trim() || factoriesRootInput.trim() === factoriesRoot"
+                    @click="saveFactoriesRoot(false)">
+                    {{ savingFactoriesRoot ? 'Saving…' : 'Save' }}
+                  </button>
+                  <button v-if="factoriesRootSource === 'configured'" type="button" class="btn btn-sm"
+                    :disabled="savingFactoriesRoot" @click="saveFactoriesRoot(true)">
+                    Reset
+                  </button>
+                </div>
+                <p v-if="factoriesRootStatus" role="status" class="form-status" :class="factoriesRootStatus.ok ? 'ok' : 'err'">{{ factoriesRootStatus.text }}</p>
+              </div>
+              <div class="settings-row">
+                <div style="min-width:0;">
+                  <div class="settings-row-label">Machine state directory</div>
+                  <div class="settings-row-desc mono truncate" :title="stateDir">{{ stateDir || '~/.local/state/runweld' }}</div>
+                </div>
+                <button v-if="stateDir" type="button" class="btn btn-sm" @click="copyCmd(stateDir)">
+                  {{ copyResult?.text === stateDir ? 'Copied' : 'Copy path' }}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="settings-sec-head">
+              <div>
                 <h2 class="settings-sec-title">Health checks</h2>
                 <div class="settings-sec-meta">{{ toolsHealth?.checked_at ? 'Last checked ' + formatTime(toolsHealth.checked_at) : 'Run local environment diagnostics' }}</div>
               </div>
@@ -2302,6 +2350,12 @@
                 </div>
               </div>
               <div class="project-hero-actions">
+                <button type="button" class="btn btn-sm" title="Add or clone a factory" @click="openAddFactoryModal('create')">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14"/>
+                  </svg>
+                  <span>Add factory</span>
+                </button>
                 <button type="button" class="icon-btn bordered" :class="{ active: activePage === 'general-settings' }"
                   title="General settings" aria-label="General settings" @click="openToolsDrawer()">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2689,6 +2743,24 @@
                     </tbody>
                   </table>
                 </div>
+
+                <!-- Unlinked projects defined in this factory (e.g. after git clone on a new machine) -->
+                <div v-if="group.unlinkedProjects?.length && projectFilter === 'all' && !projectSearchQuery"
+                  style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;border-radius:12px;border:1px dashed var(--line-strong);background:var(--b1);">
+                  <span style="font-size:12px;color:var(--muted);">Defined in factory, not linked on this machine:</span>
+                  <button v-for="u in group.unlinkedProjects" :key="u.slug" type="button" class="btn btn-sm"
+                    :title="u.remote ? 'Link local checkout for ' + u.slug + ' (' + u.remote + ')' : 'Link local checkout for ' + u.slug"
+                    @click="openOnboardDrawer(group.name, u.slug)">
+                    <span class="mono">{{ u.slug }}</span>
+                    <span style="color:var(--ac);">Link…</span>
+                  </button>
+                </div>
+
+                <div v-else-if="!group.projects.length && projectFilter === 'all' && !projectSearchQuery"
+                  style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:13px;border:1px dashed var(--line);background:var(--b1);">
+                  <span style="font-size:12.5px;color:var(--muted);">No repositories linked in this factory yet.</span>
+                  <button type="button" class="btn btn-sm" @click="openOnboardDrawer(group.name)">+ Add repository</button>
+                </div>
               </template>
             </section>
 
@@ -2698,10 +2770,11 @@
                   <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
                 </svg>
               </div>
-              <div class="empty-state-title">No repositories linked yet</div>
-              <p class="empty-state-sub">Link a local Git repository to start running tasks in Runweld.</p>
-              <div style="margin-top:6px;">
-                <button type="button" class="btn btn-ac" @click="openOnboardDrawer()">+ Add repository</button>
+              <div class="empty-state-title">No factories configured yet</div>
+              <p class="empty-state-sub">Create a new factory or clone an existing remote factory repository into your unified factories directory.</p>
+              <div style="margin-top:6px;display:flex;align-items:center;gap:8px;">
+                <button type="button" class="btn btn-ac" @click="openAddFactoryModal('create')">+ Add factory</button>
+                <button type="button" class="btn" @click="openAddFactoryModal('clone')">Clone from Git</button>
               </div>
             </div>
 
@@ -4089,10 +4162,10 @@
         </div>
       </form>
 
-      <!-- Add Repository Airy Modal -->
+      <!-- Add / Link Repository Airy Modal -->
       <form v-else-if="activeModal === 'onboard'" class="modal-dialog airy" role="dialog" aria-modal="true" aria-label="Add repository" @submit.prevent="submitOnboard">
         <div class="modal-airy-head">
-          <h2 class="modal-airy-title">Add repository</h2>
+          <h2 class="modal-airy-title">{{ onboardForm.linkMode ? ('Link repository · ' + onboardForm.slug) : 'Add repository' }}</h2>
           <button type="button" class="icon-btn icon-btn-sm" aria-label="Close" @click="closeModal">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M18 6 6 18M6 6l12 12"/>
@@ -4104,10 +4177,13 @@
 
         <div class="field">
           <label for="ob-factory">Factory</label>
-          <select v-if="factories.length" id="ob-factory" v-model="onboardForm.factory" class="rw-select">
+          <select v-if="factories.length" id="ob-factory" v-model="onboardForm.factory" class="rw-select" :disabled="onboardForm.linkMode">
             <option v-for="f in factories" :key="f.name" :value="f.name">{{ f.name }} ({{ f.path }})</option>
           </select>
-          <input v-else id="ob-factory" v-model="onboardForm.factory" class="rw-input" placeholder="default" required />
+          <div v-else style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;border:1px dashed var(--line-strong);background:var(--b2);">
+            <span style="font-size:12.5px;color:var(--muted);">No factories configured yet.</span>
+            <button type="button" class="btn btn-sm btn-ac" @click="openAddFactoryModal('create')">+ Add factory</button>
+          </div>
         </div>
 
         <div class="field">
@@ -4128,8 +4204,70 @@
 
         <div class="modal-airy-foot">
           <button type="button" class="btn" @click="closeModal">Cancel</button>
-          <button type="submit" class="btn btn-ac" :disabled="drawerBusy || !onboardForm.path.trim()">
-            {{ drawerBusy ? 'Adding…' : 'Add repository' }}
+          <button type="submit" class="btn btn-ac" :disabled="drawerBusy || !factories.length || !onboardForm.path.trim()">
+            {{ drawerBusy ? (onboardForm.linkMode ? 'Linking…' : 'Adding…') : (onboardForm.linkMode ? 'Link repository' : 'Add repository') }}
+          </button>
+        </div>
+      </form>
+
+      <!-- Add / Clone Factory Airy Modal -->
+      <form v-else-if="activeModal === 'factory'" class="modal-dialog airy" role="dialog" aria-modal="true" aria-label="Add factory" @submit.prevent="submitAddFactory">
+        <div class="modal-airy-head">
+          <h2 class="modal-airy-title">Add factory</h2>
+          <button type="button" class="icon-btn icon-btn-sm" aria-label="Close" @click="closeModal">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="Factory setup mode" style="width:100%;">
+          <button type="button" class="seg-btn" style="flex:1;" :class="{ active: addFactoryForm.mode === 'create' }" @click="addFactoryForm.mode = 'create'">Create new</button>
+          <button type="button" class="seg-btn" style="flex:1;" :class="{ active: addFactoryForm.mode === 'clone' }" @click="addFactoryForm.mode = 'clone'">Clone from Git</button>
+          <button type="button" class="seg-btn" style="flex:1;" :class="{ active: addFactoryForm.mode === 'existing' }" @click="addFactoryForm.mode = 'existing'">Link existing</button>
+        </div>
+
+        <p v-if="drawerStatus" role="status" class="form-status" :class="drawerStatus.ok ? 'ok' : 'err'">{{ drawerStatus.text }}</p>
+
+        <div class="field">
+          <label for="af-name">Factory name</label>
+          <input id="af-name" v-model="addFactoryForm.name" class="rw-input mono" type="text" required
+            placeholder="work" pattern="[a-z0-9][a-z0-9-]*" />
+          <span v-if="addFactoryForm.mode !== 'existing' && factoriesRoot" class="field-hint mono">
+            {{ factoriesRoot }}/{{ addFactoryForm.name.trim() || '<name>' }}
+          </span>
+        </div>
+
+        <template v-if="addFactoryForm.mode === 'clone'">
+          <div class="field">
+            <label for="af-url">Git repository URL</label>
+            <input id="af-url" v-model="addFactoryForm.url" class="rw-input mono" type="text" required
+              placeholder="git@github.com:org/work-factory.git" />
+          </div>
+          <div class="field">
+            <label for="af-branch">Branch (optional)</label>
+            <input id="af-branch" v-model="addFactoryForm.branch" class="rw-input mono" type="text" placeholder="main" />
+          </div>
+        </template>
+
+        <template v-else-if="addFactoryForm.mode === 'existing'">
+          <div class="field">
+            <label for="af-path">Local factory folder</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input id="af-path" v-model="addFactoryForm.path" class="rw-input mono" style="flex:1;min-width:0;" type="text" required
+                placeholder="/Users/you/Runweld/work" />
+              <button type="button" class="btn" style="flex:none;" :disabled="pickingDirectory" @click="pickDirectoryFor('factory')">
+                {{ pickingDirectory ? 'Opening…' : 'Choose…' }}
+              </button>
+            </div>
+            <span class="field-hint">Folder must contain an existing <code>factory.toml</code>.</span>
+          </div>
+        </template>
+
+        <div class="modal-airy-foot">
+          <button type="button" class="btn" @click="closeModal">Cancel</button>
+          <button type="submit" class="btn btn-ac" :disabled="drawerBusy || !addFactoryForm.name.trim() || (addFactoryForm.mode === 'clone' && !addFactoryForm.url.trim()) || (addFactoryForm.mode === 'existing' && !addFactoryForm.path.trim())">
+            {{ drawerBusy ? (addFactoryForm.mode === 'clone' ? 'Cloning…' : 'Saving…') : (addFactoryForm.mode === 'clone' ? 'Clone factory' : addFactoryForm.mode === 'existing' ? 'Link factory' : 'Create factory') }}
           </button>
         </div>
       </form>
@@ -5407,6 +5545,12 @@
         const connected = ref(true);
         const factories = ref([]);
         const projects = ref([]);
+        const stateDir = ref('');
+        const factoriesRoot = ref('');
+        const factoriesRootSource = ref('default');
+        const factoriesRootInput = ref('');
+        const savingFactoriesRoot = ref(false);
+        const factoriesRootStatus = ref(null);
         const needsHuman = ref(null);
         const runningTaskUids = ref([]);
         const activePage = ref('workspace');
@@ -5499,7 +5643,8 @@
         const roleTestResults = ref({});
         const newTaskIdTouched = ref(false);
         const newTaskForm = ref({ project: '', goal: '', id: '', workspace: '', bug: false });
-        const onboardForm = ref({ path: '', factory: '', slug: '', phase_checks: '', full_checks: '' });
+        const onboardForm = ref({ path: '', factory: '', slug: '', phase_checks: '', full_checks: '', linkMode: false });
+        const addFactoryForm = ref({ mode: 'create', name: '', url: '', branch: '', path: '' });
         const settingsProjectKey = ref('');
         const settingsFactoryName = ref('');
         const settingsTab = ref('general');
@@ -5559,18 +5704,22 @@
         const factoryGroups = computed(() => {
           const byFactory = new Map();
           for (const f of factories.value) {
-            byFactory.set(f.name, { name: f.name, path: f.path || '', exists: f.exists !== false, projects: [] });
+            const unlinked = Array.isArray(f.defined_projects)
+              ? f.defined_projects.filter(d => d && !d.linked)
+              : [];
+            byFactory.set(f.name, { name: f.name, path: f.path || '', exists: f.exists !== false, projects: [], unlinkedProjects: unlinked });
           }
           for (const p of projects.value) {
             const fname = p.factory || '';
             if (!byFactory.has(fname)) {
-              byFactory.set(fname, { name: fname, path: '', exists: true, projects: [] });
+              byFactory.set(fname, { name: fname, path: '', exists: true, projects: [], unlinkedProjects: [] });
             }
             byFactory.get(fname).projects.push(p);
           }
-          return Array.from(byFactory.values()).filter(g => g.projects.length > 0);
+          return Array.from(byFactory.values());
         });
         const workspaceRootPath = computed(() => {
+          if (factoriesRoot.value) return factoriesRoot.value;
           const paths = factories.value.map(f => String(f.path || '').replace(/\/+$/, '')).filter(Boolean);
           if (!paths.length) return '';
           if (paths.length === 1) return paths[0];
@@ -5602,7 +5751,7 @@
               });
               return { ...g, projects: matched };
             })
-            .filter(g => g.projects.length > 0);
+            .filter(g => g.projects.length > 0 || (projectFilter.value === 'all' && !q));
         });
         const projectByKey = computed(() => new Map(projects.value.map(p => [p.key, p])));
         const projectOf = (t) => projectByKey.value.get(t?.project_key) || null;
@@ -6088,6 +6237,15 @@
               lastEtag = res.headers.get('ETag') || '';
               factories.value = data.factories || [];
               projects.value = data.projects || [];
+              if (typeof data.state_dir === 'string') stateDir.value = data.state_dir;
+              if (typeof data.factories_root === 'string') {
+                const prevRoot = factoriesRoot.value;
+                factoriesRoot.value = data.factories_root;
+                if (!factoriesRootInput.value || factoriesRootInput.value === prevRoot) {
+                  factoriesRootInput.value = data.factories_root;
+                }
+              }
+              if (typeof data.factories_root_source === 'string') factoriesRootSource.value = data.factories_root_source;
               needsHuman.value = Array.isArray(data.needs_human) ? data.needs_human : null;
               runningTaskUids.value = Array.isArray(data.running_tasks) ? data.running_tasks : [];
               if (selectedTaskId.value && !selectedProjectKey.value && task.value) {
@@ -6479,48 +6637,132 @@
           }
         }
 
-        function openOnboardDrawer() {
+        function openOnboardDrawer(factoryName = '', linkSlug = '') {
           pickerHint.value = '';
-          onboardForm.value = { path: '', factory: factories.value[0]?.name || 'default', slug: '', phase_checks: '', full_checks: '' };
+          onboardForm.value = {
+            path: '',
+            factory: factoryName || factories.value[0]?.name || '',
+            slug: linkSlug || '',
+            phase_checks: '',
+            full_checks: '',
+            linkMode: Boolean(linkSlug),
+          };
           return openAppDrawer('onboard');
         }
-        async function pickRepoDirectory() {
+        function openAddFactoryModal(mode = 'create') {
+          pickerHint.value = '';
+          addFactoryForm.value = { mode: mode || 'create', name: '', url: '', branch: '', path: '' };
+          return openAppDrawer('factory');
+        }
+        async function pickDirectoryFor(kind = 'repo') {
           pickingDirectory.value = true;
-          drawerStatus.value = null;
+          if (kind === 'factories_root') factoriesRootStatus.value = null;
+          else drawerStatus.value = null;
           pickerHint.value = '';
           try {
-            const res = await apiRequest('POST', '/api/fs/pick-directory', {});
+            const res = await apiRequest('POST', '/api/fs/pick-directory', { kind });
             if (res.path) {
-              onboardForm.value.path = res.path;
               const leaf = res.path.split('/').filter(Boolean).pop() || res.path;
-              pickerHint.value = 'Selected folder "' + leaf + '"';
+              if (kind === 'factories_root') {
+                factoriesRootInput.value = res.path;
+              } else if (kind === 'factory') {
+                addFactoryForm.value.path = res.path;
+                if (!addFactoryForm.value.name.trim()) {
+                  addFactoryForm.value.name = slugifyTaskId(leaf);
+                }
+              } else {
+                onboardForm.value.path = res.path;
+                pickerHint.value = 'Selected folder "' + leaf + '"';
+              }
             }
           } catch (err) {
-            drawerStatus.value = { ok: false, text: err.message || 'Folder picker unavailable — enter path manually.' };
+            const msg = err.message || 'Folder picker unavailable — enter path manually.';
+            if (kind === 'factories_root') factoriesRootStatus.value = { ok: false, text: msg };
+            else drawerStatus.value = { ok: false, text: msg };
           } finally {
             pickingDirectory.value = false;
+          }
+        }
+        async function pickRepoDirectory() {
+          return pickDirectoryFor('repo');
+        }
+        async function saveFactoriesRoot(reset = false) {
+          savingFactoriesRoot.value = true;
+          factoriesRootStatus.value = null;
+          try {
+            const body = reset ? { reset: true } : { path: factoriesRootInput.value.trim() };
+            const res = await apiRequest('PUT', '/api/settings/factories-root', body);
+            factoriesRoot.value = res.factories_root || '';
+            factoriesRootInput.value = factoriesRoot.value;
+            factoriesRootSource.value = res.source || 'default';
+            await pollState(true);
+            factoriesRootStatus.value = { ok: true, text: reset ? 'Reset to default factories directory.' : 'Factories directory updated.' };
+            showToast('Factories directory saved');
+          } catch (err) {
+            factoriesRootStatus.value = { ok: false, text: err.message || 'Could not update factories directory.' };
+          } finally {
+            savingFactoriesRoot.value = false;
+          }
+        }
+        async function submitAddFactory() {
+          drawerBusy.value = true;
+          drawerStatus.value = null;
+          try {
+            const f = addFactoryForm.value;
+            const name = f.name.trim();
+            if (f.mode === 'clone') {
+              await apiRequest('POST', '/api/factories/clone', {
+                name,
+                url: f.url.trim(),
+                branch: f.branch.trim(),
+              });
+            } else if (f.mode === 'existing') {
+              await apiRequest('POST', '/api/factories/add', {
+                name,
+                path: f.path.trim(),
+              });
+            } else {
+              await apiRequest('POST', '/api/factories/init', { name });
+            }
+            await pollState(true);
+            closeModal();
+            showToast(f.mode === 'clone' ? 'Factory cloned' : f.mode === 'existing' ? 'Factory linked' : 'Factory created');
+          } catch (err) {
+            drawerStatus.value = { ok: false, text: err.message || 'Could not add factory.' };
+          } finally {
+            drawerBusy.value = false;
           }
         }
         async function submitOnboard() {
           drawerBusy.value = true;
           drawerStatus.value = null;
           try {
-            const phase = splitLines(onboardForm.value.phase_checks);
-            const full = splitLines(onboardForm.value.full_checks);
-            const res = await apiRequest('POST', '/api/projects/onboard', {
-              path: onboardForm.value.path.trim(),
-              factory: onboardForm.value.factory.trim(),
-              slug: onboardForm.value.slug.trim(),
-              phase_checks: phase,
-              full_checks: full,
-              required_checks: phase,
-            });
+            let res;
+            if (onboardForm.value.linkMode) {
+              res = await apiRequest('POST', '/api/projects/link', {
+                path: onboardForm.value.path.trim(),
+                factory: onboardForm.value.factory.trim(),
+                slug: onboardForm.value.slug.trim(),
+              });
+            } else {
+              const phase = splitLines(onboardForm.value.phase_checks);
+              const full = splitLines(onboardForm.value.full_checks);
+              res = await apiRequest('POST', '/api/projects/onboard', {
+                path: onboardForm.value.path.trim(),
+                factory: onboardForm.value.factory.trim(),
+                slug: onboardForm.value.slug.trim(),
+                phase_checks: phase,
+                full_checks: full,
+                required_checks: phase,
+              });
+            }
             await pollState(true);
             closeModal();
-            showToast('Repository added');
+            showToast(onboardForm.value.linkMode ? 'Repository linked' : 'Repository added');
             if (res.project) selectProject(res.project);
+            else if (res.key) selectProject(res.key);
           } catch (err) {
-            drawerStatus.value = { ok: false, text: err.message || 'Could not onboard repository.' };
+            drawerStatus.value = { ok: false, text: err.message || 'Could not add repository.' };
           } finally {
             drawerBusy.value = false;
           }
@@ -6861,7 +7103,7 @@
         });
 
         return {
-          loading, connected, factories, projects, factoryGroups, filteredFactoryGroups, workspaceRootPath, waitingProjectsCount, runningProjectsCount, allTasks, allNeedsHuman, visibleNeedsHuman, needsHumanTitle,
+          loading, connected, factories, projects, stateDir, factoriesRoot, factoriesRootSource, factoriesRootInput, savingFactoriesRoot, factoriesRootStatus, saveFactoriesRoot, factoryGroups, filteredFactoryGroups, workspaceRootPath, waitingProjectsCount, runningProjectsCount, allTasks, allNeedsHuman, visibleNeedsHuman, needsHumanTitle,
           globalWaitingCount, globalRunningCount, projectOf, projectTileStyle, projectInitials, projectTaskStats,
           activePage, statusFilter, searchQuery, viewMode, projectFilter, projectSearchQuery, projectViewMode, showProfilePreview,
           overviewScrolled, settingsScrolled, onOverviewScroll, onSettingsScroll, effectiveProfilePreview, refreshSpinning, triggerManualRefresh, toastMessage,
@@ -6875,7 +7117,7 @@
           runFilesTab, openRunFilesModal, activeRunModalFile, evidenceModalItem, evidenceModalTitle, openEvidenceModal,
           drawerBusy, drawerStatus, openAppDrawer, closeAppDrawer, closeAppOnBackdrop,
           openNewTaskDrawer, onNewTaskGoalInput, submitNewTask, newTaskForm, newTaskIdTouched, newTaskPickerOpen, projectCrumbMenuOpen, switchProjectFromCrumb, selectedNewTaskProject,
-          openOnboardDrawer, submitOnboard, onboardForm, pickingDirectory, pickerHint, pickRepoDirectory,
+          openOnboardDrawer, submitOnboard, onboardForm, openAddFactoryModal, submitAddFactory, addFactoryForm, pickingDirectory, pickerHint, pickRepoDirectory, pickDirectoryFor,
           openProjectSettings, saveActiveSettingsTab, settingsProjectKey, settingsProjectObj, settingsFactoryName, settingsFactoryObj,
           settingsTabs: SETTINGS_TABS, settingsTab, settingsLoading, executorRoles: EXECUTOR_ROLES,
           projectForm, projectEffectiveExecutors, envForm, showSecretValues, knowledgeForm,

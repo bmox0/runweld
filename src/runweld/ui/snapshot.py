@@ -12,8 +12,8 @@ from urllib.parse import quote
 from runweld import __version__
 from runweld.engine.next_router import _route_task
 from runweld.errors import RunweldError
-from runweld.factory.config import read_factory_config, read_project_file
-from runweld.factory.models import TaskRef
+from runweld.factory.config import list_factory_project_configs, read_factory_config, read_project_file
+from runweld.factory.models import TaskRef, state_dir
 from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state import db
 from runweld.state.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor
@@ -360,6 +360,12 @@ def _task_sort_key(t: dict[str, Any]) -> tuple[int, str, str]:
 
 def build_global_snapshot() -> tuple[dict[str, Any], str]:
     """Build a strictly read-only global JSON snapshot across all factories & projects plus ETag."""
+    froot, froot_source = db.get_factories_root()
+    linked_projects_all = db.list_projects()
+    linked_by_factory: dict[str, set[str]] = {}
+    for pref in linked_projects_all:
+        linked_by_factory.setdefault(pref.factory.name, set()).add(pref.slug)
+
     factories_payload: list[dict[str, Any]] = []
     for f in db.list_factories():
         fcfg: dict[str, Any] = {}
@@ -367,6 +373,22 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
             fcfg = read_factory_config(f, required=False) or {}
         except (RunweldError, OSError):
             fcfg = {}
+        defined_list: list[dict[str, Any]] = []
+        try:
+            linked_slugs = linked_by_factory.get(f.name, set())
+            for d in list_factory_project_configs(f):
+                slug = str(d.get("slug") or "").strip()
+                if not slug:
+                    continue
+                defined_list.append(
+                    {
+                        "slug": slug,
+                        "remote": str(d.get("remote") or ""),
+                        "linked": slug in linked_slugs,
+                    }
+                )
+        except (RunweldError, OSError):
+            defined_list = []
         raw_profiles = fcfg.get("profiles")
         raw_pipeline = fcfg.get("pipeline")
         raw_cleanup = fcfg.get("cleanup")
@@ -379,12 +401,13 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
                 "default_profile": fcfg.get("default_profile"),
                 "pipeline": dict(raw_pipeline) if isinstance(raw_pipeline, dict) else {},
                 "cleanup": dict(raw_cleanup) if isinstance(raw_cleanup, dict) else {},
+                "defined_projects": defined_list,
             }
         )
     projects_payload: list[dict[str, Any]] = []
     needs_human_payload: list[dict[str, Any]] = []
 
-    for pref in db.list_projects():
+    for pref in linked_projects_all:
         tasks: list[dict[str, Any]] = []
         for tref, _st in db.list_tasks(project_id=pref.id):
             try:
@@ -442,6 +465,9 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
 
     payload: dict[str, Any] = {
         "version": __version__,
+        "state_dir": str(state_dir()),
+        "factories_root": str(froot),
+        "factories_root_source": froot_source,
         "stages": list(STAGES),
         "factories": factories_payload,
         "projects": projects_payload,

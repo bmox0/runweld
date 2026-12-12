@@ -46,6 +46,19 @@ def daemon_log_path() -> Path:
     return state_dir() / "daemon.log"
 
 
+def default_factories_root() -> Path:
+    """Return the default unified directory where factory repos are stored."""
+    return state_dir() / "factories"
+
+
+def factories_root_from_env() -> Path | None:
+    """Return an explicit $RUNWELD_FACTORIES_DIR override if configured."""
+    explicit = os.environ.get("RUNWELD_FACTORIES_DIR", "").strip()
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    return None
+
+
 @dataclass(frozen=True)
 class FactoryRef:
     """A registered git-backed Factory knowledge & config repository."""
