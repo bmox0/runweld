@@ -60,9 +60,9 @@ class RunRequest:
     resume_session: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     timeout_seconds: float = 1800.0
-    idle_timeout_seconds: float = 480.0
     binary_override: str | None = None
     cancel_event: asyncio.Event | None = None
+    on_spawn: Callable[[int, int], None] | None = None
 
 
 @dataclass
@@ -150,6 +150,20 @@ async def read_stream_line(stream: asyncio.StreamReader) -> bytes:
             discarding = False
             continue
         return line
+
+
+def notify_spawn(req: RunRequest, proc: asyncio.subprocess.Process) -> None:
+    """Report spawned subprocess PID and process-group ID to the orchestrator."""
+    if req.on_spawn is None or proc.pid is None:
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        pgid = proc.pid
+    try:
+        req.on_spawn(int(proc.pid), int(pgid))
+    except Exception:
+        return
 
 
 def kill_process_group(proc: asyncio.subprocess.Process) -> None:

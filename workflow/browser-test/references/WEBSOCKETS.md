@@ -7,7 +7,7 @@ It attaches to worker targets as well as the page, which is often the only way t
 Reading the output: outgoing frames are plain text and readable as sent. Incoming frames are frequently `permessage-deflate` binary — by default only frame count and byte total mean anything, and `--inflate` decodes them:
 
 ```bash
-runweld browser-test ws 20 --reload --inflate --grep '"type":"position"'
+runweld review verify browser ws 20 --reload --inflate --grep '"type":"position"'
 ```
 
 That extension compresses a whole connection as one stream, so a frame only decodes when every frame before it was captured too — **`--inflate` needs `--reload`**, and the tool says so rather than guessing when it cannot decode. Pair it with `--grep` (a regex over the decoded text); without one it prints the first few frames. Snapshots are large, so grep for what you came for.

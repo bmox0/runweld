@@ -136,7 +136,7 @@ def cmd_grill_done(args: Any) -> int:
         bucket = st["discovery"]["grill"]
         if bucket["status"] != "active":
             raise RunweldError("not-started", "grill has not been started yet", f"run `runweld grill start {tid}` first")
-        # FIXES 7.3.0 REGRESSION #1: NEVER wipe open questions on `done`!
+        # Never wipe open questions on `done`
         open_qs = has_open_questions(bucket)
         if open_qs:
             raise RunweldError(
@@ -349,7 +349,7 @@ def cmd_prototype_done(args: Any) -> int:
         artifact = bucket.get("artifact")
         if args.artifact:
             artifact = _resolve_artifact(task_ref, args.artifact)
-        # FIXES 7.3.0 REGRESSION #2: required prototype MUST have an existing artifact!
+        # A completed prototype must reference an existing artifact
         if not artifact:
             raise RunweldError(
                 "missing-artifact",

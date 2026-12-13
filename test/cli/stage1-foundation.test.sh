@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 - <<'PY'
+PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 from pathlib import Path
 import json
 import os
@@ -33,6 +33,8 @@ for expected in (
     "judge.md",
     "planner.md",
     "manager.md",
+    "lander.md",
+    "handoff.md",
 ):
     assert expected in templates, f"missing template {expected}"
 

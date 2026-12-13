@@ -185,11 +185,13 @@ class TaskOrchestrator:
         binary_overrides: dict[str, str] | None = None,
         max_parallel_phases: int = 3,
         max_parallel_tasks: int = 2,
+        owner_kind: str = "cli",
     ) -> None:
         self.registry = registry or DEFAULT_REGISTRY
         self.binary_overrides = dict(binary_overrides or {})
         self.max_parallel_phases = max(1, int(max_parallel_phases))
         self.max_parallel_tasks = max(1, int(max_parallel_tasks))
+        self.owner_kind = owner_kind
         self._listeners: list[BusListener] = []
         self._cancels: dict[str, asyncio.Event] = {}
         self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -214,19 +216,43 @@ class TaskOrchestrator:
                 continue
 
     def recover(self) -> int:
-        return db.mark_running_attempts_stopped(reason="daemon restarted")
+        return db.mark_running_attempts_stopped(reason="daemon restarted", check_alive=True)
 
     def is_running(self, task_uid: str) -> bool:
         t = self._running.get(task_uid)
         return t is not None and not t.done()
 
-    def stop_task(self, task_uid: str) -> bool:
+    def has_live_process(self, task_ref: TaskRef) -> dict[str, Any] | None:
+        st = load_state(task_ref)
+        tree = task_worktree_path(task_ref, st)
+        return db.has_live_task_process(task_ref.pk, worktree_path=str(tree))
+
+    def stop_task(self, task_uid: str, *, task_pk: int | None = None) -> bool:
         ev = self._cancels.get(task_uid)
         if ev is not None:
             ev.set()
             self._emit("run.stopping", {"task_uid": task_uid})
             return True
+        if task_pk is not None and db.stop_external_task_processes(task_pk):
+            self._emit("run.stopping", {"task_uid": task_uid})
+            self._emit("task.updated", {"task_uid": task_uid})
+            return True
         return False
+
+    async def shutdown(self, *, grace: float = 5.0) -> None:
+        """Gracefully cancel in-flight tasks and wait for worker process groups to terminate."""
+        for uid, ev in list(self._cancels.items()):
+            ev.set()
+            self._emit("run.stopping", {"task_uid": uid})
+        pending = [t for t in list(self._running.values()) if not t.done()]
+        if pending:
+            try:
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=grace)
+            except asyncio.TimeoutError:
+                for t in pending:
+                    if not t.done():
+                        t.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
 
     def _bin_runweld(self) -> str:
         return str((package_repo_root() / "bin" / "runweld").resolve())
@@ -317,7 +343,7 @@ class TaskOrchestrator:
             raise RunweldError(
                 "missing-runner-binary",
                 f"CLI binary `{bin_override or runner.binary}` for provider `{runner.name}` (role `{role}`) not found in PATH",
-                "install the CLI or update executors via `runweld admin executor set`",
+                "install the CLI or update executors via `runweld admin profile add|use` or `factory.toml`/`project.toml`",
             )
 
         logs_dir = task_ref.task_dir / "logs"
@@ -332,6 +358,7 @@ class TaskOrchestrator:
             effort=effort,
             status="running",
             session_id=resume_session or "",
+            owner_pid=os.getpid(),
         )
         log_path = logs_dir / f"attempt-{attempt['id']}.log"
         with db.transaction() as conn:
@@ -393,6 +420,10 @@ class TaskOrchestrator:
                 },
             )
 
+        def on_spawn(pid: int, pgid: int) -> None:
+            db.update_attempt_process(attempt["id"], worker_pid=pid, worker_pgid=pgid)
+            db.update_task_lease_worker(task_ref.pk, worker_pid=pid, worker_pgid=pgid)
+
         req = RunRequest(
             prompt=prompt,
             cwd=tree if tree.is_dir() else task_ref.project.checkout,
@@ -406,11 +437,13 @@ class TaskOrchestrator:
             env=self._runner_env(task_ref, st),
             binary_override=bin_override,
             cancel_event=cancel_event,
+            on_spawn=on_spawn,
         )
         try:
             res = await runner.run(req, on_event=on_event)
         finally:
             log_handle.close()
+            db.update_task_lease_worker(task_ref.pk, worker_pid=None, worker_pgid=None)
 
         final_status = "done" if res.ok else ("stopped" if res.stopped else "failed")
         summary = res.text.splitlines()[0][:180] if res.text else ""
@@ -889,10 +922,6 @@ class TaskOrchestrator:
             "error": None,
         }
 
-    async def send_chat(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
-        """Backwards-compatible alias for `session_turn`."""
-        return await self.session_turn(task_ref, user_text)
-
     async def generate_handoff(
         self,
         task_ref: TaskRef,
@@ -1003,6 +1032,7 @@ class TaskOrchestrator:
         reason: str | None = None,
         artifact: str | None = None,
         repro_command: str | None = None,
+        revision: str | None = None,
         do_handoff: bool = True,
     ) -> dict[str, Any]:
         """Stage-aware human approval with always-on handoff between discovery/spec/plan stages."""
@@ -1098,8 +1128,11 @@ class TaskOrchestrator:
                 if not handoff_res["ok"]:
                     raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
         elif stage == "plan":
-            _c, rev_out, _e = await self._run_cli(["plan", "review", tid, "--json"], cwd=tree, env_extra=env)
-            rev = json.loads(rev_out)["revision"]
+            if revision:
+                rev = str(revision).strip()
+            else:
+                _c, rev_out, _e = await self._run_cli(["plan", "review", tid, "--json"], cwd=tree, env_extra=env)
+                rev = json.loads(rev_out)["revision"]
             _c, out, _e = await self._run_cli(
                 ["plan", "approve", tid, "--revision", rev, "--by", by, "--words", words, "--json"],
                 cwd=tree,
@@ -1114,8 +1147,11 @@ class TaskOrchestrator:
             if auto_run:
                 run_res = await self.drive_task(task_ref)
         elif stage == "human-gate":
+            hg_args = ["human-gate", "accept", tid, "--by", by, "--words", words, "--json"]
+            if revision:
+                hg_args.extend(["--page-revision", str(revision).strip()])
             _c, out, _e = await self._run_cli(
-                ["human-gate", "accept", tid, "--by", by, "--words", words, "--json"],
+                hg_args,
                 cwd=tree,
                 env_extra=env,
             )
@@ -1259,6 +1295,7 @@ class TaskOrchestrator:
             provider="shell",
             model=cmd_str[:80],
             status="running",
+            owner_pid=os.getpid(),
         )
         logs_dir = task_ref.task_dir / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
@@ -1277,6 +1314,13 @@ class TaskOrchestrator:
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
         )
+        if proc.pid is not None:
+            try:
+                pgid = os.getpgid(proc.pid)
+            except OSError:
+                pgid = proc.pid
+            db.update_attempt_process(attempt["id"], worker_pid=proc.pid, worker_pgid=pgid)
+            db.update_task_lease_worker(task_ref.pk, worker_pid=proc.pid, worker_pgid=pgid)
 
         async def _watch() -> None:
             await cancel_event.wait()
@@ -1700,10 +1744,46 @@ class TaskOrchestrator:
 
         all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
         exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
-        reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
+        verdicts = st["judge"].get("verdicts") or []
+        last_v = verdicts[-1] if verdicts else None
+        ev_owed = (
+            last_v
+            if (
+                isinstance(last_v, dict)
+                and last_v.get("kind") == "evidence-owed"
+                and last_v.get("cycle") == cycle["id"]
+                and last_v.get("head") == cur_head
+            )
+            else None
+        )
+        ev_at = str(ev_owed.get("at") or "") if ev_owed else ""
+
+        if ev_owed and ev_owed.get("owed") == "reviewer":
+            prior_rev = ev_owed.get("prior_reviews")
+            reviews_pool = (
+                cycle.get("reviews", [])[int(prior_rev) :]
+                if isinstance(prior_rev, int)
+                else [r for r in cycle.get("reviews", []) if str(r.get("at") or "") > ev_at]
+            )
+            reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in reviews_pool)
+        else:
+            reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
+
         auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
-        rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
-        missing_case_objs = [c for c in auto_cases if c["n"] not in rec_cases]
+        if ev_owed and ev_owed.get("owed") == "verify":
+            owed_case_ids = {int(c) for c in (ev_owed.get("cases") or []) if str(c).isdigit()}
+            target_cases = [c for c in st["plan"]["done_cases"] if c["n"] in owed_case_ids] if owed_case_ids else auto_cases
+            prior_res = ev_owed.get("prior_results")
+            results_pool = (
+                cycle.get("results", [])[int(prior_res) :]
+                if isinstance(prior_res, int)
+                else [r for r in cycle.get("results", []) if str(r.get("at") or "") > ev_at]
+            )
+            rec_cases = {r["case"] for r in results_pool if r.get("head") == cur_head}
+            missing_case_objs = [c for c in target_cases if c["n"] not in rec_cases]
+        else:
+            rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
+            missing_case_objs = [c for c in auto_cases if c["n"] not in rec_cases]
         missing_cases = [c["n"] for c in missing_case_objs]
 
         # Phase A: run fast shell checks and read-only reviewer in parallel first;
@@ -1901,16 +1981,28 @@ class TaskOrchestrator:
         cur_head = head_sha(tree)
         verdicts = st["judge"].get("verdicts") or []
         last = verdicts[-1] if verdicts else None
-        needs_verdict = not (last and last.get("cycle") == cycle["id"] and last.get("head") == cur_head)
+        same_scope = bool(last and last.get("cycle") == cycle["id"] and last.get("head") == cur_head)
+        # Re-judge after human answered a pending question OR after owed evidence was collected.
+        needs_verdict = (not same_scope) or (last is not None and last.get("kind") in ("question", "evidence-owed"))
         kn = load_project_knowledge(task_ref.project)
         kn_block = _knowledge_block(kn)
 
         if needs_verdict:
+            prior_ev_owed = sum(
+                1
+                for v in verdicts
+                if isinstance(v, dict)
+                and v.get("cycle") == cycle["id"]
+                and v.get("head") == cur_head
+                and v.get("kind") == "evidence-owed"
+            )
             substantive = [v for v in verdicts if v["kind"] != "evidence-owed"]
             is_first = len(substantive) == 0
             open_items = open_defects_and_failures(st, cycle, cur_head)
             open_item_ids = [i["id"] for i in open_items]
             ec = resolve_role_executor(st["run"], "judge")
+            verdict_seq = len(verdicts) + 1
+            j_subkey = f"judge-c{cycle['id']}" if verdict_seq == 1 else f"judge-c{cycle['id']}-v{verdict_seq}"
             j_brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
             j_prompt = render_prompt(
                 "judge",
@@ -1936,7 +2028,7 @@ class TaskOrchestrator:
                 task_ref,
                 st,
                 stage="judge",
-                subkey=f"judge-c{cycle['id']}",
+                subkey=j_subkey,
                 role="judge",
                 schema_kind="judge",
                 prompt=j_prompt,
@@ -1953,6 +2045,9 @@ class TaskOrchestrator:
                 return "failed"
 
             v_kind = parsed["verdict"]
+            if v_kind == "evidence-owed" and prior_ev_owed >= 2:
+                self._last_errors[task_ref.full_id] = "judge repeatedly requested evidence-owed on the same HEAD"
+                return "failed"
             v_args = ["judge", "verdict", v_kind, tid, "--report", parsed["report"]]
             if v_kind == "evidence-owed":
                 v_args.extend(["--owed", parsed["owed"]])
@@ -2086,9 +2181,14 @@ class TaskOrchestrator:
         try:
             await self._run_cli(["judge", "land", "verify", tid], cwd=tree, env_extra=env)
         except RunweldError as exc:
-            # Never silently accept an unexpected tree diff; restore the verified backup cleanly.
-            await self._run_cli(["judge", "land", "revert", tid], cwd=tree, env_extra=env, check=False)
-            self._last_errors[task_ref.full_id] = f"land verify failed (reverted to backup): {exc.message}"
+            # Never run git reset --hard over uncommitted files; only auto-revert a clean mismatched tree.
+            if dirty_paths(tree):
+                self._last_errors[task_ref.full_id] = (
+                    f"land verify failed (worktree has uncommitted changes; skipped auto-revert to avoid data loss): {exc.message}"
+                )
+            else:
+                await self._run_cli(["judge", "land", "revert", tid], cwd=tree, env_extra=env, check=False)
+                self._last_errors[task_ref.full_id] = f"land verify failed (reverted to backup): {exc.message}"
             return "failed"
 
         st_hg = load_state(task_ref)
@@ -2109,8 +2209,26 @@ class TaskOrchestrator:
     async def drive_task(self, task_ref: TaskRef) -> dict[str, Any]:
         """Autonomously drive an approved task through build -> review -> judge -> land until human-gate or stop."""
         uid = task_ref.full_id
-        if self.is_running(uid):
+        current = asyncio.current_task()
+        existing = self._running.get(uid)
+        if existing is not None and existing is not current and not existing.done():
             return {"ok": False, "outcome": "already_running", "task_uid": uid}
+
+        st0 = load_state(task_ref)
+        tree0 = task_worktree_path(task_ref, st0)
+        acquired, holder = db.acquire_task_lease(
+            task_ref.pk,
+            owner_pid=os.getpid(),
+            owner_kind=self.owner_kind,
+            worktree_path=str(tree0),
+        )
+        if not acquired:
+            if current is not None and self._running.get(uid) is current:
+                self._running.pop(uid, None)
+            return {"ok": False, "outcome": "already_running", "task_uid": uid, "holder": holder}
+
+        if current is not None:
+            self._running[uid] = current
         cancel = asyncio.Event()
         self._cancels[uid] = cancel
         self._last_errors.pop(uid, None)
@@ -2154,7 +2272,9 @@ class TaskOrchestrator:
             error = str(exc)
         finally:
             self._cancels.pop(uid, None)
-            self._running.pop(uid, None)
+            if current is None or self._running.get(uid) is current:
+                self._running.pop(uid, None)
+            db.release_task_lease(task_ref.pk, owner_pid=os.getpid())
 
         final_st = load_state(task_ref)
         result = {

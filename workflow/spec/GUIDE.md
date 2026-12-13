@@ -1,25 +1,25 @@
 ---
 name: spec
-description: "Stage 3 (OpenSpec): define what changes and why in `<task>/spec.md` before planning, or read existing product rules in `docs/spec/`."
+description: "Stage 3 (OpenSpec): define what changes and why in `<task>/spec.md` before planning, or inspect existing product rules in `docs/spec/`."
 ---
 
 # Spec
 
-The project's lasting product rules live in `docs/spec/`, one file per area, each rule with its reason and scenarios. `runweld spec` checks and applies them from `<task>/spec.md`; the grammar is in [`FORMAT.md`](references/FORMAT.md). A rule is changed through `runweld spec`, never by hand.
+Lasting product rules live in `docs/spec/` (one area file per domain), each rule with its rationale and verifiable scenarios. `<task>/spec.md` defines **what & why** in Stage 3 before Stage 4 (`plan`) defines **how**. Full syntax is in [FORMAT.md](references/FORMAT.md).
 
-## Reading the rules
+## Reading existing rules
 
-- `runweld spec list` — list every area and rule in `docs/spec/`.
-- `runweld spec show <area#rule>` — show one rule with its reason, scenarios and archive history.
+- `runweld spec list` — list every rule in `docs/spec/`.
+- `runweld spec show <area#rule>` — show a rule, its rationale, scenarios, and archive history.
 
-## Stage 3: spec before plan
+## Authoring and approving Stage 3 (`spec`)
 
-In Runweld v9, `spec` is Stage 3 (after discovery, before `plan`): `<task>/spec.md` defines **what & why**, while `<task>/plan.md` defines **how**.
-
-1. **Read existing rules**: run `runweld spec list`, then `runweld spec show <area#rule>` or read touched area files in `docs/spec/`. Identify which rules this task keeps, changes or adds.
-2. **Initialize `<task>/spec.md`**: run `runweld spec start [TASK_ID]` to create the draft in the [task directory](../../references/WORKFLOW-PATHS.md), written in the project's language ([environment-contract.md](../plan/references/environment-contract.md)).
-3. **Author the delta**: decide the area, rule ID, `+`, `~` or `-`, and wording; ask the human only what discovery did not settle — what must stay true and why. Rules about code structure belong in ADRs, not `docs/spec/`. Every added rule cites a Done item; every changed or removed rule states its reason. Use `none` when no product rule changes.
-4. **Validate**: run `runweld spec check [TASK_ID]`, fix every finding, and rerun until it passes.
-5. **Approve**: present `<task>/spec.md` to the human and record explicit consent:
-   `runweld spec approve [TASK_ID] --by "<Human>" --words "<approval>"` (or `--none --reason "<why>"`). Approval opens Stage 4 (`plan`).
-6. **Apply**: during Stage 6 (`review`), `runweld review start` (or `runweld spec apply [TASK_ID]`) writes the approved delta to `docs/spec/` and commits it on the task branch.
+1. **Inspect current rules:** check `docs/spec/` with `runweld spec list` and `runweld spec show <area#rule>` to identify rules kept, added (`+`), changed (`~`), or removed (`-`).
+2. **Draft `<task>/spec.md`:** run `runweld spec start [TASK_ID]` (done automatically in `runweld session`) and write `<task>/spec.md` in the project's language ([environment-contract.md](../plan/references/environment-contract.md)).
+   - Every `+ area#rule` entry requires `Why:`, body lines, and at least one verifiable `Done:` scenario (plus `About:` when introducing a new area).
+   - Every `~` or `-` entry requires `Why:`.
+   - Write `none` under `## Spec` when no lasting product rules change.
+   - Put code structure choices in ADRs, not `docs/spec/`.
+3. **Validate:** run `runweld spec check [TASK_ID]` (run automatically by `runweld session`) until validation passes.
+4. **Approve:** present `<task>/spec.md` to the human for explicit approval via `runweld approve [TASK_ID]`, `runweld ui`, or `runweld spec approve [TASK_ID] --by "<Human>" --words "<approval>"` (or `--none --reason "<why>"`). Approval opens Stage 4 (`plan`).
+5. **Apply:** when Stage 6 (`review`) opens, `runweld review start` applies the approved delta to `docs/spec/` and commits it on the task branch.

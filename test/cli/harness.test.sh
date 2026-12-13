@@ -146,12 +146,12 @@ frontmatter() {
 # --- TC-9: scripts/check passes; no skill carries disable-model-invocation
 
 portable=$(mktemp_dir)
-mkdir -p "$portable/scripts" "$portable/adapters" "$portable/bin"
+mkdir -p "$portable/scripts" "$portable/bin"
 cp "$repo_root/scripts/check" "$portable/scripts/"
 printf 'print("CORE fixture passed")\n' > "$portable/scripts/check-links.py"
 ln -s "$(command -v python3)" "$portable/bin/python3"
 # Poison client names to catch accidental execution.
-for client in claude codex qoder; do
+for client in agy codex opencode; do
   printf '#!/bin/sh\necho unexpected-client >> "%s"\nexit 99\n' "$portable/client-calls" > "$portable/bin/$client"
   chmod +x "$portable/bin/$client"
 done
@@ -159,7 +159,7 @@ check_out=$(PATH="$portable/bin" "$portable/bin/python3" "$portable/scripts/chec
 check_rc=$?
 [ "$check_rc" -eq 0 ] || fail "validation#portable-default: default core check failed: $check_out"
 [ ! -e "$portable/client-calls" ] || fail "validation#portable-default: default check called a client"
-rm "$portable/bin/claude" "$portable/bin/codex" "$portable/bin/qoder"
+rm "$portable/bin/agy" "$portable/bin/codex" "$portable/bin/opencode"
 check_out=$(PATH="$portable/bin" "$portable/bin/python3" "$portable/scripts/check" 2>&1)
 [ "$?" -eq 0 ] || fail "validation#portable-default: missing clients: $check_out"
 check_out=$(PATH="$portable/bin" "$portable/bin/python3" "$repo_root/scripts/check" 2>&1)
@@ -195,10 +195,5 @@ done
 caps_out=$(cd "$repo_root" && grep -rniE --exclude-dir=archive 'two fixes at most|one round per gate|fix [12]\b' workflow agents AGENTS.md README.md references docs 2>/dev/null)
 [ -z "$caps_out" ] || fail "build#caps-in-code: TC-13: no cap in prose an agent reads, found: $caps_out"
 grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$' "$repo_root/VERSION" || fail "invalid Runweld version"
-
-for f in land finish; do
-  ! grep -qE 'git (reset|commit|merge|push|branch -D)|gh pr' "$repo_root/workflow/$f/GUIDE.md" \
-    || fail "land#stops-to-user: workflow/$f runs git itself"
-done
 
 echo "ok"

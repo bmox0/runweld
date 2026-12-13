@@ -45,4 +45,4 @@ chords are outside this plan. Existing settings must remain intact.
 
 After acceptance, open a merge request targeting `main`. Do you approve this
 plan and run configuration as summarized here, or would you like a change?
-Build starts when you ask separately.
+Approval freezes `run.toml` and immediately opens Build.

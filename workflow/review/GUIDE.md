@@ -1,43 +1,31 @@
 ---
 name: review
-description: Review a commit range from a fresh context against the project's rules and the plan — Defects, Conventions and Observations, each with file:line and a source. The code half of the E2E gate; also for any range the human names.
+description: Inspect a commit range in read-only mode against project rules, spec, and plan, reporting structured findings without modifying files.
 ---
 
-# Review
+# Code Review
 
-Read shared `AGENTS.md` and the executor contract:
-[SESSIONS.md](../../references/SESSIONS.md).
+Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), [CRITERIA.md](references/CRITERIA.md), and [gate.md](../build/references/gate.md).
 
-Dispatch `runweld reviewer` in a fresh primary context. Build rechecks and
-round reviews use secondary.
+Code review runs in a strictly **read-only** context: edit no files and create no commits. Fixes belong to an implementer.
 
-**Receives:** the `BASE..HEAD` range, any plan, the rules' location, and any
-full check results.
+- Cycle 1 initial review runs on **primary**; fix re-reviews and subsequent rounds run on **secondary** (or the `reviewer` role override).
+- Read `<task>/spec.md`, `<task>/plan.md`, relevant `docs/spec/` area files, and the exact commit range assigned (`<base>..HEAD` or `<before_fix>..HEAD`).
 
-1. **Pin the range:** `git log --oneline BASE..HEAD` and
-   `git diff --stat BASE..HEAD`. Use the SHAs from the brief. A range that does
-   not resolve stops here. For an empty assigned range, record completion.
-2. **Read the intent first:** the plan's Result, Approach, Out of scope, Done,
-   project rules, named skills and Spec area files. Without a plan, ask the
-   purpose. If unanswered, limit the report to code quality.
-3. **The full checks**, as the plan's Checks or the project's rules name them: run them unless you were handed their result. Red
-   is a Defect.
-4. **Read the diff** against [CRITERIA.md](references/CRITERIA.md). Tests are
-   part of the diff.
+## Classification
 
-**Returns** three lists, most serious first, each item with `file:line` and its
-source:
+Classify every finding as one of four kinds:
 
-- **Defects**: correctness, behaviour, security, data, an unreachable use case,
-  a test that cannot fail;
-- **Conventions**: departures from the project's written rules;
-- **Observations**: true, not findings.
+- **`defect`** — correctness bug, broken behavior, security/data-integrity issue, broken spec rule, unreachable Done case, or tautological test. Always include an exact `path:line` location (`where`).
+- **`convention`** — violation of an explicit written project rule (cite the rule in `source`).
+- **`observation`** — non-blocking note, smell, or risk worth surfacing.
+- **`unjudged`** — item requiring judge or human judgment.
 
-Then what could not be judged from the range, and why.
+## Recording output
 
-With a brief, record each item with its `finding` command (`--kind unjudged`
-for the last list). Run its `review complete` command after the findings, even
-when there are zero. If the assignment changed, ask for the current brief.
-Return one line.
-
-A re-check reads only the fix's commits.
+- **Autonomous engine (`runweld run`):** return the structured JSON object specified in your brief (`findings` list + `summary`); the engine records findings and completion automatically.
+- **Manual CLI mode:**
+  ```sh
+  runweld review finding [TASK_ID] --assignment <id> --range <a..b> --kind <kind> --text "..." [--where path:line] [--source "..."]
+  runweld review complete [TASK_ID] --assignment <id> --range <a..b>
+  ```

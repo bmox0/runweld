@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import Any
 
 from runweld.runners.base import (
     BaseRunner,
@@ -17,6 +16,7 @@ from runweld.runners.base import (
     RunnerCapabilities,
     STREAM_LIMIT,
     clean_subprocess_env,
+    notify_spawn,
     read_stream_line,
     resolve_binary,
     terminate_process_group,
@@ -142,6 +142,7 @@ class OpencodeRunner(BaseRunner):
         except OSError as exc:
             return RunResult(ok=False, error=f"failed to start opencode: {exc}")
 
+        notify_spawn(req, proc)
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         try:
             proc.stdin.write(prompt.encode("utf-8"))

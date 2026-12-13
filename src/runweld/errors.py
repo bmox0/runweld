@@ -1,4 +1,4 @@
-"""Uniform structured errors for Runweld v8."""
+"""Uniform structured errors for Runweld."""
 
 from __future__ import annotations
 

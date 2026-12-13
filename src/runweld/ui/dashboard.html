@@ -970,8 +970,8 @@
     .markdown blockquote { padding-left: 12px; border-left: 2px solid var(--line-strong); color: var(--muted); }
     .markdown :is(th,td) { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
     .markdown a { color: var(--bl); text-decoration: underline; }
-    :is(.phase-graph,.document-card):fullscreen { display: flex; flex-direction: column; border: 0; border-radius: 0; background: var(--b1); color: var(--c); }
-    :is(.phase-graph,.document-card):fullscreen .document-preview { height: 100%; }
+    .document-card:fullscreen { display: flex; flex-direction: column; border: 0; border-radius: 0; background: var(--b1); color: var(--c); }
+    .document-card:fullscreen .document-preview { height: 100%; }
 
     /* Toast */
     .toast-root { position: fixed; top: 62px; right: 18px; z-index: 110; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
@@ -3041,11 +3041,11 @@
                 <button v-if="task.stage === 'prototype'" type="button" class="btn btn-sm" :disabled="actionBusy"
                   @click="triggerTaskAction('prototype_skip')">Skip prototype</button>
                 <button v-if="task.stage === 'spec'" type="button" class="btn btn-sm btn-ok" :disabled="actionBusy"
-                  @click="triggerTaskAction('spec_approve')">Approve spec</button>
-                <button v-if="task.stage === 'plan'" type="button" class="btn btn-sm btn-ac" :disabled="actionBusy"
-                  @click="triggerTaskAction('plan_approve', { auto_run: true })">Approve plan &amp; run</button>
-                <button v-if="task.stage === 'human-gate'" type="button" class="btn btn-sm btn-ok" :disabled="actionBusy"
-                  @click="triggerTaskAction('human_gate_accept')">Accept</button>
+                  @click="triggerTaskAction('spec_approve', task.spec?.current_digest ? { digest: task.spec.current_digest } : {})">Approve spec</button>
+                <button v-if="task.stage === 'plan'" type="button" class="btn btn-sm btn-ac" :disabled="actionBusy || !task.plan?.review_revision"
+                  @click="triggerTaskAction('plan_approve', { auto_run: true, revision: task.plan?.review_revision })">Approve plan &amp; run</button>
+                <button v-if="task.stage === 'human-gate'" type="button" class="btn btn-sm btn-ok" :disabled="actionBusy || !task.human_gate?.page?.revision"
+                  @click="triggerTaskAction('human_gate_accept', { page_revision: task.human_gate?.page?.revision })">Accept</button>
                 <button v-if="task.stage === 'human-gate' && openNotesCount > 0" type="button" class="btn btn-sm btn-ac" :disabled="actionBusy"
                   @click="triggerTaskAction('round_start', { auto_run: true })">Start round</button>
                 <button v-if="task.stage === 'finish'" type="button" class="btn btn-sm btn-ok" :disabled="actionBusy"
@@ -3258,7 +3258,7 @@
                 :version="documentVersion(specFile)" :refresh="evidenceRefresh" @copy="copyCmd" :copy-result="copyResult">
                 <template #actions>
                   <button v-if="task.status === 'active' && task.stage === 'spec' && task.needs_human" type="button" class="btn btn-sm btn-ok" :disabled="actionBusy"
-                    @click="triggerTaskAction('spec_approve')">Approve spec</button>
+                    @click="triggerTaskAction('spec_approve', task.spec?.current_digest ? { digest: task.spec.current_digest } : {})">Approve spec</button>
                 </template>
               </document-view>
               <div v-else class="stage-card-body"><p class="ink-muted">No specification document recorded yet.</p></div>
@@ -3271,6 +3271,7 @@
                 :version="documentVersion(activePlanFile)" :refresh="evidenceRefresh" @copy="copyCmd" :copy-result="copyResult">
                 <template #meta>
                   <span v-if="task.plan?.gate_level" class="tag">{{ statusLabel(task.plan.gate_level) }} gate</span>
+                  <span v-if="task.plan?.review_revision" class="tag tag-mono">rev {{ task.plan.review_revision.slice(0, 8) }}</span>
                 </template>
                 <template #actions>
                   <div class="segmented" role="group" aria-label="Plan view">
@@ -3278,8 +3279,8 @@
                     <button type="button" class="seg-btn" :class="{ active: planDocMode === 'summary' }" @click="planDocMode = 'summary'">Summary</button>
                     <button v-if="manifest" type="button" class="seg-btn" :class="{ active: planDocMode === 'config' }" @click="planDocMode = 'config'">Run config</button>
                   </div>
-                  <button v-if="task.status === 'active' && task.stage === 'plan' && task.needs_human" type="button" class="btn btn-sm btn-ac" :disabled="actionBusy"
-                    @click="triggerTaskAction('plan_approve', { auto_run: true })">Approve plan &amp; run</button>
+                  <button v-if="task.status === 'active' && task.stage === 'plan' && task.needs_human" type="button" class="btn btn-sm btn-ac" :disabled="actionBusy || !task.plan?.review_revision"
+                    @click="triggerTaskAction('plan_approve', { auto_run: true, revision: task.plan?.review_revision })">Approve plan &amp; run</button>
                 </template>
               </document-view>
               <div v-else class="stage-card-body"><p class="ink-muted">No compiled plan file available yet.</p></div>
@@ -3735,7 +3736,7 @@
                       <button v-if="task.status === 'active' && openNotesCount > 0 && task.stage === 'human-gate'" type="button"
                         class="btn btn-sm btn-ac" :disabled="actionBusy" @click="triggerTaskAction('round_start', { auto_run: true })">Start round</button>
                       <button v-if="task.status === 'active' && task.stage === 'human-gate' && task.needs_human" type="button"
-                        class="btn btn-sm btn-ok" :disabled="actionBusy" @click="triggerTaskAction('human_gate_accept')">Accept</button>
+                        class="btn btn-sm btn-ok" :disabled="actionBusy || !task.human_gate?.page?.revision" @click="triggerTaskAction('human_gate_accept', { page_revision: task.human_gate?.page?.revision })">Accept</button>
                     </div>
                   </div>
                   <div v-if="task.judge.latest_verdict.report" class="md-text ink-muted" style="font-size:12.5px;" v-html="renderMarkdown(task.judge.latest_verdict.report)"></div>
@@ -3744,7 +3745,7 @@
                   <button v-if="openNotesCount > 0" type="button"
                     class="btn btn-sm btn-ac" :disabled="actionBusy" @click="triggerTaskAction('round_start', { auto_run: true })">Start round</button>
                   <button v-if="task.needs_human" type="button"
-                    class="btn btn-sm btn-ok" :disabled="actionBusy" @click="triggerTaskAction('human_gate_accept')">Accept</button>
+                    class="btn btn-sm btn-ok" :disabled="actionBusy || !task.human_gate?.page?.revision" @click="triggerTaskAction('human_gate_accept', { page_revision: task.human_gate?.page?.revision })">Accept</button>
                 </div>
 
                 <!-- 2. Acceptance Guide Card -->
@@ -4762,18 +4763,6 @@
         </ul>`,
     };
 
-    const CommitList = {
-      props: ['commits'],
-      emits: ['inspect'],
-      setup: () => ({ shortSha }),
-      template: `
-        <ul v-if="commits?.length"><li v-for="sha in commits" :key="sha">
-          <button type="button" class="ui-button small-tag tag-in mono" :aria-label="'Inspect commit ' + sha"
-            :title="sha" @click="$emit('inspect', sha)">{{ shortSha(sha) }}</button>
-        </li></ul>
-        <p v-else class="ink-muted">No commits recorded.</p>`,
-    };
-
     const DiffCode = {
       props: ['text'],
       setup: (props) => ({ lines: computed(() => diffLines(props.text)) }),
@@ -4889,11 +4878,8 @@
         };
         const patchUrl = '/api/commit?' + makeQuery('text');
         const downloadUrl = '/api/commit?' + makeQuery('download');
-        const editorUrl = '/api/commit/editor?' + makeQuery();
         const patch = ref(null);
         const error = ref('');
-        const opening = ref(false);
-        const editorMessage = ref('');
         const mode = ref('split');
         const copiedSha = ref(false);
         const selectedIndex = ref(0);
@@ -4932,20 +4918,6 @@
           }
         });
 
-        async function openEditor() {
-          if (opening.value || patch.value === null) return;
-          opening.value = true;
-          editorMessage.value = '';
-          try {
-            const response = await fetch(editorUrl, { method: 'POST' });
-            if (response.status !== 204) throw new Error();
-            editorMessage.value = 'Patch sent to your Git editor.';
-          } catch (_err) {
-            editorMessage.value = 'The Git editor is unavailable. Download the patch instead.';
-          } finally {
-            opening.value = false;
-          }
-        }
         async function selectFile(index) {
           if (index === selectedIndex.value) return;
           selectedIndex.value = index;
@@ -4993,7 +4965,7 @@
           await nextTick();
           if (mode.value !== 'source') jumpHunk(selectedHunk.value);
         }
-        return { patch, error, downloadUrl, opening, editorMessage, openEditor, review, selectedFile, selectedIndex,
+        return { patch, error, downloadUrl, review, selectedFile, selectedIndex,
           splitRows, mode, copiedSha, copySha, selectedHunk, scroller, fileStatusMark, diffMark, selectFile, moveFile, jumpHunk, followHunk, selectMode };
       },
       template: `
@@ -5232,8 +5204,6 @@
         </section>`,
     };
 
-    const NODE_W = 324;
-    const NODE_H = 108;
     const phaseIds = (ids) => ids.map(n => 'P' + n).join(', ');
     const phaseCode = /^P(\d+)(?:\b|:)/;
 
@@ -5243,59 +5213,6 @@
       const mins = Math.floor(sec / 60);
       const rem = sec % 60;
       return { full: mins + 'm ' + String(rem).padStart(2, '0') + 's', short: mins + 'm' };
-    }
-
-    function layoutPhases(phases, history) {
-      const byNumber = new Map(phases.map(p => [p.n, p]));
-      const phaseTimes = new Map();
-      for (const event of history) {
-        const n = Number(phaseCode.exec(event.detail || '')?.[1]);
-        if (!byNumber.has(n) || !event.action?.startsWith('build.phase.')) continue;
-        const times = phaseTimes.get(n) || {};
-        times[event.action.split('.').at(-1)] ??= event.at;
-        phaseTimes.set(n, times);
-      }
-      const depths = new Map();
-      function depth(phase) {
-        if (depths.has(phase.n)) return depths.get(phase.n);
-        depths.set(phase.n, 0);
-        depths.set(phase.n, Math.max(0, ...(phase.waits || []).filter(n => byNumber.has(n)).map(n => 1 + depth(byNumber.get(n)))));
-        return depths.get(phase.n);
-      }
-      const columns = new Map();
-      for (const phase of phases) {
-        const col = depth(phase);
-        if (!columns.has(col)) columns.set(col, []);
-        columns.get(col).push(phase);
-      }
-      const bypasses = phases.reduce((count, phase) => count + (phase.waits || [])
-        .filter(n => depths.has(n) && depth(phase) - depths.get(n) > 1).length, 0);
-      const topInset = bypasses ? 20 + 9 * bypasses : 0;
-      const rows = Math.max(0, ...Array.from(columns.values(), col => col.length));
-      const nodes = Array.from(columns).flatMap(([col, list]) => list.map((phase, row) => {
-        const times = phaseTimes.get(phase.n) || {};
-        const ended = times.done || phase.report?.at;
-        const elapsed = Math.round((Date.parse(ended) - Date.parse(times.start)) / 1000);
-        const duration = elapsed >= 0 ? (elapsed >= 60 ? Math.floor(elapsed / 60) + ' min ' : '') + elapsed % 60 + ' sec' : '';
-        const blocked = (phase.waits || []).filter(n => byNumber.get(n)?.status !== 'done');
-        return { ...phase, x: col * 402, y: topInset + (row + (rows - list.length) / 2) * 145,
-          meta: duration || (phase.status === 'waiting' && blocked.length ? 'Waiting for ' + phaseIds(blocked) : '') };
-      }));
-      const positions = new Map(nodes.map(node => [node.n, node]));
-      let lane = 0;
-      const edges = nodes.flatMap(node => (node.waits || []).flatMap(n => {
-        const parent = positions.get(n);
-        if (!parent) return [];
-        const x1 = parent.x + NODE_W, x2 = node.x - 4, mx = (x1 + x2) / 2;
-        const y1 = parent.y + NODE_H / 2, y2 = node.y + NODE_H / 2;
-        const bypass = depth(node) - depth(parent) > 1;
-        const path = bypass
-          ? `M ${x1},${y1} C ${x1+34},${y1} ${x1},${lane} ${x1+44},${lane} H ${x2-38} C ${x2},${lane} ${x2-34},${y2} ${x2},${y2}`
-          : `M ${x1},${y1} C ${mx},${y1} ${mx},${y2} ${x2},${y2}`;
-        if (bypass) lane += 9;
-        return [{ key: parent.n + '-' + node.n, ready: parent.status === 'done' && node.status !== 'waiting', path }];
-      }));
-      return { nodes, edges, width: Math.max(0, ...nodes.map(node => node.x + NODE_W)), height: rows ? topInset + (rows - 1) * 145 + NODE_H : 0 };
     }
 
     function layoutCompactDag(phases, rounds, history, attempts, defaultExecutor, defaultRole) {
@@ -5432,71 +5349,17 @@
       return { nodes, edges, width, height, doneCount };
     }
 
-    const PhaseGraph = {
-      props: ['layout', 'selected', 'executor', 'camera'],
-      emits: ['select', 'camera'],
-      setup(props, { emit }) {
-        const root = ref(null);
-        const canvas = ref(null);
-        const viewport = ref({ width: 0, height: 0 });
-        let resize, drag;
-        function measure() {
-          if (canvas.value) viewport.value = { width: canvas.value.clientWidth, height: canvas.value.clientHeight };
-        }
-        onMounted(() => {
-          measure();
-          if (typeof ResizeObserver === 'function' && canvas.value) {
-            resize = new ResizeObserver(measure);
-            resize.observe(canvas.value);
-          }
-        });
-        onUnmounted(() => resize?.disconnect());
-        const fitted = computed(() => {
-          const { width, height } = viewport.value;
-          const scale = Math.max(.06, Math.min(1, (width - 36) / (props.layout.width || 1), (height - 36) / (props.layout.height || 1)));
-          return { x: (width - props.layout.width * scale) / 2, y: (height - props.layout.height * scale) / 2, scale };
-        });
-        const view = computed(() => props.camera || fitted.value);
-        const typeScale = computed(() => Math.max(1, Math.min(1.48, .88 / fitted.value.scale)));
-        const transform = computed(() => 'translate(' + view.value.x + 'px, ' + view.value.y + 'px) scale(' + view.value.scale + ')');
-        const completed = computed(() => props.layout.nodes.filter(node => node.status === 'done').length);
-        const statusIcon = (status) => ({ done: '✓', 'in progress': '●', waiting: '○' })[status] || '';
-        function zoom(factor, x = viewport.value.width / 2, y = viewport.value.height / 2) {
-          const old = view.value;
-          const scale = Math.max(.06, Math.min(2.5, old.scale * factor));
-          const ratio = scale / old.scale;
-          emit('camera', { x: x - (x - old.x) * ratio, y: y - (y - old.y) * ratio, scale });
-        }
-        function wheel(event) {
-          const rect = canvas.value.getBoundingClientRect();
-          zoom(event.deltaY < 0 ? 1.12 : 1 / 1.12, event.clientX - rect.left, event.clientY - rect.top);
-        }
-        function startPan(event) {
-          if (event.button !== 0 || event.target.closest('button')) return;
-          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, initial: view.value };
-          canvas.value.setPointerCapture(event.pointerId);
-        }
-        function pan(event) {
-          if (event.pointerId !== drag?.id) return;
-          emit('camera', { x: drag.initial.x + event.clientX - drag.x, y: drag.initial.y + event.clientY - drag.y, scale: drag.initial.scale });
-        }
-        return { root, canvas, view, transform, typeScale, completed, zoom, wheel, startPan, pan, endPan: () => { drag = null; },
-          statusIcon, NODE_W, NODE_H, ...useFullscreen(root) };
-      },
-      template: `<section class="stage-card phase-graph" ref="root" aria-label="Phase graph"></section>`,
-    };
-
     const EXECUTOR_ROLES = [
       { key: 'primary', label: 'Primary', hint: 'Planning, coordination, judge', fallback: 'primary' },
       { key: 'secondary', label: 'Secondary', hint: 'Implementation, review, fixes', fallback: 'secondary' },
       { key: 'planner', label: 'Planner', hint: 'Grill, spec, plan chat', fallback: 'primary' },
-      { key: 'prototyper', label: 'Prototyper', hint: 'Interactive UI prototypes', fallback: 'primary' },
+      { key: 'prototyper', label: 'Prototyper', hint: 'Interactive UI prototypes', fallback: 'secondary' },
       { key: 'implementer', label: 'Implementer', hint: 'Build phases and fix cycles', fallback: 'secondary' },
       { key: 'reviewer', label: 'Reviewer', hint: 'Code review and defect audit', fallback: 'secondary' },
       { key: 'verifier', label: 'Verifier', hint: 'Done-case E2E verification', fallback: 'secondary' },
       { key: 'judge', label: 'Judge', hint: 'Fresh verdict and land gate', fallback: 'primary' },
       { key: 'lander', label: 'Lander', hint: 'Branch integration & cleanup', fallback: 'secondary' },
-      { key: 'manager', label: 'Manager', hint: 'Read-only run assistant', fallback: 'primary' },
+      { key: 'manager', label: 'Manager', hint: 'Read-only run assistant', fallback: 'secondary' },
     ];
     const NOTE_CAUSES = ['bug', 'off-plan', 'proto-mismatch', 'grill-miss', 'proto-miss', 'feel-ui', 'code-taste', 'task'];
     const PLANNER_STAGES = new Set(['grill', 'prototype', 'spec', 'plan']);
@@ -5539,7 +5402,7 @@
     }
 
     createApp({
-      components: { CommitList, CommitView, DocumentView, HistoryList, PhaseGraph },
+      components: { CommitView, DocumentView, HistoryList },
       setup() {
         const loading = ref(true);
         const connected = ref(true);
@@ -5678,7 +5541,6 @@
         const selectedPrototypeId = ref('');
         const planDocMode = ref('full');
         const copyResult = ref(null);
-        const dag = ref(null);
 
         // Phase graph popover state
         const popoverNode = ref(null);
@@ -6000,7 +5862,6 @@
           const rounds = task.value?.rounds || [];
           return rounds.find(r => r.n === selectedRound.value) || rounds.find(r => r.status === 'in progress') || rounds[0] || null;
         });
-        const dagLayout = computed(() => layoutPhases(task.value?.plan?.phases || [], task.value?.history || []));
         const compactDag = computed(() => layoutCompactDag(
           task.value?.plan?.phases || [],
           task.value?.rounds || [],
@@ -6400,7 +6261,7 @@
           selectedPhase.value = null;
           selectedRound.value = null;
           selectedPrototypeId.value = '';
-          reviewCycleId.value = dag.value = null;
+          reviewCycleId.value = null;
           findingFilter.value = 'all';
           historyOpen.value = true;
           rememberSelection();
@@ -7080,6 +6941,7 @@
             await pollState(true);
           } catch (err) {
             actionError.value = err.message || 'Action failed.';
+            await pollState(true);
           } finally {
             actionBusy.value = false;
           }
@@ -7135,7 +6997,7 @@
           artifact, artifactLabel, selectArtifact, stageHistory, grill, grillItems, manifest, manifestStatus,
           specFile, planFullFile, planSummaryFile, activePlanFile, planDocMode, prototypeFiles, activePrototypeFile, selectedPrototypeId,
           judgeReportFile, gateGuide, evidenceRefresh, evidenceUrl,
-          selectedPhase, selectedRound, activePhaseObj, activePhaseDagNode, activeRoundObj, activeRoundDagNode, roundDagNode, phaseBrief, phaseDecisions, phaseIds, dag, dagLayout, compactDag,
+          selectedPhase, selectedRound, activePhaseObj, activePhaseDagNode, activeRoundObj, activeRoundDagNode, roundDagNode, phaseBrief, phaseDecisions, phaseIds, compactDag,
           popoverNode, popoverPinned, popoverStyle, onDagNodeEnter, onDagNodeClick, schedulePopoverHide, cancelPopoverHide, hidePhasePopover, isDagNodeSelected,
           documentVersion,
           reviewCycles, reviewCycle, reviewCycleId, latestReviewResults, findingFilter, findingFilters, visibleFindings, reviewChecks, checkHistory, reviewCounts, findingFile, captureFile, reviewCaptureFile,

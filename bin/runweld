@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runweld CLI v8 launcher (works both from repo checkout and installed prefix)."""
+"""Runweld CLI launcher (works both from repo checkout and installed prefix)."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _resolve_src() -> Path:
         rel_src = store / "releases" / release_name / "src"
         if (rel_src / "runweld").is_dir():
             return rel_src
-    raise RuntimeError(f"cannot locate Runweld v8 Python package from {here}; reinstall Runweld")
+    raise RuntimeError(f"cannot locate Runweld Python package from {here}; reinstall Runweld")
 
 
 def _main() -> int:

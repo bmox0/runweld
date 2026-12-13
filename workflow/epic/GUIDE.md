@@ -8,7 +8,7 @@ description: Keep work that needs more than one plan — the shared decisions an
 An epic exists only on the human's word; by default the work is one plan. It
 holds what the plans share and the order they go in.
 
-Write `<topic>.md` to the [project epics directory](../../references/WORKFLOW-PATHS.md):
+Write `<topic>.md` under `docs/epics/` (or your factory's project directory):
 
 ```markdown
 # Epic: <topic>
@@ -36,12 +36,10 @@ Write `<topic>.md` to the [project epics directory](../../references/WORKFLOW-PA
 The decisions bind every plan, and no plan reopens one. A decision that turns
 up while planning one plan and binds another moves here; it is never copied.
 
-Each row is a finished feature, not a step. Its territory is where its plan
-will write; rows whose territories overlap wait for each other. Its plan is written when it is next
-(`runweld plan`), with `Epic:` pointing here, and starts from the default
-branch once the plans it waits for have merged. A row's Status is empty until
-its plan exists. Rows merge or split as planning shows what fits: the list is
-corrected, not defended.
+Each row is a finished feature, not a step. Rows with overlapping territories
+wait for each other. Each row starts as a task (`runweld task start <id>`) with
+`Epic:` pointing here, once its dependencies merge. A row's Status stays empty
+until started. Rows merge or split as planning shows what fits.
 
 End with the list in front of the human; the first row that waits for nothing is
 next.

@@ -36,7 +36,7 @@ like".
 6. **Hand it over**: give the human the run command and let them drive it. The
    moments they say "wait, that shouldn't be possible" are bugs in the idea.
    Add actions if they ask.
-7. **Capture the answer** the way [SKILL](../GUIDE.md) describes: the plan
+7. **Capture the answer** the way [GUIDE.md](../GUIDE.md) describes: the plan
    links the prototype, a phase lifts the validated reducer / machine /
    function set into the real module, and the TUI shell stays under
    the assigned prototype artifact path.

@@ -25,6 +25,7 @@ TOPIC_GUIDES: dict[str, tuple[str, ...]] = {
     "install": ("workflow/run-file/references/project-config.md",),
     "setup": ("workflow/run-file/references/project-config.md",),
     "onboard": ("workflow/run-file/references/project-config.md",),
+    "run-file": ("workflow/run-file/GUIDE.md",),
     "tdd": ("workflow/tdd/GUIDE.md",),
     "epic": ("workflow/epic/GUIDE.md",),
     "domain-modeling": ("workflow/domain-modeling/GUIDE.md",),
@@ -34,7 +35,6 @@ TOPIC_GUIDES: dict[str, tuple[str, ...]] = {
     "browser-test": ("workflow/browser-test/GUIDE.md",),
     "handoff": ("workflow/handoff/GUIDE.md",),
     "writing-guides": ("workflow/writing-guides/GUIDE.md",),
-    "writing-skills": ("workflow/writing-guides/GUIDE.md",),
     "vocabulary": ("references/VOCABULARY.md",),
     "codex": ("references/CODEX.md",),
     "sessions": ("references/SESSIONS.md",),
@@ -48,10 +48,10 @@ ROLE_GUIDES: dict[str, str] = {
 
 SPEC_STAGE_ADDENDUM = """
 ---
-### Runweld v9 Stage Contract (`spec` before `plan`)
-In Runweld v9, specification is its own stage **before** planning (OpenSpec-style):
-- `spec.md` defines **what & why** (product rules, invariants, Done scenarios; applied to `docs/spec/` inside the target repo at `review`).
-- `plan.md` defines **how** to implement the approved spec (phases, territories, checks).
+### Stage 3 Contract (`spec` before `plan`)
+Specification runs as its own stage before planning:
+- `<task>/spec.md` defines **what & why** (product rules, invariants, and verifiable Done scenarios; applied to `docs/spec/` at `review`).
+- `<task>/plan.md` defines **how** to implement the approved spec (phases, territories, checks).
 Commands:
   runweld spec start [TASK_ID]
   runweld spec check [TASK_ID]
@@ -70,13 +70,9 @@ def package_repo_root() -> Path:
 
 
 def browser_tab_script() -> Path:
-    root = package_repo_root()
-    for candidate in (
-        root / "workflow" / "browser-test" / "tab.mjs",
-        root / "assets" / "browser-test" / "tab.mjs",
-    ):
-        if candidate.is_file():
-            return candidate
+    candidate = package_repo_root() / "workflow" / "browser-test" / "tab.mjs"
+    if candidate.is_file():
+        return candidate
     raise RunweldError("missing-browser-tool", "tab.mjs browser helper not found")
 
 

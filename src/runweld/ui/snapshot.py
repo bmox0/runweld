@@ -10,6 +10,8 @@ from typing import Any
 from urllib.parse import quote
 
 from runweld import __version__
+from runweld.cli.commands.judge_finish import human_gate_page_revision
+from runweld.cli.commands.spec_plan import compute_live_plan_revision
 from runweld.engine.next_router import _route_task
 from runweld.errors import RunweldError
 from runweld.factory.config import list_factory_project_configs, read_factory_config, read_project_file
@@ -17,7 +19,7 @@ from runweld.factory.models import TaskRef, state_dir
 from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state import db
 from runweld.state.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor
-from runweld.state.store import effective_task_run, read_direct_bytes, sha256_json, task_worktree_path
+from runweld.state.store import effective_task_run, read_direct_bytes, sha256_json, sha256_text, task_worktree_path
 from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
 from runweld.ui.icons import discover_project_icon
 
@@ -270,6 +272,19 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
     git_dir = task_ref.project.checkout if task_ref.project.checkout.is_dir() else tree
     commit_stats = _collect_task_commit_stats(git_dir, st)
 
+    spec_payload = dict(st.get("spec") or {})
+    if artifacts.get("spec_md") is not None:
+        spec_payload["current_digest"] = sha256_text(artifacts["spec_md"])
+
+    plan_review_rev = compute_live_plan_revision(task_dir, st, direct=True)
+
+    hg_raw = st.get("human_gate") or {}
+    hg_payload = dict(hg_raw)
+    if isinstance(hg_raw.get("page"), dict):
+        page_copy = dict(hg_raw["page"])
+        page_copy["revision"] = human_gate_page_revision(page_copy)
+        hg_payload["page"] = page_copy
+
     return {
         "uid": task_ref.full_id,
         "project_key": task_ref.project.key,
@@ -298,7 +313,6 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         "attempts": attempts,
         "totals": totals,
         "messages": messages,
-        "build_handoff": st.get("build_handoff"),
         "build_blocker": st.get("build_blocker"),
         "needs_human": needs_human,
         "checkpoint": first_ask.get("checkpoint") if first_ask else None,
@@ -312,12 +326,13 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         "rounds": st.get("rounds") or [],
         "outcome": st.get("outcome"),
         "discovery": st.get("discovery") or {},
-        "spec": st.get("spec") or {},
+        "spec": spec_payload,
         "plan": {
             "status": (st.get("plan") or {}).get("status"),
             "title": (st.get("plan") or {}).get("title"),
             "gate_level": (st.get("plan") or {}).get("gate_level"),
             "revision": (st.get("plan") or {}).get("revision"),
+            "review_revision": plan_review_rev,
             "phases": (st.get("plan") or {}).get("phases") or [],
             "done_cases": (st.get("plan") or {}).get("done_cases") or [],
             "approved": (st.get("plan") or {}).get("approved"),
@@ -338,7 +353,7 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
             "pending_question": (st.get("judge") or {}).get("pending_question"),
             "land": (st.get("judge") or {}).get("land") or {},
         },
-        "human_gate": st.get("human_gate") or {},
+        "human_gate": hg_payload,
         "finish": st.get("finish") or {},
         "commit_stats": commit_stats,
         "history": history,

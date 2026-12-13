@@ -30,7 +30,7 @@ Base commands (13):
   factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
   next         Route to what is due next (auto-detects task in worktree or summarizes globally)
-  task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `handoff`, `complete`, `cancel`)
+  task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `complete`, `cancel`)
   admin        CLI & config tools (`update cli`, `run show|check`, `executor show`, `profile list|add|use`, `prune`)
   ui           Global multi-project Runweld UI daemon (`ui [start|stop|status|serve|open]`)
   run          Autonomously drive an approved task through parallel build, review, and judge
@@ -46,7 +46,7 @@ Workflow stages (9, strictly ordered by State Machine):
   spec         Stage 3: OpenSpec *what & why* (`list|show|start|check|approve|apply|guide`)
   plan         Stage 4: implementation plan *how* (`start|compile|review|approve|base|guide`)
   build        Stage 5: phases & rounds (`start|phase|owner|grant|decision|round|guide`)
-  review       Stage 6: parallel verification (`start|checks record|brief|finding|complete|verify|fix|guide`)
+  review       Stage 6: checks, code review, E2E verify, and fixes (`start|checks record|brief|finding|complete|verify|fix|guide`)
   judge        Stage 7: fresh primary judge & hybrid land (`brief|answer|verdict|land|guide`)
   human-gate   Stage 8: human review (`page write|show`, `note add|edit|drop`, `accept`, `guide`)
   finish       Stage 9: merge / PR & cleanup (`apply|link|confirm|cleanup|guide`)
@@ -68,10 +68,10 @@ Examples:
   runweld help plan approve
 """
 
-AGENT_HELP = """# Runweld v9 Agent Guide
+AGENT_HELP = """# Runweld Agent Guide
 
 1. Always start or resume with `runweld next [TASK_ID] [--details] [--json]`.
-2. Three-layer storage model (zero target-repo footprint — no `runweld.lock`, no `.runweld/`, no `.gitignore` edits):
+2. Three-layer storage model (zero target-repo footprint — no `.runweld/`, no lockfiles, and no `.gitignore` edits):
    - **CLI engine (`runweld`)**: installed program only; never stores user factory configs.
    - **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL `runweld.db`, isolated task worktrees (`trees/`), local run history (`tasks/`), `0600` test credentials (`local/`), and UI daemon metadata. Machine-specific and never committed to Git.
    - **Unified portable factories (`factories_root`, default `~/.local/state/runweld/factories` or `$RUNWELD_FACTORIES_DIR`)**: each factory lives in `<factories_root>/<name>/` with `factory.toml`, `shared/lessons.md`, and `projects/<slug>/{{project.toml,AGENTS.md,lessons.md}}` (portable across laptops and servers, zero machine-local paths).
@@ -94,7 +94,7 @@ AGENT_HELP = """# Runweld v9 Agent Guide
 5. Separation of concerns:
    - `spec` defines **what & why** (`spec.md` -> `docs/spec/`).
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
-   - `review` runs checks, code review, and E2E verify **in parallel**; record every check via `runweld review checks record`.
+   - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for nonmanual Done cases (on normal gate).
 6. Single-session & autonomous execution:
    - By default one task runs in a single session (or via the Runweld engine/UI) from `grill` through `finish`.
    - After `plan approve`, prefer running `runweld run <TASK_ID>` so the Runweld IoC engine drives `build -> review -> judge -> land` autonomously until `human-gate` (instead of orchestrating phases manually in chat).

@@ -14,7 +14,6 @@ from runweld.state.schema import (
     EXECUTOR_ROLES,
     FINDING_KINDS,
     FINISH_MODES,
-    HANDOFF_KINDS,
     NOTE_CAUSES,
     VERIFY_OUTCOMES,
     WORKSPACE_MODES,
@@ -263,7 +262,7 @@ Examples:
     _add_json(p_next)
     p_next.set_defaults(handler=cmd_next)
 
-    # 5. task {start|list|status|setup|path|handoff|complete|cancel}
+    # 5. task {start|list|status|setup|path|complete|cancel}
     p_task = top.add_parser("task", help="manage isolated tasks and external worktrees")
     s_task = p_task.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
@@ -306,15 +305,6 @@ Examples:
     _add_opt_id(p_tp)
     p_tp.add_argument("area", nargs="?", help="optional subdirectory name")
     p_tp.set_defaults(handler=base.cmd_task_path)
-
-    p_th = s_task.add_parser("handoff", help="show or record optional session resume/handoff coordinates")
-    _add_opt_id(p_th)
-    p_th.add_argument("--kind", choices=HANDOFF_KINDS, help="optional handoff kind (native|manual|local)")
-    p_th.add_argument("--agent", help="optional target agent/host name")
-    p_th.add_argument("--note", help="optional handoff note")
-    p_th.add_argument("--force", action="store_true", help="replace an existing recorded handoff")
-    _add_json(p_th)
-    p_th.set_defaults(handler=base.cmd_task_handoff)
 
     for outcome_cmd in ("complete", "cancel"):
         p_tc = s_task.add_parser(outcome_cmd, help=f"close a task early as `{outcome_cmd}`")
@@ -410,7 +400,7 @@ Examples:
     # 7. ui (global multi-project desktop dashboard daemon)
     p_ui = top.add_parser(
         "ui",
-        help="global multi-project read-only dashboard daemon (127.0.0.1)",
+        help="global multi-project interactive dashboard daemon (127.0.0.1)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
   runweld ui                         # start daemon if needed and open Runweld UI
@@ -493,6 +483,7 @@ Examples:
     _add_opt_id(p_app)
     p_app.add_argument("--by", default="Human", help="approving human (default: Human)")
     p_app.add_argument("--words", default="Approved", help="approval words (default: Approved)")
+    p_app.add_argument("--revision", help="expected plan or acceptance-page revision hash (refuses on mismatch)")
     p_app.add_argument("--none", action="store_true", help="confirm no product rule changes (`spec` stage)")
     p_app.add_argument("--reason", help="rationale (required with --none on `spec`, or summary fallback on `grill`/`prototype`)")
     p_app.add_argument("--artifact", help="artifact path (for `grill bug` or `prototype`)")
@@ -664,6 +655,7 @@ Examples:
     _add_opt_id(p_sp_ap)
     p_sp_ap.add_argument("--by", required=True, help="approving human")
     p_sp_ap.add_argument("--words", required=True, help="human's approval words")
+    p_sp_ap.add_argument("--digest", help="expected spec.md SHA256 digest (refuses if spec changed)")
     p_sp_ap.add_argument("--none", action="store_true", help="explicitly confirm no product rules change")
     p_sp_ap.add_argument("--reason", help="rationale when using --none")
     _add_json(p_sp_ap)
@@ -686,7 +678,7 @@ Examples:
     _add_json(p_pl_st)
     p_pl_st.set_defaults(handler=spec_plan.cmd_plan_start)
 
-    p_pl_cm = s_pl.add_parser("compile", help="validate and compile `plan.md` into `state.json`")
+    p_pl_cm = s_pl.add_parser("compile", help="validate and compile `plan.md` into task state")
     _add_opt_id(p_pl_cm)
     _add_json(p_pl_cm)
     p_pl_cm.set_defaults(handler=spec_plan.cmd_plan_compile)
@@ -982,6 +974,7 @@ Examples:
 
     p_lr = s_jd_l.add_parser("revert", help="reset branch to backup/<branch>-N (only in judge/human-gate)")
     _add_opt_id(p_lr)
+    p_lr.add_argument("--force", action="store_true", help="discard uncommitted worktree changes before resetting")
     _add_json(p_lr)
     p_lr.set_defaults(handler=judge_finish.cmd_judge_land_revert)
 
@@ -1038,6 +1031,7 @@ Examples:
     _add_opt_id(p_hg_ac)
     p_hg_ac.add_argument("--by", required=True)
     p_hg_ac.add_argument("--words", required=True)
+    p_hg_ac.add_argument("--page-revision", help="expected acceptance page revision hash (refuses on mismatch)")
     _add_json(p_hg_ac)
     p_hg_ac.set_defaults(handler=judge_finish.cmd_human_gate_accept)
 

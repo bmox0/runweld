@@ -1,4 +1,4 @@
-# Word budgets for all instruction resources, including the standalone skill.
+# Word budgets for workflow guides, agent roles, and reference docs.
 # scripts/check fails when a file is over its budget or has no line here.
 # A change that raises a budget names what it removes. Words are counted as
 # whitespace-separated tokens, the way wc -w counts them.

@@ -24,6 +24,10 @@ DOCUMENTS = {
     "notes.md": "human-gate",
     "judge.md": "judge",
 }
+OPTIONAL_DOCUMENTS = {
+    "handoff.md": "plan",
+    "report.md": "finish",
+}
 IMAGE_TYPES = {
     ".gif": "image/gif",
     ".jpeg": "image/jpeg",
@@ -31,7 +35,7 @@ IMAGE_TYPES = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
-BRIEF_STAGES = {"reviewer": "review", "verify": "review", "fix": "review", "judge": "judge", "round": "rounds"}
+BRIEF_STAGES = {"reviewer": "review", "verify": "review", "fix": "review", "judge": "judge", "land": "judge", "round": "rounds"}
 EVIDENCE_STAGES = (*STAGES, "rounds")
 OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
 
@@ -212,6 +216,10 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
 
     for filename, stage in DOCUMENTS.items():
         add(stage, task_dir / filename)
+    for filename, stage in OPTIONAL_DOCUMENTS.items():
+        opt_path = task_dir / filename
+        if _available(opt_path):
+            add(stage, opt_path)
 
     discovery = state.get("discovery") or {}
     prototype = _recorded_file(task_dir, (discovery.get("prototype") or {}).get("artifact"), external=True)

@@ -1,28 +1,22 @@
-# Guide to the landed build
+# Human Review Guide
 
-After judge and land, recover the original conversation language from the handoff per [SESSIONS.md](../../../references/SESSIONS.md).
-Use it in the guide. Follow the [filled example](example.guide.md). Give the exact
-URL, artifact or worktree path, how to open it, and how to respond. Include limits
-on checks and whether later changes touched any flagged result.
+`<task>/guide.md` is the acceptance walkthrough written for the human at Stage 8 (`human-gate`), published with `runweld human-gate page write [TASK_ID]`. See [example.guide.md](example.guide.md) for a concise example.
 
-Use two level-four Markdown headings in the same language as the guide.
+## What belongs in the guide
 
-1. Under the first heading, write each check on its own line as
-   `- **Done N** action → visible result`. On a small gate include every plan
-   Done item. On a normal gate include each marked `you check`. Refer to any
-   other current Done case by its number or add a `Check N` for behavior
-   decided during the build. Each reference is unique.
-2. Under the second heading, write one bullet per outstanding human decision.
-   Give the relevant finding ID, the effect on the human and the available
-   choices. Include what would be deferred if the result is accepted.
+Write in the human's conversation language. Keep it scannable and concrete:
 
-Use a lone `- —` in an empty list. Save the guide as a UTF-8 file such as
-`<slug>.guide.md` beside the plan, or pass the Markdown inline. `CLI page`
-prints the complete message for the contact. `CLI page <plan> --show` reads it
-again for handoff while that page is current. Relay it verbatim. Result acceptance
-is separate from plan approval.
+1. **Where to inspect:** exact worktree path, branch, URL, or artifact path to open.
+2. **Manual checks:** each manual Done case (every Done case on a `small` gate, or `— you check` items on a `normal` gate) stated as an action and expected result.
+3. **Key decisions:** summarize decisions recorded during build (`question -> answer`, rationale, and cost if wrong).
+4. **Deferred / open items:** list any finding let through by the judge or any `not-reached` E2E case with why it was deferred.
+5. **Commit walkthrough:** one-line summary of the landed commits and (for `no-ff` or `merge-request` finish modes) the proposed merge/PR message.
 
-For a new land after a round, write the guide from the new result and obtain
-acceptance of the current page. If the plan was already passed, return to
-building before replacing the page. Acceptance binds the page's guide and
-ending along with the judge, land and records.
+## Publishing and inspecting
+
+```sh
+runweld human-gate page write [TASK_ID] --guide-file <path> [--message "<merge/PR title>"]
+runweld human-gate page show [TASK_ID]
+```
+
+In autonomous runs (`runweld run`), the `lander` role produces the guide Markdown and merge message automatically, and the engine publishes `<task>/guide.md` once `judge land verify` passes.

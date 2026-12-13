@@ -22,8 +22,6 @@ STAGES = (
     "finish",
 )
 
-TASK_STATUSES = ("active", "completed", "cancelled", "merged")
-ROUTE_VALUES = ("ask", "take", "skip")
 FINISH_MODES = ("ff-only", "no-ff", "merge-request")
 FINDING_KINDS = ("defect", "convention", "observation", "unjudged")
 VERIFY_OUTCOMES = ("passed", "failed", "not-reached")
@@ -41,12 +39,7 @@ EXECUTOR_ROLES = ("primary", "secondary")
 NAMED_AGENT_ROLES = ("planner", "prototyper", "implementer", "reviewer", "verifier", "judge", "lander", "manager")
 ALL_EXECUTOR_KEYS = (*EXECUTOR_ROLES, *NAMED_AGENT_ROLES)
 WORKSPACE_MODES = ("worktree", "branch")
-HANDOFF_KINDS = ("native", "manual", "local")
-ATTEMPT_STATUSES = ("running", "done", "failed", "stopped", "waiting_human")
-MESSAGE_CHANNELS = ("chat", "manager")
-MESSAGE_ROLES = ("user", "assistant", "system")
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-DATED_FOLDER_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-([a-z0-9][a-z0-9-]{0,62})$")
 
 
 def utc_now() -> str:
@@ -196,11 +189,6 @@ def validate_env_files(value: Any) -> list[str]:
     return cleaned
 
 
-def validate_route(_route: dict[str, Any] | None = None) -> dict[str, str]:
-    """Deprecated legacy helper kept for backward compatibility (routes are no longer used)."""
-    return {"grill": "ask", "prototype": "ask"}
-
-
 def initial_task_state(
     *,
     task_id: str,
@@ -211,12 +199,10 @@ def initial_task_state(
     base: str,
     worktree: str,
     run_config: dict[str, Any],
-    route: dict[str, str] | None = None,
     workspace: str = "worktree",
     original_branch: str | None = None,
 ) -> dict[str, Any]:
-    """Create the initial state.json document for a brand-new task."""
-    _ = route  # Deprecated; tasks always start at `grill` and require explicit confirmation to skip.
+    """Create the initial task state document stored in SQLite for a brand-new task."""
     now = utc_now()
     stage = "grill"
     grill_status = "pending"
@@ -238,7 +224,6 @@ def initial_task_state(
         "status": "active",
         "outcome": None,
         "run": run_config,
-        "build_handoff": None,
         "build_blocker": None,
         "planner_session": {
             "stage": None,

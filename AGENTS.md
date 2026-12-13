@@ -15,16 +15,19 @@
 **E2E.** explicitly selected native host checks; default tests use fixtures
 **Dependencies.** Bash, Python 3.11+, Node, Git and standard shell tools; AI clients are optional
 **Language.** English
-**Runtime.** a CLI invocation — `bin/runweld`, `scripts/check`, `scripts/test`, `scripts/usage`
+**Runtime.** a CLI invocation — `bin/runweld`, `scripts/check`, `scripts/test`,
 and `workflow/browser-test/tab.mjs` are run directly from a shell; `runweld ui` starts a
-local loopback-only (`127.0.0.1`) read-only dashboard server
+local loopback-only (`127.0.0.1`) interactive dashboard server
 
 ## Executors
 
-Confirm both roles in checkout onboarding. Planning, coordination, the first
-review of a range (including a small gate) and every judge use primary. Helpers,
-implementation, E2E, fixes, rounds and rechecks use secondary. Provider and model
-names are opaque identifiers and effort is optional. A task records each role
-independently. Read both from `runweld admin executor show [TASK_ID]`. Apply the selected
-settings explicitly to each dispatch.
-[SESSIONS.md](references/SESSIONS.md) holds the shared handoff and acceptance rules.
+Configure primary and secondary defaults in `factory.toml` (or via named profiles
+with `runweld admin profile add|use`) and optional project or role overrides in
+`project.toml` or `<task>/run.toml`. Planning, coordination, the first review of a
+range (including a small gate), and every judge use primary; prototyping,
+implementation, E2E verification, fixes, rounds, landing, manager turns, and
+rechecks use secondary unless overridden by role. Provider and model names are
+opaque identifiers and effort is optional. Read resolved executors from
+`runweld admin executor show [TASK_ID]`. Apply the selected settings explicitly to
+each dispatch. [SESSIONS.md](references/SESSIONS.md) holds the shared handoff and
+acceptance rules.

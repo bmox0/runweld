@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as td:
     fdir = onboard_repo(repo, state_dir=sdir)
     (fdir / "projects" / "project" / "AGENTS.md").write_text("# Project agent rules\n", encoding="utf-8")
 
-    # Launch 2 parallel tasks (Tab A: feature, Tab B: bug with merge-request finish)
+    # Launch 2 parallel tasks (Task A: feature, Task B: bug with merge-request finish)
     a = json.loads(run_cli(["task", "start", "feat-search", "--goal", "Add search", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     b = json.loads(run_cli(["task", "start", "fix-greet", "--goal", "Fix greet", "--bug", "--finish-how", "merge-request", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree_a, tdir_a = Path(a["worktree"]), Path(a["task_dir"])

@@ -1,6 +1,6 @@
 # Adding a New CLI Agent Runner
 
-Runweld dispatches agent roles (`planner`, `implementer`, `reviewer`, `verifier`, `judge`, `manager`) through pluggable CLI runners in `src/runweld/runners/`. Built-in runners are `agy`, `codex`, and `opencode`.
+Runweld dispatches agent roles (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`) through pluggable CLI runners in `src/runweld/runners/`. Built-in runners are `agy`, `codex`, and `opencode`.
 
 Adding another provider (for example `claude`, `gemini`, or a custom internal CLI) requires one module and one registration line.
 
@@ -20,6 +20,7 @@ from runweld.runners.base import (
     RunUsage,
     RunnerCapabilities,
     clean_subprocess_env,
+    notify_spawn,
     resolve_binary,
     terminate_process_group,
 )
@@ -38,7 +39,8 @@ class MyRunner(BaseRunner):
         exe = resolve_binary(self.binary, req.binary_override)
         if not exe:
             return RunResult(ok=False, error=f"`{self.binary}` not found in PATH")
-        # 1. Start subprocess with `start_new_session=True` so cancellation kills the process group.
+        # 1. Start subprocess with `start_new_session=True` so cancellation kills the process group,
+        #    and call `notify_spawn(req, proc)` immediately so live PIDs/PGIDs are recorded in SQLite.
         # 2. Enforce `req.read_only` via the CLI's native sandbox/permission flag.
         # 3. Map `self.effort_for(req.effort)` and `req.model` to CLI flags.
         # 4. Stream stdout events via `on_event(RunEvent(...))`.

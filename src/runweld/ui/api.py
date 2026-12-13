@@ -11,8 +11,6 @@ import sys
 import threading
 from typing import Any
 
-from runweld.cli.commands import base as cmd_base
-from runweld.cli.commands import build_review, discovery, factory as cmd_factory, judge_finish, spec_plan
 from runweld.engine.runner import TaskOrchestrator
 from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
@@ -28,13 +26,11 @@ from runweld.factory.config import (
     write_project_file,
 )
 from runweld.factory.models import ProjectRef, TaskRef
-from runweld.git_ops.verify import head_sha
 from runweld.runners import DEFAULT_REGISTRY, test_runner_connection
 from runweld.state import db
 from runweld.state.schema import (
     ALL_EXECUTOR_KEYS,
     FINISH_MODES,
-    NAMED_AGENT_ROLES,
     NOTE_CAUSES,
     validate_env_files,
     validate_executors,
@@ -43,7 +39,6 @@ from runweld.state.schema import (
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     atomic_write_text,
-    effective_task_run,
     load_state,
     read_task_run_toml,
     task_worktree_path,
@@ -54,7 +49,7 @@ class AsyncOrchestratorRuntime:
     """Runs `TaskOrchestrator` on a dedicated background asyncio event loop thread."""
 
     def __init__(self) -> None:
-        self.orchestrator = TaskOrchestrator()
+        self.orchestrator = TaskOrchestrator(owner_kind="ui")
         self.orchestrator.recover()
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
@@ -78,24 +73,30 @@ class AsyncOrchestratorRuntime:
         async def _kick() -> bool:
             if self.orchestrator.is_running(task_ref.full_id):
                 return False
+            if self.orchestrator.has_live_process(task_ref) is not None:
+                return False
             self.orchestrator.start_background(task_ref)
             return True
 
         return bool(self.run_sync(_kick(), timeout=5.0))
 
-    def stop_task(self, task_uid: str) -> bool:
+    def stop_task(self, task_uid: str, *, task_pk: int | None = None) -> bool:
         async def _stop() -> bool:
-            return self.orchestrator.stop_task(task_uid)
+            return self.orchestrator.stop_task(task_uid, task_pk=task_pk)
 
         return bool(self.run_sync(_stop(), timeout=5.0))
 
     def running_task_uids(self) -> list[str]:
-        return [uid for uid, t in list(self.orchestrator._running.items()) if not t.done()]
+        in_mem = [uid for uid, t in list(self.orchestrator._running.items()) if not t.done()]
+        external = db.list_live_running_task_uids()
+        return list(dict.fromkeys([*in_mem, *external]))
 
     def close(self) -> None:
-        for uid in list(self.orchestrator._cancels.keys()):
-            self.stop_task(uid)
         if self._loop.is_running():
+            try:
+                self.run_sync(self.orchestrator.shutdown(grace=5.0), timeout=7.0)
+            except Exception:
+                pass
             self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=3.0)
 
@@ -264,21 +265,13 @@ def api_put_factory_config(body: dict[str, Any]) -> dict[str, Any]:
         else:
             if not isinstance(raw_profiles, dict):
                 raise RunweldError("bad-profiles", "profiles must be an object")
-            if hasattr(factory_config, "validate_profiles"):
-                v_res = factory_config.validate_profiles(raw_profiles)
-                if isinstance(v_res, list) and v_res:
-                    raise RunweldError("bad-profiles", "; ".join(str(x) for x in v_res))
-                cfg["profiles"] = v_res if isinstance(v_res, dict) else raw_profiles
-            else:
-                cfg["profiles"] = raw_profiles
+            cfg["profiles"] = factory_config.validate_profiles(raw_profiles)
     if "default_profile" in body:
-        dp = body["default_profile"]
+        dp = body.get("default_profile")
         if dp is None or (isinstance(dp, str) and not dp.strip()):
             cfg["default_profile"] = None
         else:
-            dp_str = str(dp).strip()
-            if hasattr(factory_config, "resolve_profile_executors"):
-                dp_str, _ = factory_config.resolve_profile_executors(cfg, dp_str)
+            dp_str, _ = factory_config.resolve_profile_executors(cfg, str(dp).strip())
             cfg["default_profile"] = dp_str
     elif cfg.get("default_profile") and cfg["default_profile"] not in (cfg.get("profiles") or {}):
         cfg["default_profile"] = None
@@ -329,10 +322,8 @@ def api_put_project_config(body: dict[str, Any]) -> dict[str, Any]:
         if raw_prof is None or (isinstance(raw_prof, str) and not raw_prof.strip()):
             cfg.pop("profile", None)
         else:
-            prof_str = str(raw_prof).strip()
             fcfg = read_factory_config(pref.factory, required=True) or {}
-            if hasattr(factory_config, "resolve_profile_executors"):
-                prof_str, _ = factory_config.resolve_profile_executors(fcfg, prof_str)
+            prof_str, _ = factory_config.resolve_profile_executors(fcfg, str(raw_prof).strip())
             cfg["profile"] = prof_str
             if "executors" not in body and isinstance(cfg.get("executors"), dict):
                 cfg["executors"] = {
@@ -573,26 +564,18 @@ def api_send_chat(runtime: AsyncOrchestratorRuntime, body: dict[str, Any], *, ma
 def api_run_task(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
     tref = resolve_task_by_key(body.get("project"), str(body.get("task") or ""))
     started = runtime.start_task(tref)
-    return {"ok": True, "started": started, "task_uid": tref.full_id}
+    return {
+        "ok": True,
+        "started": started,
+        "already_running": not started,
+        "task_uid": tref.full_id,
+    }
 
 
 def api_stop_task(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
     tref = resolve_task_by_key(body.get("project"), str(body.get("task") or ""))
-    stopped = runtime.stop_task(tref.full_id)
+    stopped = runtime.stop_task(tref.full_id, task_pk=tref.pk)
     return {"ok": True, "stopped": stopped, "task_uid": tref.full_id}
-
-
-def api_get_attempt_log(project_key: str | None, task_id: str, attempt_id: int) -> dict[str, Any]:
-    tref = resolve_task_by_key(project_key, task_id)
-    attempts = db.list_attempts(tref.pk)
-    found = next((a for a in attempts if a["id"] == attempt_id), None)
-    if found is None:
-        raise RunweldError("no-attempt", f"attempt {attempt_id} not found")
-    log_path = Path(found["log_path"]) if found.get("log_path") else None
-    text = ""
-    if log_path and log_path.is_file():
-        text = log_path.read_text(encoding="utf-8", errors="replace")
-    return {"attempt": found, "text": text}
 
 
 def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> dict[str, Any]:
@@ -641,20 +624,27 @@ def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
         args = ["spec", "approve", tref.task_id, "--by", by, "--words", words]
         if body.get("none"):
             args.extend(["--none", "--reason", str(body.get("reason") or "No lasting rules change")])
+        elif body.get("digest"):
+            args.extend(["--digest", str(body["digest"]).strip()])
         res = _run_cli_json(args, cwd=cwd)
     elif action == "plan_approve":
-        rev_info = _run_cli_json(["plan", "review", tref.task_id], cwd=cwd)
-        rev = rev_info["revision"]
+        rev = str(body.get("revision") or "").strip()
+        if not rev:
+            raise RunweldError(
+                "missing-revision",
+                "plan revision is required — reload and re-read the plan before approving",
+                "refresh the task view so the current plan revision is shown",
+            )
         res = _run_cli_json(["plan", "approve", tref.task_id, "--revision", rev, "--by", by, "--words", words], cwd=cwd)
         if body.get("auto_run", True):
-            runtime.start_task(tref)
+            res["auto_started"] = runtime.start_task(tref)
     elif action == "judge_answer":
         ans = str(body.get("text") or "").strip()
         if not ans:
             raise RunweldError("empty-answer", "answer text is required")
         res = _run_cli_json(["judge", "answer", tref.task_id, "--text", ans], cwd=cwd)
         if body.get("auto_run", True):
-            runtime.start_task(tref)
+            res["auto_started"] = runtime.start_task(tref)
     elif action == "note_add":
         text = str(body.get("text") or "").strip()
         cause = str(body.get("cause") or "bug").strip()
@@ -664,9 +654,19 @@ def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
     elif action == "round_start":
         res = _run_cli_json(["build", "round", "start", tref.task_id], cwd=cwd)
         if body.get("auto_run", True):
-            runtime.start_task(tref)
+            res["auto_started"] = runtime.start_task(tref)
     elif action == "human_gate_accept":
-        res = _run_cli_json(["human-gate", "accept", tref.task_id, "--by", by, "--words", words], cwd=cwd)
+        page_rev = str(body.get("page_revision") or "").strip()
+        if not page_rev:
+            raise RunweldError(
+                "missing-page-revision",
+                "acceptance page revision is required — reload and re-read the acceptance page before accepting",
+                "refresh the human-gate view so the current acceptance page is shown",
+            )
+        res = _run_cli_json(
+            ["human-gate", "accept", tref.task_id, "--page-revision", page_rev, "--by", by, "--words", words],
+            cwd=cwd,
+        )
     elif action == "finish_apply":
         res = _run_cli_json(["finish", "apply", tref.task_id], cwd=tref.project.checkout)
     elif action == "finish_link":
@@ -675,7 +675,7 @@ def api_task_action(runtime: AsyncOrchestratorRuntime, body: dict[str, Any]) -> 
     elif action == "finish_confirm":
         res = _run_cli_json(["finish", "confirm", tref.task_id], cwd=tref.project.checkout)
     elif action == "task_cancel":
-        runtime.stop_task(tref.full_id)
+        runtime.stop_task(tref.full_id, task_pk=tref.pk)
         res = _run_cli_json(["task", "cancel", tref.task_id, "--by", by, "--reason", str(body.get("reason") or "Cancelled in UI")], cwd=cwd)
     elif action == "handoff":
         res = runtime.run_sync(runtime.orchestrator.generate_handoff(tref, reason="ui"), timeout=180.0)

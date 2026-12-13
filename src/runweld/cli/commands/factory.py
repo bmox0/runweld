@@ -89,7 +89,7 @@ def _resolve_target_factory(factory_name: str | None) -> FactoryRef:
         raise RunweldError(
             "no-factories",
             "no Runweld factories are registered on this machine",
-            "run `runweld factory init <name> <path>` first",
+            "run `runweld factory init <name>` or `runweld factory clone <name> <git-url>` first",
         )
     names = ", ".join(f.name for f in all_factories)
     raise RunweldError(
@@ -333,7 +333,7 @@ def cmd_factory_list(args: Any) -> int:
         for r in rows
     ]
     if not lines:
-        lines = ["No factories registered. Run `runweld factory init <name> <path>`."]
+        lines = ["No factories registered. Run `runweld factory init <name>` or `runweld factory clone <name> <git-url>`."]
     return _emit(rows, as_json=args.json, lines=lines)
 
 
@@ -396,7 +396,7 @@ def cmd_project_onboard(args: Any) -> int:
 
     base_factory_execs = dict(fcfg.get("executors") or {})
     active_profile = existing_pcfg.get("profile") or fcfg.get("default_profile")
-    if active_profile and hasattr(factory_config, "resolve_profile_executors"):
+    if active_profile:
         try:
             _, prof_execs = factory_config.resolve_profile_executors(fcfg, active_profile)
             base_factory_execs = {**base_factory_execs, **prof_execs}

@@ -1,7 +1,6 @@
 ---
 name: tdd
 description: "Red before green: one failing test at the seam where the behaviour is observable, then the simplest code that passes. Read by the implementer."
-user-invocable: false
 ---
 
 # Red before green

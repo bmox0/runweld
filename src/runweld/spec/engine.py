@@ -10,7 +10,6 @@ from runweld.errors import RunweldError
 from runweld.git_ops.verify import git
 from runweld.state.store import atomic_write_text, sha256_text
 
-AREA_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 RULE_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]*)#([a-z0-9][a-z0-9-]*)$")
 ENTRY_RE = re.compile(r"^([+~-])\s+([a-z0-9][a-z0-9-]*)#([a-z0-9][a-z0-9-]*)\s*$")
 
@@ -156,18 +155,6 @@ def load_areas_at_rev(root: Path, rev: str) -> dict[str, dict[str, Any]]:
         area = rest[:-3]
         content = git("show", f"{rev}:{rel}", cwd=root).stdout
         areas[area] = parse_area_file(content)
-    return areas
-
-
-def load_areas_on_disk(root: Path) -> dict[str, dict[str, Any]]:
-    sdir = spec_dir(root)
-    if not sdir.is_dir():
-        return {}
-    areas: dict[str, dict[str, Any]] = {}
-    for path in sorted(sdir.glob("*.md")):
-        if path.name == "README.md":
-            continue
-        areas[path.stem] = parse_area_file(path.read_text(encoding="utf-8"))
     return areas
 
 

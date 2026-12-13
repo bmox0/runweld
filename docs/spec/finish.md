@@ -1,41 +1,27 @@
 # Finish
 
-Merging a plan's branch at the end of the pipeline, and what is left behind.
+About: Integrating an accepted task branch into the target branch and cleaning up task resources.
 
-### backups-delete-asks — After the merge, the plan's backups are deleted only when the run file says so; the plan's branch is the user's
+## merge-needs-acceptance
 
-Why: the user answers once, before the plan, and a branch is the user's to remove
+`runweld finish apply`, `runweld finish link`, and `runweld finish confirm` independently verify that the task has current judge approval, current land verification, a published human-gate page, and explicit human acceptance matching the current branch HEAD and acceptance page revision before merging or recording completion.
+Why: A status label alone cannot authorize integrating an unreviewed or modified branch.
+Done: Attempt `finish apply` before `human-gate accept` or after adding a commit to the branch post-acceptance and verify Runweld refuses without modifying the target branch or task status.
 
-- `finish`, `ff-only` into `main`, backups kept: at `at the human gate` → refused. At `passed` → `main` at the tip, Status and the epic's row `merged`, the branch and both backups kept, "nothing pushed". With `main` moved on → refused, Status `passed`, nothing changed.
-- `finish`, `no-ff`, `delete_backups = true`, with a worktree and a data directory → a merge commit with the page's message; `backup/<branch>-1` and `-2` gone, `backup/<branch>-old` and other branches' backups kept; worktree and data directory removed, branch kept. A conflicting `main` → merge aborted, tree clean, Status `passed`, the conflicting paths printed.
+## local-integration
 
-### by-run-file — After current human acceptance the coordinator completes and verifies the agreed ending, reporting any remaining cleanup
+When `[finish].how` is `ff-only` or `no-ff`, `runweld finish apply` verifies the task worktree is clean and at the accepted commit, integrates the branch locally into `[finish].target` without pushing to any remote, and sets task status to `merged`. If the target branch diverged (`ff-only`) or conflicts (`no-ff`), the merge is aborted cleanly, the task stays in `finish`, and conflicting paths are reported.
+Why: Local merges never push unexpectedly and never leave the repository in a half-merged state.
+Done: Run `finish apply` for both `ff-only` and `no-ff` tasks; confirm `main` advances cleanly with nothing pushed, and verify a diverged `ff-only` or conflicting `no-ff` target aborts safely without advancing status.
 
-Why: humans need to know where the accepted result landed and which resources remain
+## merge-request-flow
 
-- Accept a landed result once. Verify the agreed local fast-forward and cleanup. Repeat with an unknown ignored file. Preserve it, expose pending cleanup, resolve it, and retry cleanup without a second integration. A changed accepted revision blocks finish.
+When `[finish].how` is `merge-request`, `runweld finish apply` does not push or call external forge CLIs automatically; it validates acceptance and prints push/PR instructions for the operator or agent. After the pull/merge request is opened, `runweld finish link <url>` records the URL while preserving the worktree, and `runweld finish confirm` records the merge and runs cleanup once the request is merged.
+Why: Keeping remote pushes and forge-specific PR creation explicit works uniformly across GitHub, GitLab, Gitea, Bitbucket, and self-hosted remotes without hidden credentials or network calls.
+Done: Complete a `merge-request` task through `finish apply`, `finish link <url>`, and `finish confirm`; verify `finish apply` does not push, `finish link` records the URL and keeps the worktree, and `finish confirm` marks the task `merged` and cleans up.
 
-### request-by-forge — A merge request goes through the forge the remote's URL names: `gh` for GitHub, push options for GitLab; on any other host the agent opens it
+## safe-cleanup
 
-Why: the one real GitLab request went through push options, not `gh`
-
-- A merge request, the remote's URL on `github.com`, a stand-in `gh` → the branch pushed, `gh pr create` with the base, the message as title and the page as body, Status the printed link, `main` untouched. `finish` again: `gh` says merged → `merged`; open → it says so, nothing changes.
-- The remote on a GitLab host → one push with the create, target and title options, and its printed link is the Status. An unknown host → nothing pushed, and it says to open the request and record its link; then `finish --merged` → `merged`.
-- A request opened on GitHub, Status the link: `finish` → asks `gh pr view`, no `page-differs`; on an unknown host, a recorded link and `finish --merged` → `merged`. A GitLab push that prints no link → it says the request was pushed; `finish` again → nothing pushed, it says to record the link with `plan status`.
-
-### push-only-for-request — Finish pushes only the plan's branch, and only when the run ends in a merge request
-
-Why: a push leaves the machine, and the run file's merge request is the user's word for it
-
-- `finish`, `ff-only` into `main`, backups kept: at `at the human gate` → refused. At `passed` → `main` at the tip, Status and the epic's row `merged`, the branch and both backups kept, "nothing pushed". With `main` moved on → refused, Status `passed`, nothing changed.
-- A merge request, the remote's URL on `github.com`, a stand-in `gh` → the branch pushed, `gh pr create` with the base, the message as title and the page as body, Status the printed link, `main` untouched. `finish` again: `gh` says merged → `merged`; open → it says so, nothing changes.
-- The remote on a GitLab host → one push with the create, target and title options, and its printed link is the Status. An unknown host → nothing pushed, and it says to open the request and record its link; then `finish --merged` → `merged`.
-- A request opened on GitHub, Status the link: `finish` → asks `gh pr view`, no `page-differs`; on an unknown host, a recorded link and `finish --merged` → `merged`. A GitLab push that prints no link → it says the request was pushed; `finish` again → nothing pushed, it says to record the link with `plan status`.
-
-### merge-needs-land — Finish independently verifies current judge, land, page and authorized acceptance before merging, pushing or opening a request
-
-Why: a passed status alone cannot authorize an unreviewed result
-
-- Attempt passed, request-link or merged shortcuts without required current judge, land, page or acceptance records → refused without state or target changes; supported request-link recording still works after a valid finish flow.
-- Complete phases, gate, judge, land, page and authorized acceptance, including a feedback round → ff-only finish uses the agreed ending and retains backups; existing judge dispositions and explicit land-hook exceptions remain visible and supported.
-- Change the branch tree or approved planning content after a page/acceptance → stale stages are identified; passed and finish refuse until the required evidence and acceptance are current.
+After integration completes, cleanup removes the task worktree (in `worktree` mode), managed symlinks (such as factory `AGENTS.md`), disposable caches (such as `__pycache__`), any allocated data directory, backup branches when `[finish].delete_backups` is `true` (default `true`), and the merged task branch when `[finish].delete_branch` is `true` (default `true`). If the worktree contains unknown ignored files, cleanup preserves the worktree and reports them so the operator can inspect or remove them and rerun `runweld finish cleanup` without re-integrating. Task history and artifacts in `$RUNWELD_STATE_DIR/tasks/` survive cleanup.
+Why: Cleanup should reclaim worktrees, backups, and branches according to approved settings without destroying untracked local files or task evidence.
+Done: Finish a task whose worktree contains a managed `AGENTS.md` symlink, `__pycache__`, and an unknown ignored file; verify the merge succeeds, cleanup preserves the worktree naming only the unknown ignored file, and rerunning `runweld finish cleanup` after removing that file completes cleanup and deletes the task branch and backups per `[finish]` settings.

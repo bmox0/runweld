@@ -136,12 +136,6 @@ def create_task_workspace(
     return branch, tree.resolve(), managed, None
 
 
-def create_task_worktree(project: ProjectRef, task_id: str, base: str) -> tuple[str, Path, list[str]]:
-    """Create a task worktree outside the target repo under `$RUNWELD_STATE_DIR/trees/<factory>/<slug>/<id>`."""
-    branch, tree, managed, _orig = create_task_workspace(project, task_id, base, workspace="worktree")
-    return branch, tree, managed
-
-
 def _ignored_files(tree: Path) -> set[str]:
     out = git("status", "--ignored=matching", "--porcelain=v1", "-unormal", cwd=tree, check=False).stdout
     result: set[str] = set()

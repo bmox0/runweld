@@ -25,11 +25,11 @@ Observations.
 ## Defects
 
 Correctness, behaviour, security, data integrity, a Done use case the code
-cannot reach, a test that cannot fail, and a rule of an area file the
-phases' `Spec:` lines name that the code breaks, its source the rule's ID
-(`area#rule`; [FORMAT.md](../../spec/references/FORMAT.md)). A rule the plan's
-`## Spec` changes or removes is not broken by that change. Show each one: run what you can,
-and give the input and the result.
+cannot reach, a test that cannot fail, and any product rule in `docs/spec/`
+that the code breaks, its source the rule's ID (`area#rule`;
+[FORMAT.md](../../spec/references/FORMAT.md)). A rule explicitly changed or
+removed by `<task>/spec.md` is judged by the approved delta. Show each one:
+inspect the code and evidence, and give the input and the result.
 
 A test that cannot fail passes with the behaviour it names broken. It asserts on
 a mock rather than on behaviour, computes its expectation with the code under
@@ -42,7 +42,7 @@ A departure from a written project rule, with the rule cited. Conventions go
 to the judge, who lets one through or orders a round.
 
 A test for a Done item that a spec rule cites, without that rule's ID in its
-name or title, is one (`runweld tdd`).
+name or title, is one (see `runweld help guide tdd`).
 
 ## Observations
 

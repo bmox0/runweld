@@ -53,6 +53,7 @@ from runweld.state.store import (
     load_state,
     mutate_state,
     resolve_task_ref,
+    sha256_json,
     task_worktree_path,
 )
 
@@ -176,8 +177,8 @@ def cmd_judge_answer(args: Any) -> int:
 def cmd_judge_verdict(args: Any, *, kind: str) -> int:
     """Record a judge verdict (pass | round | question | evidence-owed).
 
-    Fixes 7.3.0 Regression #4: a `round` verdict can ALSO carry `--question`, stored
-    independently in `judge.pending_question` so the question is NEVER dropped after the round!
+    A `round` verdict can also carry `--question`, stored independently in
+    `judge.pending_question` so the question is preserved across the round.
     """
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
@@ -201,6 +202,8 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
                 "kind": "evidence-owed",
                 "owed": args.owed,
                 "cases": list(args.case or []),
+                "prior_reviews": len(cycle.get("reviews", [])),
+                "prior_results": len(cycle.get("results", [])),
                 "report": report,
                 "at": utc_now(),
             }
@@ -210,7 +213,7 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
 
         # Substantive verdicts (pass / round / question) require full current evidence
         cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(getattr(args, "evidence_note", None)))
-        all_chk, _missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
+        _all_chk, _missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
 
         # Cannot pass while an unanswered pending_question still exists!
         pq = st["judge"].get("pending_question")
@@ -448,7 +451,7 @@ def cmd_judge_land_accept_diff(args: Any) -> int:
 
 
 def cmd_judge_land_revert(args: Any) -> int:
-    """Strictly allowed ONLY in `judge` or `human-gate` — NEVER after `finish`/`merged` (closes 7.3 Hole #15!)."""
+    """Reset the branch to a land backup (allowed only in `judge` or `human-gate`)."""
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -465,7 +468,7 @@ def cmd_judge_land_revert(args: Any) -> int:
         if target_backup is None:
             target_backup = backups[-1]
         tree = task_worktree_path(task_ref, st)
-        restored = revert_land_backup(tree, st["branch"], target_backup)
+        restored = revert_land_backup(tree, st["branch"], target_backup, force=bool(getattr(args, "force", False)))
         st["judge"]["land"]["verified"] = None
         st["human_gate"]["page"] = None
         st["judge"]["land"]["stops"].append({"kind": "revert", "backup": target_backup["branch"], "at": utc_now()})
@@ -484,6 +487,22 @@ def cmd_judge_land_revert(args: Any) -> int:
 def cmd_human_gate_guide(_args: Any) -> int:
     print(load_stage_guide("human-gate"), end="")
     return 0
+
+
+def human_gate_page_revision(page: dict[str, Any]) -> str:
+    """Return a deterministic revision digest bound to the exact acceptance page content and HEAD."""
+    existing = page.get("revision")
+    if isinstance(existing, str) and existing.strip():
+        return existing.strip()
+    return sha256_json(
+        {
+            "head": page.get("head"),
+            "land_tree_id": page.get("land_tree_id"),
+            "guide": page.get("guide"),
+            "message": page.get("message"),
+            "at": page.get("at"),
+        }
+    )[:16]
 
 
 def cmd_human_gate_page_write(args: Any) -> int:
@@ -514,13 +533,16 @@ def cmd_human_gate_page_write(args: Any) -> int:
         if fin_how in ("no-ff", "merge-request") and not (args.message and args.message.strip()):
             raise RunweldError("no-message", f"finish mode `{fin_how}` requires `--message TEXT` on the human-gate page")
 
+        page_at = utc_now()
+        page_msg = args.message.strip() if args.message else None
         page = {
             "guide": guide_text,
-            "message": args.message.strip() if args.message else None,
+            "message": page_msg,
             "head": cur_head,
             "land_tree_id": land_v["actual_tree_id"],
-            "at": utc_now(),
+            "at": page_at,
         }
+        page["revision"] = human_gate_page_revision(page)
         st["human_gate"]["page"] = page
         atomic_write_text(tdir / "guide.md", guide_text + "\n")
         record_history(st, "human-gate.page.write", f"head={cur_head[:12]}")
@@ -542,7 +564,7 @@ def cmd_human_gate_page_show(args: Any) -> int:
 
 
 def cmd_human_gate_note_add(args: Any) -> int:
-    """Strictly disallowed in draft/discovery/merged (closes 7.3 Hole #10!)."""
+    """Record a human feedback note (allowed during active build/review/judge/human-gate)."""
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -637,6 +659,14 @@ def cmd_human_gate_accept(args: Any) -> int:
         cur_head = head_sha(tree)
         if cur_head != page["head"]:
             raise RunweldError("page-stale", "HEAD moved after the human-gate page was written")
+        cur_page_rev = human_gate_page_revision(page)
+        expected_page_rev = getattr(args, "page_revision", None)
+        if expected_page_rev and expected_page_rev != cur_page_rev:
+            raise RunweldError(
+                "page-stale",
+                f"acceptance page revision mismatch: got {expected_page_rev!r}, current is {cur_page_rev!r}",
+                "reload and re-read the current acceptance page before accepting",
+            )
         authorized = (st["plan"].get("approved") or {}).get("acceptor")
         if authorized and by != authorized:
             raise RunweldError(
@@ -644,7 +674,14 @@ def cmd_human_gate_accept(args: Any) -> int:
                 f"{by!r} is not the authorized acceptor ({authorized!r})",
                 f"obtain acceptance from {authorized!r}",
             )
-        st["human_gate"]["acceptance"] = {"by": by, "words": words, "head": cur_head, "page_at": page["at"], "at": utc_now()}
+        st["human_gate"]["acceptance"] = {
+            "by": by,
+            "words": words,
+            "head": cur_head,
+            "page_at": page["at"],
+            "page_revision": cur_page_rev,
+            "at": utc_now(),
+        }
         transition(st, "finish", action="human-gate.accept", detail=f"by {by}")
     return _emit(
         {"id": tid, "stage": "finish", "acceptance": st["human_gate"]["acceptance"]},
@@ -787,7 +824,7 @@ def cmd_finish_confirm(args: Any) -> int:
     with mutate_state(task_ref) as st:
         require_stage(st, "finish")
         if not st["finish"].get("request_url"):
-            raise RunweldError("no-request-url", "link the PR/MR URL before confirming merge", f"run `runweld finish link {tid} <URL>`")
+            raise RunweldError("no-request-url", "link the PR/MR URL before confirming merge", f"run `runweld finish link <URL> {tid}`")
         cleanup = _complete_merge_and_cleanup(task_ref, st)
         final_state = json.loads(json.dumps(st))
 

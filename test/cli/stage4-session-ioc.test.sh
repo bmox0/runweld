@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 - <<'PY'
+PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 import json
 import os
 from pathlib import Path

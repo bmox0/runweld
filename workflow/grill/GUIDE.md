@@ -1,41 +1,29 @@
 ---
 name: grill
-description: Question an idea with the human until both agree on what is being built, before any plan or code — "let's grill this", "think this through with me", "I'm not sure what we're building". Use when it is unclear what is being built, or the change is hard to undo.
+description: Question an idea with the human until both agree on what is being built, before any spec, plan, or code. Use when requirements, trade-offs, or scope are unclear.
 ---
 
 # Grill
 
-Read shared `AGENTS.md` and the executor contract:
-[SESSIONS.md](../../references/SESSIONS.md).
-For runweld, [enter or resume the task](../../references/WORKFLOW-PATHS.md) before the interview.
+Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
 
-This session remains the human’s orchestrator: it talks, decides with the human,
-and never edits code. Turn the idea into a design you and the human both agree
-on, through questions. This interview has no formal approval gate.
-
-Enter with `runweld grill start` in the task worktree. Follow **The interview**.
+Grill settles product behavior and scope with the human through focused questions before writing a spec or plan. Do not edit product code during grill.
 
 ## While it runs
 
-- **Facts are yours.** Anything that needs reading across the code goes to a
-  worker, a secondary subagent that returns paths, abstractions and what it found.
-  Keep asking the questions that do not wait on it.
-- **The rules come first.** At the start a second worker, a secondary subagent,
-  reads `docs/spec/` (use `CLI spec list`, the area files and `CLI spec show ID`;
-  see [FORMAT.md](../spec/references/FORMAT.md)) and returns
-  the rules the task touches, each with its reason and any contradiction: with
-  the task, between rules, with the code or an ADR. None is a normal answer.
-- **Decisions are the human's,** in prose. Put each one to them and wait.
-- **What outlives the talk.** A term that settles goes into `CONTEXT.md`, and
-  an ADR is offered when one is earned, through `runweld domain-modeling`.
-  Nothing is committed unless the human asks.
+- **Check the codebase first.** Trace current behavior, file paths, interfaces, and seams before asking questions the code already answers.
+- **Read existing product rules.** Inspect `docs/spec/` (`runweld spec list` and `runweld spec show <area#rule>`; see [FORMAT.md](../spec/references/FORMAT.md)) and surface any conflict with the request, existing rules, code, or ADRs.
+- **Ask the human only what matters.** Put unsettled decisions clearly in prose, one batch at a time, and wait for their answers. Follow [INTERVIEW.md](references/INTERVIEW.md).
+- **Capture lasting domain terms.** When vocabulary settles, note terms for `CONTEXT.md` or offer an ADR via `runweld help guide domain-modeling`.
 
-## The end
+## Completing or skipping Grill
 
-Save decisions and open questions with `runweld grill save`. Resume with
-the `next` command. When decisions are settled, record them with
-`runweld grill done --result TEXT`. If the work is already clear,
-record `runweld grill skip --reason TEXT`.
+Grill requires explicit human confirmation to complete or skip:
 
-Follow the next action. Offer a prototype in one line: an HTML file,
-inside the app with real data, or code for the logic.
+- **In an interactive session (`runweld session` or `runweld ui`):** summarize settled decisions and ask the human to approve (`runweld approve [TASK_ID]`) or skip (`runweld skip [TASK_ID] --reason "..."`).
+- **Via direct CLI commands:**
+  - Save progress/open questions: `runweld grill save [TASK_ID] --result "..." [--question "..." | --clear-questions]`
+  - Complete (only after open questions are cleared): `runweld grill done [TASK_ID] --result "..." --by "<Human>" --words "<approval>"`
+  - Skip (only with explicit human confirmation): `runweld grill skip [TASK_ID] --by "<Human>" --words "<confirmation>" [--reason "..."]`
+
+After grill, move to Stage 2 (`prototype`) — offer a quick throwaway prototype (HTML file, in-app variant, or logic script) or skip directly to Stage 3 (`spec`).

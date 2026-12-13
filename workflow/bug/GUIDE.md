@@ -1,56 +1,31 @@
 ---
 name: bug
-description: Reproduce a bug and pin down its root cause before anything is fixed — a command that goes red, and a cause with evidence. Use for any bug, failing test or unexpected behaviour, before proposing a fix.
+description: Reproduce a bug and pin down its root cause before anything is fixed — a failing command, a red-test artifact, and an evidenced cause. Use for any bug or unexpected behavior.
 ---
 
-# Bug
+# Bug Reproduction (`grill bug`)
 
-Read shared `AGENTS.md` and the executor contract:
-[SESSIONS.md](../../references/SESSIONS.md).
+Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
 
-Start a task with `--bug`, then enter reproduction with `runweld bug start`.
-Use the `next` command for the worktree, setup preview and preparation command.
-Reproduce on the registered base. This session judges evidence, not code.
+Start a bug task with `runweld task start <id> --bug --goal "..."` and enter reproduction with `runweld grill bug start [TASK_ID]` (or via `runweld session [TASK_ID]`). Reproduce on the registered base commit without mutating tracked repository files permanently.
 
-## 1. A worker reproduces and traces
+## 1. Reproduce and trace the root cause
 
-Dispatch a worker, a secondary subagent, with the symptom in the human's words and
-its [task paths](../../references/WORKFLOW-PATHS.md). It leaves the tree as it found it and returns:
+Gather two concrete pieces of evidence:
 
-- **A red test and the command that runs it**, red every time: a failing test
-  if the project has a test framework, a script if it does not, with the whole
-  failure read. It writes the test as a patch, new files included, to
-  the task's ignored artifacts as `<slug>.red.patch`, and returns its path and command.
-- **A candidate cause with its evidence**, stated as "X is the cause, because
-  Y" and shown by the smallest experiment. It checks what changed lately,
-  traces the bad value back to where it starts
-  ([root-cause-tracing.md](references/root-cause-tracing.md)), compares with
-  something similar that works, and across components logs each boundary once.
+- **A reliable failing reproduction:** a red test or minimal script plus the exact shell command that fails every time. Save the failing test as a patch in the task's external artifacts directory (`runweld task path artifacts`, e.g. `<task_dir>/artifacts/<id>.red.patch`) and leave the working tree clean.
+- **An evidenced root cause:** stated as "X is the cause, because Y" and proven by a minimal experiment. Trace the bad value back to its origin ([root-cause-tracing.md](references/root-cause-tracing.md)), compare against working behavior, and inspect recent changes.
 
-A bug it cannot reproduce on demand comes back as what it checked, never as a
-guess.
+Never guess a cause you have not reproduced. If the bug cannot be reproduced on demand, report exactly what you checked and ask the human for missing context.
 
-## 2. Accept or send back
+## 2. Confirm with the human
 
-Accept the evidenced cause or send back what is missing. After two failed
-hypotheses, start over from the reproduction. Show the human the command and
-cause. After agreement, record `runweld bug done --result TEXT --command SHELL
---artifact PATH` in the task worktree.
+Present the reproduction command, red-test artifact path, and evidenced root cause to the human. Bug tasks cannot skip Stage 1 (they skip Stage 2 `prototype` automatically and advance straight to Stage 3 `spec`).
 
-## 3. The plan
+- **In `runweld session` / `runweld ui`:** have the human run `runweld approve [TASK_ID] --command "<cmd>" --artifact <path>`.
+- **Via CLI:** `runweld grill bug done [TASK_ID] --result "<root cause>" --command "<cmd>" --artifact <path> --by "<Human>" --words "<confirmation>"`.
 
-`runweld plan`, named with the same slug. Name
-the returned red patch and command in phase 1: it
-applies the patch, sees it red, and commits it with the fix that turns it
-green at the root cause. Done drives the original symptom. No workaround, no
-retry or sleep over a race nobody has explained
-([condition-based-waiting.md](references/condition-based-waiting.md) when the
-race is real). Where more validation belongs:
-[defense-in-depth.md](references/defense-in-depth.md).
+## 3. Carry evidence into Spec and Plan
 
-## When there really is no root cause
-
-If the investigation lands on environmental, timing-dependent or external
-behaviour, the plan adds the right handling (a retry, a timeout, a real error
-message) and makes the next occurrence legible. Most "no root cause" is an
-investigation that stopped early.
+- In Stage 3 (`spec`), record any lasting product rule or invariant (`--none` if the bug simply violated an existing rule).
+- In Stage 4 (`plan`), have Phase 1 apply the red patch, observe it fail, and fix the root cause (avoid workarounds or arbitrary sleeps — see [condition-based-waiting.md](references/condition-based-waiting.md) and [defense-in-depth.md](references/defense-in-depth.md)).

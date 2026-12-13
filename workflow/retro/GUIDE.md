@@ -1,38 +1,31 @@
 ---
 name: retro
-description: Propose environment changes after a merged plan — a check, a standards line, a pointer — each paired with what it removes. Offered once by finish, or on demand; applies nothing.
+description: Review a finished task's report, notes, and findings to capture lasting project or shared lessons in the factory repository.
 ---
 
 # Retro
 
-Compare the approved summary with the plan and delivered result. Read the
-`## Human gate` page, commits, stalls and corrections. Use the release in
-the plan's status. Propose changes that prevent the same costs recurring.
+Run a short retrospective after a task finishes (`merged` or `completed`) so recurring issues improve future tasks automatically.
 
-## What a proposal can be
+## What to read
 
-- **A mechanical mistake → a check that fails:** a test, a lint rule, a check
-  in the project's scripts. It stops the mistake without anyone remembering it.
-- **A judgement call → one standards line** in the project's AGENTS.md
-  or style skill, where the implementer reads it first and the
-  reviewer cites it.
-- **Missing knowledge → a pointer:** a path, a command, a line in the
-  `## Environment` block.
-- **A plugin problem → the same three kinds,** in the plugin.
+1. `<task>/report.md` — full summary of stages, attempts, token/time totals, findings, and outcome.
+2. `<task>/guide.md` and `<task>/notes.md` — human acceptance notes and their root-cause `--source` tags.
+3. `<task>/judge.md` — judge prediction and verdicts.
 
-A lesson written as a paragraph in a skill is not one of these. Known failure
-modes go in a note for the human next to the entry, not into the prompt.
+## Where lessons belong
 
-## Every addition names its removal
+Classify each actionable takeaway and put it in the right durable place:
 
-For each proposal, name what it removes or replaces: a rule it makes redundant,
-a paragraph it makes stale, a check it supersedes. When nothing goes, say why in
-one line. A change that raises a skill's word budget names what it cuts.
+- **Project-specific engineering rule or gotcha:** add to `<factory>/projects/<slug>/lessons.md` via:
+  ```sh
+  runweld project lesson add --text "<concise rule and why>"
+  ```
+- **Cross-project engineering lesson:** add to `<factory>/shared/lessons.md` via:
+  ```sh
+  runweld project lesson add --shared --text "<concise rule and why>"
+  ```
+- **Product behavior rule:** belongs in `docs/spec/` through a normal task's Stage 3 (`spec`), never edited casually during retro.
+- **Project environment / architecture rule:** update `<factory>/projects/<slug>/AGENTS.md` or record an ADR (`runweld help guide domain-modeling`).
 
-## What comes back
-
-A short list, most useful first: what happened, the change, where it goes, and
-what it removes. Nothing is applied. The human picks; applying a pick is ordinary
-work.
-
-Once per plan, never per phase, never in a loop.
+Keep lessons concise, concrete, and verifiable — avoid vague advice. Because lessons live in your Git-backed factory repository, every future Runweld task and runner automatically receives them in its brief.

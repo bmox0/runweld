@@ -13,7 +13,6 @@ from runweld.errors import RunweldError
 from runweld.factory.models import FactoryRef, ProjectRef, validate_slug
 from runweld.state.schema import (
     ALL_EXECUTOR_KEYS,
-    EXECUTOR_ROLES,
     FINISH_MODES,
     NAMED_AGENT_ROLES,
     SCHEMA_VERSION,

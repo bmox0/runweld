@@ -1,1 +1,1 @@
-"""Read-only desktop UI dashboard package (`runweld ui`)."""
+"""Interactive loopback web dashboard package (`runweld ui`)."""

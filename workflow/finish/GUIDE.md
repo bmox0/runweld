@@ -1,32 +1,37 @@
 ---
 name: finish
-description: Merge a plan's branch — a merge request, or local with --no-ff or --ff-only. Use on authorized instruction after current human-gate acceptance; never on its own.
+description: Integrate an accepted task branch via local merge or PR/MR, clean up the external worktree and branches, and write the final task report.
 ---
 
 # Finish
 
-The coordinator uses the pinned CLI after current authorized acceptance
-([SESSIONS.md](../../references/SESSIONS.md)). Use the approved ending.
+Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 
-## 1. Merge it
+Stage 9 (`finish`) opens only after explicit human acceptance (`runweld human-gate accept`). Every finish command verifies that the worktree is clean and HEAD still matches the accepted commit.
 
-`CLI finish <plan>` in the project checkout. It requires current judge, land,
-page and acceptance, with `passed` status or a request link.
+## Local merge (`ff-only` or `no-ff`)
 
-- A local merge sets Status and the epic's row to `merged`.
-- A merge request link becomes Status. On an unknown host, open it and record
-  its link with `CLI plan status <plan> LINK`. The human merges it there.
-- With the plan at a merge-request link, `CLI finish <plan>` asks the forge; where
-  code cannot ask, once the human has seen it merged, `CLI finish --merged <plan>`.
-- A refusal names its fix. `merge-refused` is a conflict or a moved target:
-  `CLI round start --conflict "<what>" <plan>`, then a new gate, acceptance and finish.
+```sh
+runweld finish apply [TASK_ID]
+```
 
-## 2. After
+- Merges `<branch>` into `<target>` according to `[finish].how` in the frozen run config (using the approved merge message from `<task>/guide.md` for `no-ff`).
+- If the merge conflicts (`merge-conflict`), start a feedback round (`runweld build round start [TASK_ID] --conflict "<details>"`), resolve cleanly, re-verify, and re-accept.
+- Removes the external task worktree, deletes recorded backup branches (when `delete_backups = true`, default), deletes the merged local task branch (when `delete_branch = true`, default), writes `<task>/report.md`, and prunes expired ephemeral files from older tasks.
 
-Verify the reported target and commit. Code removes the owned worktree and
-its data directory, follows the run's backup policy and keeps the branch and
-history. Only unchanged, recorded setup outputs are automatically removed
-from the task tree. If other ignored or unsaved files prevent cleanup, move
-the named paths to safety and rerun `CLI finish <plan>` for cleanup only.
-`CLI finish <plan> --json` and `CLI next --plan <plan>` expose pending cleanup.
-Then offer a retro (`runweld retro`); the human decides.
+## Pull / Merge request (`merge-request`)
+
+1. Run `runweld finish apply [TASK_ID]` to confirm readiness and print branch/target details.
+2. Push the branch and open the PR/MR targeting `[finish].target` using your forge tool or Git remote.
+3. Link the PR/MR URL: `runweld finish link <PR_URL> [TASK_ID]`.
+4. After the PR/MR is merged, record completion and run cleanup: `runweld finish confirm [TASK_ID]`.
+
+## Pending cleanup
+
+If unrecognized ignored files exist in the worktree, Runweld preserves them and records `cleanup_pending`. Remove or relocate them manually, then finish cleanup with:
+
+```sh
+runweld finish cleanup [TASK_ID]
+```
+
+After finish, capture lasting engineering lessons via `runweld project lesson add --text "..."` (see `runweld help guide retro`).

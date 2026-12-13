@@ -1,9 +1,9 @@
 # Validation
 
-Portable checks and explicitly selected native-host evidence.
+About: Portable checks and explicitly selected native-host evidence.
 
-### portable-default — Default checks and unit/fixture tests require the shared runtime without installed AI clients or a fixed host catalogue
+## portable-default
 
-Why: common validation must not require unrelated clients
-
-- Run default checks and unit/fixture tests without AI clients in PATH → pass without client discovery, installation or model calls.
+Default repository checks and unit/fixture tests run using only the shared runtime (Bash, Python 3.11+, Node, Git, and standard shell tools) without requiring installed AI agent CLIs or live model calls.
+Why: Common validation must remain fast, offline, and independent of any host's installed AI clients.
+Done: Run `scripts/check` and `scripts/test` in an environment with no `agy`, `codex`, or `opencode` binaries in `PATH` and verify all checks and tests pass without invoking any external AI client.

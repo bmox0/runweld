@@ -5,7 +5,6 @@ from base64 import b64decode
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -155,9 +154,6 @@ with tempfile.TemporaryDirectory() as tmp:
     (task.parent / "2026-01-01-alias").symlink_to(task, target_is_directory=True)
     tools = root / "tools"
     tools.mkdir()
-    launch_log = root / "launch.log"
-    editor_log = root / "editor.log"
-    patch_copy = root / "editor.patch"
     diff_log = root / "diff.log"
 
     def tool(name, script):
@@ -166,32 +162,22 @@ with tempfile.TemporaryDirectory() as tmp:
         p.chmod(0o755)
         return p
 
-    editor = tool("recording editor", 'printf "%s\\n" "$@" > "$EDITOR_LOG"\ncp "$2" "$PATCH_COPY"\n')
-    tool("open", 'printf "%s\\n" "$@" > "$LAUNCH_LOG"\n'
-         '[ "$1:$2:$3:$4" = "-na:Ghostty:--args:-e" ]\nshift 4\n'
-         '[ ! -e "$LAUNCH_LOG.fail" ]\nexec "$@"\n')
     diff_helper = tool("diff-helper", 'touch "$DIFF_LOG"\nprintf "external diff output\\n"\n')
-    git_run(["config", "core.editor", f"~/tools/{shlex.quote(editor.name)} 'literal argument'"], cwd=repo)
     git_run(["config", "diff.evidence.textconv", str(diff_helper)], cwd=repo)
     git_run(["config", "diff.evidence.cachetextconv", "true"], cwd=repo)
     (repo / ".git" / "info" / "attributes").write_text("src/app.py diff=evidence\n", encoding="utf-8")
     env = clean_env({
         "PATH": str(tools) + os.pathsep + os.environ["PATH"],
-        "LAUNCH_LOG": str(launch_log),
-        "EDITOR_LOG": str(editor_log),
-        "PATCH_COPY": str(patch_copy),
         "TMPDIR": str(repo),
         "DIFF_LOG": str(diff_log),
         "GIT_EXTERNAL_DIFF": str(diff_helper),
         "HOME": str(root),
     }, state_dir=sdir)
-    env.pop("GIT_EDITOR", None)
     before = {p: p.read_bytes() for p in (primary, repo / ".git" / "index")}
     status_before = git_run(["--no-optional-locks", "status", "--porcelain"], cwd=repo)
     refs_before = git_run(["show-ref"], cwd=repo)
     proc = subprocess.Popen([str(BIN_RUNWELD), "ui", "serve", "--port", "0"], cwd=root,
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    editor_path = None
     try:
         address = proc.stdout.readline().strip().split()[-1]
         assert address.startswith("http://127.0.0.1:"), address
@@ -282,9 +268,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert found["text"] == "# Résumé\r\nprint('first version')\r\n"
         assert json.loads(fetch(sources[2, "D1"]["id"])[2])["text"] == "print('changed later')\n"
 
-        def commit_url(sha=reviewed, task_id="evidence", project=project_key, *, editor=False, **query):
+        def commit_url(sha=reviewed, task_id="evidence", project=project_key, **query):
             params = {"project": project, "task": task_id, "sha": sha, **query}
-            return ("/api/commit/editor" if editor else "/api/commit") + "?" + urlencode(params)
+            return "/api/commit?" + urlencode(params)
 
         code, headers, body = request(commit_url())
         assert code == 200 and body == expected_patch
@@ -300,36 +286,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert code == 404 and "unavailable" in json.loads(body)["message"].lower(), url
 
         origin = {"Origin": address}
-        editor_url = commit_url(editor=True)
         assert "frame-ancestors 'none'" in request("/")[1]["Content-Security-Policy"]
-        assert request(editor_url)[0] == 404
         assert request(commit_url(), data=b"", headers=origin)[0] == 405
         assert request("/api/state", data=b"", headers=origin)[0] == 405
-        assert request(editor_url, data=b"")[0] == 403
-        for blocked_origin in ("null", "https://example.invalid", address + "/"):
-            assert request(editor_url, data=b"", headers={"Origin": blocked_origin})[0] == 403
-        assert request(editor_url, data=b"", headers={**origin, "Host": "localhost"})[0] == 403
-        assert request(commit_url(task_id="legacy", editor=True), data=b"", headers=origin)[0] == 404
-        assert not launch_log.exists() and not editor_log.exists() and not diff_log.exists()
-
-        code, _, body = request(editor_url, data=b"", headers=origin)
-        if sys.platform == "darwin":
-            assert code == 204 and not body, (code, body)
-            arg, recorded_path = editor_log.read_text().splitlines()
-            editor_path = Path(recorded_path).resolve()
-            assert arg == "literal argument" and not editor_path.is_relative_to(repo)
-            assert editor_path.suffix == ".patch" and editor_path.read_bytes() == expected_patch
-            assert patch_copy.read_bytes() == expected_patch
-            launch_failure = launch_log.with_suffix(".log.fail")
-            launch_failure.touch()
-            status, _, failed = request(editor_url, data=b"", headers=origin)
-            assert status == 503 and "Download the patch" in json.loads(failed)["message"]
-            launch_failure.unlink()
-            launch_log.unlink()
-            git_run(["config", "core.editor", str(tools / "missing-editor")], cwd=repo)
-            code, _, body = request(editor_url, data=b"", headers=origin)
-            assert not launch_log.exists()
-        assert code == 503 and "Download the patch" in json.loads(body)["message"]
         assert request(commit_url(view="download"))[2] == expected_patch
         assert not diff_log.exists()
 
@@ -346,7 +305,6 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         proc.terminate()
         assert proc.wait(timeout=5) == 0, proc.stderr.read()
-    assert editor_path is None or not editor_path.exists(), "temporary patches are removed on shutdown"
 
 print("ok")
 PY

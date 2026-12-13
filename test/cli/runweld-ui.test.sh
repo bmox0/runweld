@@ -353,10 +353,6 @@ assert.ok(commit.commitRequests[0][0].includes('project=work%2Fproject'));
 const download = await fetch(baseUrl + drawer.downloadUrl);
 assert.match(download.headers.get('content-disposition'), /\.patch"/);
 assert.equal(await download.text(), patch);
-await drawer.openEditor();
-assert.equal(commit.commitRequests.at(-1)[1], 'POST');
-assert.match(drawer.editorMessage.value, /editor is unavailable.*Download the patch/i);
-assert.equal(drawer.patch.value, patch, 'ui#commit-inspection: an unavailable editor leaves the patch readable');
 
 drawer.patch.value = String.raw`commit ${sha}
 Author: Test <test@example.dev>

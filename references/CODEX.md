@@ -1,21 +1,35 @@
-# Optional Codex adapter
+# Codex Runner
 
-The shared workflow is [SESSIONS.md](SESSIONS.md), and project rules come from
-`AGENTS.md`. This adapter changes only host mechanics, never presets or topology.
+Runweld includes a built-in `codex` CLI runner (`codex exec --json`) for both interactive planning sessions and autonomous build, review, verify, judge, and land workers.
 
-Preserve registered native roles; a generic worker needs the role-equivalence
-verification in SESSIONS.md. For a clean native child use `spawn_agent` with
-`fork_turns: "none"`, explicitly passing the selected model and reasoning effort when present. Read the
-Executor headers in its brief; do not inherit the parent's model as a role
-assignment. If that preset is unavailable, surface the limitation.
+## Checking and testing
 
-When available, use `send_message` while a child runs and `followup_task` when
-idle; otherwise collect its actionable result/artifact per SESSIONS.md. A child
-follows its assigned role itself and dispatches no further agents. Questions go to the recorded build writer.
-Independent-session handoff follows the selected topology, not child naming.
+Verify that `codex` is available and authenticated before starting tasks:
 
-Run `runweld plan` for planning instructions.
+```sh
+runweld tools check
+runweld tools test codex --model gpt-5.4
+```
 
-Honor the current sandbox and approval policy for git and other tools. Never
-request escalation where that policy disables it. Report a denied required
-action instead of pretending it succeeded.
+## Configuring Codex
+
+Assign Codex as a factory default or named profile:
+
+```sh
+runweld admin profile add codex \
+  --primary-provider codex --primary-model gpt-5.4 --primary-effort high \
+  --secondary-provider codex --secondary-model gpt-5.4-mini --secondary-effort medium \
+  --default
+```
+
+Supported reasoning efforts for `codex`: `low`, `medium`, `high`, `xhigh`.
+
+## Sandboxing and isolation
+
+Runweld selects the Codex sandbox per role automatically:
+
+- Read-only roles (`reviewer`, `judge`, `manager`) run with `-s read-only`.
+- Writable roles (`implementer`, `verifier`, `lander`, `planner`, `prototyper`) run inside the isolated task worktree with task and factory paths attached.
+- Each worker runs in its own process group so timeouts and `Stop` terminate the full process tree cleanly.
+
+Use `runweld help guide plan` or `runweld next --details` to inspect workflow stage guides directly from a terminal or external Codex session.

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 - <<'PY'
+PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 import json
 import os
 from pathlib import Path
@@ -15,11 +15,12 @@ import urllib.request
 
 from v9_helpers import make_repo, run_cli
 
+from runweld.errors import RunweldError
 from runweld.state import db
+from runweld.ui.snapshot import build_global_snapshot
 from runweld.ui.api import (
     AsyncOrchestratorRuntime,
     api_create_task,
-    api_get_attempt_log,
     api_get_factory_config,
     api_get_project_config,
     api_get_project_env,
@@ -128,14 +129,30 @@ with tempfile.TemporaryDirectory() as td:
         )
         (tdir_u / "summary.md").write_text("Single phase.\n", encoding="utf-8")
         run_cli(["plan", "compile"], cwd=tree_u, state_dir=sdir, check=True)
-        api_task_action(runtime, {"project": "work/app", "task": "ui-demo", "action": "plan_approve", "auto_run": False})
+        snap, _etag = build_global_snapshot()
+        ui_task = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
+        rev_a = ui_task["plan"]["review_revision"]
+        assert rev_a, f"expected snapshot plan.review_revision, got {ui_task['plan']}"
 
-        log_file = tref.task_dir / "logs" / "attempt-test.log"
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        log_file.write_text("hello from attempt log\n", encoding="utf-8")
-        att = db.insert_attempt(tref.pk, stage="build", subkey="phase-1", role="implementer", provider="opencode", model="deepseek/v3", log_path=str(log_file))
-        got_log = api_get_attempt_log("work/app", "ui-demo", att["id"])
-        assert "hello from attempt log" in got_log["text"]
+        # Missing or stale plan revision must be refused
+        try:
+            api_task_action(runtime, {"project": "work/app", "task": "ui-demo", "action": "plan_approve", "auto_run": False})
+            raise AssertionError("expected missing-revision error")
+        except RunweldError as exc:
+            assert exc.code == "missing-revision"
+
+        (tdir_u / "summary.md").write_text("Updated summary after user loaded page.\n", encoding="utf-8")
+        try:
+            api_task_action(runtime, {"project": "work/app", "task": "ui-demo", "action": "plan_approve", "revision": rev_a, "auto_run": False})
+            raise AssertionError("expected stale revision refusal")
+        except RunweldError as exc:
+            assert "review-stale" in exc.message or exc.code == "cli-error"
+
+        snap2, _etag2 = build_global_snapshot()
+        ui_task2 = next(t for p in snap2["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
+        rev_b = ui_task2["plan"]["review_revision"]
+        assert rev_b and rev_b != rev_a
+        api_task_action(runtime, {"project": "work/app", "task": "ui-demo", "action": "plan_approve", "revision": rev_b, "auto_run": False})
 
         api_task_action(runtime, {"project": "work/app", "task": "ui-demo", "action": "note_add", "text": "Check spacing", "cause": "feel-ui"})
         api_task_action(runtime, {"project": "work/app", "task": "ui-demo", "action": "task_cancel", "by": "Oleg", "reason": "done testing"})
@@ -201,6 +218,21 @@ with tempfile.TemporaryDirectory() as td:
             assert resp.status == 200
             data = json.loads(resp.read())
             assert data["id"] == "http-task"
+
+        # Business error (RunweldError) returns HTTP 400 JSON with recovery hint (not 500 AttributeError)
+        req_bad = urllib.request.Request(
+            f"{base}/api/tasks/action",
+            data=json.dumps({"project": "work/app", "task": "http-task", "action": "plan_approve"}).encode("utf-8"),
+            method="POST",
+            headers={"Origin": base, "Content-Type": "application/json", "X-Runweld-Token": token},
+        )
+        try:
+            urllib.request.urlopen(req_bad, timeout=5)
+            raise AssertionError("expected 400 on missing plan revision")
+        except urllib.error.HTTPError as err:
+            assert err.code == 400
+            err_body = json.loads(err.read().decode("utf-8"))
+            assert err_body["error"] == "missing-revision" and err_body.get("recovery")
 
         # SSE /api/events sends connected event
         with urllib.request.urlopen(f"{base}/api/events", timeout=5) as resp:

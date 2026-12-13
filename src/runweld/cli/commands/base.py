@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from typing import Any
 
@@ -17,7 +16,6 @@ from runweld.errors import RunweldError
 from runweld.factory.config import (
     factory_retention_days,
     load_effective_project_config,
-    load_project_knowledge,
 )
 from runweld.factory.models import state_dir
 from runweld.git_ops.verify import has_head_commit, resolve_commit
@@ -40,7 +38,6 @@ from runweld.state.schema import (
 )
 from runweld.state.store import (
     TASK_RUN_FILENAME,
-    atomic_write_text,
     effective_task_run,
     list_project_tasks,
     load_state,
@@ -297,9 +294,9 @@ def cmd_task_setup(args: Any) -> int:
 
 
 def cmd_task_path(args: Any) -> int:
-    if not args.id and not getattr(args, "project", None):
-        from runweld.state.store import infer_task_from_cwd
+    from runweld.state.store import infer_task_from_cwd
 
+    if not args.id and not getattr(args, "project", None):
         inferred = infer_task_from_cwd()
         if inferred is not None:
             target = (inferred.task_dir / "artifacts" / args.area) if args.area else inferred.task_dir
@@ -309,6 +306,13 @@ def cmd_task_path(args: Any) -> int:
         target = base / args.area if args.area else base
         print(target)
         return 0
+
+    if args.id and not args.area and not getattr(args, "project", None) and not getattr(args, "factory", None):
+        inferred = infer_task_from_cwd()
+        if inferred is not None and "/" not in args.id and db.get_task(inferred.project.id, args.id) is None:
+            print(inferred.task_dir / "artifacts" / args.id)
+            return 0
+
     tref = resolve_task_ref(
         factory_name=getattr(args, "factory", None),
         project_slug=getattr(args, "project", None),
@@ -317,125 +321,6 @@ def cmd_task_path(args: Any) -> int:
     target = (tref.task_dir / "artifacts" / args.area) if args.area else tref.task_dir
     print(target)
     return 0
-
-
-def cmd_task_handoff(args: Any) -> int:
-    tref = resolve_task_ref(
-        factory_name=getattr(args, "factory", None),
-        project_slug=getattr(args, "project", None),
-        task_id=args.id,
-    )
-    require_registered(tref.project)
-    tid = tref.task_id
-    tdir = tref.task_dir
-    recording = any(
-        [
-            getattr(args, "kind", None),
-            getattr(args, "agent", None),
-            getattr(args, "note", None),
-            getattr(args, "force", False),
-        ]
-    )
-
-    if not recording:
-        st = load_state(tref)
-        require_active_task(st)
-        run_cfg, _src, _drifted = effective_task_run(tdir, st)
-        tree = task_worktree_path(tref, st)
-        prim = _fmt_executor(run_cfg["executors"]["primary"])
-        sec = _fmt_executor(run_cfg["executors"]["secondary"])
-        payload = {
-            "project": tref.project.key,
-            "task_id": tid,
-            "stage": st["stage"],
-            "worktree": str(tree),
-            "branch": st["branch"],
-            "run_file": str(tdir / TASK_RUN_FILENAME),
-            "executors": run_cfg["executors"],
-            "build_handoff": st.get("build_handoff"),
-            "resume_command": f"runweld next {tid} --details",
-        }
-        lines = [
-            f"Resume / handoff coordinates for `{tid}` ({tref.project.key}, stage: {st['stage']})",
-            f"  worktree:     {tree} (branch {st['branch']})",
-            f"  run file:     {tdir / TASK_RUN_FILENAME}",
-            f"  primary:      {prim} (planner, first review, judge)",
-            f"  secondary:    {sec} (implementer, fixes, verify, re-review)",
-            f"  resume:       cd {tree} && runweld next {tid} --details",
-        ]
-        if st.get("build_handoff"):
-            bh = st["build_handoff"]
-            lines.append(
-                f"  recorded:     kind={bh['kind']} agent={bh.get('agent') or '-'}"
-                + (f" note={bh['note']}" if bh.get("note") else "")
-            )
-        return _emit(payload, as_json=args.json, lines=lines)
-
-    kind = getattr(args, "kind", None) or "manual"
-    agent = require_single_line(args.agent, "--agent") if getattr(args, "agent", None) else None
-    note = require_nonempty(args.note, "--note") if getattr(args, "note", None) else None
-    force = bool(getattr(args, "force", False))
-
-    kn = load_project_knowledge(tref.project)
-    with mutate_state(tref) as st:
-        require_active_task(st)
-        prev = st.get("build_handoff")
-        if prev and not force:
-            raise RunweldError(
-                "handoff-exists",
-                f"handoff is already recorded for `{tid}` (kind={prev.get('kind')})",
-                "pass `--force` to replace the recorded handoff",
-            )
-        run_cfg, _src, _drifted = effective_task_run(tdir, st)
-        tree = task_worktree_path(tref, st)
-        handoff = {
-            "kind": kind,
-            "agent": agent,
-            "note": note,
-            "executors": run_cfg["executors"],
-            "at": utc_now(),
-        }
-        st["build_handoff"] = handoff
-        prim = _fmt_executor(run_cfg["executors"]["primary"])
-        sec = _fmt_executor(run_cfg["executors"]["secondary"])
-        brief_path = tdir / "briefs" / "build-handoff.md"
-        brief_lines = [
-            f"# Session Handoff — Task `{tid}` (`{tref.project.key}`)",
-            "",
-            f"- **Goal:** {st['goal']}",
-            f"- **Handoff kind:** {kind}",
-            *(["- **Target agent/host:** " + agent] if agent else []),
-            *(["- **Note:** " + note] if note else []),
-            f"- **Worktree:** `{tree}` (branch `{st['branch']}`)",
-            f"- **Run config:** `{tdir / TASK_RUN_FILENAME}`",
-            f"- **Spec file:** `{tdir / 'spec.md'}`",
-            f"- **Plan file:** `{tdir / 'plan.md'}`",
-            f"- **Summary file:** `{tdir / 'summary.md'}`",
-            *(["- **Project AGENTS.md:** `" + kn["agents_path"] + "`"] if kn["agents_path"] else []),
-            *(["- **Project lessons:** `" + kn["lessons_path"] + "`"] if kn["lessons_path"] else []),
-            *(["- **Shared lessons:** `" + kn["shared_lessons_path"] + "`"] if kn["shared_lessons_path"] else []),
-            "",
-            "## Approved Executors",
-            f"- **Primary:** `{prim}`",
-            f"- **Secondary:** `{sec}`",
-            "",
-            "## Resume Commands",
-            f"1. `cd {tree}`",
-            f"2. `runweld next {tid} --details`",
-            "",
-        ]
-        atomic_write_text(brief_path, "\n".join(brief_lines))
-        record_history(st, "task.handoff", f"kind={kind}")
-
-    payload = {"project": tref.project.key, "task_id": tid, "build_handoff": handoff, "brief": str(brief_path)}
-    out_lines = [
-        f"Recorded `{kind}` handoff for `{tid}`.",
-        f"  brief:     {brief_path}",
-        f"  primary:   {prim}",
-        f"  secondary: {sec}",
-        f"Next: `cd {tree} && runweld next {tid} --details`",
-    ]
-    return _emit(payload, as_json=args.json, lines=out_lines)
 
 
 def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
@@ -539,8 +424,11 @@ def cmd_admin_run(args: Any) -> int:
         msg = f"Run config OK ({source})"
         if drifted:
             msg += " — warning: run.toml modified since plan approval; rerun `runweld plan review` to re-approve"
-        print(msg)
-        return 0
+        return _emit(
+            {"ok": True, "source": source, "drifted": drifted, "config": cfg},
+            as_json=args.json,
+            lines=[msg],
+        )
     lines = [
         f"Run config ({source}):",
         f"  executors.primary: {_fmt_executor(cfg['executors']['primary'])}",

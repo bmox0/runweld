@@ -1,109 +1,42 @@
 ---
 name: build
-description: Build an approved plan — its branch, implementers run by the plan's graph, the E2E gate, then the human gate. Use when the human says build, with a plan file.
+description: Drive an approved plan through parallel build phases, verification, judge verdict, land, and human gate. Use once Stage 4 (`plan`) is approved.
 ---
 
 # Build
 
-Read shared `AGENTS.md` and the executor contract:
-[SESSIONS.md](../../references/SESSIONS.md).
+Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
 
-`CLI build start <plan>` starts on the separate handoff instruction in
-[SESSIONS.md](../../references/SESSIONS.md). The coordinator uses primary
-and never edits code. Select each worker's executor from the shared contract.
+`runweld plan approve` freezes `<task>/run.toml` and opens Stage 5 (`build`).
 
-## 1. The branch
+## Recommended autonomous path
 
-Read the plan, its epic and the project's `AGENTS.md`.
-Use `runweld` as `CLI`. `CLI status` lists project runs. Report shared
-territories to the contact. Run `CLI build start <plan>` to reuse the task checkout.
-The command sets `building`; repeating it shows the same active assignments and worktree.
-Every phase commits in that worktree.
-Give each worker that tree and the absolute plan path. See
-[workflow paths](../../references/WORKFLOW-PATHS.md) for history and setup.
+Run the Runweld engine to drive `build -> review -> judge -> land` automatically until `human-gate`:
 
-On resume, use `CLI next` to find tasks or `CLI next --plan <plan>`
-to see the owner and next action. Add `--details` for the tree and evidence.
-Reuse the existing writer. Follow
-[typed actions](../../docs/cli.md#workflow-actions) with `--json`.
+```sh
+runweld run [TASK_ID]
+```
 
-## 2. The graph
+Or click **Approve plan & run** / **Run** in `runweld ui`. The engine dispatches isolated `implementer`, `reviewer`, `verifier`, `judge`, and `lander` workers using the approved executors, runs configured checks, enforces territory boundaries, and pauses cleanly for human decisions.
 
-`CLI status <plan>` names the phases that are ready. Per ready phase, all at
-once: `CLI phase start <plan> <n>`, then `CLI brief implementer <plan> <n>`,
-and a `runweld implementer` in the background whose prompt is the path it
-prints. To go against a fact the CLI reports, pass `--note` with your reason; it
-reaches the gate page. When an implementer finishes, `CLI phase done <plan>
-<n>` checks outcomes and commits and prints the next actions, including gate
-start after the last phase. Relay any refusal to the implementer.
+## Stage commands (manual / inspection)
 
-- **Messages go through you.** An implementer writes to you for a file outside
-  its territory, or a product call the plan does not hold, and carries on
-  meanwhile. `CLI owner <plan> <path>` names who holds a path: when no one
-  does, `CLI grant <plan> <n> <path>`; otherwise pass the question to that
-  phase. Answer a product call yourself, from the plan, its epic and what the
-  human said, and report to the designated contact; irreversible calls, deleting
-  data, sending outside, production, wait for the human through the designated
-  contact; relay their words. Answer through the agreed channel; record it with `CLI decision`.
-  Report persistent `index.lock`; never delete it blindly.
-- **Decided without you**: rulings and calls are `CLI decision` records, which
-  `CLI status <plan>` lists for the human gate page.
+Inspect current status and next due step with `runweld next [TASK_ID] [--details]` or `runweld task status [TASK_ID] --details`.
 
-## 3. The E2E gate
+### Parallel phases
 
-When phases are done, `CLI gate start <plan>` commits the rules, prints the
-level and runs full checks. Run `gate start`, `fix done` and `round done` in the
-background or with a long timeout.
-After interruption, follow `CLI next --plan <plan>` to wait, investigate ownership
-or run the printed retry. It reruns the suite or reuses matching results.
-Fix plan refusals in `## Spec`. For a stale base, run `CLI plan base <plan>
-$(git merge-base <default> HEAD)`, then `gate start` again.
+- Start a ready phase (dependencies met): `runweld build phase start <N> [TASK_ID]`
+- Write implementer brief: `runweld build phase brief <N> [TASK_ID]`
+- Record phase report (commits + phase checks): `runweld build phase report <N> [TASK_ID] --became "..." --commit <sha> --check "<cmd>" passed`
+- Verify territory/cleanliness and close phase: `runweld build phase done <N> [TASK_ID]`
+- Inspect path ownership or grant an extra path: `runweld build owner <path> [TASK_ID]` / `runweld build grant <N> <path> [TASK_ID]`
+- Record a reversible implementation decision: `runweld build decision [TASK_ID] --question "..." --answer "..." --why "..." --cost "..."`
 
-Then the rest of the gate, by [gate.md](references/gate.md); read it then, not
-before.
+### Review, Judge, and Human Gate
 
-Then a fresh `runweld judge` ([judge.md](references/judge.md)): `CLI brief
-judge [--note "<…>"] <plan>`, and the prompt is the path it prints. The judge
-records its verdict with `CLI verdict` and returns:
+Once all phases close, open Stage 6 (`review`) with `runweld review start [TASK_ID]` (applies approved `spec.md` to `docs/spec/` and computes the cycle gate level). Follow [gate.md](references/gate.md), [judge.md](references/judge.md), [rounds.md](references/rounds.md), and [human-guide.md](references/human-guide.md).
 
-- `pass: <path>` and its report: the branch is landed. Go to 4.
-- `round`: `CLI round start <plan>` takes the judge's notes; run the round
-  ([rounds.md](references/rounds.md)), then a fresh judge.
-- `question: <…>`, even after a round: run the round, ask the human, a fresh
-  judge with the answer.
-- `evidence owed: <verify|reviewer> — <what>`: the judge recorded it with
-  `CLI verdict evidence-owed`. Follow `CLI status <plan>` for the reviewer
-  brief, Verify cases, or the explicit E2E exception. Then run the judge again.
-- `land stopped: <…>`: the judge again. Code turns a stop that keeps coming
-  into a question to the human; `CLI brief judge` refuses until `--note`
-  holds their answer.
-
-A verdict that stops rounds says why in `CLI status`; it lands as a pass.
-
-## 4. The human gate
-
-After judge and land, write the [guide to the landed build](references/human-guide.md).
-Run `CLI page <plan> --guide-file <path> [--message "<merge message or request
-title>"]` (or `--guide "<Markdown>"`). The message is needed unless the run ends
-`ff-only`. Draft it from the plan's Result by `runweld commit-work`.
-The command validates the guide, records it on `## Human gate`, sets `at the human gate` and prints it.
-Send the printed guide verbatim and link to the current page, then wait for the
-designated contact by [SESSIONS.md](../../references/SESSIONS.md).
-
-On acceptance from the plan approver or explicitly designated acceptor:
-`CLI accept <plan> --by <name> --words "<unchanged approval>"` binds it to the
-current page and sets `passed`. Run `runweld finish` when the instruction
-authorizes the configured ending; reuse existing authorization.
-
-## 5. Notes and rounds
-
-From the first phase on, record the human's notes in their words:
-`CLI note add --text "<…>" --cause <cause> <plan>`. Nothing starts on one; no
-running agent hears of it. The notes file is code's. At the gate, give each note
-a cause from the seven in [rounds.md](references/rounds.md), propose it, let the
-human correct it (`CLI note edit`), and mark its source against
-`<slug>.judge.md`'s Prediction when its round is done. A note changing
-the approach or leaving the territories is proposed as `task`; on the human’s
-confirmation, list it without building it. A round, on the human's word, builds
-every open note or a conflict at `finish` like a phase (reviewer using secondary),
-then the judge, dispatched through `CLI brief judge` like every judge, which lands, and back to the gate.
+- Record feedback notes: `runweld human-gate note add [TASK_ID] --text "..." --cause <cause>`
+- Run a feedback round: `runweld build round start|brief|report|done [TASK_ID]`
+- Publish and show the acceptance guide: `runweld human-gate page write|show [TASK_ID]`
+- Record human acceptance (opens Stage 9 `finish`): `runweld human-gate accept [TASK_ID] --by "<Human>" --words "<approval>"`

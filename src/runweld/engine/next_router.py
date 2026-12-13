@@ -323,6 +323,14 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         cycle = st["review"]["cycles"][-1]
         cur_head = review_head = head_sha(tree)
         pq = st["judge"].get("pending_question")
+        if not (pq and not pq.get("answer")):
+            actions.append(
+                _act(
+                    "run",
+                    "Continue autonomous review -> judge -> land via Runweld engine (recommended)",
+                    command=f"runweld run {tid}",
+                )
+            )
         fix = _open_fix(cycle)
         if fix:
             if not fix.get("report"):
@@ -377,21 +385,29 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             actions.extend(_max_auto_rounds_actions(tid, blocker))
         elif pq and not pq.get("answer"):
             actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
-        elif last and last["kind"] == "round" and not last.get("stopped"):
-            actions.append(_act("run", "Judge ordered a round — start round", command=f"runweld build round start {tid}"))
-        elif last and (last["kind"] == "pass" or last.get("stopped")):
-            backups = st["judge"]["land"]["backups"]
-            has_current_backup = any(
-                (b.get("verdict_head") or b.get("head")) == last["head"]
-                and (b.get("cycle") in (None, last["cycle"]))
-                for b in backups
-            )
-            if not has_current_backup:
-                actions.append(_act("run", "Create land backup branch & record checked tree_id", command=f"runweld judge land backup {tid}"))
-            else:
-                actions.append(_act("work", "Shape/squash commits cleanly per the land guide (`runweld judge guide`), then verify tree_id", command=f"runweld judge land verify {tid}", role="coordinator"))
         else:
-            actions.append(_act("run", "Generate fresh Judge brief", command=f"runweld judge brief {tid}", role="primary"))
+            actions.append(
+                _act(
+                    "run",
+                    "Continue autonomous judge -> land via Runweld engine (recommended)",
+                    command=f"runweld run {tid}",
+                )
+            )
+            if last and last["kind"] == "round" and not last.get("stopped"):
+                actions.append(_act("run", "Judge ordered a round — start round", command=f"runweld build round start {tid}"))
+            elif last and (last["kind"] == "pass" or last.get("stopped")):
+                backups = st["judge"]["land"]["backups"]
+                has_current_backup = any(
+                    (b.get("verdict_head") or b.get("head")) == last["head"]
+                    and (b.get("cycle") in (None, last["cycle"]))
+                    for b in backups
+                )
+                if not has_current_backup:
+                    actions.append(_act("run", "Create land backup branch & record checked tree_id", command=f"runweld judge land backup {tid}"))
+                else:
+                    actions.append(_act("work", "Shape/squash commits cleanly per the land guide (`runweld judge guide`), then verify tree_id", command=f"runweld judge land verify {tid}", role="coordinator"))
+            else:
+                actions.append(_act("run", "Generate fresh Judge brief", command=f"runweld judge brief {tid}", role="primary"))
 
     # Stage 8: human-gate (Human Checkpoint #3)
     elif stage == "human-gate":
@@ -437,7 +453,6 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         "branch": st["branch"],
         "executors": {"primary": prim_label, "secondary": sec_label},
         "review_head": review_head,
-        "build_handoff": st.get("build_handoff"),
         "build_blocker": st.get("build_blocker"),
         "actions": actions,
         "guide_source": guide_ref,

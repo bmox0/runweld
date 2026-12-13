@@ -1,30 +1,24 @@
 # Land
 
-Rewriting a plan's branch into the commits a reviewer reads, before the human gate.
+About: Rewriting a judged task branch into clean, reviewable commits before the human gate.
 
-### backup-first — Land and its revert refuse a dirty tree, and land keeps the branch as `backup/<branch>-<n>` before it rewrites it
+## backup-first
 
-Why: uncommitted files are someone's, and the backup holds the commits the gate's records name
+Both `runweld judge land backup` and `runweld judge land revert` refuse a dirty worktree (naming the modified or untracked paths) unless `revert --force` is explicitly requested by the operator. Before any commit rewriting begins, `judge land backup` creates `backup/<branch>-<n>` at the judged HEAD and records its Git tree hash (`HEAD^{tree}`).
+Why: Uncommitted files belong to whoever wrote them and must never be silently destroyed; the backup branch preserves every commit referenced by build and review evidence.
+Done: Run `runweld judge land backup` with an uncommitted file and confirm it is refused without creating a backup branch.
+Done: After landing commits, leave an uncommitted file in the worktree and run `runweld judge land revert` — verify it refuses and preserves both the branch and the file, while `runweld judge land revert --force` restores the backup explicitly.
+Done: During autonomous `runweld run`, if `judge land verify` fails while uncommitted files exist in the worktree, verify the engine does not execute a destructive reset.
 
-- In a throwaway repo, a plan whose judge passed, a file uncommitted: `land` → refused, naming it. Moved away: `land draft` → one commit holding every changed path; a shape missing or repeating a path → refused, naming it. A two-commit shape → `backup/<branch>-1` at the old HEAD, two commits with their messages, `git diff backup/<branch>-1 HEAD` empty; `status` names the tip, the old HEAD as its tree and the backup; the plan holds `### The commits · landed <tip> · backup/<branch>-1` with each message, walkthrough and fix.
-- After a land, a file uncommitted: `land revert` → refused, naming it; the branch, the backup and the file unchanged.
+## checked-tree
 
-### checked-tree — The landed tip has the tree the checks passed, unless the agent keeps a hook's change with a note the gate page shows
+`runweld judge land verify` compares `HEAD^{tree}` against the recorded backup tree hash (`backup/<branch>-<n>^{tree}`). If the trees match, it opens `human-gate`. If a commit hook or edit altered the tree, verification fails and prints the diff; the operator or coordinator must either revert to backup or explicitly accept the difference with `runweld judge land accept-diff --note "<reason>"`, which remains visible on the human-gate page.
+Why: Review checks and the judge vouched for one exact source tree; any post-judgment tree change must be reverted or explicitly explained to the human reviewer.
+Done: Rewrite a judged branch into clean commits with identical file contents and verify `judge land verify` passes and opens `human-gate`.
+Done: Modify a file after `judge land backup`, confirm `judge land verify` refuses with the tree difference, and verify `judge land accept-diff --note "..."` records the exception visibly for `human-gate`.
 
-Why: the checks vouch for one tree, and a formatter hook once changed it at commit
+## recorded
 
-- In a throwaway repo, a plan whose judge passed, a file uncommitted: `land` → refused, naming it. Moved away: `land draft` → one commit holding every changed path; a shape missing or repeating a path → refused, naming it. A two-commit shape → `backup/<branch>-1` at the old HEAD, two commits with their messages, `git diff backup/<branch>-1 HEAD` empty; `status` names the tip, the old HEAD as its tree and the backup; the plan holds `### The commits · landed <tip> · backup/<branch>-1` with each message, walkthrough and fix.
-- A pre-commit hook reformats a file: `land` → the rewrite stays, the difference printed; `land revert` → the branch is the backup, a stop recorded. Again with `land accept --note "<…>"` → the page shows the note and says the tip is not the tree the checks passed. A hook that leaves a stash → `land` names it.
-
-### recorded — After land, `status` and the gate page name the landed tip, the head whose tree it has, and the backup holding the earlier commits
-
-Why: after a land every record named commits only the backup held, and the tip appeared nowhere
-
-- In a throwaway repo, a plan whose judge passed, a file uncommitted: `land` → refused, naming it. Moved away: `land draft` → one commit holding every changed path; a shape missing or repeating a path → refused, naming it. A two-commit shape → `backup/<branch>-1` at the old HEAD, two commits with their messages, `git diff backup/<branch>-1 HEAD` empty; `status` names the tip, the old HEAD as its tree and the backup; the plan holds `### The commits · landed <tip> · backup/<branch>-1` with each message, walkthrough and fix.
-
-### stops-to-user — Past code's cap, a land stop goes to the user as a question with land's message, and no judge runs until they answer
-
-Why: a land that stops on the same input stops again, and the count stays out of prose an agent reads
-
-- Run `scripts/check` and `scripts/test` → both exit 0; no line in `workflow/`, `agents/` or `AGENTS.md` counts land stops, and the land and finish skills run no `reset`, `commit`, `merge`, `push`, `gh` or `branch -D` themselves.
-- Stop `land` on a dirty tree repeatedly → the stop past code's cap is a question: `status` shows land's message, and `brief judge` refuses without `--note` holding the answer.
+After landing, task status, Runweld UI, and the human-gate acceptance record display the landed commit SHA, the checked tree hash, and the `backup/<branch>-<n>` reference holding the pre-land commits.
+Why: Reviewers and auditors need traceability from the clean landed commits back to the backup commits referenced by phase reports and review findings.
+Done: Inspect `runweld task status --json` and `/api/state` after `judge land verify` and confirm `land.head`, `land.tree`, and `land.backup` are all recorded accurately.

@@ -55,8 +55,10 @@ def verify_land_tree(tree: Path, branch: str, backup: dict[str, Any]) -> tuple[b
     }
 
 
-def revert_land_backup(tree: Path, branch: str, backup: dict[str, Any]) -> str:
+def revert_land_backup(tree: Path, branch: str, backup: dict[str, Any], *, force: bool = False) -> str:
     require_on_branch(tree, branch)
+    if not force:
+        require_clean_tree(tree)
     git("reset", "--hard", backup["branch"], cwd=tree)
     return head_sha(tree)
 

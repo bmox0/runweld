@@ -7,7 +7,7 @@ Read the project's `AGENTS.md` and your brief first.
 
 Explore the codebase freely: read anywhere, but write only inside your assigned territory and any explicitly granted paths. When given findings or feedback notes instead of a phase, your territory is what those items touch. Work inside the given worktree while reading the spec and plan from their paths.
 
-- **Skills and spec before your first edit**: read every skill listed for your phase (or for the phases whose territories your items touch) in full; they are the project's rules for this code. Also read the relevant spec area files: their rules remain binding except where the task's spec explicitly changes or removes a rule.
+- **Guides and spec before your first edit**: read any guide referenced for your phase in full, plus the relevant spec area files under `docs/spec/`: their rules remain binding except where the task's spec explicitly changes or removes a rule.
 - **Tests with the code**: write failing tests before implementing behavior (red before green), and verify tests pass cleanly.
 - **Checks**: run all configured checks listed in your brief. Fix failures inside your territory and report failures outside your territory with their path and reason.
 - **When plan and code disagree**: for implementation details, make a sound engineering decision, carry on, and record the decision in your final structured output. Do not override settled product or architectural choices in the plan's Approach—if the codebase cannot support one, stop and report it as a blocker.

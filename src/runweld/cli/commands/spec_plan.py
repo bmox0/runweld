@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 from typing import Any
@@ -191,6 +190,13 @@ def cmd_spec_approve(args: Any) -> int:
         else:
             checked = check_spec_draft(tree, spec_file, st["base"])
             digest = checked["digest"]
+            expected_digest = getattr(args, "digest", None)
+            if expected_digest and expected_digest != digest:
+                raise RunweldError(
+                    "spec-stale",
+                    f"spec digest mismatch: got {expected_digest!r}, current is {digest!r} (spec.md changed)",
+                    f"re-read `spec.md`, run `runweld spec check {tid}`, and approve the current version",
+                )
             st["spec"]["none"] = checked["none"]
             st["spec"]["checked_digest"] = digest
 
@@ -214,7 +220,7 @@ def cmd_spec_approve(args: Any) -> int:
 
 
 def cmd_spec_apply(args: Any) -> int:
-    """Apply approved spec draft to docs/spec/ — STRICTLY guarded (closes 7.3 Hole #5!)."""
+    """Apply approved spec draft to docs/spec/ (review stage only)."""
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -331,7 +337,7 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
             if dm:
                 num = int(dm.group(1))
                 desc = dm.group(2).strip()
-                manual = "— you check" in desc.lower() or "-- you check" in desc.lower() or gate_level == "small"
+                manual = "— you check" in desc.lower() or "-- you check" in desc.lower()
                 done_cases.append({"n": num, "text": desc, "manual": manual})
 
     if not title:
@@ -436,6 +442,37 @@ def _compute_revision(state: dict[str, Any], plan_text: str, summary_text: str, 
             "run": run_cfg if run_cfg is not None else state["run"],
         }
     )[:16]
+
+
+def compute_live_plan_revision(task_dir: Path, state: dict[str, Any], *, direct: bool = False) -> str | None:
+    """Compute the current approvable plan revision without mutating state, or None if not review-ready."""
+    compiled = (state.get("plan") or {}).get("compiled_digest")
+    if not compiled:
+        return None
+    plan_file = task_dir / "plan.md"
+    summary_file = task_dir / "summary.md"
+    try:
+        if direct:
+            from runweld.state.store import read_direct_bytes
+
+            plan_text = read_direct_bytes(plan_file).decode("utf-8")
+            summary_text = read_direct_bytes(summary_file).decode("utf-8").strip()
+        else:
+            if not plan_file.is_file() or not summary_file.is_file():
+                return None
+            plan_text = plan_file.read_text(encoding="utf-8")
+            summary_text = summary_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    if sha256_text(plan_text) != compiled:
+        return None
+    if not summary_text or len(summary_text.split()) > SUMMARY_MAX_WORDS:
+        return None
+    try:
+        live_run, _run_path = read_task_run_toml(task_dir, fallback=state.get("run"), direct=direct)
+    except (RunweldError, OSError, UnicodeError):
+        return None
+    return _compute_revision(state, plan_text, summary_text, run_cfg=live_run)
 
 
 def _validate_summary(summary_file: Path) -> str:
@@ -648,9 +685,7 @@ def cmd_plan_approve(args: Any) -> int:
             "authority": require_nonempty(args.authority, "--authority") if args.authority else None,
             "at": utc_now(),
         }
-        # Decision A3: plan approve immediately opens `build` — no second human stop!
         transition(st, "build", action="plan.approve", detail=f"rev={expected_rev} by {by}")
-        tree = task_worktree_path(task_ref, st)
         prim = _fmt_exec(live_run["executors"]["primary"])
         sec = _fmt_exec(live_run["executors"]["secondary"])
 

@@ -1,74 +1,58 @@
-# The run file
+# The Run File
 
-`<task>/run.toml` under `$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<folder>/`, written before the plan: what a run may do, its checks, its isolation and how it ends.
+About: Configuration hierarchy (`factory.toml`, `project.toml`, `<task>/run.toml`), executor profiles, isolation, and mandatory checks.
 
-### starts-from-last — Every new run takes its defaults from current factory + project configuration and records its Runweld release
+## config-hierarchy
 
-Why: local history must not override shared factory/project configuration and retro needs the release actually used.
+Every new task initializes `<task>/run.toml` by merging `factory.toml` defaults (including the selected executor profile), `projects/<slug>/project.toml` overrides, and any `task start` CLI overrides, and records the Runweld CLI release used to start the task. Existing tasks keep their frozen snapshot after `plan approve` even when shared factory or project configuration later changes.
+Why: Shared defaults evolve smoothly for new tasks while in-flight and historical tasks stay reproducible under the exact terms approved for them.
+Done: Start task A, approve its plan, change checks and executors in `project.toml`, and start task B; verify task B inherits the new configuration while task A retains its frozen `run.toml`.
 
-- Initialize once, then start one local run and one merge-request run → each run approves its own finish method and target in `<task>/run.toml` before `plan approve`.
-- Change the shared test command in `<factory>/projects/<slug>/project.toml` and create a new run with an older run present → the new run config records the updated checks and current release. Resume the older run → it uses its frozen approved snapshot.
+## onboarding-preview
 
-### contract-checked — Onboarding validates merged factory and project configuration before use without touching the target repository
+`runweld project onboard --check` inspects a Git checkout read-only, detects candidate build/lint/test commands and merged factory executors, and prints the proposed project contract without writing any files. Applying `runweld project onboard` writes only inside `<factory>/projects/<slug>/project.toml` and registers the checkout in `runweld.db`.
+Why: Operators confirm what commands and models Runweld will execute before linking a repository.
+Done: Run `runweld project onboard --check --json` in an unlinked repo, verify nothing is written to disk or SQLite, then run `runweld project onboard` and confirm zero changes in the target checkout.
 
-Why: an operator must see what the agent will run and which inputs are still needed while keeping target repos zero-footprint
+## executor-profiles-and-roles
 
-- In an unlinked Git checkout run `runweld project onboard --check --json`. Nothing is written. Inspect discovered commands and merged executor roles. Apply with `runweld project onboard` and verify zero files changed in the target repo.
+Runweld resolves executors across two base tiers (`primary` and `secondary`) plus 8 optional per-role overrides (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`). Named profiles live under `[profiles.<name>]` in `factory.toml` and are managed via `runweld admin profile list|add|use` or selected per task via `task start --profile <name>`. Every executor specifies an opaque `provider`, `model`, and optional `effort`; overriding a role's `provider` without `model` never leaks the fallback tier's model.
+Why: Teams can switch model stacks cleanly across factories, projects, or individual tasks and specialize roles (such as reviewer or judge) without editing code.
+Done: Define two profiles in `factory.toml`, apply one at project scope and override a role (such as `reviewer`), and verify `runweld admin executor show [TASK_ID]` resolves each role deterministically without cross-provider model leakage.
 
-### required-to-approve — Build requires one current human approval binding the complete plan and run config
+## approval-freezes-run
 
-Why: authorization identifies both the work and how it will be executed
+`<task>/run.toml` remains editable through `grill`, `prototype`, `spec`, and `plan`, and is validated by `runweld admin run check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev>`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
+Why: Human approval binds both what is being built and how it will be executed, verified, and merged.
+Done: Edit `<task>/run.toml` before `plan approve` and verify `plan review` updates the revision hash; verify changing a finish target or check command invalidates a previously computed revision.
 
-- Review a complete plan and its config, approve once, then start separately. Change a criterion or finish target and see the affected approval become stale. Repeated start preserves the phase, worktree and executor.
+## workspace-isolation
 
-### changes-through-approve — Changes to approved planning content or execution settings identify the stale approval and preserve progress
+By default (`[runtime].workspace = "worktree"`), `runweld task start` creates a dedicated task branch (`runweld/<id>`) and external worktree under `$RUNWELD_STATE_DIR/trees/<factory>/<slug>/<id>`. Setting `--workspace branch` (or `[runtime].workspace = "branch"`) runs directly on the task branch inside the checkout. When `[runtime].env_files` lists repository-relative files (rejecting path traversal), Runweld copies them from the source checkout into the new worktree.
+Why: Dedicated external worktrees let multiple tasks run concurrently without stepping on each other or leaving untracked files in the main checkout, while branch mode remains available for single-tree setups.
+Done: Start two concurrent worktree tasks in one repository (with `.env` in `env_files`) and verify each gets its own branch, worktree, and copied `.env`, while `../secret.env` is rejected.
 
-Why: the human must see a material change before work proceeds under it
+## port-and-data-dir
 
-- Review a complete plan and its config, approve once, then start separately. Change a criterion or finish target and see the affected approval become stale. Repeated start preserves the phase, worktree and executor.
-- Accept a landed result once. Verify the agreed local fast-forward and cleanup. Repeat with an unknown ignored file. Preserve it, expose pending cleanup, resolve it, and retry cleanup without a second integration. A changed accepted revision blocks finish.
+When `[runtime].port = true` or `[runtime].data_dir = true`, `runweld task setup` (and `build start`) allocates a free local TCP port (`RUNWELD_PORT`) and/or isolated data directory (`RUNWELD_DATA_DIR`) per task and passes them, together with `RUNWELD_WORKTREE`, `RUNWELD_TASK_PATH`, `RUNWELD_SOURCE_CHECKOUT`, `RUNWELD_FACTORY_PATH`, `RUNWELD_PROJECT_KEY`, and machine-local env entries, into `[runtime].setup`.
+Why: Parallel tasks of the same project need independent runtime ports and data stores so their dev servers and tests do not collide.
+Done: Start two tasks with `port = true` and `data_dir = true` while a port is occupied; verify each task receives a distinct free port and existing data directory and `task setup --preview` displays them without executing setup.
 
-### isolated — Plans of one project being built get a port and an app data directory of their own from code
+## local-secrets
 
-Why: runs of one project go side by side
+Machine-local test accounts and environment variables live in `$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml` with file mode `0600`, initialized by `runweld project secrets --init` and never committed to factory or target repositories. Keychain or external pointer values written in config are passed through literally and never resolved into task state or briefs.
+Why: Credentials stay local to the operator's machine and never leak into Git repos or saved task artifacts.
+Done: Initialize local secrets with `runweld project secrets --init`, confirm file mode is `0600`, and verify briefs preserve pointer strings literally without expanding secrets into stored files.
 
-- Two plans in one repo both have `port = true` and `data_dir = true`. Run `build start` on each while something listens on the first port of the range → two different ports, neither of them the busy one, and two directories that exist, all among the printed facts; `run show` prints `dev` with them filled in. Task entry creates a dedicated worktree independently of these settings.
+## mandatory-checks
 
-### secrets-as-written — Code hands `[run]` values on as written and never resolves a keychain pointer
+Every command listed in `[checks].required` must run and exit `0` at the current review HEAD before the task can pass verification or reach `judge` — even when a command appears only in `[checks].required` and is omitted from `[checks].full`. Neither the coordinator nor the judge may waive a missing or failing required check.
+Why: Mandatory project checks establish a non-negotiable quality bar across all runs and operators.
+Done: Configure a command in `[checks].required` that is absent from `[checks].full`; verify `checks_satisfied()` treats it as unsatisfied until executed and recorded with exit code `0` at HEAD, and verify autonomous `runweld run` executes the union of `full` and `required`.
+Done: Record a failing required check and verify `judge verdict pass` is refused until the failure is fixed and re-recorded green at the new HEAD.
 
-Why: a secret given by pointer stays out of the state and the briefs
+## e2e-within-run-config
 
-- Run `brief implementer 2` on a plan with three `## Spec` entries → the file holds `[checks].phase`, every `[run]` key as written with the keychain pointer unresolved, each entry's ID, statement and Done items, and one `Territory:` line.
-
-### e2e-within — e2e sets up only what the run file covers; what it does not cover is `not reached`
-
-Why: nothing pulls the user in mid-run
-
-- Run `runweld verify` on a plan whose use case needs a login its run file lacks → that case is `not reached: needs <the login>`, and the dev server it starts uses the run's port
-
-### executor-presets — Each task records its resolved primary and secondary executor independently, and approval binds both roles
-
-Why: a later host must resume with the approved assignments
-
-- Confirm GPT primary and Claude secondary. Override just the secondary model for one task. Change global defaults, open a new session and inspect both role briefs. They use the recorded providers, models and efforts. A sibling task uses checkout defaults and a new clone offers the new personal defaults.
-- Open a checkout with similarly titled tasks, select one by ID, and recover from its linked worktree. Read the next action before history. On an approved plan a separate start is still required. Inspect detailed output and execute a permitted JSON action in its declared cwd. For an unknown ID, follow the displayed recovery command.
-
-### task-worktree — Every new Runweld task has a dedicated branch and worktree from entry through confirmed integration, with local history accessible across trees
-
-Why: concurrent tabs can plan, build and resume independently while their code and specs reach the same project.
-
-- Start two tasks concurrently from one checkout, including a small task → grill and planning use different branches and worktrees; project status lists both and each tab sees its own next action. Resume one task from a fresh tab → same tree and history. Both can plan before dependency installation. At the first step needing the environment, exercise optional setup with separate ports and data directories; fail it once and retry in the same tree. A project without a setup command also works.
-- In both tasks edit code and the same spec file. Accept and finish the first → its code and spec reach the target, its clean worktree is removed and its history remains visible. Resume the second at its previous step. Exercise a conflicting integration and a cleanup with unsaved work → preserve the affected tree and files, report the next action, and complete cleanup safely after resolution. An open merge request retains its tree until integration is confirmed.
-
-### worktree-setup — Tasks prepare their runtime environment when needed using optional project setup and task-specific resources
-
-Why: planning works in a fresh tree and setup can retry without creating a second task.
-
-- Start two tasks concurrently from one checkout, including a small task → grill and planning use different branches and worktrees; project status lists both and each tab sees its own next action. Resume one task from a fresh tab → same tree and history. Both can plan before dependency installation. At the first step needing the environment, exercise optional setup with separate ports and data directories; fail it once and retry in the same tree. A project without a setup command also works.
-
-### mandatory-checks — A successful run accounts for every project-designated mandatory check
-
-Why: colleagues need the same meaning of a passing result
-
-- Resolve conflicting project and CI checks in chat after seeing both sources. With two mandatory commands, try omitting one before approval, then try a judge waiver after one fails. Both attempts stop before a pass or integration. Fix the failure, rerun at the current head and observe both successes.
-- Starting with only the README chat prompt, complete onboarding and follow a disposable task through approval, verification, human acceptance and local finish. A fresh agent can identify outstanding checks, recorded decisions and the next owner after interruption.
+End-to-end verification sets up only what the task's approved `run.toml` and machine-local secrets provide. Any Done case requiring unavailable credentials, devices, or external services is recorded as `not-reached` with an explicit `--detail` explanation rather than blocking mid-run or fabricating a pass.
+Why: Autonomous runs should surface genuine environment gaps clearly to the judge and human reviewer without stalling interactively.
+Done: Record a `not-reached` outcome via `runweld review verify result` with `--detail "needs SSO account"` and confirm it is rejected without `--detail` and surfaced clearly in status, judge brief, and human-gate review.

@@ -1,4 +1,4 @@
-"""CLI entrypoint for Runweld v8."""
+"""CLI entrypoint for Runweld."""
 
 from __future__ import annotations
 

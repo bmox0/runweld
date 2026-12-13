@@ -1,58 +1,46 @@
 # Distribution
 
-The CLI delivers the selected release’s workflow instructions.
+About: CLI installation, updates, factory repositories, project onboarding, and built-in help.
 
-### shared-resources — CLI installations expose the same workflow guides, roles, references and CLI from the intended revision
+## published-install
 
-Why: instructions without their resources do not install the workflow
+The installer (`install.sh`) and CLI updater (`runweld admin update cli`) install an exact published stable release into `~/.local/lib/runweld/` and link `~/.local/bin/runweld`. A local checkout installs with `./scripts/install-runweld`. Failed lookups or corrupted downloads leave any existing installation intact.
+Why: Reproducible installs ensure operators and servers run the exact same CLI code, prompts, and guides.
+Done: Install against a fixture release index containing an unpublished branch, a prerelease, and a stable release; verify both fresh install and `admin update cli` select the stable release and preserve the prior install when a download fails.
 
-- Load complete packages from relocated paths → command instructions, role sources, references and CLI resolve to the intended revision; target-project profiles/artifacts stay outside package code.
-- In a Qoder session, invoke the CLI and dispatch all three roles → capture loaded sources, role identity, requested/reported settings and result delivery; unavailable settings or authentication are not passed
+## shared-resources
 
-### system-cli — Project and task entry guide an agent from chat onboarding through interruption and finish
+Every installed Runweld release ships its complete Python package (`src/runweld/`), workflow guides (`workflow/`), agent role cards (`agents/`), prompt templates (`prompts/`), and shared references (`references/`) together as one immutable bundle. Target-project configuration and runtime state stay strictly outside the CLI package.
+Why: Relocating or upgrading the CLI never loses guides, prompts, or role cards and never overwrites user factories or task state.
+Done: Run an installed `runweld` binary from an unrelated working directory and verify `runweld help agents`, `runweld help guide <topic>`, `runweld help role <name>`, and prompt rendering resolve from that installed release.
 
-Why: a fresh session needs the next authorized action in context
+## factory-knowledge
 
-- In an empty Git checkout run `next --json` then the offered preview. Nothing is written. Inspect proposed commands, sources and both roles. Apply the confirmed settings and see a per-path outcome. Repeat and verify byte-identical project files.
-- Commit shared setup and clone it. The clone has the root lock and no local configuration. With both global defaults supplied, a new agent still asks for confirmation. Save one role, stop, and finish from a fresh process. Removing only the managed block or ignore rule offers repair and preserves adjacent user text.
-- Open a checkout with similarly titled tasks, select one by ID, and recover from its linked worktree. Read the next action before history. On an approved plan a separate start is still required. Inspect detailed output and execute a permitted JSON action in its declared cwd. For an unknown ID, follow the displayed recovery command.
-- Starting with only the README chat prompt, complete onboarding and follow a disposable task through approval, verification, human acceptance and local finish. A fresh agent can identify outstanding checks, recorded decisions and the next owner after interruption.
+Factory directories (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`) hold portable configuration and institutional knowledge (`factory.toml`, `shared/lessons.md`, and `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`) outside target repositories. `runweld factory init` initializes config files (with optional custom path, without running `git init`); `runweld factory clone` clones an existing remote factory repository; `runweld factory add` registers an existing local directory.
+Why: Teams and multi-machine operators can version-control factory defaults, executor profiles, `AGENTS.md`, and lessons without polluting product repositories.
+Done: Initialize a factory, onboard a repository with `runweld project onboard`, and confirm zero files are created or modified inside the target repository.
+Done: Clone the factory on another path, bind a checkout with `runweld project link` (auto-matching by Git remote), and verify merged factory + project configuration resolves cleanly.
 
-### factory-knowledge — Factory repositories own project configuration, agent instructions, and lessons outside target repositories
+## zero-footprint-runtime
 
-Why: evolving the pipeline or running multiple projects must not pollute product repositories with lockfiles or workflow boilerplate
+Machine-local runtime state lives under `$RUNWELD_STATE_DIR` (default `~/.local/state/runweld`): `runweld.db` (SQLite WAL), external task worktrees (`trees/`), dated task directories (`tasks/`), `0600` machine-local test credentials (`local/`), and UI daemon metadata (`daemon.json`). When a factory provides `projects/<slug>/AGENTS.md` and the target repository does not track one, Runweld symlinks it into the worktree and hides it via `.git/info/exclude`.
+Why: Parallel tasks across multiple projects require concurrent local state without adding lockfiles or ignored boilerplate to product repos.
+Done: Start tasks across two projects and verify worktrees live under `$RUNWELD_STATE_DIR/trees/`, state persists in `runweld.db`, `project secrets --init` creates a `0600` file under `local/`, and target repos have zero tracked or untracked Runweld files.
 
-- Initialize a factory repo with `runweld factory init` and onboard a target repo with `runweld project onboard`. Verify zero files are created or modified inside the target repository (no `runweld.lock`, no `.runweld/`, no `.gitignore` edits).
-- Clone the same factory repo on another machine and bind a checkout via `runweld project link` (auto-matching by `git remote`). Verify effective config merges `factory.toml` defaults with `projects/<slug>/project.toml`.
+## task-artifacts-and-pruning
 
-### zero-footprint-worktrees — Task worktrees, SQLite WAL state, and local secrets live under `$RUNWELD_STATE_DIR`
+Each task keeps its spec, plan, summary, `run.toml`, handoff, briefs, logs, reports, and artifacts in one dated directory (`$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<date>-<id>/`) that survives worktree removal. Ephemeral `briefs/` and `logs/` directories on finished tasks can be pruned manually (`runweld admin prune [--days N] [--dry-run]`) or according to `[cleanup].retention_days` (default `30`, `0` disables).
+Why: Evidence stays browsable after merge and worktree cleanup without growing unbounded on disk.
+Done: Finish a task, remove its worktree, verify its artifacts remain readable in Runweld UI, and verify `runweld admin prune --dry-run` and `runweld admin prune --days 0` / `--days N` respect retention rules.
 
-Why: parallel tasks across multiple projects need concurrent state storage without leaving untracked directories in product checkouts
+## task-outcome
 
-- Start tasks in two linked projects across two factories. Verify worktrees live under `$RUNWELD_STATE_DIR/trees/<factory>/<slug>/<id>`, state persists in `$RUNWELD_STATE_DIR/runweld.db` (SQLite WAL), and factory `AGENTS.md` is invisibly symlinked via `.git/info/exclude` only when untracked in the repo.
+An operator can close any active task early at its current stage with `runweld task complete` or `runweld task cancel` (`--by` and `--reason`). Closed tasks preserve their stage, outcome, branch, and evidence, refuse subsequent workflow transitions, and drop out of active task suggestions.
+Why: Tasks occasionally conclude during discovery or prototyping or are cancelled before merge, and their records must remain intact without staying active.
+Done: Close one task as `completed` at `prototype` and another as `cancelled` at `plan`; verify `task status` preserves their stage and outcome, `next` omits them from active work, and workflow commands refuse to advance them.
 
-### task-artifacts — Each new task keeps its plan and execution records in one dated task directory
+## command-help
 
-Why: humans can browse runs and retain evidence after the working tree is removed
-
-- Create two tasks. Choose explicitly in the main checkout and resume by worktree. Retry across a date boundary. Each task has one dated plan directory holding its artifacts through finish.
-
-### task-outcome — The owner can complete or cancel a task at its current stage and inspect the preserved result
-
-Why: a task can reach its goal before Git integration or stop on its owner's decision
-
-- Complete a disposable 7.2.0 task at Plan with an accepted Prototype artifact. A fresh CLI shows completed at Plan, opens the saved prototype, and omits the task from suggested work. History and release pin survive.
-- Cancel a task with a compiled plan and reopen its status. The cancelled outcome and actual stage survive; another closure cannot overwrite it, and a stale workflow command cannot advance it. The branch and evidence remain accessible.
-
-### command-help — Root, group and command help let an agent discover an operation, carry it out and verify the result
-
-Why: a fresh agent needs accurate examples, effects and next steps directly in the terminal
-
-- Read root help outside a project, find a task action, and invoke both help spellings. The text agrees, explains authorization and effects, gives a usable example, and shows how to check the outcome. An unknown command path gives a helpful usage error.
-- Open the bare plan guide, its command help, and help agents for a selected run. Each produces the intended instructions; the root examples and grouped command names correspond to the shipped CLI.
-
-### published-install — Default installation and CLI updates select an exact published stable release
-
-Why: two installs against the same release should use the same code
-
-- With an unpublished branch tip, a prerelease and a published stable release, install into a clean prefix and update an existing one. Both select the stable revision. A failed lookup or damaged download preserves the working selection. A missing locked build in a clone identifies the exact build to install. Move a test project's root lock to another valid build and resume an already started task on its recorded build.
+`runweld help [PATH...]` and `runweld <PATH...> --help` produce identical help across all 22 top-level commands (13 base commands and 9 ordered stages), alongside `runweld help agents`, `runweld help guide <topic>`, and `runweld help role <name>`. Unknown command paths return a structured usage error naming the valid parent help command.
+Why: Both humans and fresh agents need authoritative, discoverable command syntax and workflow guides directly from the installed binary.
+Done: Compare `runweld help plan approve` with `runweld plan approve --help`, verify `runweld help agents` and every referenced `runweld help guide <topic>` resolve cleanly, and confirm unknown paths return exit code 2 with a recovery hint.

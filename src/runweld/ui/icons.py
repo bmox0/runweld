@@ -22,8 +22,6 @@ ICON_CONTENT_TYPES: dict[str, str] = {
     ".jpeg": "image/jpeg",
 }
 
-BROWSER_EXTS: tuple[str, ...] = (".svg", ".png", ".webp", ".ico", ".jpg", ".jpeg")
-
 HTML_ENTRY_CANDIDATES: tuple[str, ...] = (
     "index.html",
     "public/index.html",
@@ -113,7 +111,6 @@ DIRECT_CANDIDATES: tuple[str, ...] = (
     "icon.png",
     "logo.svg",
     "logo.png",
-    ".ai-workflow/runweld-rivet-swift.svg",
 )
 
 # Note: intentionally do NOT skip `build` or `resources` — Electron apps store app icons there!
@@ -534,7 +531,7 @@ def _walk_discover_icon(root: Path, *, max_depth: int = 7) -> ProjectIcon | None
                 continue
             name = entry.name
             if entry.is_dir():
-                if name in SKIP_DIRS or (name.startswith(".") and name not in (".ai-workflow",)):
+                if name in SKIP_DIRS or name.startswith("."):
                     continue
                 subdirs.append((entry, (*rel_prefix, name)))
             elif entry.is_file():

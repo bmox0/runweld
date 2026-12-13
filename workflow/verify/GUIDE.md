@@ -1,43 +1,31 @@
 ---
 name: verify
-description: Drive a plan's Done use cases on the running system — a browser, the simulator, curl or a CLI, as the plan's Checks says — and return each one's result with a capture. The e2e half of the E2E gate; also when the human asks to verify a branch.
+description: Execute Done scenarios end-to-end against the running application (browser, HTTP, simulator, or CLI) and record evidence-backed results.
 ---
 
-# Verify
+# End-to-End Verification
 
-Read shared `AGENTS.md` and the executor contract:
-[SESSIONS.md](../../references/SESSIONS.md).
+Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
 
-Coordinators dispatch a fresh secondary worker. The assigned worker drives
-the cases from the brief and records their results.
+Verification runs on **secondary** (or the `verifier` role override) during Stage 6 (`review`) for `normal` gate cycles, testing every automated Done case against the real running system at the exact reviewed HEAD.
 
-**Receives:** the plan's Done use cases, or the ones the human names; how e2e
-drives the system and where it runs (the plan's Checks and `CLI run show PLAN`
-using the brief; without a plan, `AGENTS.md`); the prototype when linked.
+## Setup and runtime
 
-1. **Find the running system.** If the human's dev instance of the tree is
-   up, use it; never start a second or restart theirs. If none, start it with the run file's `dev`, on the port and data directory `run show`
-   gives, and stop it when done. The run file's `[run]` keys and `[checks]` are
-   all you set up. A login, a secret or a permission comes only from them, never
-   the code or a `.env`; without one: `not reached: needs <what>`. A case the
-   code itself keeps from being reached is `failed`, not `not reached`.
-   Without a plan, the project's Environment block, Access and Devices
-   included, is all you set up.
-2. **Drive each use case** as a person using the product would: a web app through
-   `runweld browser-test`, all of them as one scenario in the window the
-   human watches; iOS through the simulator's MCP server, a backend with curl, a
-   CLI by running it. A click only a script gets through is failed.
-3. **Check looks on captures:** for every UI, visual, or browser case, save a
-   real `.png` screenshot under the task artifacts directory at each width Checks
-   names (plus frames for motion), compared with the prototype. Never omit
-   screenshots or substitute DOM text or sampled pixels for visual checks.
+- Inspect `[runtime]` (`setup`, `dev`, `url`, `port`, `data_dir`) and `[checks]` via `runweld admin run show [TASK_ID]`.
+- Machine-local test credentials and environment variables come from `runweld project secrets` (`$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml`) and are injected into the runner environment automatically.
+- For browser flows, drive a real browser via `runweld review verify browser <cmd>` (see `runweld help guide browser-test`).
+- Save screenshots, logs, or command captures under `<task_dir>/artifacts/` (find the path with `runweld task path captures`).
 
-**Returns** one line per use case, failures first:
+## Recording outcomes
 
-```text
-<n>. <do this> → <see that> — <width> — passed | failed: <what was seen> | not reached: <why> — <capture path, or the command's output>
-```
+For each assigned Done case at the exact HEAD:
 
-Once. After a fix or round, drive the cases in the current brief. Use its
-`result` command with the supplied cycle and commit. If the tree changed,
-get the current brief and drive the case again. Return one line.
+- **`passed`**: the real behavior matched expectations; attach the capture file or command evidence path.
+- **`failed`**: the behavior diverged or errored; include exact detail and capture path.
+- **`not-reached`**: the environment genuinely prevented executing the scenario; explain why clearly so the judge and human can see it.
+
+- **Autonomous engine (`runweld run`):** return the structured JSON `results` array specified in your brief; the engine records every outcome and verifies every capture file exists.
+- **Manual CLI mode:**
+  ```sh
+  runweld review verify result [TASK_ID] --cycle <N> --head <sha> --case <N> --outcome passed|failed|not-reached [--capture <path>] [--detail "..."] [--width <px>]
+  ```

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install Runweld v8 CLI and its bundled workflow guides, roles, and references into --prefix."""
+"""Install Runweld CLI and its bundled prompt templates, workflow guides, roles, and references into --prefix."""
 
 from __future__ import annotations
 
@@ -61,8 +61,8 @@ def main() -> int:
         stage = Path(tmp) / "release"
         stage.mkdir()
 
-        # Copy modular source, launcher, prompt templates, native workflow guides/roles/references, and adapters
-        for rel_dir in ("src", "bin", "scripts", "adapters", "prompts", "workflow", "agents", "references"):
+        # Copy modular source, launcher, prompt templates, and native workflow guides/roles/references
+        for rel_dir in ("src", "bin", "prompts", "workflow", "agents", "references"):
             if (SOURCE / rel_dir).is_dir():
                 shutil.copytree(
                     SOURCE / rel_dir,

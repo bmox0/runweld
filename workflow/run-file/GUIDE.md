@@ -1,37 +1,19 @@
 ---
 name: run-file
-description: Write the run file a plan is built under — what the run may do, how it is checked and how it ends. Use after a grill and its prototype, before the plan, or when a plan's run file is to change.
+description: Configure a task's run.toml — executors, profiles, checks, runtime setup, and finish integration settings before plan approval freezes them.
 ---
 
 # Run file
 
-Read shared `AGENTS.md` and the executor contract:
-[SESSIONS.md](../../references/SESSIONS.md).
+Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 
-The run records agreed permissions, checks and ending. Use `runweld` as
-`CLI`. See [example.run.toml](references/example.run.toml) for the fields.
+`<task>/run.toml` records the approved executors, checks, runtime environment, and integration mode for a task. See [example.run.toml](references/example.run.toml) for all supported fields.
 
-1. **Locate.** Use the plan path and companion run from
-   [task entry](../../references/WORKFLOW-PATHS.md).
-2. **Snapshot.** A task starts with the
-   [project configuration](references/project-config.md) and locked release.
-   For a task override, use e.g. `CLI task start ID --secondary-model MODEL`.
-   Inspect assignments with `CLI executor show PLAN`. Keep the recorded
-   mandatory commands in `[checks].full` and their sources intact.
-3. **Agree the ending.** Read the draft. Record the human's local merge method or
-   merge request and target in `[finish]`. Ask once for missing choices and
-   task-specific fixtures or accounts. Keep choices already given.
-4. **Secrets.** For each new secret, in the step 3 message when an answer
-   brings it, ask: written directly, or as `keychain:<service>/<account>`, which
-   stays unresolved.
-5. **Check.** `CLI run check <plan path>` until it is silent: the file is done.
+1. **Locate.** `runweld task start` creates `<task>/run.toml` in the [task directory](../../references/WORKFLOW-PATHS.md) from your [factory and project configuration](references/project-config.md).
+2. **Inspect executors and profiles.** Run `runweld admin executor show [TASK_ID]` or `runweld admin run show [TASK_ID]`. Select a named preset at task start (`--profile <name>`) or switch profiles with `runweld admin profile use <name> --task [TASK_ID]`.
+3. **Set checks and runtime.** Configure `[checks]` (`phase`, `full`, `required`) and `[runtime]` (`setup`, `dev`, `url`, `workspace`, `env_files`, `port`, `data_dir`). Keep every mandatory check listed in `[checks].required`.
+4. **Keep secrets machine-local.** Never put credentials into `factory.toml`, `project.toml`, or `run.toml`. Store local test accounts and environment variables with `runweld project secrets --init` (`0600` under `$RUNWELD_STATE_DIR/local/`).
+5. **Agree the finish mode.** Set `[finish]` (`how = "ff-only" | "no-ff" | "merge-request"`, `target`, `delete_backups`, `delete_branch`).
+6. **Validate.** Run `runweld admin run check [TASK_ID]` until it passes cleanly.
 
-Before compiling, set `[route]` preferences for `grill` and `prototype`.
-`"take"` requires the stage, `"skip"` bypasses an unstarted stage, and
-`"ask"` keeps the choice interactive. Omitted keys use the pinned release's
-defaults. Discovery records and mandatory gates stay intact.
-
-The planner links this configuration and the complete plan alongside the summary
-from `CLI plan review <plan>`. One human approval binds both at the displayed
-revision. Approved readers use the frozen snapshot. A material change requires
-another review and approval, even if the plan itself did not change.
+`runweld plan review [TASK_ID]` hashes `<task>/run.toml` together with `spec.md`, `plan.md`, and `summary.md`. `runweld plan approve [TASK_ID] --revision <rev>` freezes the validated `run.toml` snapshot into task state and opens `build`. Subsequent edits to `run.toml` are flagged as drifted until re-approved.

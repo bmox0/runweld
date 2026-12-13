@@ -1,11 +1,11 @@
 ---
 name: domain-modeling
-description: Update a project's domain model — the glossary, and an ADR when a decision needs one. Invoke it directly to pin down vocabulary or record a decision; runweld grill also reaches for it as terms settle.
+description: Update a project's domain model — the glossary (`CONTEXT.md`) and ADRs (`docs/adr/`). Use directly or during Stage 1 (`grill`) as terms settle.
 ---
 
 # Domain Modeling
 
-Actively build and sharpen the project's domain model as you design. This is the *active* discipline — challenging terms, inventing edge-case scenarios, and writing the glossary and decisions down the moment they crystallise. (Merely *reading* `CONTEXT.md` for vocabulary is not this skill — that's a one-line habit any skill can do. This skill is for when you're changing the model, not just consuming it.)
+Actively build and sharpen the project's domain model as you design. Challenge vague terms, invent edge-case scenarios, and write down the glossary and architectural decisions as they crystallize. (Merely reading `CONTEXT.md` for vocabulary is standard practice across all stages; this guide is for updating the model.)
 
 ## File structure
 
@@ -39,9 +39,9 @@ If a `CONTEXT-MAP.md` exists at the root, the repo has multiple contexts. The ma
 
 Create files lazily — only when you have something to write. If no `CONTEXT.md` exists, create one when the first term is resolved. If no `docs/adr/` exists, create it when the first ADR is needed.
 
-## When this skill rides along
+## When this guide applies
 
-The human invokes it directly, and `runweld grill` reaches for it as terms settle.
+Use it directly when domain vocabulary or architecture changes, or during Stage 1 (`runweld grill guide`) as terms settle.
 
 Recording a word does not need an epic or a plan of its own. A one-file change that introduces one term gets a glossary entry, and nothing more.
 

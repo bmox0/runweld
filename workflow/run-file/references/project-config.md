@@ -1,6 +1,6 @@
 # Factory installation and project onboarding
 
-Target repos stay zero-footprint: never create `runweld.lock`, `.runweld/`, or edit `.gitignore`.
+Target repos stay zero-footprint: never write Runweld files, `.runweld/`, or `.gitignore` edits inside them.
 
 ## Storage model
 - **Runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: `runweld.db`, `trees/`, local `tasks/`, `0600` `local/` secrets. Never committed.

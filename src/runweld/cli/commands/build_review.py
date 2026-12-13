@@ -147,14 +147,16 @@ def _review_assignment(st: dict[str, Any], cycle: dict[str, Any], head: str) -> 
 def checks_satisfied(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tuple[bool, list[str], list[str]]:
     """Return (all_recorded, missing_cmds, failed_required_cmds) for exact HEAD."""
     full_cmds = list((st["run"].get("checks") or {}).get("full") or [])
-    req_cmds = set((st["run"].get("checks") or {}).get("required") or [])
+    req_list = list((st["run"].get("checks") or {}).get("required") or [])
+    req_cmds = set(req_list)
+    expected_cmds = list(dict.fromkeys([*full_cmds, *req_list]))
     recorded = {
         rec["cmd"]: rec
         for rec in cycle.get("checks", [])
         if rec.get("head") == head
     }
-    missing = [c for c in full_cmds if c not in recorded]
-    failed_req = [c for c in full_cmds if c in recorded and recorded[c]["exit_code"] != 0 and c in req_cmds]
+    missing = [c for c in expected_cmds if c not in recorded]
+    failed_req = [c for c in expected_cmds if c in recorded and recorded[c]["exit_code"] != 0 and c in req_cmds]
     return len(missing) == 0, missing, failed_req
 
 
@@ -352,7 +354,7 @@ def cmd_build_phase_brief(args: Any) -> int:
         raise RunweldError(
             "phase-not-active",
             f"Phase {args.n} is `{ph['status']}`, expected `in progress`",
-            f"run `runweld build phase start {tid} {args.n}` first",
+            f"run `runweld build phase start {args.n} {tid}` first",
         )
     tree = task_worktree_path(task_ref, st)
     ec = resolve_role_executor(st["run"], "implementer")
@@ -441,7 +443,7 @@ def cmd_build_phase_done(args: Any) -> int:
             raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`")
         report = ph.get("report")
         if not report:
-            raise RunweldError("no-report", f"Phase {args.n} has no report", f"run `runweld build phase report {tid} {args.n} ...` first")
+            raise RunweldError("no-report", f"Phase {args.n} has no report", f"run `runweld build phase report {args.n} {tid} ...` first")
 
         req_phase_checks = list((st["run"].get("checks") or {}).get("phase") or [])
         missing_chk = [c for c in req_phase_checks if c not in (report.get("checks") or {})]
@@ -449,7 +451,7 @@ def cmd_build_phase_done(args: Any) -> int:
             raise RunweldError(
                 "missing-phase-checks",
                 f"Phase {args.n} report missing phase check outcome(s): {', '.join(missing_chk)}",
-                f"rerun `runweld build phase report {tid} {args.n} ... --check \"<cmd>\" passed`",
+                f"rerun `runweld build phase report {args.n} {tid} ... --check \"<cmd>\" passed`",
             )
 
         allowed_roots = list(ph["territory"]) + list(ph.get("grants", []))
@@ -465,7 +467,7 @@ def cmd_build_phase_done(args: Any) -> int:
                     raise RunweldError(
                         "outside-territory",
                         f"commit {sha[:12]} touched `{changed}`, outside Phase {args.n} territory ({allowed_roots})",
-                        f"grant access via `runweld build grant {tid} {args.n} {changed}` or move the change to its owning phase",
+                        f"grant access via `runweld build grant {args.n} {changed} {tid}` or move the change to its owning phase",
                     )
 
         dirty = [p for p in dirty_paths(tree) if path_inside_roots(p, allowed_roots)]
@@ -501,7 +503,7 @@ def cmd_build_owner(args: Any) -> int:
 
 
 def cmd_build_grant(args: Any) -> int:
-    """Grant path to an IN-PROGRESS phase during `build` (closes 7.3 Hole #9!)."""
+    """Grant path to an in-progress phase during `build`."""
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -538,7 +540,7 @@ def cmd_build_grant(args: Any) -> int:
 
 
 def cmd_build_decision(args: Any) -> int:
-    """Record reversible coordinator decision (strictly during active build/review, closes 7.3 Hole #10!)."""
+    """Record a reversible coordinator decision during active build or review."""
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -925,7 +927,7 @@ def cmd_review_brief(args: Any) -> int:
 
 
 def cmd_review_finding(args: Any) -> int:
-    """Record a review finding — MANDATORY assignment & range (closes 7.3 Hole #6a!)."""
+    """Record a review finding bound to its assignment and commit range."""
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -1005,7 +1007,7 @@ def cmd_review_verify_brief(args: Any) -> int:
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
 
-    auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]]
+    auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
     if args.cases:
         wanted = {int(x) for x in args.cases.split(",") if x.strip()}
         valid_ids = {c["n"] for c in st["plan"]["done_cases"]}
@@ -1048,7 +1050,7 @@ def cmd_review_verify_brief(args: Any) -> int:
 
 
 def cmd_review_verify_result(args: Any) -> int:
-    """Record verify case outcome — MANDATORY --cycle & --head + capture existence check (closes 7.3 Hole #6b!)."""
+    """Record a verify case outcome bound to cycle, HEAD, and existing capture."""
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tdir = task_ref.task_dir
@@ -1105,7 +1107,7 @@ def cmd_review_verify_result(args: Any) -> int:
 
 
 def cmd_review_verify_browser(args: Any) -> int:
-    """Delegate cleanly to tab.mjs without falsely write-locking read-only subcommands."""
+    """Delegate browser verification subcommands to tab.mjs."""
     script = browser_tab_script()
     browser_args = list(args.browser_args or ["help"])
     proc = subprocess.run(["node", str(script), *browser_args], check=False)

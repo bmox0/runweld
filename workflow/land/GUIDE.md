@@ -1,52 +1,30 @@
 ---
 name: land
-description: Rewrite a plan's branch into the commits a reviewer reads and write their walkthroughs. Use only when the judge passes the work, or to land again after a round; never on the human's word alone.
+description: Hybrid branch landing after a passed judge verdict — CLI creates a verified backup branch, lander shapes clean reviewable commits, and CLI proves the Git tree is identical.
 ---
 
-# Land
+# Hybrid Land
 
-Read shared `AGENTS.md` and the executor contract:
-[SESSIONS.md](../../references/SESSIONS.md).
+Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 
-Run it on the plan's branch, in the tree where it is checked out (the
-worktree, when the plan has one). Use the brief's `CLI`; code does the git,
-you write the shape.
+Landing runs at the end of Stage 7 (`judge`) after a `pass` verdict (or when the consecutive round cap stops further rounds) so the human reviews clean, logical commits at Stage 8 (`human-gate`).
 
-Land rewrites the history, never the code: it ends on the tree the checks passed.
+## How hybrid land works
 
-## 1. The shape
+1. **Backup (CLI):** `runweld judge land backup [TASK_ID]` requires a clean worktree on the task branch matching the passed judge verdict HEAD, creates `backup/<branch>-N`, and records the exact Git `tree_id`.
+2. **Shape commits (`lander`):** starting from the clean backup, reorganize working commits into small, self-contained, reviewable commits (see `runweld help guide commit-work`) without altering a single byte of the final repository tree, and draft the human review guide (`<task>/guide.md`) plus merge/PR message if required. Never push or switch branches.
+3. **Verify tree identity (CLI):** `runweld judge land verify [TASK_ID]` requires a clean worktree and checks `HEAD^{tree} == backup^{tree}`:
+   - If identical, Runweld records land verification and opens Stage 8 (`human-gate`).
+   - If a commit hook legitimately modified formatting and the difference is verified acceptable, record it explicitly with `runweld judge land accept-diff [TASK_ID] --note "<reason>"`.
+   - Otherwise, restore the exact verified backup cleanly with `runweld judge land revert [TASK_ID]` (requires a clean worktree unless `--force` is passed explicitly).
 
-`CLI land draft <plan>` writes `<slug>.shape.toml` beside the plan: one commit
-holding every path; landing again, the last shape, with the paths a round
-added apart in `unplaced`. Edit it: each commit's paths, message and
-walkthrough, and on a re-land the text on what changed since.
+## Commands
 
-Landing again, the first shape stands: a round's change goes into the commit
-that holds its files, and a message is redrafted only when the round made it
-wrong.
+```sh
+runweld judge land backup [TASK_ID]
+runweld judge land verify [TASK_ID]
+runweld judge land accept-diff [TASK_ID] --note "<reason>"
+runweld judge land revert [TASK_ID] [--force]
+```
 
-The first time, from the plan's Result, `git log <base>..HEAD` and
-`git diff --stat <base>..HEAD`:
-
-- **One commit**, by default.
-- **A few**, when the diff holds parts a reviewer reads apart: a core and the
-  screens on it, a migration and its use, a refactor and the feature on it.
-  Cut by meaning, never by phase or round: those were the work's steps. Each
-  part is whole files and builds on the parts before it.
-
-The messages by `runweld commit-work`. The walkthrough is 2-5 lines: what
-changed, where, why; the change is `git log -p <base>..<branch>`.
-
-## 2. Land it
-
-`CLI land <plan>`. It refuses and names what is wrong: a dirty tree (the human
-commits it to the branch or moves it away; nothing is stashed or dropped) or a
-shape that misses, repeats or invents a path. Fix the shape and run it again.
-
-When the tree differs from the backup's, a hook changed it. Read the
-difference: keep it with `CLI land accept --note "<why>" <plan>`, or
-`CLI land revert <plan>`. The commits before the tip are not checked; the page
-says so.
-
-Done when `land` printed the tip. If it stopped, return the stop as it is
-printed; a question from code is the human's.
+In autonomous runs (`runweld run`), the engine executes `backup`, dispatches the `lander` role, runs `verify`, and publishes `<task>/guide.md` automatically. If `verify` fails on a clean tree, the engine reverts to backup; if the tree is dirty, it stops without discarding uncommitted files.

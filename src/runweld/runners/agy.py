@@ -17,6 +17,7 @@ from runweld.runners.base import (
     RunnerCapabilities,
     STREAM_LIMIT,
     clean_subprocess_env,
+    notify_spawn,
     read_stream_line,
     resolve_binary,
     terminate_process_group,
@@ -207,6 +208,7 @@ class AgyRunner(BaseRunner):
         except OSError as exc:
             return RunResult(ok=False, error=f"failed to start agy: {exc}")
 
+        notify_spawn(req, proc)
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         rpc = _AcpRpc(proc.stdin)
         usage = RunUsage()

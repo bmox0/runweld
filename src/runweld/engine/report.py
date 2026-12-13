@@ -105,14 +105,6 @@ def _load_task_attempts(task_pk: int) -> list[dict[str, Any]]:
 
 
 def _load_task_events(task_pk: int, state: dict[str, Any]) -> list[dict[str, Any]]:
-    list_events_fn = getattr(db, "list_events", None)
-    if callable(list_events_fn):
-        try:
-            rows = list_events_fn(task_pk)
-            if isinstance(rows, list):
-                return rows
-        except Exception:
-            pass
     try:
         with db.readonly() as conn:
             rows = conn.execute(

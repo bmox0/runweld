@@ -6,7 +6,6 @@ import asyncio
 import json
 from pathlib import Path
 import tempfile
-from typing import Any
 
 from runweld.runners.base import (
     BaseRunner,
@@ -18,6 +17,7 @@ from runweld.runners.base import (
     RunnerCapabilities,
     STREAM_LIMIT,
     clean_subprocess_env,
+    notify_spawn,
     read_stream_line,
     resolve_binary,
     terminate_process_group,
@@ -95,6 +95,7 @@ class CodexRunner(BaseRunner):
             except OSError as exc:
                 return RunResult(ok=False, error=f"failed to start codex: {exc}")
 
+            notify_spawn(req, proc)
             assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
             try:
                 proc.stdin.write(prompt.encode("utf-8"))

@@ -1,33 +1,31 @@
-# The E2E gate
+# Verification Gate Levels and Fix Loop
 
-The gate checks data, sync, errors, races and code. The human judges look and feel.
+Stage 6 (`review`) collects objective evidence for the judge before landing.
 
-## The level
+## Gate levels
 
-`gate start` prints the level. The gate page names any paths that raised it.
+- **`small`:** runs all configured full and required project checks plus read-only code review. All Done cases remain manual for the human review guide.
+- **`normal`:** runs full and required checks, read-only code review, and automated end-to-end verification (`verifier`) for every Done case not marked `— you check`.
+- **Auto-promotion:** if the branch diff touches files outside phase territories and grants (excluding `docs/spec/`), `runweld review start` automatically raises a `small` gate to `normal` so non-manual Done cases run through the E2E verifier.
 
-| Level | The gate |
-|---|---|
-| small | the full checks; the first reviewer on primary; no e2e: every Done case is `you check` |
-| normal | the full checks; the first reviewer on primary; e2e over Done |
+## Verification order
 
-## The pass
+In autonomous mode (`runweld run`), Runweld runs fast shell checks and the read-only code reviewer in parallel first, runs bounded fix cycles if defects or check failures appear, and defers the heavier E2E verifier until checks and review are clean (or the fix budget is reached).
 
-1. `gate start` ran the full checks. Red is on the list.
-2. Together: `runweld reviewer` handed `CLI brief reviewer <plan>`, and, above
-   small, a worker driving through `runweld verify` handed `CLI brief verify
-   <plan>`. They record through those briefs. The reviewer records completion
-   even when there are no findings. Each returns one line.
-3. With nothing on the one list (`CLI status <plan>`), skip `fix start`. Else
-   `CLI fix start <plan>` takes the one list: red checks, Defects, use cases
-   failed. A case the code keeps from being reached is `failed`. Before `fix start`, re-drive a failed case once with `CLI brief verify --cases N` when its capture does not match the command as written. One new implementer handed `CLI
-   brief fix <plan>` fixes all of it; `CLI fix done <plan>` re-runs the checks (long, like `gate start`). A case not
-   reached for the environment goes on the gate page with what it needs;
-   Conventions go to the judge, Observations folded to the gate page.
-4. For the re-check, follow the range and executor in `CLI brief reviewer
-  `. At once a fresh worker gets `CLI brief verify
-   [--cases N,…]` with the cases the fix touched. When that brief says "no case
-   to drive", dispatch no worker; the judge brief says so.
-   A fix takes new items. Survivors appear under Open.
-5. `CLI status <plan>` names pending evidence. With current records, brief the
-   judge (`judge.md`).
+- Cycle 1 initial review uses **primary**; re-reviews, fixes, and E2E verification use **secondary** (or per-role overrides in `run.toml`).
+- Every command in `[checks].full` and `[checks].required` must be recorded on the exact current HEAD (`runweld review checks record [TASK_ID] --cmd "<cmd>" --exit <code >`). Required checks require a clean tree and block `judge verdict pass` if failing.
+
+## Fix loop commands
+
+```sh
+runweld review start [TASK_ID]
+runweld review checks record [TASK_ID] --cmd "<cmd>" --exit 0
+runweld review brief [TASK_ID]
+runweld review finding [TASK_ID] --assignment <id> --range <a..b> --kind defect|convention|observation|unjudged --text "..." [--where path:line]
+runweld review complete [TASK_ID] --assignment <id> --range <a..b>
+runweld review verify brief [TASK_ID] [--cases 1,2]
+runweld review verify result [TASK_ID] --cycle <N> --head <sha> --case <N> --outcome passed|failed|not-reached [--capture <path>]
+runweld review fix start|brief|report|done [TASK_ID]
+```
+
+After `review fix done`, rerun checks and re-review the new commit range before calling the judge.

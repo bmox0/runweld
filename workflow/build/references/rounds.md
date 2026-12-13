@@ -1,63 +1,32 @@
-# Notes and rounds
+# Human Gate and Feedback Rounds
 
-The build writer records unchanged feedback from the designated contact:
-[SESSIONS.md](../../../references/SESSIONS.md).
+Stage 8 (`human-gate`) pauses for the human to review the landed commits, E2E captures, recorded decisions, and acceptance guide (`<task>/guide.md`).
 
-## The notes file
+## Reviewing and deciding
 
-`<slug>.notes.md`, beside the plan, which code renders from
-`CLI note`: each note numbered, in the human's words, with its cause. The
-build session proposes the cause; the human corrects it.
+Inspect the guide via `runweld ui` or `runweld human-gate page show [TASK_ID]`.
 
-Causes: `bug` (the code misses the plan), `off-plan` (it departs from the
-plan or a written rule), `proto-mismatch` (it departs from the chosen
-prototype), `grill-miss`, `proto-miss` (the grill or the prototype missed what
-the human wanted), `feel-ui` (it works as planned but feels or looks wrong),
-`code-taste` (the code reads wrong to the human).
+- **Accept:** record explicit consent bound to the exact landed HEAD and acceptance page revision:
+  `runweld human-gate accept [TASK_ID] --by "<Human>" --words "<approval>" [--page-revision <rev>]`
+  Acceptance opens Stage 9 (`finish`).
+- **Request changes (notes):** record concrete feedback notes with a cause (`bug`, `off-plan`, `proto-mismatch`, `grill-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`):
+  ```sh
+  runweld human-gate note add [TASK_ID] --text "..." --cause <cause>
+  runweld human-gate note edit <N> [TASK_ID] [--text "..."] [--cause <cause>] [--source <P#|missed>]
+  runweld human-gate note drop <N> [TASK_ID]
+  ```
+  Notes with cause `task` are tracked as follow-up work and do not open a round.
 
-- **`task`** is not a cause but a verdict: the note changes the approach or
-  leaves the plan's territories. The build session proposes it, the human confirms,
-  it is listed and never built: its own task. Anything inside the plan's
-  intent is a round now.
-- An answer to an implementer's question is not a note: relay it.
-- Until a round starts, the human edits or drops notes (`CLI note edit|drop`).
-- Use `P<n>` from `<slug>.judge.md` for a predicted note or `missed` for one
-  unpredicted or taken before the first substantive verdict. Code marks the
-  judge's notes `judge`. `round done` refuses human notes without sources.
+## Running a feedback round
 
-## A round
+When open feedback notes exist (from the human or a `judge verdict round`), or when `finish apply` stops with `merge-conflict`:
 
-A round needs authorization. Name what it takes; the human can overrule.
-Before the first verdict, finish the outgoing cycle's evidence.
-`CLI round start <plan>` takes every open note, or the judge's notes when the
-last verdict ordered a round:
+1. Start the round: `runweld build round start [TASK_ID] [--conflict "<what>"]` (returns to Stage 5 `build`).
+2. Drive autonomously with `runweld run [TASK_ID]` (or **Start round** in `runweld ui`), or step manually:
+   - `runweld build round brief [TASK_ID]`
+   - `runweld build round report [TASK_ID] --became "..." --commit <sha>`
+   - Tag root-cause phase on resolved human notes (`runweld human-gate note edit <N> [TASK_ID] --source P1|missed`).
+   - `runweld build round done [TASK_ID]` (opens a fresh Stage 6 `review` cycle).
+3. Run checks, review, E2E verification, fresh judge verdict, and land to publish an updated `<task>/guide.md`.
 
-1. A note that changes a rule changes `## Spec` along with Done first. Then a
-   new `runweld implementer` handed `CLI brief round <plan>`; its territory
-   is what the notes touch. Its checks, as for any phase.
-2. When it has reported, `CLI round done <plan>` writes the rules and runs the
-   full checks. Then at once: the reviewer on secondary handed `CLI brief
-   reviewer`, and the blast radius from the diff. Confined to what the notes
-   name: tell the human what to look at, since they asked for it. Reaching shared
-   code, logic or anything else: a fresh worker drives the Done use cases the
-   diff touches through `runweld verify` handed `CLI brief verify --cases`.
-   Give the cases and why; the human can overrule. `CLI status <plan>` names
-   pending evidence.
-3. Defects and failed use cases go through `CLI fix`, as gate.md; what
-   survives is under Open on the gate page. Conventions go to the judge.
-4. A new note taken adds its use case to Done. After a round at the human gate:
-   the judge, handed `CLI brief judge`, which lands, and `CLI page` again.
-
-After `CLI round done` for a judge's round, use gate.md's targeted re-check,
-then brief the judge again.
-
-Notes given during a round wait under Open.
-
-## A conflict at finish
-
-`finish` refused with `merge-refused`: `CLI round start --conflict "<what>"
-<plan>` opens a round with no notes. An implementer rebases the branch onto the
-default branch; run `CLI plan base <plan> $(git merge-base <default> <branch>)`
-before the gates. A conflict inside `docs/spec/` is not merged by hand: it goes back to the
-default branch's state, this plan's record in the archive removed too, and the
-build session runs `CLI gate start` once the base is rewritten. If it refuses, two plans disagree about a rule: the human's call.
+Automatic judge rounds are bounded by `[pipeline].max_auto_rounds` in `factory.toml` (default `1`). When the cap is reached, Runweld pauses with a blocker so the human can resume (`runweld run`) or override.

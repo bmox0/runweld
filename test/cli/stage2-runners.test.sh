@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 - <<'PY'
+PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 import asyncio
 import json
 import os
@@ -424,7 +424,7 @@ async def main() -> None:
         orch.subscribe(events.append)
 
         tref, _ = db.get_task(pref.id, "parallel-demo")
-        chat_res = await orch.send_chat(tref, "Let's plan this task")
+        chat_res = await orch.session_turn(tref, "Let's plan this task")
         assert chat_res["ok"] and "Planner reply" in chat_res["message"]["text"]
 
         run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=tree, state_dir=sdir, check=True)

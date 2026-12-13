@@ -1,19 +1,22 @@
 # Spec
 
-The project's rules in `docs/spec/` and the plans that write them.
+About: Standalone product specifications authored in `<task>/spec.md` and applied to `docs/spec/`.
 
-### project-language — Plans and the rules they write are in the project's language: the Language line, else the documents', else asked
+## standalone-spec-stage
 
-Why: the plan's Done and Spec become the project's lasting rules and archive, read by whoever works on it
+Every task passes through the standalone `spec` stage before `plan`. The task either authors lasting product rule changes (`+`, `~`, `-`) in `<task>/spec.md`, validates them against the base commit's `docs/spec/` with `runweld spec check`, and obtains human approval (`runweld spec approve`), or explicitly records why no product rules change (`runweld spec approve --none --reason ...`).
+Why: Separating *what & why* (`spec`) from *how* (`plan`) lets humans settle product contracts before designing implementation phases.
+Done: Start a task, advance to `spec`, draft `<task>/spec.md` with `+ area#rule` (including `About:`, statement, `Why:`, and `Done:`), confirm `runweld spec check` rejects missing `About:` on a new area and accepts a valid draft, and verify `runweld spec apply` refuses before the `review` stage.
+Done: Approve a spec with `runweld spec approve --digest <sha256>` and verify that editing `<task>/spec.md` after reading invalidates the digest and refuses approval.
 
-- In a project whose Environment block says `**Language.** English`, grill and plan a task while speaking Russian → the plan's Result, Approach, Done and `## Spec` are in English; the replies stay Russian.
-- In a project with no `Language` line and English files in `docs/spec/`, run `runweld plan` while speaking Russian → the plan is in English and the user is offered the `**Language.**` line.
-- In a project with no `Language` line and nothing in `docs/`, run `runweld plan` → it asks once which language, writes the plan in the answer and offers the line.
-- `runweld spec` standalone in a project with `**Language.** English`, speaking Russian → the plan-shaped file and the rules written to `docs/spec/` are in English.
+## project-language
 
-### one-parser — The plan is parsed in one place, the pipeline's CLI, whose `spec` commands replace `spec.py`
+Product specifications, plans, Done cases, and `docs/spec/` rules are written in the project's configured language (`**Language.**` in `AGENTS.md`, otherwise the language of existing `docs/spec/` files, otherwise asked once), while conversation replies follow the human's language.
+Why: Product specifications and archives stay consistent for every person and agent working in the repository.
+Done: In a repository whose `AGENTS.md` specifies `**Language.** English`, run discovery, spec, and planning in another conversation language and verify `<task>/spec.md`, `<task>/plan.md`, and applied `docs/spec/` rules are written in English.
 
-Why: two parsers of one plan drift apart (GSD ADR-3524)
+## deterministic-apply
 
-- Run `scripts/check` and `scripts/test` → both exit 0. `workflow/spec/spec.py` is gone, and nothing outside `.runweld/workflow/` and `docs/spec/` names it. `git diff a0a41ac -- test/cli/spec.test.sh` touches only the entry and the program's name in one message.
-- In a throwaway repo, run `spec list`, `show`, `check` and `write` through `pipeline.py`, and through `spec.py` from `a0a41ac` → both give the same output, exit codes and files.
+`runweld spec apply` (invoked automatically by `runweld review start`) parses `<task>/spec.md` with Runweld's built-in OpenSpec engine, applies approved `+`, `~`, and `-` entries to `docs/spec/<area>.md`, updates `docs/spec/README.md`, archives the task spec under `docs/spec/archive/`, and commits the `docs/spec/` update on the task branch.
+Why: One built-in parser and renderer guarantees `spec check`, `spec apply`, `spec list`, and `spec show` always agree on rule structure and archive history.
+Done: Advance a task with an approved spec into `review`, confirm `docs/spec/<area>.md`, `docs/spec/README.md`, and `docs/spec/archive/` are written cleanly, and verify `runweld spec list` and `runweld spec show <area#rule>` report the rule and its archive reference.

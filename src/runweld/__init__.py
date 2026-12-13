@@ -1,4 +1,4 @@
-"""Runweld CLI v8 — clean stage-first workflow engine."""
+"""Runweld — stage-first autonomous workflow engine for coding agents."""
 
 from pathlib import Path
 

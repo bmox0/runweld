@@ -77,10 +77,10 @@ jobs:
           status=0
           while IFS= read -r file; do
             case "${file##*/}" in
-              runweld-*.test.sh | check-recovery.test.sh)
-                group=e2e ;;
-              build.test.sh | finish.test.sh | land.test.sh | page.test.sh | pipeline.test.sh | usage.test.sh)
+              runweld-ui*.test.sh | stage3-ui-api.test.sh)
                 group=uix ;;
+              runweld-*.test.sh)
+                group=e2e ;;
               *)
                 group=functional ;;
             esac

@@ -156,12 +156,9 @@ with tempfile.TemporaryDirectory() as td:
     assert any("runweld build phase start 1" in c for c in nxt_cmds)
     assert not any("herdr" in c for c in nxt_cmds)
 
-    # Optional neutral handoff recording & overwrite protection
-    ho = json.loads(run_cli(["task", "handoff", "--kind", "manual", "--note", "resume later", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
-    assert Path(ho["brief"]).is_file() and "gpt-5-custom" in Path(ho["brief"]).read_text(encoding="utf-8")
-    res = run_cli(["task", "handoff", "--kind", "native"], cwd=tree, state_dir=sdir)
-    assert res.returncode != 0 and "handoff-exists" in res.stderr, res.stderr
-    run_cli(["task", "handoff", "--kind", "native", "--agent", "agy", "--force"], cwd=tree, state_dir=sdir, check=True)
+    # Legacy `task handoff` was removed in favor of top-level `runweld handoff`
+    res_legacy = run_cli(["task", "handoff"], cwd=tree, state_dir=sdir)
+    assert res_legacy.returncode != 0
 
     # Grant to waiting phase MUST be refused
     res = run_cli(["build", "grant", "1", "README.md"], cwd=tree, env=env_with_herdr, state_dir=sdir)

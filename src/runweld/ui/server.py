@@ -26,7 +26,6 @@ from runweld.ui.api import (
     api_add_factory,
     api_clone_factory,
     api_create_task,
-    api_get_attempt_log,
     api_get_factory_config,
     api_get_project_config,
     api_get_project_env,
@@ -48,7 +47,6 @@ from runweld.ui.api import (
     api_test_tool,
 )
 from runweld.ui.daemon import clear_daemon_meta, daemon_status, start_daemon, stop_daemon, write_daemon_meta
-from runweld.ui.editor import PatchEditor
 from runweld.ui.evidence import IMAGE_TYPES, index_evidence, load_ui_task, read_commit_patch
 from runweld.ui.icons import discover_project_icon
 from runweld.ui.snapshot import build_global_snapshot
@@ -122,7 +120,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             "pass a port between 0 and 65535 or omit `--port` for default",
         )
     bind_port = DEFAULT_UI_PORT if port is None else port
-    editor = PatchEditor()
     runtime = AsyncOrchestratorRuntime()
     csrf_token = secrets.token_hex(24)
 
@@ -137,7 +134,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
 
         def server_close(self) -> None:
             runtime.close()
-            editor.close()
             super().server_close()
 
     class Handler(BaseHTTPRequestHandler):
@@ -260,9 +256,9 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 return
             self._send_bytes(HTTPStatus.OK, body, content_type, headers)
 
-        def _send_commit(self, query: str, *, launch: bool = False) -> None:
+        def _send_commit(self, query: str) -> None:
             try:
-                params = parse_qs(query, max_num_fields=3 if launch else 4)
+                params = parse_qs(query, max_num_fields=4)
                 task_id, = params["task"]
                 sha, = params["sha"]
                 view, = params.get("view", ["text"])
@@ -276,21 +272,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     HTTPStatus.NOT_FOUND,
                     {"error": "unavailable-commit", "message": "This recorded commit is unavailable."},
                 )
-                return
-
-            if launch:
-                try:
-                    editor.open(task_ref.project.checkout, sha, patch)
-                except (OSError, subprocess.SubprocessError, ValueError):
-                    self._send_json(
-                        HTTPStatus.SERVICE_UNAVAILABLE,
-                        {"error": "unavailable-editor", "message": "The Git editor is unavailable. Download the patch instead."},
-                    )
-                    return
-                self.send_response(HTTPStatus.NO_CONTENT)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
                 return
 
             headers = {"X-Content-Type-Options": "nosniff"}
@@ -373,18 +354,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code, "message": exc.message})
                 return
 
-            if path == "/api/attempt-log":
-                try:
-                    params = parse_qs(url.query, max_num_fields=5)
-                    task_id = params["task"][0]
-                    attempt_id = int(params["attempt"][0])
-                    project_key = params["project"][0] if "project" in params else None
-                    self._send_json(HTTPStatus.OK, api_get_attempt_log(project_key, task_id, attempt_id))
-                except (KeyError, ValueError, RunweldError) as exc:
-                    msg = exc.message if isinstance(exc, RunweldError) else str(exc)
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "unavailable-log", "message": msg})
-                return
-
             if path == "/api/factory/config":
                 try:
                     params = parse_qs(url.query, max_num_fields=3)
@@ -460,18 +429,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             url = urlparse(self.path)
             path = url.path
 
-            # Keep legacy editor endpoint check intact
-            if method == "POST" and path == "/api/commit/editor":
-                host = f"127.0.0.1:{self.server.server_port}"
-                if self.headers.get_all("Host") != [host] or self.headers.get_all("Origin") != [f"http://{host}"]:
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"error": "forbidden-origin", "message": "Open the Git editor from the local dashboard."},
-                    )
-                    return
-                self._send_commit(url.query, launch=True)
-                return
-
             # Read-only endpoints explicitly reject mutations with 405
             if path in ("/api/state", "/api/events", "/api/evidence", "/api/commit", "/healthz"):
                 if not self._check_host():
@@ -525,7 +482,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     return
                 self._send_json(HTTPStatus.OK, res)
             except RunweldError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code, "message": exc.message, "recovery": exc.recovery})
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code, "message": exc.message, "recovery": exc.fix})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "server-error", "message": str(exc)})
 

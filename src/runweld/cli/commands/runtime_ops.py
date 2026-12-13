@@ -142,7 +142,7 @@ def _print_status(tref: TaskRef) -> dict[str, Any]:
     phases = (state.get("plan") or {}).get("phases") or []
     if phases:
         done = sum(1 for p in phases if p.get("status") == "done")
-        active = sum(1 for p in phases if p.get("status") in ("in-progress", "active", "running"))
+        active = sum(1 for p in phases if p.get("status") in ("in progress", "in-progress", "active", "running"))
         print(f"Phases: {done}/{len(phases)} done" + (f", {active} active" if active else ""))
         for p in phases:
             num = p.get("number") or p.get("n") or p.get("id") or "?"
@@ -305,6 +305,7 @@ def cmd_approve(args: Any) -> int:
             reason=args.reason,
             artifact=args.artifact,
             repro_command=args.command,
+            revision=getattr(args, "revision", None),
             do_handoff=not bool(args.no_handoff),
         )
     )
@@ -443,7 +444,7 @@ def _resolve_factory(
             raise RunweldError(
                 "no-factory",
                 f"factory {factory_name!r} is not registered",
-                f"run `runweld factory init {factory_name} <path>` or `runweld factory list`",
+                f"run `runweld factory init {factory_name}` or `runweld factory list`",
             )
         return fref
     pref = resolve_project_ref(required=False)
@@ -456,7 +457,7 @@ def _resolve_factory(
         raise RunweldError(
             "no-factories",
             "no Runweld factories are registered on this machine",
-            "run `runweld factory init <name> <path>` first",
+            "run `runweld factory init <name>` or `runweld factory clone <name> <git-url>` first",
         )
     names = ", ".join(f.name for f in factories)
     raise RunweldError(
@@ -526,12 +527,7 @@ def cmd_admin_profile_add(args: Any) -> int:
     assert fcfg is not None
     profiles = dict(fcfg.get("profiles") or {})
     profiles[name] = profile_execs
-    if hasattr(factory_config, "validate_profiles"):
-        v_res = factory_config.validate_profiles(profiles)
-        if isinstance(v_res, list) and v_res:
-            raise RunweldError("bad-profiles", "; ".join(str(x) for x in v_res))
-        if isinstance(v_res, dict):
-            profiles = v_res
+    profiles = factory_config.validate_profiles(profiles)
 
     fcfg["profiles"] = profiles
     if getattr(args, "default", False):

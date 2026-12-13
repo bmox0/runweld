@@ -1,0 +1,449 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
+import asyncio
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+from v9_helpers import REPO_ROOT, git_run, make_repo, run_cli
+
+from runweld.cli.commands.build_review import checks_satisfied
+from runweld.engine.runner import TaskOrchestrator
+from runweld.errors import RunweldError
+from runweld.guides.loader import load_topic_guide
+from runweld.spec.engine import parse_spec_draft
+from runweld.state import db
+from runweld.state.schema import FINDING_KINDS
+from runweld.state.store import _normalize_run_dict, load_state
+from runweld.ui.api import AsyncOrchestratorRuntime, api_run_task, api_task_action
+from runweld.ui.snapshot import build_global_snapshot
+
+
+def git(cwd: Path, *args: str) -> str:
+    return git_run(list(args), cwd=cwd)
+
+
+def write_fake_codex(path: Path, script_body: str) -> Path:
+    path.write_text("#!/usr/bin/env python3\n" + script_body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def setup_project(tmp: Path, *, name: str, required_only_check: str | None = None):
+    sdir = tmp / f"state-{name}"
+    fdir = tmp / f"factory-{name}"
+    repo = make_repo(tmp, name=f"repo-{name}")
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "extra.txt").write_text("init\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "chore: seed")
+
+    os.environ["RUNWELD_STATE_DIR"] = str(sdir)
+    run_cli(
+        [
+            "factory", "init", "f", str(fdir),
+            "--primary-provider", "codex", "--primary-model", "gpt-5.4",
+            "--secondary-provider", "codex", "--secondary-model", "gpt-5.4-mini",
+        ],
+        cwd=repo,
+        state_dir=sdir,
+        check=True,
+    )
+    onboard_args = ["project", "onboard", "--factory", "f", "--slug", "app", "--phase-check", "true", "--full-check", "true"]
+    if required_only_check:
+        onboard_args.extend(["--required-check", required_only_check])
+    run_cli(onboard_args, cwd=repo, state_dir=sdir, check=True)
+    return sdir, fdir, repo
+
+
+def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str = "small", done_line: str = "1. Works"):
+    started = json.loads(
+        run_cli(["task", "start", task_id, "--goal", f"Goal for {task_id}", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+    )
+    tree = Path(started["worktree"])
+    tdir = Path(started["task_dir"])
+    run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["plan", "start"], cwd=tree, state_dir=sdir, check=True)
+    (tdir / "plan.md").write_text(
+        f"# {task_id}\n\nGate: {gate}\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\nUpdate app.\n\n## Done\n\n{done_line}\n",
+        encoding="utf-8",
+    )
+    (tdir / "summary.md").write_text("Single phase plan.\n", encoding="utf-8")
+    run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
+    pref = db.get_project_by_key("f", "app")
+    tref, _ = db.get_task(pref.id, task_id)
+    return tref, tree, tdir
+
+
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td).resolve()
+
+    # ------------------------------------------------------------------
+    # 1. Feedback #1: Approve plan & run (start_background) MUST execute
+    #    a real attempt instead of self-blocking with already_running!
+    # ------------------------------------------------------------------
+    sdir1, _fdir1, repo1 = setup_project(tmp, name="bg")
+    tref1, tree1, tdir1 = prepare_compiled_plan(repo1, sdir1, "bg-run", gate="small", done_line="1. Works — you check")
+
+    fake_bg_codex = write_fake_codex(
+        tmp / "fake-codex-bg",
+        """
+import json, os, subprocess, sys
+from pathlib import Path
+prompt = sys.stdin.read()
+cwd = Path(os.getcwd())
+out_file = None
+for i, a in enumerate(sys.argv):
+    if a == "-o" and i + 1 < len(sys.argv):
+        out_file = Path(sys.argv[i + 1])
+
+if "Implementer Brief" in prompt:
+    (cwd / "src" / "app.py").write_text("VALUE = 2\\n", encoding="utf-8")
+    subprocess.run(["git", "add", "src/app.py"], cwd=cwd, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "feat: update app"], cwd=cwd, check=True)
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
+    payload = {"status": "done", "became": "Updated VALUE to 2", "commits": [sha], "checks": {"true": "passed"}}
+elif "Reviewer Brief" in prompt:
+    payload = {"findings": [], "summary": "Clean"}
+elif "Judge Brief" in prompt:
+    payload = {"verdict": "pass", "report": "Looks good", "predicted": "pass", "decisions": []}
+elif "Land Brief" in prompt:
+    payload = {"guide": "## Review Guide\\n\\nCheck VALUE = 2.\\n"}
+else:
+    payload = {"status": "done"}
+
+msg = json.dumps(payload)
+if out_file:
+    out_file.write_text(msg, encoding="utf-8")
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "id": "m1", "text": msg}}))
+""",
+    )
+
+    runtime = AsyncOrchestratorRuntime()
+    runtime.orchestrator.binary_overrides["codex"] = str(fake_bg_codex)
+    try:
+        snap, _ = build_global_snapshot()
+        t_snap = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+        rev = t_snap["plan"]["review_revision"]
+        assert rev
+
+        # Approve plan & auto-run via UI API (exercises start_background -> drive_task!)
+        res = api_task_action(
+            runtime,
+            {"project": "f/app", "task": "bg-run", "action": "plan_approve", "revision": rev, "auto_run": True},
+        )
+        assert res["stage"] == "build"
+        assert res.get("auto_started") is True
+
+        deadline = time.monotonic() + 25.0
+        while time.monotonic() < deadline:
+            st_now = load_state(tref1)
+            if st_now["stage"] == "human-gate" and st_now["human_gate"].get("page"):
+                break
+            time.sleep(0.1)
+
+        st_hg = load_state(tref1)
+        attempts = db.list_attempts(tref1.pk)
+        assert len(attempts) >= 4, f"expected implementer/reviewer/judge/lander attempts, got {attempts}"
+        assert st_hg["stage"] == "human-gate", f"expected human-gate, got {st_hg['stage']} (attempts={attempts})"
+        assert st_hg["human_gate"].get("page") is not None
+
+        # ------------------------------------------------------------------
+        # 2. Feedback #2: Human Gate acceptance MUST bind to page_revision
+        #    (even when HEAD is unchanged and only guide/message changed!)
+        # ------------------------------------------------------------------
+        snap_hg, _ = build_global_snapshot()
+        t_hg = next(t for p in snap_hg["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+        page_rev_a = t_hg["human_gate"]["page"]["revision"]
+        assert page_rev_a
+
+        # Rewrite acceptance page on the SAME HEAD -> new page revision
+        run_cli(["human-gate", "page", "write", "--guide", "## Updated Review Guide\n\nNew instructions.\n"], cwd=tree1, state_dir=sdir1, check=True)
+        snap_hg2, _ = build_global_snapshot()
+        t_hg2 = next(t for p in snap_hg2["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+        page_rev_b = t_hg2["human_gate"]["page"]["revision"]
+        assert page_rev_b != page_rev_a
+
+        # Old page_revision A must fail!
+        try:
+            api_task_action(runtime, {"project": "f/app", "task": "bg-run", "action": "human_gate_accept", "page_revision": page_rev_a})
+            raise AssertionError("expected stale page_revision refusal")
+        except RunweldError as exc:
+            assert "page-stale" in exc.message
+
+        # Current page_revision B succeeds!
+        acc_res = api_task_action(runtime, {"project": "f/app", "task": "bg-run", "action": "human_gate_accept", "page_revision": page_rev_b})
+        assert acc_res["stage"] == "finish"
+    finally:
+        runtime.close()
+
+    # ------------------------------------------------------------------
+    # 3. Feedback #3: Recovery with live external worker/CLI MUST NOT mark
+    #    the attempt stopped and MUST block a second Run in the worktree!
+    # ------------------------------------------------------------------
+    sdir3, _fdir3, repo3 = setup_project(tmp, name="live")
+    tref3, tree3, _tdir3 = prepare_compiled_plan(repo3, sdir3, "live-task", gate="small", done_line="1. Works — you check")
+    rev3 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree3, state_dir=sdir3, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev3, "--by", "Oleg", "--words", "go"], cwd=tree3, state_dir=sdir3, check=True)
+
+    # Launch a real live subprocess in its own process group simulating an active CLI / orphaned worker
+    live_proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        start_new_session=True,
+    )
+    try:
+        live_pgid = os.getpgid(live_proc.pid)
+        live_att = db.insert_attempt(
+            tref3.pk,
+            stage="build",
+            subkey="phase-1",
+            role="implementer",
+            provider="codex",
+            model="gpt-5.4-mini",
+            status="running",
+            owner_pid=999999,  # simulate dead old daemon
+            worker_pid=live_proc.pid,
+            worker_pgid=live_pgid,
+        )
+
+        # New Cockpit starts up and runs recover()
+        rt_after_restart = AsyncOrchestratorRuntime()
+        try:
+            atts_after = db.list_attempts(tref3.pk)
+            assert atts_after[0]["status"] == "running", f"live worker attempt must stay running across restart: {atts_after}"
+            assert tref3.full_id in rt_after_restart.running_task_uids()
+
+            # Clicking Run MUST NOT spawn a second executor!
+            run_resp = api_run_task(rt_after_restart, {"project": "f/app", "task": "live-task"})
+            assert run_resp["started"] is False
+            assert run_resp["already_running"] is True
+            assert len(db.list_attempts(tref3.pk)) == 1
+
+            # Direct drive_task() from CLI MUST ALSO refuse!
+            direct_res = asyncio.run(TaskOrchestrator().drive_task(tref3))
+            assert direct_res["outcome"] == "already_running"
+            assert len(db.list_attempts(tref3.pk)) == 1
+        finally:
+            rt_after_restart.close()
+    finally:
+        live_proc.terminate()
+        live_proc.wait(timeout=5)
+
+    # Once process is dead, recover() cleanly marks it stopped
+    orch_clean = TaskOrchestrator()
+    stopped_n = orch_clean.recover()
+    assert stopped_n == 1
+    assert db.list_attempts(tref3.pk)[0]["status"] == "stopped"
+
+    # ------------------------------------------------------------------
+    # 4. Second feedback #1: judge land revert refuses dirty tree!
+    # ------------------------------------------------------------------
+    sdir4, _fdir4, repo4 = setup_project(tmp, name="revert")
+    tref4, tree4, _tdir4 = prepare_compiled_plan(repo4, sdir4, "rev-task", gate="small", done_line="1. Works — you check")
+    rev4 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree4, state_dir=sdir4, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev4, "--by", "Oleg", "--words", "go"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["build", "phase", "start", "1"], cwd=tree4, state_dir=sdir4, check=True)
+    (tree4 / "src" / "app.py").write_text("VALUE = 4\n", encoding="utf-8")
+    git(tree4, "add", "src/app.py")
+    git(tree4, "commit", "-m", "feat: four")
+    sha4 = git(tree4, "rev-parse", "HEAD")
+    run_cli(["build", "phase", "report", "1", "--became", "four", "--commit", sha4, "--check", "true", "passed"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["review", "start"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["review", "complete", "--assignment", "cycle-1-initial", "--range", f"{load_state(tref4)['base']}..{sha4}"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "ok", "--engine", "codex", "--predicted", "pass"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["judge", "land", "backup"], cwd=tree4, state_dir=sdir4, check=True)
+
+    # Dirty uncommitted edit MUST NOT be destroyed by judge land revert
+    (tree4 / "src" / "app.py").write_text("VALUE = UNCOMMITTED\n", encoding="utf-8")
+    p_rev = run_cli(["judge", "land", "revert"], cwd=tree4, state_dir=sdir4, check=False)
+    assert p_rev.returncode != 0 and "dirty-tree" in p_rev.stderr
+    assert (tree4 / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = UNCOMMITTED\n"
+
+    # Explicit --force discards and reverts cleanly
+    run_cli(["judge", "land", "revert", "--force"], cwd=tree4, state_dir=sdir4, check=True)
+    assert (tree4 / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = 4\n"
+
+    # ------------------------------------------------------------------
+    # 5. Second feedback #2: required-only check (absent from full) MUST
+    #    be treated as missing AND block judge verdict pass on failure!
+    # ------------------------------------------------------------------
+    sdir5, _fdir5, repo5 = setup_project(tmp, name="reqchk", required_only_check="test -f MUST_EXIST")
+    tref5, tree5, _tdir5 = prepare_compiled_plan(repo5, sdir5, "req-task", gate="small", done_line="1. Works — you check")
+    rev5 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree5, state_dir=sdir5, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev5, "--by", "Oleg", "--words", "go"], cwd=tree5, state_dir=sdir5, check=True)
+    run_cli(["build", "phase", "start", "1"], cwd=tree5, state_dir=sdir5, check=True)
+    (tree5 / "src" / "app.py").write_text("VALUE = 5\n", encoding="utf-8")
+    git(tree5, "add", "src/app.py")
+    git(tree5, "commit", "-m", "feat: five")
+    sha5 = git(tree5, "rev-parse", "HEAD")
+    run_cli(["build", "phase", "report", "1", "--became", "five", "--commit", sha5, "--check", "true", "passed"], cwd=tree5, state_dir=sdir5, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree5, state_dir=sdir5, check=True)
+    run_cli(["review", "start"], cwd=tree5, state_dir=sdir5, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree5, state_dir=sdir5, check=True)
+    st5 = load_state(tref5)
+    ok5, missing5, failed5 = checks_satisfied(st5, st5["review"]["cycles"][-1], sha5)
+    assert not ok5 and "test -f MUST_EXIST" in missing5, f"required-only check was ignored: {missing5}"
+
+    run_cli(["review", "checks", "record", "--cmd", "test -f MUST_EXIST", "--exit", "1"], cwd=tree5, state_dir=sdir5, check=True)
+    run_cli(["review", "complete", "--assignment", "cycle-1-initial", "--range", f"{st5['base']}..{sha5}"], cwd=tree5, state_dir=sdir5, check=True)
+    st5b = load_state(tref5)
+    ok5b, missing5b, failed5b = checks_satisfied(st5b, st5b["review"]["cycles"][-1], sha5)
+    assert ok5b and not missing5b and "test -f MUST_EXIST" in failed5b
+    p_pass = run_cli(["judge", "verdict", "pass", "--report", "try pass", "--engine", "codex", "--predicted", "pass"], cwd=tree5, state_dir=sdir5, check=False)
+    assert p_pass.returncode != 0 and "mandatory-check-failed" in p_pass.stderr
+
+    # ------------------------------------------------------------------
+    # 6. Second feedback #4: small -> normal promotion runs E2E verifier!
+    # ------------------------------------------------------------------
+    sdir6, _fdir6, repo6 = setup_project(tmp, name="promo")
+    tref6, tree6, _tdir6 = prepare_compiled_plan(repo6, sdir6, "promo-task", gate="small", done_line="1. CLI prints VALUE=6")
+    st6_compiled = load_state(tref6)
+    assert st6_compiled["plan"]["done_cases"][0]["manual"] is False, "Gate: small must not bake manual=True into non-manual Done cases"
+    rev6 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree6, state_dir=sdir6, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev6, "--by", "Oleg", "--words", "go"], cwd=tree6, state_dir=sdir6, check=True)
+    run_cli(["build", "phase", "start", "1"], cwd=tree6, state_dir=sdir6, check=True)
+    (tree6 / "src" / "app.py").write_text("VALUE = 6\n", encoding="utf-8")
+    git(tree6, "add", "src/app.py")
+    git(tree6, "commit", "-m", "feat: six")
+    sha6_p = git(tree6, "rev-parse", "HEAD")
+    run_cli(["build", "phase", "report", "1", "--became", "six", "--commit", sha6_p, "--check", "true", "passed"], cwd=tree6, state_dir=sdir6, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree6, state_dir=sdir6, check=True)
+    # Touch file outside Phase 1 territory -> forces small -> normal auto-promotion
+    (tree6 / "extra.txt").write_text("outside territory\n", encoding="utf-8")
+    git(tree6, "add", "extra.txt")
+    git(tree6, "commit", "-m", "chore: outside territory")
+    sha6 = git(tree6, "rev-parse", "HEAD")
+    cyc6 = json.loads(run_cli(["review", "start", "--json"], cwd=tree6, state_dir=sdir6, check=True).stdout)
+    assert cyc6["gate_level"] == "normal" and "extra.txt" in cyc6["promoted_paths"]
+    run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree6, state_dir=sdir6, check=True)
+    run_cli(["review", "complete", "--assignment", "cycle-1-initial", "--range", f"{load_state(tref6)['base']}..{sha6}"], cwd=tree6, state_dir=sdir6, check=True)
+    # Judge brief MUST require missing verify result for Done case 1!
+    p_jb = run_cli(["judge", "brief"], cwd=tree6, state_dir=sdir6, check=False)
+    assert p_jb.returncode != 0 and "verify-missing" in p_jb.stderr
+
+    # ------------------------------------------------------------------
+    # 7. Second feedback #5: Autonomous Judge re-evaluates after human
+    #    answers `question` (and does not infinite-loop on `evidence-owed`)
+    # ------------------------------------------------------------------
+    sdir7, _fdir7, repo7 = setup_project(tmp, name="judge-q")
+    tref7, tree7, _tdir7 = prepare_compiled_plan(repo7, sdir7, "jq-task", gate="small", done_line="1. Works — you check")
+    rev7 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev7, "--by", "Oleg", "--words", "go"], cwd=tree7, state_dir=sdir7, check=True)
+    run_cli(["build", "phase", "start", "1"], cwd=tree7, state_dir=sdir7, check=True)
+    (tree7 / "src" / "app.py").write_text("VALUE = 7\n", encoding="utf-8")
+    git(tree7, "add", "src/app.py")
+    git(tree7, "commit", "-m", "feat: seven")
+    sha7 = git(tree7, "rev-parse", "HEAD")
+    run_cli(["build", "phase", "report", "1", "--became", "seven", "--commit", sha7, "--check", "true", "passed"], cwd=tree7, state_dir=sdir7, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree7, state_dir=sdir7, check=True)
+
+    judge_calls_file = tmp / "judge-calls.json"
+    judge_calls_file.write_text("0", encoding="utf-8")
+    fake_jq_codex = write_fake_codex(
+        tmp / "fake-codex-jq",
+        f"""
+import json, sys
+from pathlib import Path
+prompt = sys.stdin.read()
+out_file = None
+for i, a in enumerate(sys.argv):
+    if a == "-o" and i + 1 < len(sys.argv):
+        out_file = Path(sys.argv[i + 1])
+calls_file = Path({str(judge_calls_file)!r})
+
+if "Reviewer Brief" in prompt:
+    payload = {{"findings": [], "summary": "Clean"}}
+elif "Judge Brief" in prompt:
+    n = int(calls_file.read_text(encoding="utf-8")) + 1
+    calls_file.write_text(str(n), encoding="utf-8")
+    if n == 1:
+        payload = {{"verdict": "evidence-owed", "owed": "reviewer", "report": "Re-verify reviewer once"}}
+    elif "Human answer to question:" not in prompt:
+        payload = {{"verdict": "question", "report": "Need confirmation", "question": "Keep VALUE=7?", "predicted": "pass", "decisions": []}}
+    else:
+        payload = {{"verdict": "pass", "report": "Confirmed with human answer", "decisions": []}}
+elif "Land Brief" in prompt:
+    payload = {{"guide": "## Review Guide\\n\\nConfirmed VALUE=7.\\n"}}
+else:
+    payload = {{"status": "done"}}
+
+msg = json.dumps(payload)
+if out_file:
+    out_file.write_text(msg, encoding="utf-8")
+print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "id": "m1", "text": msg}}}}))
+""",
+    )
+    orch7 = TaskOrchestrator(binary_overrides={"codex": str(fake_jq_codex)})
+    r1 = asyncio.run(orch7.drive_task(tref7))
+    assert r1["outcome"] == "waiting_human"
+    st7_q = load_state(tref7)
+    assert st7_q["judge"]["pending_question"]["text"] == "Keep VALUE=7?"
+    assert int(judge_calls_file.read_text(encoding="utf-8")) == 2, "expected evidence-owed -> re-review -> judge question"
+
+    # Human answers the question -> drive_task MUST re-invoke judge and reach human-gate!
+    run_cli(["judge", "answer", "--text", "Yes, keep VALUE=7"], cwd=tree7, state_dir=sdir7, check=True)
+    r2 = asyncio.run(orch7.drive_task(tref7))
+    assert r2["ok"] is True and r2["stage"] == "human-gate", f"expected human-gate after judge answer, got {r2}"
+    assert int(judge_calls_file.read_text(encoding="utf-8")) == 3
+
+    # ------------------------------------------------------------------
+    # 8. Live docs/CLI integrity checks: FORMAT.md, reviewer.md, task path,
+    #    admin run check --json
+    # ------------------------------------------------------------------
+    fmt_text = (REPO_ROOT / "workflow" / "spec" / "references" / "FORMAT.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```markdown\n(.*?)\n```", fmt_text, flags=re.DOTALL)
+    draft_block = next(b for b in blocks if "## Why" in b and "## Spec" in b)
+    parsed_fmt = parse_spec_draft(draft_block)
+    assert not parsed_fmt["problems"], f"FORMAT.md example must pass parse_spec_draft: {parsed_fmt['problems']}"
+    assert len(parsed_fmt["entries"]) == 3
+
+    reviewer_md = (REPO_ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8")
+    for kind in FINDING_KINDS:
+        assert f"`{kind}`" in reviewer_md, f"agents/reviewer.md missing finding kind `{kind}`"
+    assert "`question`" not in reviewer_md and "`suggestion`" not in reviewer_md
+
+    # `runweld task path <area>` inside worktree resolves <task_dir>/artifacts/<area>
+    tp = run_cli(["task", "path", "browser-test"], cwd=tree7, state_dir=sdir7, check=True).stdout.strip()
+    assert tp == str(tref7.task_dir / "artifacts" / "browser-test"), f"unexpected task path: {tp}"
+
+    # `runweld admin run check --json` outputs valid JSON
+    chk_json = json.loads(run_cli(["admin", "run", "check", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
+    assert chk_json["ok"] is True
+
+    # `workflow/run-file/references/example.run.toml` parses cleanly with current schema
+    ex_toml = tomllib.loads((REPO_ROOT / "workflow" / "run-file" / "references" / "example.run.toml").read_text(encoding="utf-8"))
+    norm_ex = _normalize_run_dict(ex_toml)
+    assert norm_ex["executors"]["primary"]["provider"]
+    assert norm_ex["executors"]["secondary"]["provider"]
+    assert norm_ex["checks"]["required"]
+    assert norm_ex["runtime"]["workspace"] in ("worktree", "branch")
+
+    # Every `runweld help guide <topic>` referenced in workflow/, agents/, references/ resolves
+    found_topics = set()
+    for base_dir in (REPO_ROOT / "workflow", REPO_ROOT / "agents", REPO_ROOT / "references"):
+        for md in base_dir.rglob("*.md"):
+            text = md.read_text(encoding="utf-8")
+            for m in re.finditer(r"runweld help guide ([a-z][a-z0-9-]+)", text):
+                found_topics.add(m.group(1))
+    assert found_topics, "expected at least one `runweld help guide <topic>` reference"
+    for topic in sorted(found_topics):
+        body = load_topic_guide(topic)
+        assert body.strip(), f"empty topic guide for {topic}"
+
+print("ok")
+PY

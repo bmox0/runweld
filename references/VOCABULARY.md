@@ -1,100 +1,33 @@
 # Vocabulary
 
-Terms used in Runweld.
+## Factory and storage
 
-## Model profiles
+- **Factory.** A portable Git-friendly directory (`<factories_root>/<name>/`) storing `factory.toml`, `shared/lessons.md`, and per-project folders `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
+- **Machine-local runtime.** `$RUNWELD_STATE_DIR` (default `~/.local/state/runweld/`): SQLite WAL database (`runweld.db`), isolated worktrees (`trees/`), task artifacts (`tasks/`), `0600` local test secrets (`local/`), and UI daemon files. Never committed to product repos.
+- **Project.** A local Git repository linked to a factory via `runweld project onboard` or `runweld project link` with zero Runweld files written inside the repository.
 
-**Primary.** A provider's model and reasoning-effort preset for planning,
-coordination, first review and judgment.
+## Task and configuration
 
-**Secondary.** A provider's model and reasoning-effort preset for research,
-prototypes, implementation, e2e and repeat reviews.
+- **Task.** One tracked unit of work with an ID, branch (`runweld/<id>`), external worktree (or `--workspace branch`), SQLite state, and task folder under `$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<date>-<id>/`.
+- **Run file.** `<task>/run.toml`, initialized from factory and project settings on `runweld task start`. Holds executors, checks, runtime setup, and finish mode. Editable until `runweld plan approve` freezes it into task state.
+- **Executor profile.** A named preset of primary, secondary, and optional per-role models defined in `factory.toml` and managed via `runweld admin profile list|add|use`.
+- **Runner.** A pluggable CLI adapter (`agy`, `codex`, `opencode`) invoked by the Runweld engine to run agent turns.
 
-## Roles
+## Stages (9, strictly ordered)
 
-**Human.** The person directing the task and granting consent.
+1. **Grill** (`grill` / `grill bug`). Feature interview to settle scope and open questions, or bug reproduction on the base commit with a failing test patch.
+2. **Prototype** (`prototype`). Optional throwaway HTML, in-app, or logic prototype to settle a design question before spec.
+3. **Spec** (`spec`). Standalone `<task>/spec.md` defining *what & why* (`+`, `~`, `-` product rule deltas or `none`). Applied to `docs/spec/` when `review` opens.
+4. **Plan** (`plan`). `<task>/plan.md` + `<task>/summary.md` defining *how*: phases, territories, dependencies, gate level, and Done cases. Approval binds spec, plan, summary, and `run.toml` into one revision hash and immediately opens `build`.
+5. **Build** (`build`). Parallel implementation of ready phases inside assigned territories, plus feedback rounds when ordered.
+6. **Review** (`review`). Full and required project checks, read-only code review, bounded fix loop, and deferred end-to-end verification of Done cases.
+7. **Judge** (`judge`). Fresh primary read-only judge issuing `pass`, `round`, `question`, or `evidence-owed`, followed on `pass` by hybrid **Land**: `judge land backup`, `lander` commit shaping, and `judge land verify` (`HEAD^{tree} == backup^{tree}`).
+8. **Human gate** (`human-gate`). Human reviews `<task>/guide.md`, E2E captures, diffs, and decisions, then accepts (`runweld human-gate accept`) or adds notes for a feedback round.
+9. **Finish** (`finish`). Local merge (`ff-only` / `no-ff`) via `runweld finish apply`, or PR/MR via `runweld finish link` + `runweld finish confirm`, followed by worktree/branch cleanup and `<task>/report.md`.
 
-**Orchestrator.** The human or agent assigned to coordinate a run and make
-decisions within the authority the human grants.
+## Artifacts and records
 
-**Build session.** The session executing an approved plan, communicating with
-the human or designated orchestrator.
-
-**Implementer.** A secondary agent in a clean context. It builds
-one phase, a list of findings, or a round's notes.
-
-**Worker.** A secondary agent for a side job: facts from the code, a
-prototype, e2e. The **spec scout** reads `docs/spec/` at the start of
-the grill and returns the rules the task touches, with reasons and contradictions.
-
-**Reviewer.** The `reviewer` agent: primary first, secondary for rechecks.
-
-## The work
-
-**Run file.** `<slug>.run.toml`, written before the plan with
-`runweld run-file`: permissions, checks and ending. `approve` validates; `plan approve` records
-the human decision and freezes the revision.
-
-**CLI.** `runweld`: keeps each plan's state, renders the plan,
-notes, judge file and gate page, runs the checks, holds the caps, lands and
-finishes as the run file says. Agents decide; it manages.
-
-**Plan.** The file a change is built from, one screen: Result,
-Approach, Out of scope, Phases, Checks, Done, Spec, and the prototype's link. Its
-result is a finished feature. `plan review` shows the planner's approval summary and links to the plan and run.
-Approval of that revision starts nothing. `build start` is separate.
-
-**Phase.** One task in a plan, for one implementer: what to build and why, its
-territory, what it waits for, its status.
-
-**Territory.** The directories or files a phase changes. Implementers read anywhere, write only there. Phases whose territories overlap never run side
-by side.
-
-**Graph.** Phases and dependencies; ready phases start at once. The **registry** holds phase statuses, `waiting`, `in progress` or `done`, kept through the CLI.
-
-**Ruling.** What an implementer decided alone where the plan and the code
-disagreed: what, why, the cost if wrong. The human gate page shows them.
-
-**Checks.** The plan's section naming the project's commands for every phase,
-the full commands after all phases, and how e2e drives the system.
-
-**Done.** The plan's use cases, each "do this → see that". The E2E gate drives
-them; the human gate shows them with their results. One marked `you check`,
-which e2e cannot reach or which is judged by its look alone, is the human's.
-
-**Epic.** Several plans, only on the human's word: their shared decisions and
-the order they go in.
-
-## Checks at three levels
-
-**Level 1.** Inside a phase: TDD, linters, typechecks, the project's scripts,
-on the phase's own territory while other phases run.
-
-**The E2E gate.** After the last phase, at the level the plan names, small or
-normal: the full checks, then a review and e2e over Done at once. Their
-findings make one list for one new implementer, then a targeted re-check. Code
-runs the checks and holds the caps.
-
-**The judge.** The `judge` agent, primary, after the E2E gate. It finds nothing
-itself: it reads the gate's results and decides each Open entry and Convention
-(let through, a round with a cause, or a question), writes its prediction of
-the human's notes, and runs `land`.
-
-**The human gate.** Acceptance of the result, after the judge, by the human
-or designated acceptor within granted authority. The decisions made
-without them, the judge's report, the use cases with the machine's results and
-the landed commits: the human tries the app and reads the commits, and a
-**round**, on their word, builds the open **notes** in the plan's notes file.
-Each note carries a **cause** and, once done, its source against the judge's
-prediction. `accept --by --words` binds approval to the current page and sets `passed`;
-`finish` uses the approved ending when instructed.
-
-## Review
-
-**Defect.** A finding about correctness, behaviour, security, data, an
-unreachable use case, or a test that cannot fail. _Avoid:_ blocker.
-
-**Convention.** A departure from a written project rule, cited. Decided by the
-judge. _Avoid:_ advisory, nit.
-
-**Observation.** True and worth knowing, but not a finding. Never blocks.
+- **Handoff.** `<task>/handoff.md`, generated automatically on `runweld approve` or manually via `runweld handoff`, resetting planner session context cleanly between stages.
+- **Finding.** A review item classified as `defect`, `convention`, `observation`, or `unjudged`.
+- **Note.** Human or judge feedback with a cause (`bug`, `off-plan`, `proto-mismatch`, `grill-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`) addressed in a feedback round.
+- **Report.** `<task>/report.md`, durable summary written on task completion/merge before ephemeral `briefs/` and `logs/` age out via retention pruning.

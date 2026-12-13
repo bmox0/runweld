@@ -1,95 +1,78 @@
 # The spec format
 
-What must stay true about a product, and why, lives in `docs/spec/`, written by `pipeline.py spec` from plans. This file states the grammar and the commands.
+What must stay true about a product, and why, lives in `docs/spec/`, written by `runweld spec apply` from an approved `<task>/spec.md`. This file defines the grammar and commands.
 
-## An area file
+## An area file (`docs/spec/<area>.md`)
 
-`docs/spec/<area>.md`. An area is a durable part of the product, not a folder and not a task.
+An area is a durable part of the product, not a folder and not a task.
 
 ```markdown
-# Card editor
+# Card Editor
 
-The form where a card's text and fields are edited.
+About: The form where a card's text and fields are edited.
 
-### save-closes — Saving closes the editor
+## save-closes
 
+An explicit "Save" closes the editor; autosave keeps it open.
 Why: the result shows in the list; the editor is a visit, not a place to stay.
-
-- Change a card, press "Save" → the editor is closed, the list shows the new text.
+Done: Edit a card and press Save -> the editor closes and the list shows the new text.
 ```
 
-A rule is what must stay true, whoever checks it: observable behaviour, an external constraint, or a look decided with a reason. Code structure goes to an ADR, words to `CONTEXT.md`, one-off checks nowhere. A rule has an ID, one statement, a one-line reason and at least one scenario; it may link to an ADR, as a Markdown link in `Why:`. A rule is addressed as `area#rule`; an ID is lowercase letters, digits and `-`, and names the behaviour, not the place it first appeared: `no-project-row`, not `card-no-project-row`, so widening the rule needs no new ID.
+A rule states what must stay true whoever checks it: observable behavior, an external constraint, or a deliberate design choice. Code structure belongs in an ADR; shared terms belong in `CONTEXT.md`; one-off implementation details belong nowhere here.
 
-## The plan's `## Spec` section
+A rule is addressed as `area#rule`. Both `area` and `rule` use lowercase ASCII letters, digits, and `-` (`^[a-z0-9][a-z0-9-]*$`). Name the behavior, not where it first appeared (`no-project-row`, not `card-no-project-row`).
 
-An entry is a first line — sign, ID, ` — `, the statement — and indented `Key: value` lines. An ID without `#` is the area itself.
+## The task draft (`<task>/spec.md`)
+
+Every task authors `<task>/spec.md` in Stage 3 (`spec`) before planning. It requires:
+
+1. A `# Title` heading.
+2. A non-empty `## Why` section explaining why this change exists.
+3. A `## Spec` section containing either the single word `none` or one or more rule delta entries (`+`, `~`, or `-`).
 
 ```markdown
+# Card Editor Save Behavior
+
+## Why
+
+Users expect explicit Save to finish editing, while background autosave must not interrupt typing.
+
 ## Spec
 
-+ card-editor — Card editor
-  About: The form where a card's text and fields are edited.
-+ user-events#period-default — The log opens on "All time"
-  Why: an admin comes for the full history
-  Done: 3
-~ card-editor#save-closes — An explicit "Save" closes the editor, autosave does not
-  Why: the result shows in the list; the editor is a visit, not a place to stay
-  Done: 5, 6
++ card-editor#save-closes
+About: The form where a card's text and fields are edited.
+An explicit "Save" closes the editor; autosave keeps it open.
+Why: the result shows in the list; the editor is a visit, not a place to stay.
+Done: Edit a card and press Save -> the editor closes and the list shows the new text.
+Done: Trigger autosave while editing -> changes persist and the editor stays open.
+
+~ user-events#period-default
+The activity log opens on "All time" instead of the last 7 days.
+Why: admins inspect full history first.
+Done: Open the activity log with no filter -> all historical entries are shown.
+
 - card-editor#keeps-draft
-  Why: no draft is needed once the editor closes
+Why: no local draft is needed once explicit Save closes the editor cleanly.
 ```
 
-When no rule changes, the section is the word `none`. A missing or empty section is an error.
+Entry rules:
 
-- `+ area` adds an area; `About:` is its description, required.
-- `+ area#rule` adds a rule; it needs `Why:` and `Done:`.
-- `~` replaces the statement and the reason; its `Done:` items replace the scenarios, and without a `Done:` line the scenarios stay.
-- `-` takes a rule out and needs `Why:`. An area that loses its last rule keeps its file.
-- `Done:` lists item numbers of the plan's `## Done`. A scenario is the item's text without its `— you check` tail. A continuation line under a Done item joins it.
-- The keywords `Why:`, `About:`, `Done:` are English; the content is in the project's language, which plans share: the Language line of the Environment block, or its fallbacks, in [environment-contract.md](../../plan/references/environment-contract.md).
-- `+ area` entries apply first, then `~`, `-` and `+ rule` in order.
+- First line of an entry is strictly `<op> <area>#<rule>` (`+`, `~`, or `-`) with no trailing summary on the header line.
+- `+ area#rule` adds a rule. It requires a non-empty `Why:` line, at least one body description line, and at least one `Done:` scenario line. If `<area>` does not exist in `docs/spec/` yet, include `About:` on the first entry for that area.
+- `~ area#rule` modifies an existing rule. It requires `Why:` and replaces the body (and replaces `Done:` scenarios if any `Done:` lines are given; omits `Done:` to keep existing scenarios).
+- `- area#rule` removes an existing rule. It requires `Why:`. Removing the last rule keeps the area file.
+- Write `none` as the only non-empty line under `## Spec` when no lasting product rules change.
+- Keywords `About:`, `Why:`, `Done:` are English; rule descriptions use the project's language (see [environment-contract.md](../../plan/references/environment-contract.md)).
 
 ## Commands
 
 ```bash
-runweld spec check [--base REV] PLAN
-runweld spec write [--base REV] PLAN
-runweld spec list
-runweld spec show ID
+runweld spec list                         # List all product rules in docs/spec/
+runweld spec show <area#rule>             # Show one rule and its archive history
+runweld spec start [TASK_ID]              # Create <task>/spec.md draft
+runweld spec check [TASK_ID] [--base REV] # Validate <task>/spec.md against docs/spec/
+runweld spec approve [TASK_ID] --by "<Human>" --words "<approval>" [--none --reason "..."]
+runweld spec apply [TASK_ID]              # Apply approved spec.md to docs/spec/ (during review)
 ```
 
-Runweld works in the current git repository; a worktree has its own spec.
-
-| Command | Does |
-|---|---|
-| `check` | checks the section against `docs/spec/` at the base; writes nothing |
-| `write` | runs `check`, makes `docs/spec/` equal to the base plus the section, writes the archive record; `none` writes nothing, or restores the base after this plan's earlier write |
-| `list` | the working tree's areas, `<area> — <title>` and the area's description on the next line, indented, each followed by its rules indented, `  <area>#<rule> — <statement>`; an empty spec prints nothing |
-| `show ID` | the rule block (`<id> — <statement>`, `Why:`, the `- ` scenarios), then each archive record whose Spec names it, newest first by file name, under a header `## archive/<file> — <title>` with that rule's entry lines as written |
-
-**The base.** `--base REV`, else the base in the plan's `Status:` line, else `HEAD`. A second `write` for the same plan replaces the first, whatever changed in the plan since, except its `# ` title: that names the plan, so a retitled plan's `write` refuses, and a `write` after the base moved lands on the fresh spec. The earlier write is checked against its archive record alone: `docs/spec/` must equal the base plus the record's `Done` and `Spec`, compared as parsed content, so blank lines and the scenario marker (`-` or `*`) do not count. `write` refuses, naming paths, when it does not (a hand edit on top, another plan's write, a moved base).
-
-**Exit codes.** 0 success. 1: problems, one per line as `<plan>:<line>: <message>`, all in one run sorted by line; also outside a git repository, an unknown base, or `show` of a non-rule (`pipeline.py spec: no rule <id>` on stderr). 2: a bad argument, `show` without an ID included.
-
-**What `check` reports.** No `## Spec` section. A line that is not an entry or a `Why:`/`About:`/`Done:` line. A sign with an ID of the wrong kind. A missing statement; a missing or empty `Why:`; a new area without `About:`. An area or rule that exists when added, or does not exist when changed or removed, or whose area is neither there nor added. An added rule without `Done:`. A `Done:` item the plan does not have. An empty or a second `## Spec` section (`## ` inside a code fence is not a heading). An archive record of the plan's file name at the base. A plan file without a `# ` title line. A base older than a commit that changed `docs/spec/`, or `docs/spec/` committed differing from the base plus this plan's record: the message names the base, `--base`, and a hand edit committed on the branch; the plan's other problems follow. In a base area file (`docs/spec/<area>.md:<line>`), what `write` would drop or alter: a stray line under a rule, a second `Why:`, a rule without `Why:` or with an empty one, no title.
-
-**What `write` touches.** The area files, rendered in one normalised format: a blank line after a rule's heading, after `Why:` and between rules, which a Markdown formatter leaves alone; reading accepts blank lines anywhere and `-` or `*` before a scenario; files of areas no longer in the spec are deleted. `docs/spec/README.md` is created with the folder; `README.md` and `archive/` are never rewritten otherwise, and `list` and `show` skip them.
-
-**The archive record.** `docs/spec/archive/<the plan's file name>`: the line `This is history; the rules that hold now are in `docs/spec/`.`, a blank line, then the plan's title, Result, Approach and Out of scope, copied as they are (a section the file lacks is skipped), then `## Done and Spec` holding the plan's `## Done` and `## Spec` in one ```text block, so a formatter does not read the `+` and `-` lines as list items:
-
-````markdown
-## Done and Spec
-
-```text
-## Done
-
-1. Press "Save" → closed.
-
-## Spec
-
-+ card-editor — Card editor
-  About: The form where a card's text and fields are edited.
-```
-````
-
-`show` and the check on the plan's earlier write read the block. An older record, with `## Done` and `## Spec` as sections of their own, stays valid, and one without `Done` as well: `show` lists it, and nothing complains about it at the base.
+`runweld spec check` validates structure, verifies `+` does not collide with existing rules, verifies `~`/`-` target existing rules, and records the verified digest. During `review`, `runweld review start` (or `runweld spec apply`) applies the approved delta to `docs/spec/`, updates `docs/spec/README.md`, archives modified/removed rules under `docs/spec/archive/`, and commits `docs/spec/` on the task branch.

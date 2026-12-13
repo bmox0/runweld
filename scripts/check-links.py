@@ -2,8 +2,7 @@
 """Check the reference layer of the runweld tree.
 
 Walks workflow/, agents/ and references/ plus the
-repository root's own *.md files (root only, not recursive — this does not
-descend into .runweld/workflow/ or other root-level directories), reads every .md
+repository root's own *.md files (root only, not recursive), reads every .md
 file, and checks three things line by line (skipping anything inside a fenced
 code block):
 
@@ -186,17 +185,25 @@ def check_r2(path, lineno, line, findings):
             "help",
             "factory",
             "project",
-            "onboard",
             "next",
             "task",
             "admin",
             "ui",
+            "run",
+            "tools",
+            "session",
+            "approve",
+            "skip",
+            "handoff",
+            "grill",
+            "prototype",
+            "spec",
+            "plan",
+            "build",
+            "review",
+            "judge",
             "human-gate",
-            "workflow",
-            "status",
-            "update",
-            "build-verification",
-            "human-review",
+            "finish",
         }:
             continue
         if not skill_file.is_file() and not agent_file.is_file():

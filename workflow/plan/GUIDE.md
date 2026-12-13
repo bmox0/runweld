@@ -31,13 +31,11 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
   `<task>/spec.md` is approved in Stage 3 (`spec`). If a prototype was skipped
   or not yet offered during Stage 2, flag it before committing to a risky design
   (`runweld prototype guide`).
-- A secondary worker reads the affected code and returns paths and seams,
-  including paths outside the repository that decisions refer to. For each
-  territory the worker lists relevant Runweld guides, project instructions and
-  `runweld spec list` areas by description.
+- Inspect the affected codebase paths, interfaces, relevant guides, and
+  `runweld spec list` areas before splitting work into phases.
 - Inspect the task's editable `<task>/run.toml` (`runweld admin run show` and
   `runweld admin run check`; see `runweld help guide run-file`) so checks,
-  executors and finish settings are ready before approval freezes them.
+  executors, profiles, and finish settings are ready before approval freezes them.
 - Write the plan in the project's document language from
   [environment-contract.md](references/environment-contract.md). Use the original
   conversation language for human messages and the gate guide, per
@@ -140,6 +138,7 @@ Material edits require human approval of the new revision. Recompile plan edits
 with `runweld plan compile` before recording consent.
 
 `runweld plan approve` freezes `<task>/run.toml` and immediately opens Stage 5
-(`build`). Run `runweld next` to record any separate build-session handoff
-(`runweld task handoff`) and start ready phases. See
+(`build`). Start autonomous execution with `runweld run [TASK_ID]` (or
+`runweld approve [TASK_ID] --run` / **Approve plan & run** in `runweld ui`), or
+inspect individual steps with `runweld next`. See
 [SESSIONS.md](../../references/SESSIONS.md).
