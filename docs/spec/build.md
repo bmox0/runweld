@@ -70,6 +70,6 @@ Done: Publish a human-gate page, verify `human-gate accept` succeeds with the cu
 
 ## context-handoffs-and-reports
 
-At stage approvals (`runweld approve`) or on demand (`runweld handoff`), Runweld generates `<task>/handoff.md` capturing settled decisions and artifacts and resets the planner session ID so the next stage begins with clean context. When a task finishes or closes, Runweld generates `<task>/report.md` summarizing outcomes, attempts, token usage, and timing.
-Why: Clean stage handoffs prevent context bloat across long tasks, and structured reports give teams an audit trail and retrospective data.
-Done: Run `runweld approve` and `runweld handoff`, confirm `<task>/handoff.md` is written and planner session ID resets; finish a task and confirm `<task>/report.md` is written.
+At discovery and spec checkpoint approvals (`grill`, `prototype`, `spec` via `runweld approve`) or on demand (`runweld handoff`), Runweld generates `<task>/handoff.md` capturing settled decisions and artifacts and resets the planner session ID so the next stage begins with clean context; approving `plan` clears planner session state before entering `build`. When a task finishes or closes, Runweld generates `<task>/report.md` summarizing outcomes, attempts, token usage, and timing.
+Why: Clean stage handoffs prevent context bloat across discovery and planning, and structured reports give teams an audit trail and retrospective data.
+Done: Run `runweld approve` on discovery/spec stages and `runweld handoff`, confirm `<task>/handoff.md` is written and planner session ID resets; finish a task and confirm `<task>/report.md` is written.

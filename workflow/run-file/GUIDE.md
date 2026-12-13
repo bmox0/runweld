@@ -10,7 +10,7 @@ Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 `<task>/run.toml` records the approved executors, checks, runtime environment, and integration mode for a task. See [example.run.toml](references/example.run.toml) for all supported fields.
 
 1. **Locate.** `runweld task start` creates `<task>/run.toml` in the [task directory](../../references/WORKFLOW-PATHS.md) from your [factory and project configuration](references/project-config.md).
-2. **Inspect executors and profiles.** Run `runweld admin executor show [TASK_ID]` or `runweld admin run show [TASK_ID]`. Select a named preset at task start (`--profile <name>`) or switch profiles with `runweld admin profile use <name> --task [TASK_ID]`.
+2. **Inspect executors and profiles.** Run `runweld admin executor show [TASK_ID]` or `runweld admin run show [TASK_ID]`. Select a named preset at task start (`--profile <name>`) or switch profiles with `runweld admin profile use <name> [TASK_ID]`.
 3. **Set checks and runtime.** Configure `[checks]` (`phase`, `full`, `required`) and `[runtime]` (`setup`, `dev`, `url`, `workspace`, `env_files`, `port`, `data_dir`). Keep every mandatory check listed in `[checks].required`.
 4. **Keep secrets machine-local.** Never put credentials into `factory.toml`, `project.toml`, or `run.toml`. Store local test accounts and environment variables with `runweld project secrets --init` (`0600` under `$RUNWELD_STATE_DIR/local/`).
 5. **Agree the finish mode.** Set `[finish]` (`how = "ff-only" | "no-ff" | "merge-request"`, `target`, `delete_backups`, `delete_branch`).

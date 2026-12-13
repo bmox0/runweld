@@ -29,7 +29,7 @@ Uniform terminal help (`runweld help <path...>` equals `runweld <path...> --help
 Manage factory knowledge folders (each optionally its own Git repository):
 
 - `runweld factory root [PATH | --reset]` — inspect or configure the default directory for factories
-- `runweld factory init <NAME> [PATH] [--primary-provider P --primary-model M ...] [--secondary-provider P --secondary-model M ...]` — create `factory.toml`, `shared/lessons.md`, and register the factory (does not run `git init`; custom `PATH` is optional)
+- `runweld factory init <NAME> [PATH] [--primary-provider P --primary-model M ...] [--secondary-provider P --secondary-model M ...]` — write `factory.toml`, create `projects/` and `shared/` directories, and register the factory (does not run `git init`; custom `PATH` is optional)
 - `runweld factory clone <NAME> <URL> [PATH] [--branch REF]` — clone an existing factory repository and register it
 - `runweld factory add <NAME> <PATH>` — register an existing local factory folder containing `factory.toml`
 - `runweld factory list` — list registered factories
@@ -114,7 +114,7 @@ Interactive single-window task conversation:
 
 Unified checkpoint approval with automatic context handoff:
 
-- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`grill`, `prototype`, `spec`, `plan`, or `human-gate`), generates `<task>/handoff.md` and resets planner context for the next stage (unless `--no-handoff`), and with `--run` on `plan` immediately starts autonomous execution. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
+- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`grill`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions (`grill`, `prototype`, `spec`), automatically generates `<task>/handoff.md` and resets planner context (unless `--no-handoff`); on `plan`, clears planner session state and with `--run` immediately drives autonomous execution. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
 
 ### `skip`
 
@@ -222,8 +222,8 @@ The state machine enforces strict ordering: `grill` → `prototype` → `spec` �
 
 - `runweld human-gate page write [TASK_ID] (--guide TEXT | --guide-file PATH) [--message TITLE]` — publish the review guide and compute its page revision hash
 - `runweld human-gate page show [TASK_ID]`
-- `runweld human-gate note add [TASK_ID] --text TEXT --cause defect|change|task`
-- `runweld human-gate note edit <N> [TASK_ID] [--text TEXT] [--cause defect|change|task] [--source TAG]`
+- `runweld human-gate note add [TASK_ID] --text TEXT --cause bug|off-plan|proto-mismatch|grill-miss|proto-miss|feel-ui|code-taste|task`
+- `runweld human-gate note edit <N> [TASK_ID] [--text TEXT] [--cause bug|off-plan|proto-mismatch|grill-miss|proto-miss|feel-ui|code-taste|task] [--source TAG]`
 - `runweld human-gate note drop <N> [TASK_ID]`
 - `runweld human-gate accept [TASK_ID] --by WHO --words TEXT [--page-revision REV]` — bind human acceptance to the current landed commit and acceptance page revision, opening `finish`
 - `runweld human-gate guide`

@@ -184,9 +184,53 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
         except RunweldError as exc:
             assert "page-stale" in exc.message
 
-        # Current page_revision B succeeds!
+        # Direct on-disk edit to guide.md (without `human-gate page write`) MUST change
+        # snapshot page.revision, set guide_drifted=True, and refuse acceptance via API & CLI!
+        guide_file = tref1.task_dir / "guide.md"
+        original_guide_disk = guide_file.read_text(encoding="utf-8")
+        guide_file.write_text("## Tampered On Disk\n\nSilent change.\n", encoding="utf-8")
+        snap_tampered, _ = build_global_snapshot()
+        t_tampered = next(t for p in snap_tampered["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+        assert "Tampered On Disk" in (t_tampered["artifacts"]["guide_md"] or "")
+        page_rev_tampered = t_tampered["human_gate"]["page"]["revision"]
+        assert page_rev_tampered != page_rev_b, "direct guide.md edit must change live page.revision"
+        assert t_tampered["human_gate"]["page"]["guide_drifted"] is True
+        for bad_rev in (page_rev_b, page_rev_tampered):
+            try:
+                api_task_action(runtime, {"project": "f/app", "task": "bg-run", "action": "human_gate_accept", "page_revision": bad_rev})
+                raise AssertionError(f"expected page-stale refusal for tampered guide.md (rev={bad_rev})")
+            except RunweldError as exc:
+                assert "page-stale" in exc.message
+        cli_tampered = run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "ok"], cwd=tree1, state_dir=sdir1)
+        assert cli_tampered.returncode != 0 and "page-stale" in cli_tampered.stderr
+
+        # Restore / re-publish explicitly -> guide_drifted clears and acceptance succeeds!
+        guide_file.write_text(original_guide_disk, encoding="utf-8")
+        snap_restored, _ = build_global_snapshot()
+        t_restored = next(t for p in snap_restored["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+        assert t_restored["human_gate"]["page"]["guide_drifted"] is False
+        assert t_restored["human_gate"]["page"]["revision"] == page_rev_b
+
         acc_res = api_task_action(runtime, {"project": "f/app", "task": "bg-run", "action": "human_gate_accept", "page_revision": page_rev_b})
         assert acc_res["stage"] == "finish"
+
+        # Post-acceptance commit on ff-only task: `finish apply` -> acceptance-stale,
+        # AND `finish link` / `finish confirm` MUST ALSO refuse (`wrong-finish-mode`)
+        # without mutating `main` or marking the task `merged`!
+        main_before = git(repo1, "rev-parse", "main")
+        (tree1 / "src" / "app.py").write_text("VALUE = 999\n", encoding="utf-8")
+        git(tree1, "add", "src/app.py")
+        git(tree1, "commit", "-m", "chore: unreviewed post-acceptance commit")
+        r_apply = run_cli(["finish", "apply"], cwd=tree1, state_dir=sdir1)
+        assert r_apply.returncode != 0 and "acceptance-stale" in r_apply.stderr
+        r_link = run_cli(["finish", "link", "https://example.test/pr/fake"], cwd=tree1, state_dir=sdir1)
+        assert r_link.returncode != 0 and "wrong-finish-mode" in r_link.stderr
+        r_confirm = run_cli(["finish", "confirm"], cwd=tree1, state_dir=sdir1)
+        assert r_confirm.returncode != 0 and "wrong-finish-mode" in r_confirm.stderr
+        st_after_exploit = load_state(tref1)
+        assert st_after_exploit["status"] == "active" and st_after_exploit["stage"] == "finish"
+        assert not st_after_exploit["finish"].get("request_url")
+        assert git(repo1, "rev-parse", "main") == main_before
     finally:
         runtime.close()
 
@@ -444,6 +488,86 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     for topic in sorted(found_topics):
         body = load_topic_guide(topic)
         assert body.strip(), f"empty topic guide for {topic}"
+
+    # ------------------------------------------------------------------
+    # 9. `merge-request` finish integrity: `finish link` & `finish confirm`
+    #    must independently refuse post-acceptance commits and guide.md drift!
+    # ------------------------------------------------------------------
+    sdir9, _fdir9, repo9 = setup_project(tmp, name="mr-integrity")
+    t9_out = json.loads(
+        run_cli(
+            ["task", "start", "mr-guard", "--goal", "Verify merge-request guards", "--finish-how", "merge-request", "--json"],
+            cwd=repo9,
+            state_dir=sdir9,
+            check=True,
+        ).stdout
+    )
+    tree9, tdir9 = Path(t9_out["worktree"]), Path(t9_out["task_dir"])
+    pref9 = db.get_project_by_key("f", "app")
+    assert pref9 is not None
+    tref9, _ = db.get_task(pref9.id, "mr-guard")
+    assert tref9 is not None
+    run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["plan", "start"], cwd=tree9, state_dir=sdir9, check=True)
+    (tdir9 / "plan.md").write_text(
+        "# Plan: MR Guard\n\nGate: small\n\n## Phases\n\n### Phase 1: Update\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Check — you check\n",
+        encoding="utf-8",
+    )
+    run_cli(["plan", "compile"], cwd=tree9, state_dir=sdir9, check=True)
+    (tdir9 / "summary.md").write_text("Update src/app.py.\n", encoding="utf-8")
+    rev9 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev9, "--by", "Oleg", "--words", "go"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["build", "phase", "start", "1"], cwd=tree9, state_dir=sdir9, check=True)
+    (tree9 / "src" / "app.py").write_text("VALUE = 9\n", encoding="utf-8")
+    git(tree9, "add", "src/app.py")
+    git(tree9, "commit", "-m", "feat: nine")
+    sha9 = git(tree9, "rev-parse", "HEAD")
+    run_cli(["build", "phase", "report", "1", "--became", "nine", "--commit", sha9, "--check", "true", "passed"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["build", "phase", "done", "1"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["review", "start"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0", "--head", sha9], cwd=tree9, state_dir=sdir9, check=True)
+    rb9 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)
+    run_cli(["review", "complete", "--assignment", rb9["assignment"], "--range", rb9["range"]], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["judge", "brief"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "ok", "--predicted", "pass", "--engine", "codex"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["judge", "land", "backup"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["judge", "land", "verify"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["human-gate", "page", "write", "--guide", "Check VALUE=9.", "--message", "feat: set VALUE=9"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "accepted"], cwd=tree9, state_dir=sdir9, check=True)
+
+    # Tampering guide.md after acceptance blocks `finish link`
+    g9_path = tdir9 / "guide.md"
+    g9_orig = g9_path.read_text(encoding="utf-8")
+    g9_path.write_text("Tampered after acceptance.\n", encoding="utf-8")
+    r_mr_tamper = run_cli(["finish", "link", "https://example.test/pr/9"], cwd=tree9, state_dir=sdir9)
+    assert r_mr_tamper.returncode != 0 and "page-stale" in r_mr_tamper.stderr
+    g9_path.write_text(g9_orig, encoding="utf-8")
+
+    # Adding an unreviewed commit after acceptance blocks `finish link`
+    (tree9 / "src" / "app.py").write_text("VALUE = 99\n", encoding="utf-8")
+    git(tree9, "add", "src/app.py")
+    git(tree9, "commit", "-m", "chore: extra commit before link")
+    r_mr_link_stale = run_cli(["finish", "link", "https://example.test/pr/9"], cwd=tree9, state_dir=sdir9)
+    assert r_mr_link_stale.returncode != 0 and "acceptance-stale" in r_mr_link_stale.stderr
+
+    # Reset back to accepted HEAD -> `finish link` succeeds
+    git(tree9, "reset", "--hard", sha9)
+    run_cli(["finish", "link", "https://example.test/pr/9"], cwd=tree9, state_dir=sdir9, check=True)
+
+    # Adding an unreviewed commit AFTER `finish link` blocks `finish confirm`
+    (tree9 / "src" / "app.py").write_text("VALUE = 100\n", encoding="utf-8")
+    git(tree9, "add", "src/app.py")
+    git(tree9, "commit", "-m", "chore: extra commit before confirm")
+    r_mr_confirm_stale = run_cli(["finish", "confirm"], cwd=tree9, state_dir=sdir9)
+    assert r_mr_confirm_stale.returncode != 0 and "acceptance-stale" in r_mr_confirm_stale.stderr
+    assert load_state(tref9)["status"] == "active"
+
+    # Reset back to accepted HEAD -> `finish confirm` succeeds cleanly!
+    git(tree9, "reset", "--hard", sha9)
+    fin9 = json.loads(run_cli(["finish", "confirm", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)
+    assert fin9["status"] == "merged"
 
 print("ok")
 PY

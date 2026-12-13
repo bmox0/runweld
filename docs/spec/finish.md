@@ -4,9 +4,9 @@ About: Integrating an accepted task branch into the target branch and cleaning u
 
 ## merge-needs-acceptance
 
-`runweld finish apply`, `runweld finish link`, and `runweld finish confirm` independently verify that the task has current judge approval, current land verification, a published human-gate page, and explicit human acceptance matching the current branch HEAD and acceptance page revision before merging or recording completion.
-Why: A status label alone cannot authorize integrating an unreviewed or modified branch.
-Done: Attempt `finish apply` before `human-gate accept` or after adding a commit to the branch post-acceptance and verify Runweld refuses without modifying the target branch or task status.
+`runweld finish apply`, `runweld finish link`, and `runweld finish confirm` independently verify that the task matches the configured finish mode (`link` and `confirm` are restricted to `merge-request`), has current judge approval, current land verification, an unmodified on-disk `<task>/guide.md` matching the published human-gate page, and explicit human acceptance matching the current branch HEAD and acceptance page revision before merging or recording completion.
+Why: A status label or mismatched finish command cannot authorize integrating an unreviewed, unmerged, or modified branch.
+Done: Attempt `finish apply`, `finish link`, or `finish confirm` on an `ff-only` task after adding a post-acceptance commit (and on a `merge-request` task after adding a commit or editing `guide.md`) and verify every finish command refuses (`wrong-finish-mode`, `acceptance-stale`, or `page-stale`) without modifying the target branch or marking the task `merged`.
 
 ## local-integration
 

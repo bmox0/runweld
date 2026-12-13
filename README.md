@@ -34,7 +34,7 @@ What you get out of the box:
 - **Interactive task sessions (`runweld session`)** and an **interactive local dashboard (`runweld ui`)** where you create tasks, manage factories and settings, chat with the `planner` and `manager`, inspect phase graphs and side-by-side commit diffs, and approve checkpoints.
 - **Zero target-repository footprint** — factory defaults, `AGENTS.md`, lessons, and project configs live in your own factory folders (which you can version in Git), while SQLite state, isolated worktrees, artifacts, and `0600` test secrets stay machine-local.
 - **Named executor profiles and per-role overrides** across 2 base tiers (`primary`, `secondary`) and 8 named roles (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`).
-- **Automatic stage handoffs, task reports, and retention pruning** — approving a stage writes `<task>/handoff.md` and resets planner context; finished tasks write `<task>/report.md`, and ephemeral `briefs/` and `logs/` prune automatically on a configurable schedule.
+- **Automatic stage handoffs, task reports, and retention pruning** — approving discovery and spec checkpoints (`grill`, `prototype`, `spec`) via `runweld approve` (or calling `runweld handoff` manually) writes `<task>/handoff.md` and resets planner context; approving `plan` clears planner session state before `build`; finished tasks write `<task>/report.md`, and ephemeral `briefs/` and `logs/` prune automatically on a configurable schedule.
 
 ---
 
@@ -69,7 +69,7 @@ runweld factory init personal \
 runweld factory clone work git@github.com:org/work-factory.git
 ```
 
-> `runweld factory init` creates `factory.toml` and `shared/lessons.md` and registers the factory. It does not run `git init` automatically — run `git init` inside the factory directory whenever you want to track and sync it in Git.
+> `runweld factory init` writes `factory.toml`, creates the `projects/` and `shared/` directories, and registers the factory (`shared/lessons.md` is created on demand when you add a shared lesson). It does not run `git init` automatically — run `git init` inside the factory directory whenever you want to track and sync it in Git.
 
 Now onboard any Git repository with **zero files written inside the target repo**:
 
@@ -167,7 +167,7 @@ During `grill`, the planner traces current code paths, checks existing rules in 
 1. **Author and approve `<task>/spec.md` (`spec`).** A spec draft defines `## Why` and `## Spec` entries using `+ area#rule` (add), `~ area#rule` (change), or `- area#rule` (remove), with `About:` (for new areas), rule statement, `Why:`, and `Done:` lines. `runweld spec check` validates it against the base commit's `docs/spec/`, and `runweld spec approve` locks its digest (or `--none --reason ...` confirms no product rules change). [Spec draft format](workflow/spec/references/FORMAT.md)
 2. **Compile and approve `<task>/plan.md` (`plan`).** The plan assigns `Gate: normal|small`, phases with non-overlapping `Territory:` paths and `Waits:` dependencies, checks, and numbered `## Done` verification cases (marking human-only checks with `— you check`). `runweld plan review` computes a single revision hash binding the approved spec digest, `plan.md`, `summary.md`, and `<task>/run.toml`. Approving that revision freezes `run.toml` and opens `build`. [Worked implementation plan](workflow/plan/references/example.md)
 
-Approving a stage via `runweld approve` (or calling `runweld handoff` manually) automatically generates `<task>/handoff.md` and resets the planner's session ID so the next stage starts with clean, focused context.
+Approving discovery or spec stages (`grill`, `prototype`, `spec`) via `runweld approve` — or calling `runweld handoff` manually — generates `<task>/handoff.md` and resets the planner's session ID so the next stage starts with clean context. Approving `plan` clears the planner session before `build` opens.
 
 ### Parallel Build
 
@@ -219,7 +219,7 @@ Run `runweld ui` to launch the local loopback-only (`127.0.0.1:7340`) interactiv
 - **Global overview & Needs Human banner** — see Waiting on you, In progress, and Completed tasks across all factories and projects, switch scopes via the top breadcrumb bar, and jump straight to any checkpoint.
 - **Interactive control plane** — initialize/clone factories, onboard/link repositories, create or close tasks, edit factory/project settings and executor profiles, start/stop autonomous runs, and approve checkpoints. Every write request is protected by a CSRF token, and UI approvals bind to the exact displayed spec digest, plan revision, or acceptance page revision so stale approvals are refused.
 - **Planner & Manager chat** — converse directly with the `planner` during discovery/planning or the `manager` during execution and delivery from the task workspace.
-- **Visual inspection** — 9-stage timeline, interactive SVG Phase DAG with pan/zoom/keyboard navigation, syntax-highlighted `Editable`/`Frozen` `run.toml`, sandboxed HTML prototype previews, unified and side-by-side commit diff viewer with hunk jumping, and `.patch` downloads.
+- **Visual inspection** — 9-stage timeline, persistent compact 2D branching SVG phase graph with hover popovers and click-to-inspect details, syntax-highlighted `Editable`/`Frozen` `run.toml`, sandboxed HTML prototype previews, unified and side-by-side commit diff viewer with hunk jumping, and `.patch` downloads.
 
 ---
 

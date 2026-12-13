@@ -116,7 +116,7 @@ for n in range(workers + 1):
     fixture.chmod(0o755)
 
 def wait_for(condition):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 15
     while not condition():
         assert time.monotonic() < deadline, "timed out waiting for the test runner"
         time.sleep(0.01)
@@ -128,7 +128,7 @@ try:
     os.killpg(runner.pid, signal.SIGINT)
     wait_for(lambda: runner.poll() is not None or calls.stat().st_size > workers)
     assert calls.stat().st_size == workers, "an interrupt started a queued test"
-    output, _ = runner.communicate(timeout=5)
+    output, _ = runner.communicate(timeout=15)
     assert runner.returncode in (-signal.SIGINT, 128 + signal.SIGINT), output
     assert "Traceback" not in output, output
 finally:

@@ -34,9 +34,11 @@ from runweld.git_ops.land_finish import (
     verify_land_tree,
 )
 from runweld.git_ops.verify import (
+    current_branch,
     head_sha,
     require_clean_tree,
     require_on_branch,
+    resolve_commit,
 )
 from runweld.git_ops.worktree import cleanup_task_worktree
 from runweld.guides.loader import load_role_guide, load_stage_guide
@@ -52,8 +54,10 @@ from runweld.state.store import (
     atomic_write_text,
     load_state,
     mutate_state,
+    read_direct_bytes,
     resolve_task_ref,
     sha256_json,
+    sha256_text,
     task_worktree_path,
 )
 
@@ -494,15 +498,57 @@ def human_gate_page_revision(page: dict[str, Any]) -> str:
     existing = page.get("revision")
     if isinstance(existing, str) and existing.strip():
         return existing.strip()
+    guide_digest = page.get("guide_digest") or sha256_text((page.get("guide") or "") + "\n")
     return sha256_json(
         {
             "head": page.get("head"),
             "land_tree_id": page.get("land_tree_id"),
-            "guide": page.get("guide"),
+            "guide_digest": guide_digest,
             "message": page.get("message"),
             "at": page.get("at"),
         }
     )[:16]
+
+
+def compute_live_human_gate_page_revision(
+    task_dir: Path,
+    page: dict[str, Any],
+    *,
+    direct: bool = False,
+) -> tuple[str, bool]:
+    """Compute the live acceptance-page revision against `<task>/guide.md` on disk.
+
+    Returns `(revision, guide_drifted)` where `guide_drifted` is True whenever
+    `<task>/guide.md` was modified, replaced, or removed after publication.
+    """
+    expected_digest = page.get("guide_digest") or sha256_text((page.get("guide") or "") + "\n")
+    guide_path = task_dir / "guide.md"
+    live_digest: str | None = None
+    try:
+        if direct:
+            live_text = read_direct_bytes(guide_path).decode("utf-8")
+        elif not guide_path.is_file() or guide_path.is_symlink():
+            live_text = None
+        else:
+            live_text = guide_path.read_text(encoding="utf-8")
+        if live_text is not None:
+            live_digest = sha256_text(live_text)
+    except (OSError, UnicodeError):
+        live_digest = None
+
+    if live_digest == expected_digest:
+        return human_gate_page_revision(page), False
+
+    live_rev = sha256_json(
+        {
+            "head": page.get("head"),
+            "land_tree_id": page.get("land_tree_id"),
+            "guide_digest": live_digest or "missing",
+            "message": page.get("message"),
+            "at": page.get("at"),
+        }
+    )[:16]
+    return live_rev, True
 
 
 def cmd_human_gate_page_write(args: Any) -> int:
@@ -535,8 +581,10 @@ def cmd_human_gate_page_write(args: Any) -> int:
 
         page_at = utc_now()
         page_msg = args.message.strip() if args.message else None
+        guide_disk = guide_text + "\n"
         page = {
             "guide": guide_text,
+            "guide_digest": sha256_text(guide_disk),
             "message": page_msg,
             "head": cur_head,
             "land_tree_id": land_v["actual_tree_id"],
@@ -544,7 +592,7 @@ def cmd_human_gate_page_write(args: Any) -> int:
         }
         page["revision"] = human_gate_page_revision(page)
         st["human_gate"]["page"] = page
-        atomic_write_text(tdir / "guide.md", guide_text + "\n")
+        atomic_write_text(tdir / "guide.md", guide_disk)
         record_history(st, "human-gate.page.write", f"head={cur_head[:12]}")
     return _emit(page, as_json=args.json, lines=[f"Published human-gate page for `{tid}` (saved to `{tdir / 'guide.md'}`)."])
 
@@ -653,13 +701,22 @@ def cmd_human_gate_accept(args: Any) -> int:
         page = st["human_gate"].get("page")
         if not page:
             raise RunweldError("no-page", "publish the human-gate page before accepting", f"run `runweld human-gate page write {tid} ...`")
+        land_v = st["judge"]["land"].get("verified")
+        if not land_v or land_v.get("head") != page.get("head"):
+            raise RunweldError("land-stale", "verified land record does not match the human-gate page", f"run `runweld judge land verify {tid}`")
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         require_clean_tree(tree)
         cur_head = head_sha(tree)
         if cur_head != page["head"]:
             raise RunweldError("page-stale", "HEAD moved after the human-gate page was written")
-        cur_page_rev = human_gate_page_revision(page)
+        cur_page_rev, guide_drifted = compute_live_human_gate_page_revision(task_ref.task_dir, page, direct=False)
+        if guide_drifted:
+            raise RunweldError(
+                "page-stale",
+                "guide.md changed or is missing on disk after the human-gate page was published",
+                f"re-publish the current guide with `runweld human-gate page write {tid} --guide-file ...` before accepting",
+            )
         expected_page_rev = getattr(args, "page_revision", None)
         if expected_page_rev and expected_page_rev != cur_page_rev:
             raise RunweldError(
@@ -742,6 +799,86 @@ def _write_report_and_prune(task_ref: TaskRef, final_state: dict[str, Any]) -> t
     return report_path, pruned
 
 
+def _verify_finish_prerequisites(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    *,
+    action: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Independently verify mode, judge, land, live guide.md, acceptance, and HEAD before any finish operation."""
+    tid = task_ref.task_id
+    require_stage(st, "finish")
+
+    fin = (st.get("run") or {}).get("finish") or {}
+    how = fin.get("how", "ff-only")
+    if action in ("link", "confirm") and how != "merge-request":
+        raise RunweldError(
+            "wrong-finish-mode",
+            f"finish mode is `{how}`, not `merge-request`",
+            f"run `runweld finish apply {tid}` for `{how}` integration",
+        )
+
+    _require_judge_passed(st)
+    land_v = (st.get("judge") or {}).get("land", {}).get("verified")
+    if not isinstance(land_v, dict) or not land_v.get("head"):
+        raise RunweldError("no-land", "verified land record is required before finish", f"run `runweld judge land verify {tid}`")
+
+    page = (st.get("human_gate") or {}).get("page")
+    if not isinstance(page, dict) or not page.get("head"):
+        raise RunweldError("no-page", "published human-gate page is required before finish")
+    if page.get("head") != land_v.get("head"):
+        raise RunweldError("page-stale", "human-gate page HEAD does not match verified land HEAD")
+
+    cur_page_rev, guide_drifted = compute_live_human_gate_page_revision(task_ref.task_dir, page, direct=False)
+    if guide_drifted:
+        raise RunweldError(
+            "page-stale",
+            "guide.md changed or is missing on disk after publication",
+            f"re-publish and re-accept the human-gate page for `{tid}`",
+        )
+
+    acc = (st.get("human_gate") or {}).get("acceptance")
+    if not isinstance(acc, dict) or not acc.get("by") or not acc.get("words") or not acc.get("head"):
+        raise RunweldError("not-accepted", "human acceptance is required before finish")
+    if acc.get("head") != page.get("head"):
+        raise RunweldError("acceptance-stale", "accepted commit does not match published human-gate page")
+    if acc.get("page_at") and acc.get("page_at") != page.get("at"):
+        raise RunweldError("acceptance-stale", "human-gate page was updated after acceptance")
+    if acc.get("page_revision") and acc.get("page_revision") != cur_page_rev:
+        raise RunweldError("acceptance-stale", "acceptance page revision no longer matches published page")
+
+    tree = task_worktree_path(task_ref, st)
+    project = task_ref.project.checkout
+    branch = st["branch"]
+    expected_head = acc["head"]
+
+    if action in ("apply", "link"):
+        require_on_branch(tree, branch)
+        require_clean_tree(tree)
+        if head_sha(tree) != expected_head:
+            raise RunweldError("acceptance-stale", "HEAD changed after acceptance")
+    elif action == "confirm":
+        if st.get("workspace", "worktree") == "worktree":
+            if tree.is_dir():
+                require_on_branch(tree, branch)
+                require_clean_tree(tree)
+                if head_sha(tree) != expected_head:
+                    raise RunweldError("acceptance-stale", "HEAD changed after acceptance")
+        else:
+            if tree.is_dir() and current_branch(tree) == branch:
+                require_clean_tree(tree)
+                if head_sha(tree) != expected_head:
+                    raise RunweldError("acceptance-stale", "HEAD changed after acceptance")
+        try:
+            branch_sha = resolve_commit(project, f"refs/heads/{branch}")
+        except RunweldError:
+            branch_sha = None
+        if branch_sha is not None and branch_sha != expected_head:
+            raise RunweldError("acceptance-stale", "HEAD changed after acceptance")
+
+    return fin, acc
+
+
 def cmd_finish_apply(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
@@ -749,17 +886,7 @@ def cmd_finish_apply(args: Any) -> int:
     tid = task_ref.task_id
     final_state: dict[str, Any] = {}
     with mutate_state(task_ref) as st:
-        require_stage(st, "finish")
-        acc = st["human_gate"].get("acceptance")
-        if not acc:
-            raise RunweldError("not-accepted", "human acceptance is required before finish")
-        tree = task_worktree_path(task_ref, st)
-        require_on_branch(tree, st["branch"])
-        require_clean_tree(tree)
-        if head_sha(tree) != acc["head"]:
-            raise RunweldError("acceptance-stale", "HEAD changed after acceptance")
-
-        fin = st["run"]["finish"]
+        fin, _acc = _verify_finish_prerequisites(task_ref, st, action="apply")
         how = fin["how"]
         if how == "merge-request":
             return _emit(
@@ -804,9 +931,7 @@ def cmd_finish_link(args: Any) -> int:
     if not url.startswith(("http://", "https://")):
         raise RunweldError("bad-url", f"expected an http(s) PR/MR URL, got {url!r}")
     with mutate_state(task_ref) as st:
-        require_stage(st, "finish")
-        if not st["human_gate"].get("acceptance"):
-            raise RunweldError("not-accepted", "human acceptance is required before linking a PR/MR")
+        _verify_finish_prerequisites(task_ref, st, action="link")
         st["finish"]["request_url"] = url
         record_history(st, "finish.link", url)
     return _emit(
@@ -822,7 +947,7 @@ def cmd_finish_confirm(args: Any) -> int:
     tid = task_ref.task_id
     final_state: dict[str, Any] = {}
     with mutate_state(task_ref) as st:
-        require_stage(st, "finish")
+        _verify_finish_prerequisites(task_ref, st, action="confirm")
         if not st["finish"].get("request_url"):
             raise RunweldError("no-request-url", "link the PR/MR URL before confirming merge", f"run `runweld finish link <URL> {tid}`")
         cleanup = _complete_merge_and_cleanup(task_ref, st)

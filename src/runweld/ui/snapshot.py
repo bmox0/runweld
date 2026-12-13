@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 from runweld import __version__
-from runweld.cli.commands.judge_finish import human_gate_page_revision
+from runweld.cli.commands.judge_finish import compute_live_human_gate_page_revision
 from runweld.cli.commands.spec_plan import compute_live_plan_revision
 from runweld.engine.next_router import _route_task
 from runweld.errors import RunweldError
@@ -282,7 +282,9 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
     hg_payload = dict(hg_raw)
     if isinstance(hg_raw.get("page"), dict):
         page_copy = dict(hg_raw["page"])
-        page_copy["revision"] = human_gate_page_revision(page_copy)
+        live_rev, guide_drifted = compute_live_human_gate_page_revision(task_dir, page_copy, direct=True)
+        page_copy["revision"] = live_rev
+        page_copy["guide_drifted"] = guide_drifted
         hg_payload["page"] = page_copy
 
     return {

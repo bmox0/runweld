@@ -10,22 +10,22 @@ Done: Run `runweld ui start --port 0`, verify HTTP 200 on `/`, `/healthz`, and `
 
 ## live-state-snapshot
 
-`GET /api/state` reads factories, linked projects, tasks, live attempts, chat messages, and configured runner availability from `$RUNWELD_STATE_DIR/runweld.db` (SQLite WAL), computes each task's `next` actions, live `plan.review_revision`, `spec.current_digest`, `human_gate.page.revision`, and global `needs_human` summary, loads markdown artifacts with symlink-safe `O_NOFOLLOW` reads, returns an ETag for HTTP 304 caching, and never mutates task state or Git repositories.
-Why: Fast ETag-cached polling keeps parallel tasks across all projects current without resetting graph pan/zoom or mutating repositories on reads.
+`GET /api/state` reads factories, linked projects, tasks, live attempts, chat messages, and configured runner availability from `$RUNWELD_STATE_DIR/runweld.db` (SQLite WAL), computes each task's `next` actions, live `plan.review_revision`, `spec.current_digest`, live `human_gate.page.revision` (reflecting on-disk `<task>/guide.md` drift), and global `needs_human` summary, loads markdown artifacts with symlink-safe `O_NOFOLLOW` reads, returns an ETag for HTTP 304 caching, and never mutates task state or Git repositories.
+Why: Fast ETag-cached polling keeps parallel tasks across all projects current without losing UI selection or mutating repositories on reads.
 Done: Poll `/api/state` and confirm `If-None-Match` returns 304 when unchanged and 200 after a task advances, with zero files modified on read.
 
 ## interactive-controls
 
-All UI mutation endpoints (`POST /api/...`) require a matching session `X-Runweld-CSRF` token, return structured JSON errors (`{"ok": false, "code": ..., "message": ..., "fix": ...}`) on `RunweldError`, and never expose unauthenticated write paths. The UI supports initializing/cloning factories, onboarding/linking repositories, starting/stopping autonomous runs, creating/closing tasks, editing factory/project settings and executor profiles, chatting with `planner` and `manager`, and approving checkpoints.
+All UI mutation endpoints (`POST`/`PUT`/`PATCH`/`DELETE /api/...`) require matching loopback `Host` and `Origin` headers plus a valid session `X-Runweld-Token` header, return structured JSON errors (`{"error": ..., "message": ..., "recovery": ...}`) on `RunweldError`, and never expose unauthenticated write paths. The UI supports initializing/cloning factories, onboarding/linking repositories, starting/stopping autonomous runs, creating/closing tasks, editing factory/project settings and executor profiles, chatting with `planner` and `manager`, and approving checkpoints.
 Why: Operators need a complete local control plane in the browser while preventing cross-site requests from local pages and surfacing actionable errors cleanly.
-Done: Confirm mutation endpoints reject missing/wrong CSRF tokens with HTTP 403 and return HTTP 400 JSON with `code`, `message`, and `fix` when a `RunweldError` occurs.
+Done: Confirm mutation endpoints reject missing/wrong `X-Runweld-Token` or mismatched `Origin` with HTTP 403 and return HTTP 400 JSON with `error`, `message`, and `recovery` when a `RunweldError` occurs.
 Done: Approve a plan with `Approve plan & run` from the UI and verify the autonomous run starts immediately and creates the first implementer attempt.
 
 ## revision-bound-approvals
 
-UI approval controls bind every human decision to the exact version displayed on screen: `plan_approve` requires the displayed `plan.review_revision`, `human_gate_accept` requires the displayed `human_gate.page.revision` (in addition to Git HEAD verification), and `spec_approve` forwards `spec.current_digest`. If the underlying file or commit changed after the UI rendered, the server rejects the approval with a mismatch error and the UI refreshes state so the human re-reads the updated version.
+UI approval controls bind every human decision to the exact version displayed on screen: `plan_approve` requires the displayed `plan.review_revision`, `human_gate_accept` requires the displayed `human_gate.page.revision` (in addition to Git HEAD and on-disk `<task>/guide.md` integrity verification), and `spec_approve` forwards `spec.current_digest`. If the underlying file or commit changed after rendering — including direct on-disk edits to `<task>/guide.md` — the server rejects the approval without advancing the task and the UI refreshes state so the human re-reads the updated version.
 Why: A human must never unknowingly approve a plan, spec, or acceptance page that changed on disk after they read it.
-Done: Render a task in `plan` or `human-gate`, modify `plan.md` or rewrite the acceptance page behind the scenes, submit the UI approval carrying the stale revision, and verify the API refuses with `stale-revision` / `stale-page-revision` without advancing the task.
+Done: Render a task in `plan` or `human-gate`, modify `plan.md` or `summary.md` or rewrite/edit `guide.md` directly on disk behind the scenes, submit the UI approval carrying the stale or drifted revision, and verify the API refuses with `plan-stale` / `review-stale` / `page-stale` (and `spec-stale` on spec drift) without advancing the task.
 
 ## cockpit-layout-and-navigation
 
@@ -41,9 +41,9 @@ Done: Switch across stages, inspect `run.toml`, preview an HTML prototype confir
 
 ## phase-board
 
-The Build stage renders an interactive SVG phase dependency graph alongside phase briefs and stage history, supporting free panning, pointer zoom, fit-to-view, fullscreen, and keyboard selection. Nodes show phase title, executor, duration, and status while keeping graph height and camera position stable as the user switches between phase detail views.
-Why: Following dependencies across parallel phases should not jump the viewport or hide which phases are running, waiting, or done.
-Done: Pan, zoom, and select phases by pointer and keyboard; verify graph height and camera transform stay stable when switching between phases with different detail sizes.
+The task workspace renders a persistent compact 2D branching SVG phase graph (`.phase-dag-card`) inside a scrollable canvas showing planned phases, dependency edges, and feedback rounds. Nodes display phase/round code, title, status indicator (`done`, `in progress`, `waiting`), and recorded duration, provide hover popovers, and select the corresponding phase or round detail panel on click while preserving selection across polls.
+Why: Operators need an at-a-glance view of parallel phases, dependencies, and rounds without jumping away from the current stage workspace.
+Done: Open a multi-phase task with dependencies and a round; verify nodes and edges render with accurate status badges, hovering shows details, clicking selects the corresponding phase or round, and polling preserves selection.
 
 ## commit-inspection
 
