@@ -11,16 +11,19 @@ sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
 
-# 1. Exact 24-branch tree (15 base + 9 stages) and zero removed/legacy commands
+# 1. Exact 25-branch tree (16 base + 9 stages) and zero removed/legacy commands
 parser = build_parser()
 expected_l1 = {
-    "help", "factory", "project", "next", "task", "profile", "ui", "run", "tools",
-    "session", "approve", "skip", "handoff", "prune", "update",
+    "help", "factory", "project", "next", "task", "profile", "ui", "run", "stop", "tools",
+    "skills", "approve", "skip", "handoff", "prune", "update",
     "grill", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }
 assert set(parser.subcommand_map.keys()) == expected_l1, set(parser.subcommand_map.keys())
+assert "session" not in parser.subcommand_map
 assert "admin" not in parser.subcommand_map
 assert "onboard" not in parser.subcommand_map
+assert "models" in parser.subcommand_map["tools"].subcommand_map
+assert {"install", "status", "uninstall"} <= set(parser.subcommand_map["skills"].subcommand_map.keys())
 assert "skip" not in parser.subcommand_map["plan"].subcommand_map
 assert "skip" not in parser.subcommand_map["grill"].subcommand_map["bug"].subcommand_map
 assert "new" not in parser.subcommand_map["task"].subcommand_map["config"].subcommand_map
@@ -44,6 +47,8 @@ with tempfile.TemporaryDirectory() as td:
         assert h1.stdout == h2.stdout, f"help mismatch for {path}"
     bad = run_cli(["help", "unknown-cmd"], cwd=tmp, state_dir=sdir)
     assert bad.returncode == 2 and "unknown-help" in bad.stderr
+    removed_sess = run_cli(["session", "foo"], cwd=tmp, state_dir=sdir)
+    assert removed_sess.returncode != 0, removed_sess
 
     # 3. Guard holes, zero-footprint onboarding, factory knowledge, and 4 contract regressions
     repo = make_repo(tmp)

@@ -22,8 +22,9 @@ Target repos stay zero-footprint: never write Runweld files, `.runweld/`, or `.g
      ```
    - Existing clone outside `factories_root`: `runweld factory add <name> <path>`.
 3. Link or onboard repos:
-   - Cloned factory: check `runweld factory show <name>`, then run `runweld project link --factory <name>` inside each checkout.
-   - New repo: preview with `runweld project onboard --check`, confirm with the human, then run `runweld project onboard --factory <name>`.
-4. Store rules in `<factory>/projects/<slug>/AGENTS.md`, lessons via `runweld project lesson add --text "..."`, local test accounts via `runweld project secrets --init`, and open `runweld ui`.
+   - Schema, env vars (`RUNWELD_PORT`, `RUNWELD_DATA_DIR`), and `checks.build`/`runtime.e2e`: `runweld project schema --json`.
+   - Existing project: `runweld project link --factory <name>`.
+   - New repo: `runweld project onboard --check`, confirm, run `runweld project onboard --factory <name>`, then `runweld project validate --json`.
+4. Symlink `AGENTS.md`, add `knowledge.md`, lessons (`runweld project lesson add`), optional `0600` secrets (`runweld project secrets --init`), and watch in `runweld ui`.
 
 See [worktree paths](../../../references/WORKFLOW-PATHS.md).

@@ -2,9 +2,9 @@
   <img src="docs/runweld-wordmark.svg" width="280" alt="Runweld">
 </h1>
 
-<p align="center"><strong>Agent Factory Management System (AFMS) for software development</strong></p>
+<p align="center"><strong>Work in your terminal. Watch your factory.</strong></p>
 
-<p align="center">Runweld coordinates coding agents across Git repositories. You approve the plan and decide what gets merged.</p>
+<p align="center">The engine drives the workflow. The human makes decisions. The dashboard shows the truth.</p>
 
 <p align="center">
   <a href="https://github.com/bmox0/runweld/actions/workflows/ci.yml"><img src="https://github.com/bmox0/runweld/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
@@ -22,65 +22,75 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ui/build-dark.png">
-  <img src="docs/ui/build-light.png" alt="The report search workspace shows manager chat, two parallel build phases and the checks and commit for tag matching.">
+  <img src="docs/ui/build-light.png" alt="The report search workspace shows parallel build phases, checks, and commits in the read-only Runweld dashboard.">
 </picture>
 
 ## What is Runweld?
 
-Runweld is a local CLI and dashboard for managing one or more agent factories. A **factory** groups projects that share agent settings and instructions. Runweld supports **Codex**, **OpenCode**, and **Antigravity**.
+Runweld is a terminal-first **Agent Factory Management System (AFMS)** with a strictly **read-only observatory dashboard** (`runweld ui`). A **factory** groups Git repositories that share agent settings, profiles, and institutional knowledge — with **zero files written inside your target repositories**. Runweld supports **Codex**, **OpenCode**, and **Antigravity**.
 
-You describe a task and review the plan. Runweld checks for overlapping file assignments before agents start work in parallel. A separate agent reviews the changes against the plan. Required checks must pass before final approval.
+You work in your native AI terminal through the global `/runweld` skill. Your agent explores the repo and settles requirements with durable state during **Grill** and optional **Prototype**; once confirmed, the **Runweld Engine** takes over detached in **Herdr** (`hc`) to draft the spec, compile the plan, run parallel build phases, verify checks and E2E cases, run independent code review and a fresh Judge verdict, and land clean commits. You make every approval decision in your terminal and inspect diffs, prototypes, and screenshots in `runweld ui`.
 
 ## Quick start
 
-Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting.
+Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting; install [Herdr](https://herdr.dev) (`hc`) for live persistent terminal tabs (or let Runweld fall back to detached background processes automatically).
 
-### Install and open the dashboard
+### 1. Install Runweld and the `/runweld` skill
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bmox0/runweld/main/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
+runweld skills install
+```
+
+If a new terminal can't find `runweld`, add the `export` line to your shell startup file.
+
+### 2. Onboard a factory and repository
+
+Open your native AI terminal inside a local Git repository and run:
+
+```text
+/runweld onboard
+```
+
+Your agent probes installed runners and real models (`runweld tools models <provider>`), asks which factory to create or reuse, verifies your build and test commands locally, links `<factory>/projects/<slug>/AGENTS.md`, and saves `project.toml` outside the repository.
+
+<details>
+<summary>Direct CLI factory and project setup</summary>
+
+To configure everything directly from your shell (replace `codex` and `gpt-5.4` with any model from `runweld tools models <provider>`):
+
+```sh
+runweld tools check
+runweld tools models codex
+runweld factory init personal \
+  --primary-provider codex --primary-model gpt-5.4 \
+  --secondary-provider codex --secondary-model gpt-5.4-mini
+runweld project onboard --factory personal
+```
+
+</details>
+
+### 3. Start and drive a task
+
+From your native AI terminal, describe what you want to build (or add `--bug` for a bug reproduction):
+
+```text
+/runweld Let users search reports by title, owner, or tag.
+```
+
+1. **Clarify with durable state:** your agent runs Grill (and an optional Prototype), persisting every question, answer, decision, and `handoff.md` into Runweld so you can resume seamlessly in any fresh terminal (`/runweld resume <id>`).
+2. **Hand off to the Engine in Herdr:** approving or skipping Prototype with `--detach` launches the Runweld Engine in Herdr (`hc`) to draft `spec.md` and, after your approval, compile `plan.md`.
+3. **Approve the plan and run:** approving the plan (`runweld approve report-search --revision <rev> --detach`) drives parallel build phases, checks, review, E2E verification, fresh Judge verdict, and commit landing autonomously until `human-gate`.
+4. **Pause or resume cleanly:** stop a single task's live execution at any time with `runweld stop report-search` (leaves sibling tasks untouched and moves the task to `Idle`) and resume later with `runweld run report-search --detach`.
+
+### 4. Watch the read-only dashboard
+
+```sh
 runweld ui
 ```
 
-The dashboard opens in the browser. If a new terminal can't find `runweld`, add the `export` line to the shell startup file.
-
-### Connect a repository
-
-Start with one factory for your personal projects.
-
-1. Click **Add factory**, name it `personal`, and click **Create factory**.
-2. Click the gear next to `personal` and open **Agents**. Choose a provider and model for **Primary** (planning) and **Secondary** (implementation). Both can use the same model. Click **Save factory defaults**.
-3. Click **Add repository** and select a local Git repository.
-4. In project settings, open **Checks & finish**. Confirm the target branch and test commands. If **Required checks** is empty, enter the project's test command and click **Save changes**.
-
-### Start a task
-
-Click **New task** and describe the desired behavior in **Goal**.
-
-> Let users search reports by title, owner, or tag.
-
-Click **Create task**. In the task chat, ask the planner to explore the code and clarify the requirements. For report search, decide whether a report must match all selected tags or just one.
-
-Review and approve the specification. Once the plan is ready, check which files the agents will change and how they'll test the result. Click **Approve plan & run** to start the build.
-
-<details>
-<summary>Terminal setup and first task</summary>
-
-To skip the dashboard, run these commands from the root of a Git repository after installation. This example uses Codex for both roles. Replace `gpt-5.4` if needed.
-
-```sh
-runweld factory init personal \
-  --primary-provider codex --primary-model gpt-5.4 \
-  --secondary-provider codex --secondary-model gpt-5.4
-runweld project onboard --factory personal
-runweld task start report-search --goal "Let users search reports by title, owner, or tag."
-runweld session report-search
-```
-
-Discuss the task in the session. Use `/approve` at each checkpoint. After approving the plan, enter `/run` to start the build.
-
-</details>
+The loopback-only (`127.0.0.1`) observatory opens in your browser so you can track every task, preview HTML prototypes, read review guides, and inspect side-by-side diffs while keeping all control in your terminal.
 
 ## How Runweld works
 
@@ -88,17 +98,17 @@ Each **factory** manages a set of **projects**. Each project links to a Git repo
 
 ![Three factories branch into six projects and twelve tasks. Each task shows its current stage or outcome.](docs/factory-overview.png)
 
-One dashboard manages all your factories. You can choose different agents and models for Work and Personal. Within Work, Reports and Accounts share those defaults but each project keeps its own test commands.
+One observatory monitors all your factories. You can choose different agents and models for Work and Personal. Within Work, Reports and Accounts share those defaults while each project keeps its own test commands.
 
-Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and Git worktree, leaving your original working directory free.
+Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and isolated Git worktree, leaving your original working directory clean. Every task reports one of six canonical states across the CLI and dashboard: **Waiting on you**, **Running**, **Blocked**, **Idle**, **Completed**, or **Cancelled**.
 
 ## Runweld UI
 
-Run `runweld ui` to see projects across factories. Select **Waiting on you** to find tasks that need a decision. The screenshots use sample data.
+Run `runweld ui` to open the strictly read-only observatory across all factories. Filter by **Waiting on you** to spot tasks that need a terminal decision. The screenshots use sample data.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ui/projects-dark.png">
-  <img src="docs/ui/projects-light.png" alt="All Projects groups six repositories by factory and shows how many tasks are waiting, in progress or completed in each one.">
+  <img src="docs/ui/projects-light.png" alt="All Projects groups six repositories by factory and shows how many tasks are waiting, running or completed in each one.">
 </picture>
 
 <details>
@@ -121,7 +131,7 @@ Run `runweld ui` to see projects across factories. Select **Waiting on you** to 
 
 </details>
 
-Open a task and select a phase to see its checks and commits. Click a commit to compare the changes side by side. During a run, ask the manager in chat about progress or blockers.
+Open a task to inspect its live stage, phase dependency graph, checks, sandboxed HTML prototypes, E2E screenshots, and side-by-side commit diffs (with `.patch` download). Because the dashboard is read-only (`GET`/`HEAD` only), all approvals, stops, and merges happen explicitly in your terminal.
 
 ## Workflow
 
@@ -129,13 +139,13 @@ Open a task and select a phase to see its checks and commits. Click a commit to 
 
 | Stage | Diagram | What happens |
 | --- | :---: | --- |
-| **Grill & Prototype** | [<img src="docs/workflow-stages/grill-and-prototype.png" width="540" alt="From code research and questions to an optional prototype">](docs/workflow-stages/grill-and-prototype.png) | The planner clarifies the goal. Explore a feature with an optional prototype, or reproduce a bug. |
-| **Spec & Plan** | [<img src="docs/workflow-stages/spec-and-plan.png" width="540" alt="Specification and plan approval before the build">](docs/workflow-stages/spec-and-plan.png) | Agree on the expected behavior, then review which files will change and how to test the result. |
-| **Build** | [<img src="docs/workflow-stages/build.png" width="540" alt="Independent phases run in parallel before dependent work starts">](docs/workflow-stages/build.png) | Agents work in parallel. Dependent phases start once the earlier checks pass. |
-| **Review & Judge** | [<img src="docs/workflow-stages/review-and-judge.png" width="540" alt="Code review, fixes and verification lead to a verdict">](docs/workflow-stages/review-and-judge.png) | Agents review the code, fix defects, and run tests. An independent judge checks the results. |
-| **Human Gate & Finish** | [<img src="docs/workflow-stages/human-gate-and-finish.png" width="540" alt="From reviewable commits to acceptance and merge">](docs/workflow-stages/human-gate-and-finish.png) | Follow the review guide and inspect the commits. Request changes or click **Accept**. |
+| **Grill & Prototype** | [<img src="docs/workflow-stages/grill-and-prototype.png" width="540" alt="From code research and questions to an optional prototype">](docs/workflow-stages/grill-and-prototype.png) | Your native agent clarifies the goal with durable Q&A and an optional throwaway prototype, or reproduces a bug. |
+| **Spec & Plan** | [<img src="docs/workflow-stages/spec-and-plan.png" width="540" alt="Specification and plan approval before the build">](docs/workflow-stages/spec-and-plan.png) | The Engine drafts expected behavior and an execution plan; you review and approve in your terminal (`runweld approve <id> --detach`). |
+| **Build** | [<img src="docs/workflow-stages/build.png" width="540" alt="Independent phases run in parallel before dependent work starts">](docs/workflow-stages/build.png) | Detached Herdr workers execute independent phases in parallel; dependent phases start once earlier checks pass. |
+| **Review & Judge** | [<img src="docs/workflow-stages/review-and-judge.png" width="540" alt="Code review, fixes and verification lead to a verdict">](docs/workflow-stages/review-and-judge.png) | Agents run checks, review code, fix defects, and verify E2E cases. A fresh primary Judge checks the results. |
+| **Human Gate & Finish** | [<img src="docs/workflow-stages/human-gate-and-finish.png" width="540" alt="From reviewable commits to acceptance and merge">](docs/workflow-stages/human-gate-and-finish.png) | Inspect the review guide, screenshots, and diffs in `runweld ui`, then accept or request a round from your terminal. |
 
-After acceptance, click **Merge / Apply** to merge the task branch locally without pushing. For pull requests, choose `merge-request` in **Checks & finish** before creating the task.
+After terminal acceptance (`runweld approve <id> --revision <rev>`), run `runweld finish apply <id>` to merge the task branch locally without pushing. For pull requests, set `how = "merge-request"` in `[finish]` inside `project.toml` before creating the task.
 
 <details>
 <summary>Agent roles and handoffs</summary>

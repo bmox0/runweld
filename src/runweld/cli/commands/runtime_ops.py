@@ -1,21 +1,24 @@
-"""CLI commands for autonomous execution (`runweld run`), headless sessions (`session`/`approve`/`skip`/`handoff`), and CLI runner inspection (`runweld tools`)."""
+"""CLI commands for autonomous execution (`runweld run`, `stop`), checkpoints (`approve`/`skip`/`handoff`), profiles, and CLI runner inspection (`runweld tools`)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from pathlib import Path
+import signal
 from typing import Any
 
+from runweld.engine.herdr import hc_status, hc_stop_terminal, launch_detached_run, notify_herdr
 from runweld.engine.machine import record_history, require_active_task, require_registered
-from runweld.engine.runner import TaskOrchestrator
+from runweld.engine.runner import TaskOrchestrator, synthesize_deterministic_handoff
+from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
 from runweld.factory.config import DEFAULT_RETENTION_DAYS, factory_retention_days
 from runweld.factory.models import FactoryRef, TaskRef, validate_slug
 from runweld.runners import DEFAULT_REGISTRY, test_runner_connection
 from runweld.state import db
-from runweld.state.schema import EXECUTOR_ROLES, require_single_line, validate_executors
+from runweld.state.schema import EXECUTOR_ROLES, require_nonempty, require_single_line, validate_executors
 from runweld.state.store import (
     load_state,
     mutate_state,
@@ -73,90 +76,13 @@ def _make_orchestrator(args: Any, *, quiet: bool = False) -> TaskOrchestrator:
     return orch
 
 
-def _collect_open_questions(state: dict[str, Any]) -> list[str]:
-    questions: list[str] = []
-    stage = state.get("stage")
-    discovery = state.get("discovery") or {}
-    if stage == "grill":
-        bucket = discovery.get("bug" if state.get("bug") else "grill") or {}
-        for q in bucket.get("questions") or []:
-            if isinstance(q, str) and q.strip():
-                questions.append(q.strip())
-    elif stage == "prototype":
-        bucket = discovery.get("prototype") or {}
-        for q in bucket.get("questions") or []:
-            if isinstance(q, str) and q.strip():
-                questions.append(q.strip())
-    pending = (state.get("judge") or {}).get("pending_question")
-    if isinstance(pending, str) and pending.strip():
-        questions.append(pending.strip())
-    elif isinstance(pending, dict):
-        text = pending.get("text") or pending.get("question")
-        if isinstance(text, str) and text.strip():
-            questions.append(text.strip())
-    return questions
-
-
-def _print_session_turn(tref: TaskRef, res: dict[str, Any], *, in_repl: bool = False) -> None:
-    reply = res.get("reply")
-    if reply:
-        print(reply)
-    if not res.get("ok") and res.get("error"):
-        print(f"Error: {res['error']}")
-
-    stage = res.get("stage") or "-"
-    channel = res.get("channel")
-    tag = f"stage={stage}" + (f" · channel={channel}" if channel else "")
-    print(f"[{tag}]")
-
-    questions = res.get("questions") or []
-    if questions:
-        print("Open questions:")
-        for q in questions:
-            print(f"  - {q}")
-
-    if res.get("ready_for_approval"):
-        if in_repl:
-            print(f"Ready for approval — run `/approve` (or `runweld approve {tref.task_id}`).")
-        else:
-            print(f"Ready for approval — run `runweld approve {tref.task_id}`")
-
-
-def _print_status(tref: TaskRef) -> dict[str, Any]:
-    state = load_state(tref)
-    print(
-        f"Task: {tref.project.slug}/{tref.task_id} · stage={state['stage']} · status={state['status']} · branch={state.get('branch') or '-'}"
-    )
-    questions = _collect_open_questions(state)
-    if questions:
-        print(f"Open questions ({len(questions)}):")
-        for q in questions:
-            print(f"  - {q}")
-    blocker = state.get("build_blocker")
-    if blocker:
-        if isinstance(blocker, dict):
-            summary = blocker.get("reason") or blocker.get("message") or json.dumps(blocker, ensure_ascii=False)
-        else:
-            summary = str(blocker)
-        print(f"Build blocker: {summary}")
-    phases = (state.get("plan") or {}).get("phases") or []
-    if phases:
-        done = sum(1 for p in phases if p.get("status") == "done")
-        active = sum(1 for p in phases if p.get("status") in ("in progress", "in-progress", "active", "running"))
-        print(f"Phases: {done}/{len(phases)} done" + (f", {active} active" if active else ""))
-        for p in phases:
-            num = p.get("number") or p.get("n") or p.get("id") or "?"
-            st = p.get("status") or "pending"
-            title = p.get("title") or p.get("name") or ""
-            print(f"  P{num} [{st}] {title}".rstrip())
-    return state
-
-
 def cmd_tools_check(args: Any) -> int:
     probes = asyncio.run(DEFAULT_REGISTRY.probe_all())
+    herdr = hc_status()
     payload = {
         "tools": [p.to_dict() for p in probes],
         "runners": DEFAULT_REGISTRY.describe_all(),
+        "herdr": herdr,
     }
     lines = ["Runweld tools & runners:"]
     for p in probes:
@@ -164,7 +90,53 @@ def cmd_tools_check(args: Any) -> int:
         ver = f" ({p.version})" if p.version else ""
         loc = p.path or p.error or ""
         lines.append(f"  {p.name:<10} [{status:<7}] {loc}{ver}")
+    h_status = "OK" if (herdr["available"] and herdr["server_running"]) else ("STOPPED" if herdr["available"] else "MISSING")
+    h_detail = herdr["path"] if herdr["available"] else herdr["error"]
+    if herdr["available"] and not herdr["server_running"] and herdr["error"]:
+        h_detail = f"{herdr['path']} ({herdr['error']})"
+    lines.append(f"  {'herdr':<10} [{h_status:<7}] {h_detail}")
     return _emit(payload, as_json=args.json, lines=lines)
+
+
+def cmd_tools_models(args: Any) -> int:
+    norm = DEFAULT_REGISTRY.normalize(args.provider)
+    runner = DEFAULT_REGISTRY.get(norm)
+    if runner is None:
+        raise RunweldError(
+            "unknown-provider",
+            f"unknown provider {args.provider!r}",
+            f"available: {', '.join(DEFAULT_REGISTRY.list_names())}",
+        )
+    res = asyncio.run(runner.list_models())
+    provider_name = str(res.get("provider") or norm)
+    source = str(res.get("source") or "unknown")
+    default_model = str(res.get("default_model") or "")
+    models = res.get("models") if isinstance(res.get("models"), list) else []
+
+    if not res.get("ok"):
+        lines = [
+            f"Models for {provider_name} (source: {source}): FAILED",
+            *(["  error: " + str(res["error"])] if res.get("error") else []),
+        ]
+    elif not models:
+        lines = [f"Models for {provider_name} (source: {source}): (none)"]
+    else:
+        id_w = max(len("MODEL"), *(len(str(m.get("id") or "")) for m in models))
+        name_w = max(len("NAME"), *(len(str(m.get("name") or m.get("id") or "")) for m in models))
+        eff_strs = [", ".join(str(e) for e in (m.get("efforts") or [])) or "-" for m in models]
+        eff_w = max(len("EFFORTS"), *(len(s) for s in eff_strs))
+        lines = [
+            f"Models for {provider_name} (source: {source}):",
+            f"  {'MODEL':<{id_w}}  {'NAME':<{name_w}}  {'EFFORTS':<{eff_w}}  DEFAULT",
+        ]
+        for m, eff_str in zip(models, eff_strs):
+            mid = str(m.get("id") or "")
+            mname = str(m.get("name") or mid)
+            marker = "*" if (default_model and mid == default_model) else ""
+            lines.append(f"  {mid:<{id_w}}  {mname:<{name_w}}  {eff_str:<{eff_w}}  {marker}".rstrip())
+
+    _emit(res, as_json=bool(getattr(args, "json", False)), lines=lines)
+    return 0 if res.get("ok") else 1
 
 
 def cmd_tools_test(args: Any) -> int:
@@ -186,121 +158,128 @@ def cmd_tools_test(args: Any) -> int:
     return code if res.get("ok") else 1
 
 
+async def _drive_with_signals(
+    orch: TaskOrchestrator,
+    tref: TaskRef,
+    *,
+    grant_round: bool = False,
+    clear_blocker: bool = False,
+) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    cancel = asyncio.Event()
+    installed: list[int] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, cancel.set)
+            installed.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+    try:
+        return await orch.drive_task(
+            tref,
+            cancel_event=cancel,
+            grant_round=grant_round,
+            clear_blocker=clear_blocker,
+        )
+    finally:
+        for sig in installed:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+
+
 def cmd_run(args: Any) -> int:
     tref = _resolve_task(args)
-    orch = _make_orchestrator(args)
+    grant_round = bool(getattr(args, "grant_round", False))
+    clear_blocker = bool(getattr(args, "clear_blocker", False))
+    if getattr(args, "detach", False):
+        res = launch_detached_run(
+            tref,
+            via=getattr(args, "via", "auto") or "auto",
+            max_parallel=getattr(args, "max_parallel", 3) or 3,
+            runner_bins=_parse_runner_bins(args),
+            grant_round=grant_round,
+        )
+        loc = f"herdr `{res['herdr_terminal']}`" if res.get("herdr_terminal") else f"pid {res.get('pid')}"
+        lines = [
+            f"Detached run for `{tref.task_id}`: outcome={res['outcome']} · via={res.get('via', '-')} ({loc})",
+            *(["  log: " + res["log_path"]] if res.get("log_path") else []),
+            *(["  error: " + res["error"]] if res.get("error") else []),
+        ]
+        _emit(res, as_json=args.json, lines=lines)
+        return 0 if res.get("ok") else 1
 
-    res = asyncio.run(orch.drive_task(tref))
+    orch = _make_orchestrator(args)
+    res = asyncio.run(
+        _drive_with_signals(
+            orch,
+            tref,
+            grant_round=grant_round,
+            clear_blocker=clear_blocker,
+        )
+    )
+    if res.get("outcome") in ("waiting_human", "failed"):
+        sound = "request" if res.get("outcome") == "waiting_human" else "done"
+        body = res.get("reason") or res.get("error") or f"Stage: {res.get('stage')}"
+        notify_herdr(f"Runweld · {tref.task_id}", str(body), sound=sound)
     lines = [
-        f"Run finished for `{tref.task_id}`: outcome={res['outcome']} · stage={res['stage']} · status={res['status']}",
+        f"Run finished for `{tref.task_id}`: outcome={res['outcome']} · state={res.get('state') or res['status']} · stage={res['stage']}",
+        *(["  reason: " + res["reason"]] if res.get("reason") else []),
+        *(["  revision: " + res["revision"]] if res.get("revision") else []),
+        *(["  next: " + res["next_action"]] if res.get("next_action") else []),
         *(["  error: " + res["error"]] if res.get("error") else []),
     ]
     _emit(res, as_json=args.json, lines=lines)
     return 0 if res["ok"] else 1
 
 
-def cmd_session(args: Any) -> int:
+def cmd_stop(args: Any) -> int:
     tref = _resolve_task(args)
-
-    if args.message is not None:
-        orch = _make_orchestrator(args)
-        res = asyncio.run(orch.session_turn(tref, args.message))
-        if args.json:
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-        else:
-            _print_session_turn(tref, res, in_repl=False)
-        return 0 if res.get("ok") else 1
-
-    if args.json:
-        raise RunweldError("missing-message", "`runweld session --json` requires `-m TEXT`")
-
-    orch = _make_orchestrator(args)
-    state = load_state(tref)
-    print(f"Runweld session · {tref.project.slug}/{tref.task_id} · stage={state['stage']} · branch={state.get('branch') or '-'}")
-    print("Commands: /approve [words], /skip [reason], /handoff, /run, /status, /quit")
-
-    while True:
-        state = load_state(tref)
-        stage = state["stage"]
-        try:
-            raw = input(f"[{stage}]> ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-
-        line = raw.strip()
-        if not line:
-            continue
-        if line in ("/quit", "/exit"):
-            return 0
-        if line == "/status":
-            _print_status(tref)
-            continue
-        if line == "/handoff":
-            try:
-                res = asyncio.run(orch.generate_handoff(tref, reason="manual"))
-            except RunweldError as exc:
-                print(f"Error ({exc.code}): {exc.message}")
-                continue
-            if res.get("ok"):
-                print(f"Handoff written: {res.get('path')}")
-                if res.get("summary"):
-                    print(res["summary"])
-            else:
-                print(f"Handoff failed: {res.get('error') or 'unknown error'}")
-            continue
-        if line == "/skip" or line.startswith("/skip "):
-            words = line[len("/skip"):].strip() or "Skipped"
-            try:
-                res = asyncio.run(orch.skip_stage(tref, reason=words, by="Human", words=words))
-            except RunweldError as exc:
-                print(f"Error ({exc.code}): {exc.message}")
-                continue
-            print(f"Skipped `{res.get('skipped_stage')}` -> stage={res.get('stage')}")
-            continue
-        if line == "/approve" or line.startswith("/approve "):
-            words = line[len("/approve"):].strip() or "Approved"
-            try:
-                res = asyncio.run(orch.approve_stage(tref, by="Human", words=words, auto_run=False))
-            except RunweldError as exc:
-                print(f"Error ({exc.code}): {exc.message}")
-                continue
-            new_stage = res.get("stage")
-            print(f"Approved `{res.get('approved_stage')}` -> stage={new_stage}")
-            ho = res.get("handoff")
-            if isinstance(ho, dict) and ho.get("path"):
-                print(f"  handoff: {ho['path']}")
-            if new_stage == "build":
-                print("Run /run to start autonomous build -> review -> judge -> land.")
-            continue
-        if line == "/run":
-            try:
-                res = asyncio.run(orch.drive_task(tref))
-            except RunweldError as exc:
-                print(f"Error ({exc.code}): {exc.message}")
-                continue
-            print(f"Run finished: outcome={res.get('outcome')} · stage={res.get('stage')} · status={res.get('status')}")
-            if res.get("error"):
-                print(f"  error: {res['error']}")
-            continue
-
-        try:
-            res = asyncio.run(orch.session_turn(tref, line))
-        except RunweldError as exc:
-            print(f"Error ({exc.code}): {exc.message}")
-            continue
-        _print_session_turn(tref, res, in_repl=True)
+    stop_res = db.stop_task_processes(tref.pk, on_herdr_stop=hc_stop_terminal)
+    st = load_state(tref)
+    disp = classify_task_status(tref, st)
+    payload = {
+        "ok": not bool(stop_res["still_alive"]),
+        "project": tref.project.key,
+        "id": tref.task_id,
+        "task_uid": tref.full_id,
+        "stage": st["stage"],
+        "status": st["status"],
+        "state": disp["state"],
+        "reason": disp["reason"],
+        **stop_res,
+    }
+    if stop_res["stopped"]:
+        lines = [
+            f"Stopped running execution for `{tref.task_id}` (stage={st['stage']}, state={disp['label']}).",
+            f"Resume later with `runweld run {tref.task_id} --detach`.",
+        ]
+    elif stop_res["cleaned_stale"]:
+        lines = [
+            f"No live process for `{tref.task_id}`; cleaned {stop_res['cleaned_stale']} stale attempt record(s).",
+            f"State: {disp['label']} — {disp['reason']}",
+        ]
+    else:
+        lines = [f"No live run active for `{tref.task_id}` (stage={st['stage']}, state={disp['label']})."]
+    if stop_res["still_alive"]:
+        lines.append(f"Warning: process(es) still alive: {stop_res['still_alive']}")
+    _emit(payload, as_json=args.json, lines=lines)
+    return 0 if payload["ok"] else 1
 
 
 def cmd_approve(args: Any) -> int:
     tref = _resolve_task(args)
     orch = _make_orchestrator(args)
+    no_auto = bool(getattr(args, "no_auto", False))
+    detach = bool(getattr(args, "detach", False))
+    auto_advance = (not no_auto) or bool(getattr(args, "run", False))
     res = asyncio.run(
         orch.approve_stage(
             tref,
             by=args.by,
             words=args.words,
-            auto_run=bool(args.run),
+            auto_run=auto_advance and not detach,
             none=bool(args.none),
             reason=args.reason,
             artifact=args.artifact,
@@ -309,6 +288,16 @@ def cmd_approve(args: Any) -> int:
             do_handoff=not bool(args.no_handoff),
         )
     )
+    if res.get("ok") and auto_advance and detach and res.get("stage") in ("spec", "plan", "build", "review", "judge"):
+        det = launch_detached_run(
+            tref,
+            via=getattr(args, "via", "auto") or "auto",
+            max_parallel=getattr(args, "max_parallel", 3) or 3,
+            runner_bins=_parse_runner_bins(args),
+        )
+        res["run"] = det
+        if not det.get("ok"):
+            res["ok"] = False
     lines = [
         f"Approved `{res.get('approved_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}",
     ]
@@ -337,25 +326,81 @@ def cmd_skip(args: Any) -> int:
     by = getattr(args, "by", None) or "Human"
     reason = args.reason
     words = getattr(args, "words", None) or reason
-    res = asyncio.run(orch.skip_stage(tref, reason=reason, by=by, words=words))
+    no_auto = bool(getattr(args, "no_auto", False))
+    detach = bool(getattr(args, "detach", False))
+    auto_advance = not no_auto
+    res = asyncio.run(
+        orch.skip_stage(
+            tref,
+            reason=reason,
+            by=by,
+            words=words,
+            auto_run=auto_advance and not detach,
+        )
+    )
+    if res.get("ok") and auto_advance and detach and res.get("stage") in ("spec", "plan", "build", "review", "judge"):
+        det = launch_detached_run(
+            tref,
+            via=getattr(args, "via", "auto") or "auto",
+            max_parallel=getattr(args, "max_parallel", 3) or 3,
+            runner_bins=_parse_runner_bins(args),
+        )
+        res["run"] = det
+        if not det.get("ok"):
+            res["ok"] = False
     lines = [f"Skipped `{res.get('skipped_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}"]
+    run_res = res.get("run")
+    if isinstance(run_res, dict):
+        lines.append(f"  run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')}")
     _emit(res, as_json=args.json, lines=lines)
     return 0 if res.get("ok") else 1
 
 
 def cmd_handoff(args: Any) -> int:
     tref = _resolve_task(args)
-    orch = _make_orchestrator(args)
-    res = asyncio.run(orch.generate_handoff(tref, reason="manual"))
-    if res.get("ok"):
-        lines = [
-            f"Handoff generated for `{tref.task_id}` (stage={res.get('from_stage')}, count={res.get('handoff_count')})",
-            *(["  path: " + res["path"]] if res.get("path") else []),
-            *(["  summary: " + res["summary"]] if res.get("summary") else []),
-        ]
-    else:
-        lines = [f"Handoff failed for `{tref.task_id}`: {res.get('error') or 'unknown error'}"]
-    _emit(res, as_json=args.json, lines=lines)
+    custom_markdown: str | None = None
+    raw_text = getattr(args, "text", None)
+    raw_file = getattr(args, "file", None)
+    raw_summary = getattr(args, "summary", None)
+
+    if raw_text is not None and raw_file is not None:
+        raise RunweldError(
+            "conflicting-options",
+            "cannot pass both `--text` and `--file` to `runweld handoff`",
+            "pass either `--text`, `--file`, or neither for deterministic synthesis from task state",
+        )
+    if raw_file is not None:
+        fpath = Path(raw_file).expanduser()
+        if not fpath.is_absolute():
+            for base in (Path.cwd(), tref.task_dir):
+                cand = (base / fpath).resolve()
+                if cand.is_file():
+                    fpath = cand
+                    break
+        if not fpath.is_file():
+            raise RunweldError(
+                "missing-handoff-file",
+                f"handoff file {raw_file!r} does not exist",
+                "pass an existing Markdown file path to `--file`",
+            )
+        custom_markdown = require_nonempty(fpath.read_text(encoding="utf-8"), "--file")
+    elif raw_text is not None:
+        custom_markdown = require_nonempty(raw_text, "--text")
+
+    extra_summary = require_nonempty(raw_summary, "--summary") if raw_summary is not None else None
+
+    res = synthesize_deterministic_handoff(
+        tref,
+        custom_markdown=custom_markdown,
+        extra_summary=extra_summary,
+        reason="manual",
+    )
+    lines = [
+        f"Handoff saved for `{tref.task_id}` (stage={res.get('from_stage')}, count={res.get('handoff_count')})",
+        *(["  path: " + res["path"]] if res.get("path") else []),
+        *(["  summary: " + res["summary"]] if res.get("summary") else []),
+    ]
+    _emit(res, as_json=bool(getattr(args, "json", False)), lines=lines)
     return 0 if res.get("ok") else 1
 
 

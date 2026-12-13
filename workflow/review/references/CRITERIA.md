@@ -38,8 +38,9 @@ declared with no test and no path to it is a Defect too.
 
 ## Conventions
 
-A departure from a written project rule, with the rule cited. Conventions go
-to the judge, who lets one through or orders a round.
+A cited departure from a written project rule. Conventions are blocking: like
+Defects, open Conventions enter the automatic fix loop and block Judge `pass`
+until fixed.
 
 A test for a Done item that a spec rule cites, without that rule's ID in its
 name or title, is one (see `runweld help guide tdd`).

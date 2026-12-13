@@ -64,11 +64,18 @@ with tempfile.TemporaryDirectory() as td:
     ver = run_cli(["--version"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert ver.stdout.strip() == f"runweld {version}", ver.stdout
     h = run_cli(["help"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
-    assert "Base commands (15):" in h.stdout and "Workflow stages (9" in h.stdout
+    assert "Base commands (" in h.stdout and "Workflow stages (9" in h.stdout
+    assert "skills" in h.stdout and "\n  session " not in h.stdout
     assert (rel_root / "prompts" / "implementer-phase.md").is_file()
-    assert (rel_root / "prompts" / "handoff.md").is_file()
     assert (rel_root / "prompts" / "lander.md").is_file()
+    assert (rel_root / "skills" / "runweld" / "SKILL.md").is_file()
     assert (rel_root / "src" / "runweld" / "ui" / "dashboard.html").is_file()
+    inst_home = tmp / "inst-home"
+    inst_home.mkdir()
+    sk_st = json.loads(
+        run_cli(["skills", "status", "--home", str(inst_home), "--json"], cwd=tmp, binary=installed, state_dir=sdir, check=True).stdout
+    )
+    assert sk_st, sk_st
     g = run_cli(["help", "guide", "tdd"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert len(g.stdout) > 100
     r = run_cli(["help", "role", "implementer"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
@@ -123,10 +130,12 @@ with tempfile.TemporaryDirectory() as td:
         with urlopen(url, timeout=5) as response:
             html = response.read()
         html_text = html.decode("utf-8")
-        assert 'lang="en"' in html_text and "Waiting on you" in html_text and "runweld-csrf" in html_text
+        assert 'lang="en"' in html_text and "Waiting on you" in html_text
+        assert "runweld-csrf" not in html_text
+        assert "/api/events" not in html_text
+        assert "EventSource" not in html_text
         assert not re.search(r"[\u0400-\u04ff]", html_text)
-        stripped = re.sub(r'<meta name="runweld-csrf" content="[0-9a-f]+">\n', "", html_text, count=1)
-        assert stripped.encode("utf-8") == (rel_root / "src/runweld/ui/dashboard.html").read_bytes()
+        assert html == (rel_root / "src/runweld/ui/dashboard.html").read_bytes()
         with urlopen(base + "/api/state", timeout=5) as response:
             snap = json.load(response)
             task, = [t for p in snap["projects"] for t in p["tasks"]]

@@ -11,13 +11,6 @@ import tempfile
 
 from v9_helpers import make_repo, run_cli
 
-from runweld.ui.api import (
-    api_add_factory,
-    api_clone_factory,
-    api_init_factory,
-    api_link_project,
-    api_put_factories_root,
-)
 from runweld.ui.snapshot import build_global_snapshot
 
 
@@ -138,39 +131,56 @@ with tempfile.TemporaryDirectory() as td:
         {"slug": "billing-api", "remote": "https://example.com/org/billing-api.git", "linked": False}
     ]
 
-    # Link local checkout on Machine B via UI API
+    # Link local checkout on Machine B via CLI
     (tmp / "machine-b").mkdir(parents=True, exist_ok=True)
     app_b = make_repo(tmp / "machine-b", "billing-api")
     git_run(app_b, "remote", "add", "origin", "https://example.com/org/billing-api.git")
-    linked_res = api_link_project({"factory": "work", "path": str(app_b), "slug": "billing-api"})
-    assert linked_res["project"] == "work/billing-api"
+    linked_res = run_json(["project", "link", "--factory", "work", "--slug", "billing-api"], cwd=app_b)
+    assert linked_res["key"] == "work/billing-api"
 
     snap2, _ = build_global_snapshot()
     work_snap2 = next(f for f in snap2["factories"] if f["name"] == "work")
     assert work_snap2["defined_projects"][0]["linked"] is True
     assert any(p["key"] == "work/billing-api" for p in snap2["projects"])
 
-    # UI API: custom factories_root + api_init_factory + api_clone_factory + api_add_factory
+    # CLI: custom factories_root + factory init (--git/--remote) + factory clone + factory add
     custom_root_b = tmp / "custom-root-b"
-    upd = api_put_factories_root({"path": str(custom_root_b)})
+    upd = run_json(["factory", "root", str(custom_root_b)], cwd=tmp)
     assert Path(upd["factories_root"]).resolve() == custom_root_b.resolve()
     assert upd["source"] == "configured"
 
-    api_inited = api_init_factory({"name": "personal"})
-    assert Path(api_inited["path"]).resolve() == (custom_root_b / "personal").resolve()
+    snap_custom, _ = build_global_snapshot()
+    assert Path(snap_custom["factories_root"]).resolve() == custom_root_b.resolve()
+    assert snap_custom["factories_root_source"] == "configured"
 
-    api_cloned = api_clone_factory({"name": "work-copy", "url": str(work_dir_a), "branch": "main"})
-    assert Path(api_cloned["path"]).resolve() == (custom_root_b / "work-copy").resolve()
+    cli_inited = run_json(
+        ["factory", "init", "personal", "--git", "--remote", "https://example.com/you/personal-factory.git"],
+        cwd=tmp,
+    )
+    personal_dir_b = (custom_root_b / "personal").resolve()
+    assert Path(cli_inited["path"]).resolve() == personal_dir_b
+    assert (personal_dir_b / ".git").is_dir(), "--git must initialize a Git repo in the factory"
+    assert cli_inited.get("git", {}).get("initialized") is True
+    assert cli_inited.get("git", {}).get("remote") == "https://example.com/you/personal-factory.git"
+    rem_proc = subprocess.run(["git", "remote", "get-url", "origin"], cwd=str(personal_dir_b), stdout=subprocess.PIPE, text=True, check=True)
+    assert rem_proc.stdout.strip() == "https://example.com/you/personal-factory.git"
 
-    # Reset factories_root via UI API
-    rst = api_put_factories_root({"reset": True})
+    cli_cloned = run_json(["factory", "clone", "work-copy", str(work_dir_a), "--branch", "main"], cwd=tmp)
+    assert Path(cli_cloned["path"]).resolve() == (custom_root_b / "work-copy").resolve()
+
+    # Reset factories_root via CLI and verify snapshot reflects default root again
+    rst = run_json(["factory", "root", "--reset"], cwd=tmp)
     assert rst["source"] == "default"
 
-    # Existing factory registration via api_add_factory (escape hatch)
+    snap_reset, _ = build_global_snapshot()
+    assert Path(snap_reset["factories_root"]).resolve() == (state_b / "factories").resolve()
+    assert snap_reset["factories_root_source"] == "default"
+
+    # Existing factory registration via `factory add` (escape hatch)
     extra_dir = tmp / "extra-factory"
     run_json(["factory", "init", "tmp-f", str(extra_dir)], cwd=tmp)
     run_json(["factory", "remove", "tmp-f"], cwd=tmp)
-    added = api_add_factory({"name": "extra", "path": str(extra_dir)})
+    added = run_json(["factory", "add", "extra", str(extra_dir)], cwd=tmp)
     assert Path(added["path"]).resolve() == extra_dir.resolve()
 
     # --- Agent help & onboarding guides ---

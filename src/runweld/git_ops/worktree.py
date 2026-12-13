@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
+import sys
 from typing import Any
 
 from runweld.errors import RunweldError
 from runweld.factory.config import read_local_secrets
+from runweld.factory.detect import find_node_modules_dirs
 from runweld.factory.models import ProjectRef, TaskRef
 from runweld.git_ops.verify import current_branch, git, git_common_dir, is_tracked_in_head, norm_rel, require_clean_tree
 from runweld.state import db
@@ -147,12 +150,84 @@ def _ignored_files(tree: Path) -> set[str]:
     return result
 
 
+_JS_LOCKFILES = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
+_PURE_JS_INSTALL_RE = re.compile(
+    r"^\s*(?:npm\s+(?:ci|install|i)|pnpm\s+(?:install|i)|yarn(?:\s+install)?|bun\s+(?:install|i))"
+    r"(?:\s+--[a-z0-9-]+(?:=\S+)?)*\s*$",
+    re.IGNORECASE,
+)
+
+
+def _lockfiles_match(src_root: Path, dst_root: Path) -> bool:
+    found_any = False
+    for name in _JS_LOCKFILES:
+        a = src_root / name
+        b = dst_root / name
+        if not a.is_file() and not b.is_file():
+            continue
+        if a.is_file() != b.is_file():
+            return False
+        found_any = True
+        try:
+            if a.read_bytes() != b.read_bytes():
+                return False
+        except OSError:
+            return False
+    return found_any
+
+
+def clone_worktree_deps(checkout: Path, tree: Path) -> dict[str, Any]:
+    """Copy-on-write clone `node_modules` from `checkout` into `tree` (APFS `cp -cR` on macOS, reflink on Linux)."""
+    src_root = checkout.resolve()
+    dst_root = tree.resolve()
+    if src_root == dst_root or sys.platform == "win32":
+        return {"cloned": [], "expected": 0, "all_cloned": False, "lockfiles_match": False}
+    if sys.platform != "darwin" and not sys.platform.startswith("linux"):
+        return {"cloned": [], "expected": 0, "all_cloned": False, "lockfiles_match": False}
+
+    rel_dirs = find_node_modules_dirs(src_root)
+    if not rel_dirs:
+        return {"cloned": [], "expected": 0, "all_cloned": False, "lockfiles_match": False}
+
+    eligible_dirs = [rel for rel in rel_dirs if (dst_root / rel).parent.is_dir()]
+    if not eligible_dirs:
+        return {"cloned": [], "expected": 0, "all_cloned": False, "lockfiles_match": False}
+
+    cloned: list[str] = []
+    already_present = 0
+    for rel in eligible_dirs:
+        src = src_root / rel
+        dst = dst_root / rel
+        if dst.exists() or dst.is_symlink():
+            already_present += 1
+            continue
+        cmd = ["cp", "-cR", str(src), str(dst)] if sys.platform == "darwin" else ["cp", "-R", "--reflink=auto", str(src), str(dst)]
+        try:
+            proc = subprocess.run(cmd, cwd=str(dst_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            shutil.rmtree(dst, ignore_errors=True)
+            continue
+        if proc.returncode == 0:
+            cloned.append(rel)
+        else:
+            shutil.rmtree(dst, ignore_errors=True)
+
+    all_cloned = bool(eligible_dirs) and (len(cloned) + already_present == len(eligible_dirs))
+    return {
+        "cloned": cloned,
+        "expected": len(eligible_dirs),
+        "all_cloned": all_cloned,
+        "lockfiles_match": all_cloned and _lockfiles_match(src_root, dst_root),
+    }
+
+
 def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
     """Run or preview the configured runtime setup command inside the external task worktree."""
     runtime = (state.get("run") or {}).get("runtime") or {}
     setup_cmd = (runtime.get("setup") or "").strip()
     need_port = bool(runtime.get("port", False))
     need_data = bool(runtime.get("data_dir", False))
+    workspace_mode = str(state.get("workspace") or runtime.get("workspace") or "worktree")
 
     alloc = state.setdefault(
         "alloc",
@@ -185,7 +260,7 @@ def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = 
     local_env = secrets.get("env") if isinstance(secrets.get("env"), dict) else {}
     local_env_keys = sorted(str(k) for k in local_env.keys())
 
-    info = {
+    info: dict[str, Any] = {
         "setup_command": setup_cmd or None,
         "already_done": bool(alloc.get("setup_done")),
         "port": port,
@@ -196,9 +271,25 @@ def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = 
     if preview or alloc.get("setup_done"):
         return info
 
-    if setup_cmd:
-        before_ignored = _ignored_files(tree)
-        full_env = {**os.environ, **{str(k): str(v) for k, v in local_env.items()}, **env_vars}
+    before_ignored = _ignored_files(tree)
+    dep_clone: dict[str, Any] = {"cloned": [], "expected": 0, "all_cloned": False, "lockfiles_match": False}
+    if workspace_mode == "worktree" and task_ref.project.checkout.resolve() != tree.resolve():
+        dep_clone = clone_worktree_deps(task_ref.project.checkout, tree)
+        if dep_clone["cloned"]:
+            alloc["cloned_deps"] = list(dep_clone["cloned"])
+            info["cloned_deps"] = list(dep_clone["cloned"])
+
+    skip_pure_install = bool(
+        dep_clone["all_cloned"]
+        and dep_clone["lockfiles_match"]
+        and setup_cmd
+        and _PURE_JS_INSTALL_RE.match(setup_cmd)
+    )
+    if skip_pure_install:
+        info["setup_skipped_reason"] = "dependencies CoW-cloned from checkout and lockfiles match"
+    elif setup_cmd:
+        non_empty_local_env = {str(k): str(v) for k, v in local_env.items() if str(v) != ""}
+        full_env = {**os.environ, **non_empty_local_env, **env_vars}
         proc = subprocess.run(
             setup_cmd,
             shell=True,
@@ -214,10 +305,12 @@ def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = 
                 f"setup command exited {proc.returncode}:\n{proc.stdout.strip()}",
                 "fix the setup issue and rerun `runweld task setup`",
             )
-        after_ignored = _ignored_files(tree)
-        created = sorted(after_ignored - before_ignored)
-        alloc["setup_files"] = created
         info["output"] = proc.stdout
+
+    after_ignored = _ignored_files(tree)
+    created = sorted(after_ignored - before_ignored)
+    if created:
+        alloc["setup_files"] = created
 
     alloc["setup_done"] = True
     info["already_done"] = True

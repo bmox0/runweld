@@ -1,4 +1,4 @@
-"""Strict 24-branch CLI parser (15 base + 9 stages)."""
+"""Strict 25-branch CLI parser (16 base + 9 stages)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 from typing import Any
 
 from runweld import __version__
-from runweld.cli.commands import base, build_review, discovery, factory, judge_finish, runtime_ops, spec_plan
+from runweld.cli.commands import base, build_review, discovery, factory, judge_finish, runtime_ops, skills, spec_plan
 from runweld.cli.help import TreeParser, cmd_help
 from runweld.engine.next_router import cmd_next
 from runweld.ui.server import cmd_ui
@@ -71,8 +71,8 @@ def build_parser() -> TreeParser:
     top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
 
     # =========================================================================
-    # 15 BASE COMMANDS: help, factory, project, next, task, profile, ui, run,
-    #                   tools, session, approve, skip, handoff, prune, update
+    # 16 BASE COMMANDS: help, factory, project, next, task, profile, ui, run,
+    #                   stop, tools, skills, approve, skip, handoff, prune, update
     # =========================================================================
 
     # 1. help
@@ -117,6 +117,8 @@ Examples:
     p_fac_init = s_fac.add_parser("init", help="initialize a factory repository (default: <factories_root>/<name>) and register it")
     p_fac_init.add_argument("name", metavar="NAME", help="lowercase factory name (e.g. work, personal)")
     p_fac_init.add_argument("path", nargs="?", metavar="PATH", help="optional custom path (defaults to <factories_root>/<name>)")
+    p_fac_init.add_argument("--git", action="store_true", help="initialize a Git repository inside the factory directory")
+    p_fac_init.add_argument("--remote", metavar="URL", help="optional Git remote URL (implies --git and configures origin)")
     _add_executor_flags(p_fac_init)
     _add_json(p_fac_init)
     p_fac_init.set_defaults(handler=factory.cmd_factory_init)
@@ -193,11 +195,16 @@ Examples:
     req_g = p_prj_onb.add_mutually_exclusive_group()
     req_g.add_argument("--required-check", action="append", help="mandatory check command (repeatable)")
     req_g.add_argument("--no-required-checks", action="store_true", help="mark no checks mandatory")
-    p_prj_onb.add_argument("--build", help="optional build command")
-    p_prj_onb.add_argument("--port", action=argparse.BooleanOptionalAction, default=None, help="allocate a local port per task")
-    p_prj_onb.add_argument("--data-dir", action=argparse.BooleanOptionalAction, default=None, help="allocate an isolated data_dir per task")
-    p_prj_onb.add_argument("--dev", help="optional dev server command")
-    p_prj_onb.add_argument("--url", help="optional dev server URL")
+    p_prj_onb.add_argument("--build", help="optional informational build command (add to --full-check/--required-check to gate review)")
+    p_prj_onb.add_argument("--port", action=argparse.BooleanOptionalAction, default=None, help="allocate a local port per task (injected as RUNWELD_PORT)")
+    p_prj_onb.add_argument("--data-dir", action=argparse.BooleanOptionalAction, default=None, help="allocate an isolated data_dir per task (injected as RUNWELD_DATA_DIR)")
+    p_prj_onb.add_argument("--workspace", choices=WORKSPACE_MODES, help="default task workspace mode (worktree|branch)")
+    env_g = p_prj_onb.add_mutually_exclusive_group()
+    env_g.add_argument("--env-file", action="append", help="untracked repo-relative env file copied into each worktree (repeatable)")
+    env_g.add_argument("--no-env-files", action="store_true", help="disable copying env files into task worktrees")
+    p_prj_onb.add_argument("--dev", help="optional isolated dev server / app launch command (can use RUNWELD_PORT and RUNWELD_DATA_DIR)")
+    p_prj_onb.add_argument("--url", help="optional dev server URL (empty for non-web/Electron apps)")
+    p_prj_onb.add_argument("--e2e", help="optional E2E/UI verification command or instructions (propagated to run.toml and verifier brief)")
     setup_g = p_prj_onb.add_mutually_exclusive_group()
     setup_g.add_argument("--setup", help="worktree setup command")
     setup_g.add_argument("--no-setup", action="store_true", help="disable worktree setup command")
@@ -229,6 +236,22 @@ Examples:
     p_prj_show.add_argument("-f", "--factory", help="factory name")
     _add_json(p_prj_show)
     p_prj_show.set_defaults(handler=factory.cmd_project_show)
+
+    p_prj_schema = s_prj.add_parser(
+        "schema",
+        help="show complete schema, env vars, inheritance, and field semantics for factory.toml, project.toml, and run.toml",
+    )
+    _add_json(p_prj_schema)
+    p_prj_schema.set_defaults(handler=factory.cmd_project_schema)
+
+    p_prj_val = s_prj.add_parser(
+        "validate",
+        help="validate effective project configuration, AGENTS.md, env_files, checks, runtime, and finish settings",
+    )
+    p_prj_val.add_argument("slug", nargs="?", metavar="PROJECT", help="project slug or <factory>/<slug> (default: cwd)")
+    p_prj_val.add_argument("-f", "--factory", help="factory name")
+    _add_json(p_prj_val)
+    p_prj_val.set_defaults(handler=factory.cmd_project_validate)
 
     p_prj_sec = s_prj.add_parser("secrets", help="inspect or initialize machine-local test credentials file (mode 0600)")
     p_prj_sec.add_argument("slug", nargs="?", metavar="PROJECT", help="project slug or <factory>/<slug> (default: cwd)")
@@ -278,6 +301,10 @@ Examples:
     p_ts.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--profile", default=None, help="Executor profile name from factory.toml")
+    p_ts.add_argument("--auto", action="store_true", help="immediately invoke the engine router after creating the task")
+    p_ts.add_argument("--detach", action="store_true", help="with --auto, launch the run detached (Herdr terminal or background process)")
+    p_ts.add_argument("--via", choices=("auto", "herdr", "process"), default="auto", help="detached runtime backend (default: auto)")
+    p_ts.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_executor_flags(p_ts)
     _add_json(p_ts)
     p_ts.set_defaults(handler=base.cmd_task_start)
@@ -420,16 +447,26 @@ Examples:
     _add_json(p_ui_op)
     p_ui_op.set_defaults(handler=cmd_ui)
 
-    # 8. run (autonomous parallel runner for build -> review -> judge)
-    p_run = top.add_parser("run", help="autonomously drive a task through build, review, and judge until human-gate")
+    # 8. run (autonomous engine across the full task lifecycle until the next human gate)
+    p_run = top.add_parser("run", help="autonomously drive a task through the workflow until the next human gate")
     _add_opt_id(p_run)
     p_run.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
     p_run.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    p_run.add_argument("--detach", action="store_true", help="launch in a detached Herdr terminal (`hc`) or background process")
+    p_run.add_argument("--via", choices=("auto", "herdr", "process"), default="auto", help="detached runtime backend (default: auto)")
+    p_run.add_argument("--grant-round", action="store_true", help="explicitly grant +1 extra auto-round when paused at max_auto_rounds")
+    p_run.add_argument("--clear-blocker", action="store_true", help="explicitly clear a non-round build blocker and resume")
     _add_json(p_run)
     p_run.set_defaults(handler=runtime_ops.cmd_run)
 
-    # 9. tools (inspect and test installed CLI agent runners: agy, codex, opencode)
-    p_tools = top.add_parser("tools", help="inspect and test installed CLI agent runners (agy, codex, opencode)")
+    # 8b. stop (safely stop a live running task without cancelling it)
+    p_stop = top.add_parser("stop", help="safely stop a running task execution without cancelling the task")
+    _add_opt_id(p_stop)
+    _add_json(p_stop)
+    p_stop.set_defaults(handler=runtime_ops.cmd_stop)
+
+    # 10. tools (inspect, list models, and test installed CLI agent runners: agy, codex, opencode)
+    p_tools = top.add_parser("tools", help="inspect, list models, and test installed CLI agent runners (agy, codex, opencode)")
     s_tools = p_tools.add_subparsers(dest="l2", metavar="ACTION", required=False)
     p_tools.set_defaults(handler=runtime_ops.cmd_tools_check)
     _add_json(p_tools)
@@ -438,6 +475,12 @@ Examples:
     _add_json(p_tchk)
     p_tchk.set_defaults(handler=runtime_ops.cmd_tools_check)
 
+    p_tmod = s_tools.add_parser("models", help="list available models and reasoning efforts for a CLI runner")
+    p_tmod.add_argument("provider", help="runner name (agy|codex|opencode)")
+    p_tmod.add_argument("--refresh", action="store_true", help="request a fresh model query")
+    _add_json(p_tmod)
+    p_tmod.set_defaults(handler=runtime_ops.cmd_tools_models)
+
     p_ttest = s_tools.add_parser("test", help="run a minimal read-only connection test against a runner")
     p_ttest.add_argument("provider", help="runner name (agy|codex|opencode)")
     p_ttest.add_argument("--model", help="optional model identifier")
@@ -445,16 +488,54 @@ Examples:
     _add_json(p_ttest)
     p_ttest.set_defaults(handler=runtime_ops.cmd_tools_test)
 
-    # 10. session (interactive single-window REPL or single turn with -m)
-    p_sess = top.add_parser("session", help="interactive single-window task session (REPL or single turn with `-m`)")
-    _add_opt_id(p_sess)
-    p_sess.add_argument("-m", "--message", help="send a single turn message non-interactively")
-    p_sess.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
-    p_sess.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
-    _add_json(p_sess)
-    p_sess.set_defaults(handler=runtime_ops.cmd_session)
+    # 11. skills (install, inspect, or uninstall global `/runweld` agent skill)
+    p_sk = top.add_parser(
+        "skills",
+        help="install, inspect, or uninstall the global `/runweld` skill for AI coding clients",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Supported targets (global user directories — zero target-repo footprint):
+  agents    ~/.agents/skills/runweld          (Codex / OpenCode / Agent Skills spec)
+  codex     $CODEX_HOME/skills/runweld        (or ~/.codex/skills/runweld)
+  claude    ~/.claude/skills/runweld          (Claude Code)
+  agy       ~/.gemini/config/skills/runweld   (Antigravity CLI)
+  opencode  ~/.config/opencode/skills/runweld (OpenCode)
 
-    # 11. approve (checkpoint approval with automatic handoff)
+Examples:
+  runweld skills install                      # auto-detect installed clients + ~/.agents
+  runweld skills install --target all         # install for every supported client
+  runweld skills status                       # verify installed skill versions & hashes
+  runweld skills uninstall --target claude    # remove from one client""",
+    )
+    s_sk = p_sk.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_sk_i = s_sk.add_parser("install", help="install the global `/runweld` skill into detected or selected client directories")
+    p_sk_i.add_argument(
+        "--target",
+        action="append",
+        choices=("auto", "all", "agents", "codex", "claude", "agy", "opencode"),
+        help="target client(s) to install into (repeatable; default: auto)",
+    )
+    p_sk_i.add_argument("--home", help="override home directory (useful for testing)")
+    _add_json(p_sk_i)
+    p_sk_i.set_defaults(handler=skills.cmd_skills_install)
+
+    p_sk_s = s_sk.add_parser("status", help="show installation status and version parity for all supported clients")
+    p_sk_s.add_argument("--home", help="override home directory (useful for testing)")
+    _add_json(p_sk_s)
+    p_sk_s.set_defaults(handler=skills.cmd_skills_status)
+
+    p_sk_u = s_sk.add_parser("uninstall", help="remove the installed global `/runweld` skill from selected client directories")
+    p_sk_u.add_argument(
+        "--target",
+        action="append",
+        choices=("all", "agents", "codex", "claude", "agy", "opencode"),
+        help="target client(s) to uninstall from (repeatable; default: all)",
+    )
+    p_sk_u.add_argument("--home", help="override home directory (useful for testing)")
+    _add_json(p_sk_u)
+    p_sk_u.set_defaults(handler=skills.cmd_skills_uninstall)
+
+    # 12. approve (checkpoint approval with deterministic handoff)
     p_app = top.add_parser(
         "approve",
         help="approve the current stage checkpoint (grill/prototype/spec/plan/human-gate) with automatic handoff",
@@ -467,7 +548,10 @@ Examples:
     p_app.add_argument("--reason", help="rationale (required with --none on `spec`, or summary fallback on `grill`/`prototype`)")
     p_app.add_argument("--artifact", help="artifact path (for `grill bug` or `prototype`)")
     p_app.add_argument("--command", help="reproduction command (for `grill bug`)")
-    p_app.add_argument("--run", action="store_true", help="if approving `plan`, immediately drive autonomous build -> review -> judge -> land")
+    p_app.add_argument("--run", action="store_true", help="continue driving the next stage automatically (default behavior)")
+    p_app.add_argument("--no-auto", action="store_true", help="record approval without automatically advancing the next stage")
+    p_app.add_argument("--detach", action="store_true", help="advance the next stage in a detached Herdr terminal or background process")
+    p_app.add_argument("--via", choices=("auto", "herdr", "process"), default="auto", help="detached runtime backend (default: auto)")
     p_app.add_argument("--no-handoff", action="store_true", help="skip automatic handoff generation")
     p_app.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
     p_app.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
@@ -480,13 +564,21 @@ Examples:
     p_skip.add_argument("--by", default="Human", help="human confirming the skip (default: Human)")
     p_skip.add_argument("--words", default=None, help="human's exact confirmation words (defaults to --reason)")
     p_skip.add_argument("--reason", default="Skipped", help="reason for skipping (default: Skipped)")
+    p_skip.add_argument("--no-auto", action="store_true", help="record skip without automatically advancing the next stage")
+    p_skip.add_argument("--detach", action="store_true", help="advance the next stage in a detached Herdr terminal or background process")
+    p_skip.add_argument("--via", choices=("auto", "herdr", "process"), default="auto", help="detached runtime backend (default: auto)")
+    p_skip.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
+    p_skip.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_skip)
     p_skip.set_defaults(handler=runtime_ops.cmd_skip)
 
-    # 13. handoff (generate handoff.md and reset planner context)
-    p_ho = top.add_parser("handoff", help="generate `<task>/handoff.md` and reset planner context into a fresh session")
+    # 14. handoff (write deterministic durable handoff.md from state or custom text/file)
+    p_ho = top.add_parser("handoff", help="write durable `<task>/handoff.md` from task state (or custom `--text`/`--file`)")
     _add_opt_id(p_ho)
-    p_ho.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    ho_src = p_ho.add_mutually_exclusive_group()
+    ho_src.add_argument("--text", help="custom Markdown handoff content")
+    ho_src.add_argument("--file", help="path to custom Markdown handoff file")
+    p_ho.add_argument("--summary", help="optional short handoff summary")
     _add_json(p_ho)
     p_ho.set_defaults(handler=runtime_ops.cmd_handoff)
 
@@ -521,12 +613,14 @@ Examples:
     _add_json(p_gr_s)
     p_gr_s.set_defaults(handler=discovery.cmd_grill_start)
 
-    p_gr_sv = s_gr.add_parser("save", help="save grill progress and open questions")
+    p_gr_sv = s_gr.add_parser("save", help="save grill progress, settled Q&A, or open questions")
     _add_opt_id(p_gr_sv)
     p_gr_sv.add_argument("--result", help="summary of settled decisions")
-    p_gr_sv.add_argument("--answer", help="answer recorded for cleared question(s)")
+    p_gr_sv.add_argument("--context", help="Markdown context or proposal shown to the human before the question")
+    p_gr_sv.add_argument("--option", action="append", help="choice offered to the human (repeatable)")
+    p_gr_sv.add_argument("--answer", help="answer recorded for `--question` or `--clear-questions`")
     qg = p_gr_sv.add_mutually_exclusive_group()
-    qg.add_argument("--question", action="append", help="record an open human question (repeatable)")
+    qg.add_argument("--question", action="append", help="record an open human question, or settled Q&A when paired with `--answer` (repeatable)")
     qg.add_argument("--clear-questions", action="store_true", help="archive open questions as answered and clear them")
     _add_json(p_gr_sv)
     p_gr_sv.set_defaults(handler=discovery.cmd_grill_save)
@@ -559,12 +653,14 @@ Examples:
     _add_json(p_gb_s)
     p_gb_s.set_defaults(handler=discovery.cmd_grill_bug_start)
 
-    p_gb_sv = s_gb.add_parser("save", help="save bug investigation notes or questions")
+    p_gb_sv = s_gb.add_parser("save", help="save bug investigation notes, settled Q&A, or open questions")
     _add_opt_id(p_gb_sv)
     p_gb_sv.add_argument("--result", help="current hypothesis or findings")
-    p_gb_sv.add_argument("--answer", help="answer recorded for cleared question(s)")
+    p_gb_sv.add_argument("--context", help="Markdown context or proposal shown to the human before the question")
+    p_gb_sv.add_argument("--option", action="append", help="choice offered to the human (repeatable)")
+    p_gb_sv.add_argument("--answer", help="answer recorded for `--question` or `--clear-questions`")
     bqg = p_gb_sv.add_mutually_exclusive_group()
-    bqg.add_argument("--question", action="append", help="open question")
+    bqg.add_argument("--question", action="append", help="record an open question, or settled Q&A when paired with `--answer` (repeatable)")
     bqg.add_argument("--clear-questions", action="store_true", help="archive open questions as answered and clear them")
     _add_json(p_gb_sv)
     p_gb_sv.set_defaults(handler=discovery.cmd_grill_bug_save)
@@ -591,13 +687,15 @@ Examples:
     _add_json(p_pr_s)
     p_pr_s.set_defaults(handler=discovery.cmd_prototype_start)
 
-    p_pr_sv = s_pr.add_parser("save", help="save prototype progress/artifact")
+    p_pr_sv = s_pr.add_parser("save", help="save prototype progress, artifact, settled Q&A, or open questions")
     _add_opt_id(p_pr_sv)
     p_pr_sv.add_argument("--result", help="notes on prototype variants")
-    p_pr_sv.add_argument("--answer", help="answer recorded for cleared question(s)")
+    p_pr_sv.add_argument("--context", help="Markdown context or proposal shown to the human before the question")
+    p_pr_sv.add_argument("--option", action="append", help="choice offered to the human (repeatable)")
+    p_pr_sv.add_argument("--answer", help="answer recorded for `--question` or `--clear-questions`")
     p_pr_sv.add_argument("--artifact", help="path to prototype file")
     pqg = p_pr_sv.add_mutually_exclusive_group()
-    pqg.add_argument("--question", action="append", help="open question")
+    pqg.add_argument("--question", action="append", help="record an open question, or settled Q&A when paired with `--answer` (repeatable)")
     pqg.add_argument("--clear-questions", action="store_true", help="archive open questions as answered and clear them")
     _add_json(p_pr_sv)
     p_pr_sv.set_defaults(handler=discovery.cmd_prototype_save)
@@ -762,13 +860,15 @@ Examples:
 
     p_bd_dc = s_bd.add_parser("decision", help="record a reversible coordinator decision")
     _add_opt_id(p_bd_dc)
-    p_bd_dc.add_argument("--question", required=True)
-    p_bd_dc.add_argument("--from", dest="source", required=True)
-    p_bd_dc.add_argument("--answer", required=True)
-    p_bd_dc.add_argument("--why", required=True)
-    p_bd_dc.add_argument("--cost", required=True)
-    p_bd_dc.add_argument("--phase", type=int)
-    p_bd_dc.add_argument("--by", default="coordinator")
+    p_bd_dc.add_argument("--context", help="problem context, evidence, and affected file paths that prompted the decision")
+    p_bd_dc.add_argument("--question", required=True, help="specific decision question being resolved")
+    p_bd_dc.add_argument("--from", dest="source", required=True, help="originating file, phase, or artifact that raised the question")
+    p_bd_dc.add_argument("--answer", required=True, help="self-contained settled decision statement (not a bare yes/no)")
+    p_bd_dc.add_argument("--words", help="optional verbatim human confirmation words (kept separate from structured --answer)")
+    p_bd_dc.add_argument("--why", required=True, help="rationale explaining why this choice was made")
+    p_bd_dc.add_argument("--cost", required=True, help="cost or effort to reverse this decision later")
+    p_bd_dc.add_argument("--phase", type=int, help="optional build phase number associated with this decision")
+    p_bd_dc.add_argument("--by", default="coordinator", help="decision author (e.g. coordinator, implementer, engine, human)")
     _add_json(p_bd_dc)
     p_bd_dc.set_defaults(handler=build_review.cmd_build_decision)
 
@@ -778,6 +878,10 @@ Examples:
     p_rn_s = s_bd_rn.add_parser("start", help="open a new round from notes, judge verdict, or --conflict")
     _add_opt_id(p_rn_s)
     p_rn_s.add_argument("--conflict", help="merge conflict reason")
+    p_rn_s.add_argument("--run", action="store_true", help="immediately drive the round through review, judge, and land")
+    p_rn_s.add_argument("--detach", action="store_true", help="with --run, launch detached (Herdr terminal or background process)")
+    p_rn_s.add_argument("--via", choices=("auto", "herdr", "process"), default="auto", help="detached runtime backend (default: auto)")
+    p_rn_s.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_rn_s)
     p_rn_s.set_defaults(handler=build_review.cmd_build_round_start)
 
@@ -852,6 +956,7 @@ Examples:
     p_vv_b = s_rv_v.add_parser("brief", help="write verify brief")
     _add_opt_id(p_vv_b)
     p_vv_b.add_argument("--cases", default="", help="comma-separated Done case numbers")
+    p_vv_b.add_argument("--note", help="optional extra context or incremental verification note")
     _add_json(p_vv_b)
     p_vv_b.set_defaults(handler=build_review.cmd_review_verify_brief)
 
@@ -912,6 +1017,10 @@ Examples:
     p_jd_a = s_jd.add_parser("answer", help="explicitly record human answer to a pending judge question")
     _add_opt_id(p_jd_a)
     p_jd_a.add_argument("--text", required=True, help="human's answer")
+    p_jd_a.add_argument("--run", action="store_true", help="immediately resume autonomous execution after recording the answer")
+    p_jd_a.add_argument("--detach", action="store_true", help="with --run, launch detached (Herdr terminal or background process)")
+    p_jd_a.add_argument("--via", choices=("auto", "herdr", "process"), default="auto", help="detached runtime backend (default: auto)")
+    p_jd_a.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_jd_a)
     p_jd_a.set_defaults(handler=judge_finish.cmd_judge_answer)
 

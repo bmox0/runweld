@@ -73,5 +73,21 @@ def record_history(state: dict[str, Any], action: str, detail: str = "") -> None
     )
 
 
+def question_text(item: Any) -> str:
+    """Return the question string from either a structured question dict or a plain value."""
+    if isinstance(item, dict):
+        raw = item.get("question")
+        return raw if isinstance(raw, str) else ("" if raw is None else str(raw))
+    if item is None:
+        return ""
+    return item if isinstance(item, str) else str(item)
+
+
 def has_open_questions(bucket: dict[str, Any]) -> list[str]:
-    return [q for q in bucket.get("questions", []) if isinstance(q, str) and q.strip()]
+    out: list[str] = []
+    for item in bucket.get("questions", []) or []:
+        if isinstance(item, (str, dict)):
+            txt = question_text(item).strip()
+            if txt:
+                out.append(txt)
+    return out

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import tempfile
 from typing import Any
 
 from runweld.runners.base import (
@@ -23,7 +24,9 @@ from runweld.runners.base import (
     terminate_process_group,
 )
 
-_EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh)$")
+_EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
+_EFFORT_LABEL_RE = re.compile(r"\s*\((low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
 _READ_ONLY_TOOLS = frozenset(
     {
         "read_file",
@@ -74,10 +77,87 @@ def agy_model_id(model: str | None, effort: str | None, available: list[str]) ->
     m = model.strip()
     if not m:
         return None
-    if not effort or _EFFORT_SUFFIX_RE.search(m):
+    if _EFFORT_SUFFIX_RE.search(m):
         return m
-    candidate = f"{m}-{effort}"
-    return candidate if (not available or candidate in available) else m
+    if effort:
+        candidate = f"{m}-{effort}"
+        return candidate if (not available or candidate in available) else m
+    if available and m not in available:
+        for pref in ("medium", "high", "low", "xhigh", "max"):
+            candidate = f"{m}-{pref}"
+            if candidate in available:
+                return candidate
+    return m
+
+
+def group_agy_models(
+    raw_models: list[dict[str, Any]],
+    current_model_id: str | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Group agy ACP `availableModels` entries into `(base_id, efforts[])` items."""
+    order: list[str] = []
+    entries: dict[str, dict[str, Any]] = {}
+    cur_id = str(current_model_id or "").strip()
+    cur_base = ""
+    cur_effort = ""
+    if cur_id:
+        m_cur = _EFFORT_SUFFIX_RE.search(cur_id)
+        if m_cur:
+            cur_base = cur_id[: m_cur.start()]
+            cur_effort = m_cur.group(1).lower()
+        else:
+            cur_base = cur_id
+
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("modelId") or "").strip()
+        if not mid:
+            continue
+        raw_name = str(item.get("name") or mid).strip()
+        m_eff = _EFFORT_SUFFIX_RE.search(mid)
+        if m_eff:
+            base_id = mid[: m_eff.start()]
+            eff = m_eff.group(1).lower()
+            clean_name = _EFFORT_LABEL_RE.sub("", raw_name).strip() or base_id
+            if base_id not in entries:
+                order.append(base_id)
+                entries[base_id] = {"id": base_id, "name": clean_name, "efforts": [], "default_effort": ""}
+            if eff not in entries[base_id]["efforts"]:
+                entries[base_id]["efforts"].append(eff)
+        else:
+            if mid not in entries:
+                order.append(mid)
+                entries[mid] = {"id": mid, "name": raw_name, "efforts": [], "default_effort": ""}
+
+    models: list[dict[str, Any]] = []
+    for key in order:
+        ent = entries[key]
+        effs = [e for e in _EFFORT_ORDER if e in ent["efforts"]]
+        for e in ent["efforts"]:
+            if e not in effs:
+                effs.append(e)
+        def_eff = ""
+        if effs:
+            if key == cur_base and cur_effort in effs:
+                def_eff = cur_effort
+            elif "high" in effs:
+                def_eff = "high"
+            elif "medium" in effs:
+                def_eff = "medium"
+            else:
+                def_eff = effs[0]
+        models.append(
+            {
+                "id": ent["id"],
+                "name": ent["name"],
+                "efforts": effs,
+                "default_effort": def_eff,
+            }
+        )
+
+    default_model = cur_base if cur_base in entries else (models[0]["id"] if models else "")
+    return models, default_model
 
 
 def _is_readonly_allowed(tool_call: dict[str, Any]) -> tuple[bool, str]:
@@ -181,10 +261,131 @@ class AgyRunner(BaseRunner):
     name = "agy"
     binary = "agy"
     capabilities = RunnerCapabilities(
-        efforts=("low", "medium", "high", "xhigh"),
+        efforts=("low", "medium", "high", "xhigh", "max"),
         supports_resume=True,
         supports_readonly=True,
     )
+
+    async def list_models(self, binary_override: str | None = None) -> dict[str, Any]:
+        exe = resolve_binary(self.binary, binary_override)
+        if not exe:
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "none",
+                "error": f"`{binary_override or self.binary}` not found in PATH",
+            }
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                exe,
+                "acp",
+                "--disable-telemetry",
+                cwd=tempfile.gettempdir(),
+                env=clean_subprocess_env(),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=STREAM_LIMIT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "acp",
+                "error": f"failed to start agy: {exc}",
+            }
+
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        rpc = _AcpRpc(proc.stdin)
+        stderr_lines: list[str] = []
+
+        async def read_stderr() -> None:
+            while True:
+                line = await read_stream_line(proc.stderr)
+                if not line:
+                    break
+                stderr_lines.append(line.decode("utf-8", "replace").rstrip())
+
+        async def read_stdout() -> None:
+            try:
+                while True:
+                    raw = await read_stream_line(proc.stdout)
+                    if not raw:
+                        break
+                    text = raw.decode("utf-8", "replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        msg = json.loads(text)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(msg, dict) and "id" in msg and "method" not in msg:
+                        rpc.settle(msg)
+            finally:
+                rpc.close("agy acp stdout closed")
+
+        out_task = asyncio.create_task(read_stdout())
+        err_task = asyncio.create_task(read_stderr())
+        try:
+            await rpc.request(
+                "initialize",
+                {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+                },
+                timeout=20.0,
+            )
+            res = await rpc.request(
+                "session/new",
+                {"cwd": tempfile.gettempdir(), "mcpServers": []},
+                timeout=20.0,
+            )
+            models_obj = res.get("models") if isinstance(res.get("models"), dict) else {}
+            raw_models = models_obj.get("availableModels") if isinstance(models_obj.get("availableModels"), list) else []
+            current_id = str(models_obj.get("currentModelId") or "")
+            models, default_model = group_agy_models(raw_models, current_id)
+            if not models:
+                return {
+                    "ok": False,
+                    "provider": self.name,
+                    "models": [],
+                    "default_model": "",
+                    "source": "acp",
+                    "error": "agy returned no available models (make sure you are signed in to agy)",
+                }
+            return {
+                "ok": True,
+                "provider": self.name,
+                "models": models,
+                "default_model": default_model,
+                "source": "acp",
+            }
+        except Exception as exc:
+            tail = "\n".join(stderr_lines[-5:]).strip()
+            if isinstance(exc, asyncio.TimeoutError):
+                msg = tail or "timed out querying agy models"
+            else:
+                msg = str(exc) or tail or "could not query agy models"
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "acp",
+                "error": msg,
+            }
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            await terminate_process_group(proc)
+            await asyncio.gather(out_task, err_task, return_exceptions=True)
 
     async def run(self, req: RunRequest, on_event: EventCallback | None = None) -> RunResult:
         exe = resolve_binary(self.binary, req.binary_override)

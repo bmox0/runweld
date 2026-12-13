@@ -6,11 +6,10 @@ PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 import os
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
 
 from v9_helpers import make_repo, run_cli
 
-from runweld.ui.api import AsyncOrchestratorRuntime, api_get_tools, api_pick_directory
+from runweld.ui.api import api_get_tools
 from runweld.ui.icons import discover_project_icon
 from runweld.ui.snapshot import build_global_snapshot
 
@@ -125,35 +124,17 @@ with tempfile.TemporaryDirectory() as td:
     assert by_slug["backend-api"]["icon_source"] is None
     assert by_slug["backend-api"]["icon_url"] is None
 
-    # 6. api_get_tools returns additive health payload
-    rt = AsyncOrchestratorRuntime()
-    try:
-        tools = api_get_tools(rt)
-        assert "health" in tools
-        assert tools["health"]["api"]["connected"] is True
-        assert tools["health"]["git"]["available"] is True
-        assert tools["health"]["checked_at"]
-    finally:
-        rt.close()
-
-    # 7. api_pick_directory handles user cancellation gracefully
-    class _FakeCancel:
-        returncode = 1
-        stdout = ""
-        stderr = "execution error: User canceled. (-128)"
-
-    with patch("runweld.ui.api.sys.platform", "darwin"), patch("runweld.ui.api.subprocess.run", return_value=_FakeCancel()):
-        res = api_pick_directory()
-        assert res == {"ok": True, "cancelled": True, "path": ""}
-
-    class _FakeOk:
-        returncode = 0
-        stdout = "/tmp/my-repo/\n"
-        stderr = ""
-
-    with patch("runweld.ui.api.sys.platform", "darwin"), patch("runweld.ui.api.subprocess.run", return_value=_FakeOk()):
-        res2 = api_pick_directory()
-        assert res2 == {"ok": True, "cancelled": False, "path": "/tmp/my-repo"}
+    # 6. api_get_tools returns strictly read-only tools, runners, herdr, and health payload
+    tools = api_get_tools()
+    assert isinstance(tools["tools"], list) and tools["tools"]
+    assert [r["name"] for r in tools["runners"]] == ["agy", "codex", "opencode"]
+    assert isinstance(tools["herdr"], dict)
+    assert "health" in tools
+    assert tools["health"]["api"]["connected"] is True
+    assert tools["health"]["api"]["read_only"] is True
+    assert tools["health"]["git"]["available"] is True
+    assert "herdr" in tools["health"]
+    assert tools["health"]["checked_at"]
 
 print("ok")
 PY

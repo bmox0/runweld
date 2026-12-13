@@ -1,4 +1,4 @@
-"""Global loopback-only HTTP + SSE server and daemon CLI for interactive `runweld ui`."""
+"""Strictly read-only loopback-only HTTP server and daemon CLI for `runweld ui`."""
 
 from __future__ import annotations
 
@@ -7,11 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import queue
 import re
-import secrets
 import signal
-import subprocess
 import threading
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -22,29 +19,11 @@ from runweld.factory.models import DEFAULT_UI_PORT, TaskRef
 from runweld.state import db
 from runweld.state.store import infer_task_from_cwd, resolve_project_ref, resolve_task_ref
 from runweld.ui.api import (
-    AsyncOrchestratorRuntime,
-    api_add_factory,
-    api_clone_factory,
-    api_create_task,
     api_get_factory_config,
     api_get_project_config,
     api_get_project_env,
     api_get_project_knowledge,
     api_get_tools,
-    api_init_factory,
-    api_link_project,
-    api_onboard_project,
-    api_pick_directory,
-    api_put_factories_root,
-    api_put_factory_config,
-    api_put_project_config,
-    api_put_project_env,
-    api_put_project_knowledge,
-    api_run_task,
-    api_send_chat,
-    api_stop_task,
-    api_task_action,
-    api_test_tool,
 )
 from runweld.ui.daemon import clear_daemon_meta, daemon_status, start_daemon, stop_daemon, write_daemon_meta
 from runweld.ui.evidence import IMAGE_TYPES, index_evidence, load_ui_task, read_commit_patch
@@ -59,7 +38,6 @@ PREVIEW_POLICY = (
     "img-src data: blob:; font-src data:; media-src data: blob:; frame-src about: data: blob:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 )
-MAX_JSON_BODY = 4 * 1024 * 1024
 
 
 def _is_loopback_host(host_header: str | None) -> bool:
@@ -86,13 +64,6 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
     return False
 
 
-def _inject_csrf_meta(html_bytes: bytes, token: str) -> bytes:
-    tag = f'<meta name="runweld-csrf" content="{token}">'.encode("utf-8")
-    if b"</head>" in html_bytes:
-        return html_bytes.replace(b"</head>", tag + b"\n</head>", 1)
-    return tag + b"\n" + html_bytes
-
-
 def _resolve_api_task(project_key: str | None, task_id: str) -> TaskRef:
     if project_key:
         if "/" not in project_key:
@@ -112,7 +83,7 @@ def _resolve_api_task(project_key: str | None, task_id: str) -> TaskRef:
 
 
 def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
-    """Create a global multi-project ThreadingHTTPServer bound strictly to 127.0.0.1."""
+    """Create a strictly read-only global multi-project ThreadingHTTPServer bound to 127.0.0.1."""
     if port is not None and not (0 <= port <= 65535):
         raise RunweldError(
             "bad-port",
@@ -120,21 +91,10 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             "pass a port between 0 and 65535 or omit `--port` for default",
         )
     bind_port = DEFAULT_UI_PORT if port is None else port
-    runtime = AsyncOrchestratorRuntime()
-    csrf_token = secrets.token_hex(24)
 
     class Server(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
-
-        def __init__(self, *a: Any, **kw: Any) -> None:
-            super().__init__(*a, **kw)
-            self.csrf_token = csrf_token
-            self.runtime = runtime
-
-        def server_close(self) -> None:
-            runtime.close()
-            super().server_close()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -157,7 +117,8 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            if body:
+            head_only = getattr(self, "_head_only", False) or getattr(self, "command", None) == "HEAD"
+            if body and not head_only:
                 self.wfile.write(body)
 
         def _send_json(self, status: int, payload: Any, extra_headers: dict[str, str] | None = None) -> None:
@@ -169,48 +130,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden-host"})
                 return False
             return True
-
-        def _check_mutation_security(self) -> bool:
-            if not self._check_host():
-                return False
-            port_now = self.server.server_port
-            allowed_hosts = {f"127.0.0.1:{port_now}", f"localhost:{port_now}"}
-            allowed_origins = {f"http://{h}" for h in allowed_hosts}
-            host = (self.headers.get("Host") or "").strip()
-            origin = (self.headers.get("Origin") or "").strip()
-            token = (self.headers.get("X-Runweld-Token") or "").strip()
-            if host not in allowed_hosts or origin not in allowed_origins:
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"error": "forbidden-origin", "message": "Mutations require a matching loopback Origin."},
-                )
-                return False
-            if not secrets.compare_digest(token, csrf_token):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"error": "invalid-csrf-token", "message": "Missing or invalid X-Runweld-Token header."},
-                )
-                return False
-            return True
-
-        def _read_json_body(self) -> dict[str, Any]:
-            raw_len = self.headers.get("Content-Length") or "0"
-            try:
-                length = int(raw_len)
-            except ValueError:
-                raise RunweldError("bad-body", "invalid Content-Length") from None
-            if length < 0 or length > MAX_JSON_BODY:
-                raise RunweldError("body-too-large", "request body exceeds size limit")
-            if length == 0:
-                return {}
-            data = self.rfile.read(length)
-            try:
-                parsed = json.loads(data.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise RunweldError("bad-json", f"invalid JSON payload: {exc}") from None
-            if not isinstance(parsed, dict):
-                raise RunweldError("bad-json", "JSON body must be an object")
-            return parsed
 
         def _send_evidence(self, query: str) -> None:
             try:
@@ -279,39 +198,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 headers["Content-Disposition"] = f'attachment; filename="{sha}.patch"'
             self._send_bytes(HTTPStatus.OK, patch, "text/plain; charset=utf-8", headers)
 
-        def _send_sse(self) -> None:
-            q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=256)
-
-            def _push(ev: dict[str, Any]) -> None:
-                try:
-                    q.put_nowait(ev)
-                except queue.Full:
-                    pass
-
-            unsub = runtime.orchestrator.subscribe(_push)
-            try:
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-                self.wfile.write(b"event: connected\ndata: {\"ok\":true}\n\n")
-                self.wfile.flush()
-                while True:
-                    try:
-                        ev = q.get(timeout=15.0)
-                        payload = json.dumps(ev, ensure_ascii=False).encode("utf-8")
-                        self.wfile.write(b"event: runweld\ndata: " + payload + b"\n\n")
-                        self.wfile.flush()
-                    except queue.Empty:
-                        self.wfile.write(b": ping\n\n")
-                        self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return
-            finally:
-                unsub()
-
-        def do_GET(self) -> None:  # noqa: N802
+        def _handle_read(self) -> None:
             if not self._check_host():
                 return
             url = urlparse(self.path)
@@ -321,7 +208,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 if not DASHBOARD_HTML_PATH.is_file():
                     self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"UI dashboard missing", "text/plain; charset=utf-8")
                     return
-                html = _inject_csrf_meta(DASHBOARD_HTML_PATH.read_bytes(), csrf_token)
+                html = DASHBOARD_HTML_PATH.read_bytes()
                 self._send_bytes(
                     HTTPStatus.OK,
                     html,
@@ -332,7 +219,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
 
             if path == "/api/state":
                 payload, etag = build_global_snapshot()
-                payload["running_tasks"] = runtime.running_task_uids()
                 quoted = f'"{etag}"'
                 if _etag_matches(self.headers.get("If-None-Match"), etag):
                     self.send_response(HTTPStatus.NOT_MODIFIED)
@@ -343,13 +229,9 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 self._send_json(HTTPStatus.OK, payload, {"ETag": quoted})
                 return
 
-            if path == "/api/events":
-                self._send_sse()
-                return
-
             if path == "/api/tools":
                 try:
-                    self._send_json(HTTPStatus.OK, api_get_tools(runtime))
+                    self._send_json(HTTPStatus.OK, api_get_tools())
                 except RunweldError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code, "message": exc.message})
                 return
@@ -366,7 +248,9 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             if path == "/api/project/config":
                 try:
                     params = parse_qs(url.query, max_num_fields=3)
-                    self._send_json(HTTPStatus.OK, api_get_project_config(params["project"][0]))
+                    pkey = params["project"][0]
+                    payload = api_get_project_config(pkey)
+                    self._send_json(HTTPStatus.OK, payload)
                 except (KeyError, RunweldError) as exc:
                     msg = exc.message if isinstance(exc, RunweldError) else "missing project"
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "bad-request", "message": msg})
@@ -425,78 +309,39 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not-found"})
 
-        def _handle_mutation(self, method: str) -> None:
-            url = urlparse(self.path)
-            path = url.path
-
-            # Read-only endpoints explicitly reject mutations with 405
-            if path in ("/api/state", "/api/events", "/api/evidence", "/api/commit", "/healthz"):
-                if not self._check_host():
-                    return
-                self._send_json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "method-not-allowed"}, {"Allow": "GET"})
+        def _reject_mutation(self) -> None:
+            self._head_only = False
+            self.close_connection = True
+            if not self._check_host():
                 return
+            self._send_json(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                {
+                    "error": "method-not-allowed",
+                    "message": "Runweld UI is read-only. Run commands from your terminal.",
+                },
+                {"Allow": "GET, HEAD", "Connection": "close"},
+            )
 
-            if not self._check_mutation_security():
-                return
+        def do_GET(self) -> None:  # noqa: N802
+            self._head_only = False
+            self._handle_read()
 
-            try:
-                body = self._read_json_body()
-                if method == "POST" and path == "/api/tools/test":
-                    res = api_test_tool(runtime, body)
-                elif method == "PUT" and path == "/api/settings/factories-root":
-                    res = api_put_factories_root(body)
-                elif method == "POST" and path == "/api/factories/init":
-                    res = api_init_factory(body)
-                elif method == "POST" and path == "/api/factories/clone":
-                    res = api_clone_factory(body)
-                elif method == "POST" and path == "/api/factories/add":
-                    res = api_add_factory(body)
-                elif method == "PUT" and path == "/api/factory/config":
-                    res = api_put_factory_config(body)
-                elif method == "PUT" and path == "/api/project/config":
-                    res = api_put_project_config(body)
-                elif method == "PUT" and path == "/api/project/env":
-                    res = api_put_project_env(body)
-                elif method == "PUT" and path == "/api/project/knowledge":
-                    res = api_put_project_knowledge(body)
-                elif method == "POST" and path == "/api/projects/onboard":
-                    res = api_onboard_project(body)
-                elif method == "POST" and path == "/api/projects/link":
-                    res = api_link_project(body)
-                elif method == "POST" and path == "/api/fs/pick-directory":
-                    res = api_pick_directory(body)
-                elif method == "POST" and path == "/api/tasks":
-                    res = api_create_task(runtime, body)
-                elif method == "POST" and path == "/api/tasks/chat":
-                    res = api_send_chat(runtime, body, manager=False)
-                elif method == "POST" and path == "/api/tasks/manager":
-                    res = api_send_chat(runtime, body, manager=True)
-                elif method == "POST" and path == "/api/tasks/run":
-                    res = api_run_task(runtime, body)
-                elif method == "POST" and path == "/api/tasks/stop":
-                    res = api_stop_task(runtime, body)
-                elif method == "POST" and path == "/api/tasks/action":
-                    res = api_task_action(runtime, body)
-                else:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "not-found"})
-                    return
-                self._send_json(HTTPStatus.OK, res)
-            except RunweldError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code, "message": exc.message, "recovery": exc.fix})
-            except Exception as exc:
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "server-error", "message": str(exc)})
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._head_only = True
+            self._handle_read()
 
         def do_POST(self) -> None:  # noqa: N802
-            self._handle_mutation("POST")
+            self._reject_mutation()
 
         def do_PUT(self) -> None:  # noqa: N802
-            self._handle_mutation("PUT")
+            self._reject_mutation()
 
         def do_DELETE(self) -> None:  # noqa: N802
-            self._handle_mutation("DELETE")
+            self._reject_mutation()
 
         def do_PATCH(self) -> None:  # noqa: N802
-            self._handle_mutation("PATCH")
+            self._reject_mutation()
 
     try:
         server = Server(("127.0.0.1", bind_port), Handler)
@@ -562,7 +407,7 @@ def cmd_ui(args: Any) -> int:
             *(
                 [f"  url: {st['url']} (pid {st['pid']})"]
                 if st["running"]
-                else [f"  start with: runweld ui start"]
+                else ["  start with: runweld ui start"]
             ),
             f"  registry: {fp['factories']} factory(ies), {fp['projects']} project(s), {fp['tasks']} task(s)",
         ]

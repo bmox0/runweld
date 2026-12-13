@@ -12,8 +12,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
+import urllib.request
 
 from v9_helpers import REPO_ROOT, git_run, make_repo, run_cli
 
@@ -25,7 +27,7 @@ from runweld.spec.engine import parse_spec_draft
 from runweld.state import db
 from runweld.state.schema import FINDING_KINDS
 from runweld.state.store import _normalize_run_dict, load_state
-from runweld.ui.api import AsyncOrchestratorRuntime, api_run_task, api_task_action
+from runweld.ui.server import create_ui_server
 from runweld.ui.snapshot import build_global_snapshot
 
 
@@ -132,107 +134,113 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
 """,
     )
 
-    runtime = AsyncOrchestratorRuntime()
-    runtime.orchestrator.binary_overrides["codex"] = str(fake_bg_codex)
-    try:
-        snap, _ = build_global_snapshot()
-        t_snap = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "bg-run")
-        rev = t_snap["plan"]["review_revision"]
-        assert rev
+    orch1 = TaskOrchestrator(binary_overrides={"codex": str(fake_bg_codex)})
+    snap, _ = build_global_snapshot()
+    t_snap = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+    rev = t_snap["plan"]["review_revision"]
+    assert rev
 
-        # Approve plan & auto-run via UI API (exercises start_background -> drive_task!)
-        res = api_task_action(
-            runtime,
-            {"project": "f/app", "task": "bg-run", "action": "plan_approve", "revision": rev, "auto_run": True},
+    # Approve plan with revision & auto-drive implementer -> reviewer -> judge -> lander -> human-gate
+    res = asyncio.run(
+        orch1.approve_stage(
+            tref1,
+            by="Oleg",
+            words="go",
+            revision=rev,
+            auto_run=True,
+            do_handoff=False,
         )
-        assert res["stage"] == "build"
-        assert res.get("auto_started") is True
+    )
+    assert res["ok"] is True and res["approved_stage"] == "plan", res
+    assert res["stage"] == "human-gate", res
 
-        deadline = time.monotonic() + 25.0
-        while time.monotonic() < deadline:
-            st_now = load_state(tref1)
-            if st_now["stage"] == "human-gate" and st_now["human_gate"].get("page"):
-                break
-            time.sleep(0.1)
+    st_hg = load_state(tref1)
+    attempts = db.list_attempts(tref1.pk)
+    assert len(attempts) >= 4, f"expected implementer/reviewer/judge/lander attempts, got {attempts}"
+    assert st_hg["stage"] == "human-gate", f"expected human-gate, got {st_hg['stage']} (attempts={attempts})"
+    assert st_hg["human_gate"].get("page") is not None
+    assert (tref1.task_dir / "guide.md").is_file()
 
-        st_hg = load_state(tref1)
-        attempts = db.list_attempts(tref1.pk)
-        assert len(attempts) >= 4, f"expected implementer/reviewer/judge/lander attempts, got {attempts}"
-        assert st_hg["stage"] == "human-gate", f"expected human-gate, got {st_hg['stage']} (attempts={attempts})"
-        assert st_hg["human_gate"].get("page") is not None
+    # ------------------------------------------------------------------
+    # 2. Feedback #2: Human Gate acceptance MUST bind to page_revision
+    #    (even when HEAD is unchanged and only guide/message changed!)
+    # ------------------------------------------------------------------
+    snap_hg, _ = build_global_snapshot()
+    t_hg = next(t for p in snap_hg["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+    page_rev_a = t_hg["human_gate"]["page"]["revision"]
+    assert page_rev_a
 
-        # ------------------------------------------------------------------
-        # 2. Feedback #2: Human Gate acceptance MUST bind to page_revision
-        #    (even when HEAD is unchanged and only guide/message changed!)
-        # ------------------------------------------------------------------
-        snap_hg, _ = build_global_snapshot()
-        t_hg = next(t for p in snap_hg["projects"] for t in p["tasks"] if t["id"] == "bg-run")
-        page_rev_a = t_hg["human_gate"]["page"]["revision"]
-        assert page_rev_a
+    # Rewrite acceptance page on the SAME HEAD -> new page revision
+    run_cli(["human-gate", "page", "write", "--guide", "## Updated Review Guide\n\nNew instructions.\n"], cwd=tree1, state_dir=sdir1, check=True)
+    snap_hg2, _ = build_global_snapshot()
+    t_hg2 = next(t for p in snap_hg2["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+    page_rev_b = t_hg2["human_gate"]["page"]["revision"]
+    assert page_rev_b != page_rev_a
 
-        # Rewrite acceptance page on the SAME HEAD -> new page revision
-        run_cli(["human-gate", "page", "write", "--guide", "## Updated Review Guide\n\nNew instructions.\n"], cwd=tree1, state_dir=sdir1, check=True)
-        snap_hg2, _ = build_global_snapshot()
-        t_hg2 = next(t for p in snap_hg2["projects"] for t in p["tasks"] if t["id"] == "bg-run")
-        page_rev_b = t_hg2["human_gate"]["page"]["revision"]
-        assert page_rev_b != page_rev_a
+    # Old page_revision A must fail!
+    try:
+        asyncio.run(orch1.approve_stage(tref1, by="Oleg", words="ok", revision=page_rev_a, auto_run=False, do_handoff=False))
+        raise AssertionError("expected stale page_revision refusal")
+    except RunweldError as exc:
+        assert "page-stale" in exc.message
 
-        # Old page_revision A must fail!
+    # Direct on-disk edit to guide.md (without `human-gate page write`) MUST change
+    # snapshot page.revision, set guide_drifted=True, and refuse acceptance via Orchestrator & CLI!
+    guide_file = tref1.task_dir / "guide.md"
+    original_guide_disk = guide_file.read_text(encoding="utf-8")
+    guide_file.write_text("## Tampered On Disk\n\nSilent change.\n", encoding="utf-8")
+    snap_tampered, _ = build_global_snapshot()
+    t_tampered = next(t for p in snap_tampered["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+    assert "Tampered On Disk" in (t_tampered["artifacts"]["guide_md"] or "")
+    page_rev_tampered = t_tampered["human_gate"]["page"]["revision"]
+    assert page_rev_tampered != page_rev_b, "direct guide.md edit must change live page.revision"
+    assert t_tampered["human_gate"]["page"]["guide_drifted"] is True
+    for bad_rev in (page_rev_b, page_rev_tampered):
         try:
-            api_task_action(runtime, {"project": "f/app", "task": "bg-run", "action": "human_gate_accept", "page_revision": page_rev_a})
-            raise AssertionError("expected stale page_revision refusal")
+            asyncio.run(orch1.approve_stage(tref1, by="Oleg", words="ok", revision=bad_rev, auto_run=False, do_handoff=False))
+            raise AssertionError(f"expected page-stale refusal for tampered guide.md (rev={bad_rev})")
         except RunweldError as exc:
             assert "page-stale" in exc.message
+        cli_app_tampered = run_cli(
+            ["approve", "bg-run", "--revision", bad_rev, "--by", "Oleg", "--words", "ok", "--no-auto"],
+            cwd=tree1, state_dir=sdir1,
+        )
+        assert cli_app_tampered.returncode != 0 and "page-stale" in cli_app_tampered.stderr
+    cli_tampered = run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "ok"], cwd=tree1, state_dir=sdir1)
+    assert cli_tampered.returncode != 0 and "page-stale" in cli_tampered.stderr
 
-        # Direct on-disk edit to guide.md (without `human-gate page write`) MUST change
-        # snapshot page.revision, set guide_drifted=True, and refuse acceptance via API & CLI!
-        guide_file = tref1.task_dir / "guide.md"
-        original_guide_disk = guide_file.read_text(encoding="utf-8")
-        guide_file.write_text("## Tampered On Disk\n\nSilent change.\n", encoding="utf-8")
-        snap_tampered, _ = build_global_snapshot()
-        t_tampered = next(t for p in snap_tampered["projects"] for t in p["tasks"] if t["id"] == "bg-run")
-        assert "Tampered On Disk" in (t_tampered["artifacts"]["guide_md"] or "")
-        page_rev_tampered = t_tampered["human_gate"]["page"]["revision"]
-        assert page_rev_tampered != page_rev_b, "direct guide.md edit must change live page.revision"
-        assert t_tampered["human_gate"]["page"]["guide_drifted"] is True
-        for bad_rev in (page_rev_b, page_rev_tampered):
-            try:
-                api_task_action(runtime, {"project": "f/app", "task": "bg-run", "action": "human_gate_accept", "page_revision": bad_rev})
-                raise AssertionError(f"expected page-stale refusal for tampered guide.md (rev={bad_rev})")
-            except RunweldError as exc:
-                assert "page-stale" in exc.message
-        cli_tampered = run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "ok"], cwd=tree1, state_dir=sdir1)
-        assert cli_tampered.returncode != 0 and "page-stale" in cli_tampered.stderr
+    # Restore / re-publish explicitly -> guide_drifted clears and acceptance succeeds via `runweld approve --revision`!
+    guide_file.write_text(original_guide_disk, encoding="utf-8")
+    snap_restored, _ = build_global_snapshot()
+    t_restored = next(t for p in snap_restored["projects"] for t in p["tasks"] if t["id"] == "bg-run")
+    assert t_restored["human_gate"]["page"]["guide_drifted"] is False
+    assert t_restored["human_gate"]["page"]["revision"] == page_rev_b
 
-        # Restore / re-publish explicitly -> guide_drifted clears and acceptance succeeds!
-        guide_file.write_text(original_guide_disk, encoding="utf-8")
-        snap_restored, _ = build_global_snapshot()
-        t_restored = next(t for p in snap_restored["projects"] for t in p["tasks"] if t["id"] == "bg-run")
-        assert t_restored["human_gate"]["page"]["guide_drifted"] is False
-        assert t_restored["human_gate"]["page"]["revision"] == page_rev_b
+    acc_res = json.loads(
+        run_cli(
+            ["approve", "bg-run", "--revision", page_rev_b, "--by", "Oleg", "--words", "ok", "--no-auto", "--json"],
+            cwd=tree1, state_dir=sdir1, check=True,
+        ).stdout
+    )
+    assert acc_res["stage"] == "finish"
 
-        acc_res = api_task_action(runtime, {"project": "f/app", "task": "bg-run", "action": "human_gate_accept", "page_revision": page_rev_b})
-        assert acc_res["stage"] == "finish"
-
-        # Post-acceptance commit on ff-only task: `finish apply` -> acceptance-stale,
-        # AND `finish link` / `finish confirm` MUST ALSO refuse (`wrong-finish-mode`)
-        # without mutating `main` or marking the task `merged`!
-        main_before = git(repo1, "rev-parse", "main")
-        (tree1 / "src" / "app.py").write_text("VALUE = 999\n", encoding="utf-8")
-        git(tree1, "add", "src/app.py")
-        git(tree1, "commit", "-m", "chore: unreviewed post-acceptance commit")
-        r_apply = run_cli(["finish", "apply"], cwd=tree1, state_dir=sdir1)
-        assert r_apply.returncode != 0 and "acceptance-stale" in r_apply.stderr
-        r_link = run_cli(["finish", "link", "https://example.test/pr/fake"], cwd=tree1, state_dir=sdir1)
-        assert r_link.returncode != 0 and "wrong-finish-mode" in r_link.stderr
-        r_confirm = run_cli(["finish", "confirm"], cwd=tree1, state_dir=sdir1)
-        assert r_confirm.returncode != 0 and "wrong-finish-mode" in r_confirm.stderr
-        st_after_exploit = load_state(tref1)
-        assert st_after_exploit["status"] == "active" and st_after_exploit["stage"] == "finish"
-        assert not st_after_exploit["finish"].get("request_url")
-        assert git(repo1, "rev-parse", "main") == main_before
-    finally:
-        runtime.close()
+    # Post-acceptance commit on ff-only task: `finish apply` -> acceptance-stale,
+    # AND `finish link` / `finish confirm` MUST ALSO refuse (`wrong-finish-mode`)
+    # without mutating `main` or marking the task `merged`!
+    main_before = git(repo1, "rev-parse", "main")
+    (tree1 / "src" / "app.py").write_text("VALUE = 999\n", encoding="utf-8")
+    git(tree1, "add", "src/app.py")
+    git(tree1, "commit", "-m", "chore: unreviewed post-acceptance commit")
+    r_apply = run_cli(["finish", "apply"], cwd=tree1, state_dir=sdir1)
+    assert r_apply.returncode != 0 and "acceptance-stale" in r_apply.stderr
+    r_link = run_cli(["finish", "link", "https://example.test/pr/fake"], cwd=tree1, state_dir=sdir1)
+    assert r_link.returncode != 0 and "wrong-finish-mode" in r_link.stderr
+    r_confirm = run_cli(["finish", "confirm"], cwd=tree1, state_dir=sdir1)
+    assert r_confirm.returncode != 0 and "wrong-finish-mode" in r_confirm.stderr
+    st_after_exploit = load_state(tref1)
+    assert st_after_exploit["status"] == "active" and st_after_exploit["stage"] == "finish"
+    assert not st_after_exploit["finish"].get("request_url")
+    assert git(repo1, "rev-parse", "main") == main_before
 
     # ------------------------------------------------------------------
     # 3. Feedback #3: Recovery with live external worker/CLI MUST NOT mark
@@ -263,25 +271,28 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
             worker_pgid=live_pgid,
         )
 
-        # New Cockpit starts up and runs recover()
-        rt_after_restart = AsyncOrchestratorRuntime()
-        try:
-            atts_after = db.list_attempts(tref3.pk)
-            assert atts_after[0]["status"] == "running", f"live worker attempt must stay running across restart: {atts_after}"
-            assert tref3.full_id in rt_after_restart.running_task_uids()
+        # TaskOrchestrator().recover() MUST NOT stop a live worker attempt!
+        orch_recover = TaskOrchestrator()
+        assert orch_recover.recover() == 0
+        atts_after = db.list_attempts(tref3.pk)
+        assert atts_after[0]["status"] == "running", f"live worker attempt must stay running across recovery: {atts_after}"
+        assert db.has_live_task_process(tref3.pk, worktree_path=str(tree3)) is not None
 
-            # Clicking Run MUST NOT spawn a second executor!
-            run_resp = api_run_task(rt_after_restart, {"project": "f/app", "task": "live-task"})
-            assert run_resp["started"] is False
-            assert run_resp["already_running"] is True
-            assert len(db.list_attempts(tref3.pk)) == 1
+        snap_live, _ = build_global_snapshot()
+        assert tref3.full_id in snap_live["running_tasks"]
+        t_live = next(t for p in snap_live["projects"] for t in p["tasks"] if t["id"] == "live-task")
+        assert t_live["state"] == "running" and t_live["is_running"] is True
 
-            # Direct drive_task() from CLI MUST ALSO refuse!
-            direct_res = asyncio.run(TaskOrchestrator().drive_task(tref3))
-            assert direct_res["outcome"] == "already_running"
-            assert len(db.list_attempts(tref3.pk)) == 1
-        finally:
-            rt_after_restart.close()
+        # Detached CLI `runweld run` MUST NOT spawn a second executor!
+        cli_dup = run_cli(["run", "live-task", "--detach", "--via", "process", "--json"], cwd=tree3, state_dir=sdir3, check=False)
+        dup_resp = json.loads(cli_dup.stdout)
+        assert dup_resp["ok"] is False and dup_resp["outcome"] == "already_running", dup_resp
+        assert len(db.list_attempts(tref3.pk)) == 1
+
+        # Direct drive_task() from CLI MUST ALSO refuse!
+        direct_res = asyncio.run(orch_recover.drive_task(tref3))
+        assert direct_res["outcome"] == "already_running"
+        assert len(db.list_attempts(tref3.pk)) == 1
     finally:
         live_proc.terminate()
         live_proc.wait(timeout=5)
@@ -602,6 +613,90 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
         stopped.clear()
         rc2 = cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=True))
         assert rc2 == 0 and stopped == [] and len(calls) == 1
+
+    # ------------------------------------------------------------------
+    # 11. UI Independence: starting & shutting down the read-only UI server
+    #     MUST NEVER interrupt a detached running task!
+    # ------------------------------------------------------------------
+    sdir11, _fdir11, repo11 = setup_project(tmp, name="ui-indep")
+    tref11, tree11, _tdir11 = prepare_compiled_plan(repo11, sdir11, "indep-task", gate="small", done_line="1. Works — you check")
+    rev11 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree11, state_dir=sdir11, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "--revision", rev11, "--by", "Oleg", "--words", "go"], cwd=tree11, state_dir=sdir11, check=True)
+
+    fake_slow_codex = write_fake_codex(
+        tmp / "fake-codex-slow",
+        """
+import json, sys, time
+if "--version" in sys.argv:
+    print("codex 0.175.0")
+    sys.exit(0)
+_ = sys.stdin.read()
+print(json.dumps({"type": "thread.started", "thread_id": "slow-indep"}), flush=True)
+time.sleep(30)
+""",
+    )
+
+    det11 = json.loads(
+        run_cli(
+            ["run", "indep-task", "--detach", "--via", "process", "--runner-bin", f"codex={fake_slow_codex}", "--json"],
+            cwd=tree11,
+            state_dir=sdir11,
+            check=True,
+        ).stdout
+    )
+    assert det11["ok"] is True and det11["detached"] is True and det11["via"] == "process", det11
+
+    try:
+        deadline11 = time.monotonic() + 5.0
+        while time.monotonic() < deadline11:
+            if db.has_live_task_process(tref11.pk) is not None:
+                break
+            time.sleep(0.05)
+        assert db.has_live_task_process(tref11.pk) is not None, "detached task must be live before starting UI server"
+
+        srv = None
+        try:
+            srv = create_ui_server(port=0)
+        except Exception as exc:
+            if "Operation not permitted" not in str(exc):
+                raise
+
+        if srv is not None:
+            port11 = srv.server_address[1]
+            srv_thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            srv_thread.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port11}/api/state", timeout=5) as resp11:
+                    assert resp11.status == 200
+                    state11 = json.loads(resp11.read().decode("utf-8"))
+                assert state11.get("read_only") is True
+                t11_snap = next(t for p in state11["projects"] for t in p["tasks"] if t["id"] == "indep-task")
+                assert t11_snap["state"] == "running", f"expected state=='running', got {t11_snap['state']}"
+                assert tref11.full_id in state11["running_tasks"]
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv_thread.join(timeout=5)
+        else:
+            state11, _ = build_global_snapshot()
+            t11_snap = next(t for p in state11["projects"] for t in p["tasks"] if t["id"] == "indep-task")
+            assert t11_snap["state"] == "running"
+
+        # After shutting down & closing the UI server, the detached task MUST STILL be alive!
+        time.sleep(0.2)
+        assert db.has_live_task_process(tref11.pk) is not None, (
+            "closing the read-only UI server MUST NOT stop a running detached task"
+        )
+
+        # Cleanly stop the detached task via `runweld stop`
+        stop11 = json.loads(
+            run_cli(["stop", "indep-task", "--json"], cwd=tree11, state_dir=sdir11, check=True).stdout
+        )
+        assert stop11["ok"] is True and stop11["stopped"] is True, stop11
+        assert db.has_live_task_process(tref11.pk) is None
+    finally:
+        if db.has_live_task_process(tref11.pk) is not None:
+            run_cli(["stop", "indep-task"], cwd=tree11, state_dir=sdir11, check=False)
 
 print("ok")
 PY

@@ -83,11 +83,13 @@ with tempfile.TemporaryDirectory() as td:
         assert m, f"expected loopback URL on stdout, got: {line!r}"
         base_url = m.group(1)
 
-        # 1. Dashboard at `/` + CSRF meta + English/style assertions + healthz + 405 enforcement
+        # 1. Dashboard at `/` + read-only English/style assertions + healthz + 405/404 enforcement
         st, _h, html = http_get(f"{base_url}/")
         assert st == 200
         html_text = html.decode("utf-8")
-        assert "runweld-csrf" in html_text
+        assert "runweld-csrf" not in html_text
+        assert "/api/events" not in html_text
+        assert "EventSource" not in html_text
         assert "oklch(15% 0 0)" in html_text
         assert 'lang="en"' in html_text, "ui#english-interface: the dashboard declares English"
         assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped copy is English"
@@ -103,6 +105,7 @@ with tempfile.TemporaryDirectory() as td:
         st, _h, hz = http_get(f"{base_url}/healthz")
         assert st == 200 and json.loads(hz)["ok"] is True
         assert http_post(f"{base_url}/api/state") == 405
+        assert http_get(f"{base_url}/api/events")[0] == 404
         st403, _h, _b = http_get(f"{base_url}/api/state", {"Host": "evil.example.com"})
         assert st403 == 403
 
@@ -115,6 +118,7 @@ with tempfile.TemporaryDirectory() as td:
         etag1 = hdrs.get("ETag")
         assert etag1
         data1 = json.loads(body)
+        assert data1.get("read_only") is True
         assert len(data1["factories"]) == 2
         assert {p["key"] for p in data1["projects"]} == {"work/project", "personal/other-app"}
         assert all_tasks_from_snapshot(data1) == []
@@ -186,16 +190,20 @@ with tempfile.TemporaryDirectory() as td:
         etag2 = hdrs2.get("ETag")
         assert etag2 and etag2 != etag1
         data2 = json.loads(body2)
+        assert data2.get("read_only") is True
         work_proj = next(p for p in data2["projects"] if p["key"] == "work/project")
         by_id = {t["id"]: t for t in work_proj["tasks"]}
         assert set(by_id) == {"feat-spec", "feat-build", "feat-closed"}
         assert by_id["feat-spec"]["needs_human"] is True
+        assert by_id["feat-spec"]["state"] == "waiting"
         assert by_id["feat-spec"]["artifacts"]["run_toml"] is not None
         assert "Исходный текст." in by_id["feat-spec"]["artifacts"]["spec_md"]
         assert by_id["feat-build"]["needs_human"] is False
+        assert by_id["feat-build"]["state"] == "idle"
         assert by_id["feat-build"]["stage"] == "build"
         assert [phase["status"] for phase in by_id["feat-build"]["plan"]["phases"]] == ["in progress"]
         assert by_id["feat-closed"]["status"] == "completed"
+        assert by_id["feat-closed"]["state"] == "completed"
         assert any(item["project_key"] == "work/project" and item["task_id"] == "feat-spec" for item in data2["needs_human"])
         other_proj = next(p for p in data2["projects"] if p["key"] == "personal/other-app")
         assert [t["id"] for t in other_proj["tasks"]] == ["other-task"]
@@ -212,21 +220,82 @@ const { script, snapshot, baseUrl, patch } = JSON.parse(readFileSync(0, 'utf8'))
 const workProj = snapshot.projects.find(p => p.key === 'work/project');
 
 function dashboard(search = '', document = {}) {
-  let ui, components, mounted, tick, heldStateRequest;
+  let ui, components, mounted, heldStateRequest;
+  let nextTimerId = 1;
+  let setIntervalCalls = 0;
+  const timers = new Map();
   const requests = [];
   const commitRequests = [];
+  const mutatingRequests = [];
+  const copied = [];
+  const browserNotifications = [];
+  const storage = new Map();
+  const localStorage = {
+    getItem: (k) => (storage.has(String(k)) ? storage.get(String(k)) : null),
+    setItem: (k, v) => { storage.set(String(k), String(v)); },
+    removeItem: (k) => { storage.delete(String(k)); },
+  };
+  if (!('addEventListener' in document)) document.addEventListener = () => {};
+  if (!('removeEventListener' in document)) document.removeEventListener = () => {};
+  if (!('querySelector' in document)) document.querySelector = () => null;
+  if (!('documentElement' in document)) document.documentElement = { dataset: {} };
   const location = new URL('http://127.0.0.1/' + search);
   const navigate = (_, __, url) => { location.href = url; };
-  const window = { addEventListener() {} };
-  const splitRows = runInNewContext(script + '\n;typeof splitCommitRows === "function" ? splitCommitRows : null;', {
-    URL, URLSearchParams, TextDecoder, document, location, window, history: { pushState: navigate, replaceState: navigate },
-    setInterval: (fn) => { tick = fn; },
+  class FakeNotification {
+    static permission = 'default';
+    static async requestPermission() {
+      FakeNotification.permission = 'granted';
+      return 'granted';
+    }
+    constructor(title, opts) { browserNotifications.push({ title, opts }); }
+  }
+  const window = { addEventListener() {}, removeEventListener() {}, Notification: FakeNotification };
+  const navigator = { clipboard: { writeText: async (text) => { copied.push(String(text)); } } };
+  const setTimeoutStub = (fn, delay = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, delay });
+    return id;
+  };
+  const clearTimeoutStub = (id) => { timers.delete(id); };
+  const setIntervalStub = (fn, delay = 0) => {
+    setIntervalCalls++;
+    return setTimeoutStub(fn, delay);
+  };
+  const clearIntervalStub = (id) => { clearTimeoutStub(id); };
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
+  const tick = async () => {
+    const pending = Array.from(timers.entries());
+    timers.clear();
+    for (const [, entry] of pending) {
+      await Promise.resolve(entry.fn());
+    }
+    await flush();
+  };
+  const provided = new Map();
+  const helpers = runInNewContext(
+    script + '\n;({ splitRows: typeof splitCommitRows === "function" ? splitCommitRows : null, resolveTaskMarkdownTarget: typeof resolveTaskMarkdownTarget === "function" ? resolveTaskMarkdownTarget : null });',
+    {
+    URL, URLSearchParams, TextDecoder, Headers, AbortController, console,
+    document, location, window, navigator, localStorage, Notification: FakeNotification,
+    history: { pushState: navigate, replaceState: navigate },
+    setTimeout: setTimeoutStub,
+    clearTimeout: clearTimeoutStub,
+    setInterval: setIntervalStub,
+    clearInterval: clearIntervalStub,
     fetch: async (path, options) => {
-      if (path !== '/api/state') {
-        commitRequests.push([path, options?.method || 'GET']);
-        return fetch(baseUrl + path, { ...options, headers: { Origin: baseUrl } });
+      const method = String(options?.method || 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') {
+        mutatingRequests.push([path, method]);
       }
-      requests.push(options.headers);
+      if (path !== '/api/state') {
+        if (String(path).startsWith('/api/commit')) {
+          commitRequests.push([path, method]);
+        }
+        return fetch(baseUrl + path, { ...options, headers: { ...(options?.headers || {}), Origin: baseUrl } });
+      }
+      requests.push(options?.headers || {});
       const held = heldStateRequest;
       heldStateRequest = null;
       if (held) await held;
@@ -245,11 +314,18 @@ function dashboard(search = '', document = {}) {
       watch() {},
       onMounted: (fn) => { mounted = fn; },
       onUnmounted() {},
+      provide: (key, val) => { provided.set(key, val); },
+      inject: (key, fallback = undefined) => (provided.has(key) ? provided.get(key) : fallback),
     },
   });
+  const splitRows = helpers.splitRows;
+  const resolveTaskMarkdownTarget = helpers.resolveTaskMarkdownTarget;
   mounted();
   return {
-    ui, location, requests, commitRequests, splitRows, tick: () => tick(),
+    ui, location, requests, commitRequests, mutatingRequests, copied, browserNotifications, splitRows, resolveTaskMarkdownTarget,
+    flush, tick,
+    setIntervalCalls: () => setIntervalCalls,
+    hasPendingTimer: () => timers.size > 0,
     holdStateRequest() {
       let release;
       heldStateRequest = new Promise(resolve => { release = resolve; });
@@ -265,19 +341,45 @@ function dashboard(search = '', document = {}) {
   };
 }
 const ids = (list) => Array.from(list.value, (task) => task.id);
-const { ui, location, requests, tick } = dashboard('?project=work%2Fproject');
+const run0 = dashboard('?project=work%2Fproject');
+const { ui, location, requests, tick } = run0;
+await run0.flush();
 await ui.pollState();
+assert.equal(run0.setIntervalCalls(), 0, 'polling must use setTimeout + clearTimeout, not setInterval');
+assert.deepEqual(run0.mutatingRequests, [], 'read-only dashboard must never issue mutating requests');
 assert.equal(ui.task.value, null, 'ui#cockpit-layout: project opens on the overview');
 assert.equal(ui.selectedProjectKey.value, 'work/project');
 assert.deepEqual(ids(ui.waitingTasks), ['feat-spec']);
-assert.deepEqual(ids(ui.runningTasks), ['feat-build']);
+assert.deepEqual(ids(ui.runningTasks), [], 'no live process means runningTasks is empty');
+assert.deepEqual(ids(ui.blockedTasks), []);
+assert.deepEqual(ids(ui.idleTasks), ['feat-build']);
+assert.deepEqual(ids(ui.completedTasks), ['feat-closed']);
+assert.deepEqual(ids(ui.cancelledTasks), []);
 assert.deepEqual(ids(ui.archiveTasks), ['feat-closed']);
 assert.equal(ui.showArchive.value, false, 'Completed starts collapsed while work is active');
-for (const status of ['merged', 'cancelled']) {
-  workProj.tasks.push({ id: status, uid: `work/project:${status}`, project_key: 'work/project', status, stage: 'finish', needs_human: true });
-}
+
+const extraStatusTasks = [
+  { id: 'live-worker', uid: 'work/project:live-worker', project_key: 'work/project', status: 'active', state: 'running', is_running: true, is_blocked: false, stage: 'build', needs_human: false },
+  { id: 'stuck-task', uid: 'work/project:stuck-task', project_key: 'work/project', status: 'active', state: 'blocked', is_running: false, is_blocked: true, stage: 'build', needs_human: false },
+  { id: 'merged', uid: 'work/project:merged', project_key: 'work/project', status: 'merged', state: 'completed', stage: 'finish', needs_human: true },
+  { id: 'cancelled', uid: 'work/project:cancelled', project_key: 'work/project', status: 'cancelled', state: 'cancelled', stage: 'finish', needs_human: true },
+];
+workProj.tasks.push(...extraStatusTasks);
 await ui.pollState();
+assert.deepEqual(ids(ui.waitingTasks), ['feat-spec']);
+assert.deepEqual(ids(ui.runningTasks), ['live-worker']);
+assert.deepEqual(ids(ui.blockedTasks), ['stuck-task']);
+assert.deepEqual(ids(ui.idleTasks), ['feat-build']);
+assert.deepEqual(new Set(ids(ui.activeTasks)), new Set(['feat-spec', 'live-worker', 'stuck-task', 'feat-build']));
+assert.deepEqual(ids(ui.completedTasks), ['feat-closed', 'merged']);
+assert.deepEqual(ids(ui.cancelledTasks), ['cancelled']);
 assert.deepEqual(ids(ui.archiveTasks), ['feat-closed', 'merged', 'cancelled']);
+assert.equal(ui.taskState(extraStatusTasks[0]), 'running');
+assert.equal(ui.taskState(extraStatusTasks[1]), 'blocked');
+assert.equal(ui.taskState(extraStatusTasks[2]), 'completed');
+assert.equal(ui.taskState(extraStatusTasks[3]), 'cancelled');
+workProj.tasks.splice(workProj.tasks.length - extraStatusTasks.length, extraStatusTasks.length);
+await ui.pollState();
 
 // Multi-project overview switch
 ui.selectProject('');
@@ -313,6 +415,7 @@ assert.equal(location.searchParams.has('task'), false);
 workProj.tasks.find(task => task.id === 'feat-build').rounds_count = 1;
 const directRun = dashboard('?project=work%2Fproject&task=feat-build');
 const direct = directRun.ui;
+await directRun.flush();
 await direct.pollState();
 assert.equal(direct.task.value.id, 'feat-build');
 assert.equal(direct.viewedStage.value, 'build');
@@ -330,6 +433,7 @@ assert.equal(direct.task.value.stage, 'review');
 assert.equal(direct.viewedStage.value, 'build', 'polling a workflow advance preserves the view');
 
 const commit = dashboard('?project=work%2Fproject&task=feat-build');
+await commit.flush();
 await commit.ui.pollState();
 assert.deepEqual(commit.commitRequests, [], 'ui#commit-inspection: dashboard polling never requests an editor');
 const sha = build.plan.phases[0].report.commits[0];
@@ -525,11 +629,14 @@ regression('ui#commit-inspection: side-by-side patches align changes only within
 const body = {};
 const heading = {};
 let focused = heading;
+let imageRail;
 const railDocument = {
   body,
-  get activeElement() { return focused === heading && !imageRail.showArtifactGroups.value ? body : focused; },
+  get activeElement() { return focused === heading && !imageRail?.showArtifactGroups?.value ? body : focused; },
 };
-const imageRail = dashboard('?project=work%2Fproject&task=feat-build', railDocument).ui;
+const imageRailRun = dashboard('?project=work%2Fproject&task=feat-build', railDocument);
+imageRail = imageRailRun.ui;
+await imageRailRun.flush();
 const images = Array.from({ length: 6 }, (_, i) => ({ id: 'image-' + i, type: 'image', name: i + '.png' }));
 const taskIndex = workProj.tasks.indexOf(build);
 workProj.tasks[taskIndex] = { ...build, evidence: { ...build.evidence, prototype: images } };
@@ -567,8 +674,16 @@ build.judge.verdicts.push({ kind: 'round', report: 'Keep this verdict visible' }
 build.history.unshift({ action: 'judge.land.verify', stage: 'human-gate' });
 build.stage_history['human-gate'] = [0];
 regression('D1 [ui#stage-workspace] visited stages stay browsable in Build', () => {
-  for (const stage of ['review', 'judge', 'human-gate']) assert.equal(direct.stageState(build, stage), 'done', stage);
+  for (const stage of ['review', 'judge', 'human-gate']) assert.equal(direct.stageState(build, stage), 'prior', stage);
   assert.equal(direct.stageState(build, 'finish'), 'upcoming');
+  const prevAcceptance = build.human_gate?.acceptance;
+  build.human_gate = { ...(build.human_gate || {}), acceptance: { by: 'Oleg' } };
+  try {
+    assert.equal(direct.stageState(build, 'human-gate'), 'done');
+  } finally {
+    if (prevAcceptance === undefined) delete build.human_gate.acceptance;
+    else build.human_gate.acceptance = prevAcceptance;
+  }
 });
 direct.onStageClick('review');
 regression('D2 [ui#review-and-acceptance] a suffix match is not a capture identity', () => {
@@ -603,6 +718,244 @@ await manualRefresh;
 regression('D6 [ui#stage-evidence] a newer poll does not cancel a manual media refresh', () => {
   assert.equal(direct.evidenceRefresh.value, refreshBefore + 1);
 });
+
+// Stage 2 Regression 1: Single-flight slow polling applies 10 of 10 sequential delayed updates
+const slowRun = dashboard('?project=work%2Fproject');
+await slowRun.flush();
+assert.equal(slowRun.setIntervalCalls(), 0);
+const origBuildGoal = build.goal;
+let slowApplied = 0;
+try {
+  for (let step = 1; step <= 10; step++) {
+    const release = slowRun.holdStateRequest();
+    const expectedGoal = `Slow delayed update #${step}`;
+    build.goal = expectedGoal;
+    const beforeReqCount = slowRun.requests.length;
+    const inflight = slowRun.ui.pollState(false);
+    // Overlapping automatic poll while previous poll is still held MUST be skipped (single-flight)
+    await slowRun.ui.pollState(false);
+    assert.equal(slowRun.requests.length, beforeReqCount + 1, `step ${step}: overlapping automatic poll must be skipped`);
+    release();
+    await inflight;
+    await slowRun.flush();
+    const updatedTask = slowRun.ui.allTasks.value.find(t => t.id === 'feat-build');
+    assert.equal(updatedTask?.goal, expectedGoal, `step ${step}: delayed poll update must apply`);
+    slowApplied++;
+  }
+} finally {
+  build.goal = origBuildGoal;
+}
+regression('Stage 2 [ui#polling] single-flight slow polling applies all 10 of 10 delayed updates', () => {
+  assert.equal(slowApplied, 10);
+});
+
+// Stage 2 Regression 2: State-diff notifications for waiting & blocked transitions + dismissNotification
+const notifWaitBase = {
+  ...build,
+  id: 'notif-wait',
+  uid: 'work/project:notif-wait',
+  stage: 'plan',
+  status: 'active',
+  state: 'idle',
+  is_running: false,
+  is_blocked: false,
+  needs_human: false,
+};
+const notifBlockBase = {
+  ...build,
+  id: 'notif-block',
+  uid: 'work/project:notif-block',
+  stage: 'build',
+  status: 'active',
+  state: 'running',
+  is_running: true,
+  is_blocked: false,
+  needs_human: false,
+};
+const idxWait = workProj.tasks.push(notifWaitBase) - 1;
+const idxBlock = workProj.tasks.push(notifBlockBase) - 1;
+try {
+  const notifRun = dashboard('?project=work%2Fproject');
+  await notifRun.flush();
+  assert.equal(typeof notifRun.ui.toggleNotifications, 'function');
+  assert.ok('value' in notifRun.ui.notificationsEnabled);
+  assert.equal(notifRun.ui.notifications.value.length, 0, 'initial baseline poll must not emit spurious notifications');
+
+  workProj.tasks[idxWait] = {
+    ...notifWaitBase,
+    state: 'waiting',
+    needs_human: true,
+    checkpoint: 'plan-approval',
+    state_reason: 'Plan ready for approval',
+  };
+  workProj.tasks[idxBlock] = {
+    ...notifBlockBase,
+    state: 'blocked',
+    is_running: false,
+    is_blocked: true,
+    state_reason: 'Mandatory check failed',
+  };
+  await notifRun.ui.pollState();
+  await notifRun.flush();
+
+  const notifs = Array.from(notifRun.ui.notifications.value);
+  regression('Stage 2 [ui#notifications] state-diff records waiting and blocked transitions and dismissNotification clears them', () => {
+    assert.ok(notifs.length >= 2, `expected at least 2 notifications, got ${JSON.stringify(notifs)}`);
+    assert.ok(notifs.some(n => JSON.stringify(n).includes('notif-wait')), `missing waiting notification in ${JSON.stringify(notifs)}`);
+    assert.ok(notifs.some(n => JSON.stringify(n).includes('notif-block')), `missing blocked notification in ${JSON.stringify(notifs)}`);
+    while (notifRun.ui.notifications.value.length > 0) {
+      const before = notifRun.ui.notifications.value.length;
+      const head = notifRun.ui.notifications.value[0];
+      notifRun.ui.dismissNotification(head?.id ?? 0);
+      assert.equal(notifRun.ui.notifications.value.length, before - 1, 'dismissNotification must remove notification');
+    }
+    assert.equal(notifRun.ui.notifications.value.length, 0);
+  });
+
+  await notifRun.ui.copyCommand('runweld approve notif-wait --revision rev123');
+  assert.ok(notifRun.copied.includes('runweld approve notif-wait --revision rev123'), 'copyCommand writes CLI command to clipboard');
+} finally {
+  workProj.tasks.splice(idxWait, 2);
+}
+
+// Stage 2 Regression 3: Revision-bound taskApprovalCommand for plan & human-gate
+regression('Stage 2 [ui#read-only] taskApprovalCommand binds plan and human-gate revisions', () => {
+  const planCmd = ui.taskApprovalCommand({
+    id: 'demo-plan',
+    project_key: 'work/project',
+    factory: 'work',
+    project_slug: 'project',
+    stage: 'plan',
+    status: 'active',
+    state: 'waiting',
+    needs_human: true,
+    plan: { review_revision: 'rev123' },
+    human_gate: {},
+  });
+  assert.match(planCmd, /^runweld approve\b/);
+  assert.ok(planCmd.includes('demo-plan'), `expected task id in ${planCmd}`);
+  assert.ok(planCmd.includes('--revision rev123'), `expected --revision rev123 in ${planCmd}`);
+
+  const hgCmd = ui.taskApprovalCommand({
+    id: 'demo-hg',
+    project_key: 'work/project',
+    factory: 'work',
+    project_slug: 'project',
+    stage: 'human-gate',
+    status: 'active',
+    state: 'waiting',
+    needs_human: true,
+    plan: {},
+    human_gate: { page: { revision: 'pg456' } },
+  });
+  assert.match(hgCmd, /^runweld approve\b/);
+  assert.ok(hgCmd.includes('demo-hg'), `expected task id in ${hgCmd}`);
+  assert.ok(hgCmd.includes('--revision pg456'), `expected --revision pg456 in ${hgCmd}`);
+});
+
+// Dogfooding Batch Item #3 + #10: resolveTaskMarkdownTarget & DocumentView relative/absolute task links + images
+regression('Item #3/#10 [ui#stage-evidence] resolveTaskMarkdownTarget and DocumentView resolve relative and task_dir paths safely', () => {
+  assert.equal(typeof commit.resolveTaskMarkdownTarget, 'function', 'resolveTaskMarkdownTarget must be exposed');
+  const mdTask = {
+    id: build.id,
+    project_key: 'work/project',
+    task_dir: build.task_dir,
+    worktree: build.worktree,
+    evidence: {
+      prototype: [
+        { id: 'prototype:artifacts/prototypes/demo.html', path: 'artifacts/prototypes/demo.html', name: 'demo.html', type: 'html', available: true },
+      ],
+      review: [
+        { id: 'review:artifacts/case-1.png', path: 'artifacts/case-1.png', name: 'case-1.png', type: 'image', available: true },
+      ],
+    },
+  };
+  const planRes = commit.resolveTaskMarkdownTarget('plan.md', mdTask);
+  assert.equal(planRes?.kind, 'nav');
+  assert.equal(planRes?.nav, 'plan:full');
+  const specRes = commit.resolveTaskMarkdownTarget('spec.md', mdTask);
+  assert.equal(specRes?.kind, 'nav');
+  assert.equal(specRes?.nav, 'stage:spec');
+  const htmlRes = commit.resolveTaskMarkdownTarget('artifacts/prototypes/demo.html', mdTask);
+  assert.equal(htmlRes?.kind, 'evidence-html');
+  assert.match(htmlRes?.href || '', /^\/api\/evidence\?.*view=preview/);
+  const relImgRes = commit.resolveTaskMarkdownTarget('artifacts/case-1.png', mdTask);
+  assert.equal(relImgRes?.kind, 'evidence-image');
+  assert.match(relImgRes?.src || '', /^\/api\/evidence\?.*view=image/);
+  const absImgRes = commit.resolveTaskMarkdownTarget(mdTask.task_dir + '/artifacts/case-1.png', mdTask);
+  assert.equal(absImgRes?.kind, 'evidence-image');
+  assert.equal(absImgRes?.id, 'review:artifacts/case-1.png');
+  assert.equal(commit.resolveTaskMarkdownTarget('javascript:alert(1)', mdTask), null);
+  assert.equal(commit.resolveTaskMarkdownTarget('../escape.txt', mdTask), null);
+  assert.equal(commit.resolveTaskMarkdownTarget('/etc/passwd', mdTask), null);
+
+  const docView = commit.document({ projectKey: 'work/project', taskId: build.id, task: mdTask, item: { type: 'markdown' } });
+  docView.content.value = [
+    'See [Plan](plan.md), [Spec](spec.md), and [Demo](artifacts/prototypes/demo.html).',
+    '![Shot Rel](artifacts/case-1.png)',
+    `![Shot Abs](${mdTask.task_dir}/artifacts/case-1.png)`,
+    '[Bad](javascript:alert(1)) and [Escape](../escape.txt)',
+  ].join('\n\n');
+  const html = docView.rendered.value;
+  assert.ok(html.includes('data-rw-nav="plan:full"'), html);
+  assert.ok(html.includes('data-rw-nav="stage:spec"'), html);
+  assert.ok(html.includes('view=preview'), html);
+  assert.ok(html.includes('<img src="/api/evidence?') && html.includes('alt="Shot Rel"'), html);
+  assert.ok(html.includes('alt="Shot Abs"'), html);
+  assert.ok(!/href="javascript:/i.test(html), html);
+  assert.ok(!/href="[^"]*\.\.\/escape/i.test(html), html);
+});
+
+// Dogfooding Batch Item #12: finish.landed_commit fixture resolves via landedCommit on Finish stage
+const landedFixture = {
+  ...build,
+  id: 'feat-landed-vm',
+  uid: 'work/project:feat-landed-vm',
+  stage: 'finish',
+  status: 'merged',
+  state: 'completed',
+  finish: {
+    how: 'ff-only',
+    target: 'main',
+    merged_commit: sha,
+    merged_at: '2026-12-13T19:00:00Z',
+    landed_commit: {
+      sha,
+      short_sha: sha.slice(0, 8),
+      subject: 'feat: squashed landing commit',
+      body: 'Includes full squashed summary.',
+      message: 'feat: squashed landing commit\n\nIncludes full squashed summary.',
+      added: 12,
+      removed: 3,
+      files: 2,
+      merged: true,
+    },
+  },
+};
+const idxLanded = workProj.tasks.push(landedFixture) - 1;
+try {
+  await ui.pollState();
+  ui.selectTask('work/project', 'feat-landed-vm');
+  regression('Item #12 [ui#finish] finish.landed_commit exposes squashed landed commit metadata in dashboard VM', () => {
+    const lc = ui.landedCommit?.value;
+    assert.ok(lc, 'landedCommit computed must be populated when finish.landed_commit exists');
+    assert.equal(lc.sha, sha);
+    assert.equal(lc.subject, 'feat: squashed landing commit');
+    assert.equal(lc.body, 'Includes full squashed summary.');
+    assert.equal(lc.added, 12);
+    assert.equal(lc.removed, 3);
+    assert.equal(lc.files, 2);
+    assert.equal(lc.merged, true);
+  });
+} finally {
+  ui.selectTask('');
+  workProj.tasks.splice(idxLanded, 1);
+  await ui.pollState();
+}
+
+assert.deepEqual(directRun.mutatingRequests, []);
+assert.deepEqual(commit.mutatingRequests, []);
+assert.deepEqual(slowRun.mutatingRequests, []);
 assert.deepEqual(failures, []);
 """],
             input=json.dumps({"script": script, "snapshot": data2, "baseUrl": base_url, "patch": patch}),

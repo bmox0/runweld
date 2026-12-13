@@ -1,11 +1,11 @@
 # Runweld CLI Reference
 
-Runweld uses a stage-first command tree (`runweld <command> [subcommand...] [flags]`) with **24 top-level commands**: **15 base commands** and **9 ordered workflow stages**.
+Runweld uses a stage-first command tree (`runweld <command> [subcommand...] [flags]`) organized into **base commands** and **9 ordered workflow stages**.
 
 Runweld keeps a strict three-layer storage boundary with **zero footprint in target repositories**:
 
-- **CLI program (`runweld`)**: installed executable and built-in workflow guides, roles, and prompts.
-- **Factory repositories (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`)**: portable folders (`<factories_root>/<name>/`) you can track in Git containing `factory.toml`, `shared/lessons.md`, and per-project `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
+- **CLI program (`runweld`)**: installed executable and built-in workflow guides, roles, prompts, and the `/runweld` skill.
+- **Factory repositories (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`)**: portable folders (`<factories_root>/<name>/`) you can track in Git containing `factory.toml`, `shared/lessons.md`, and per-project `projects/<slug>/{project.toml,AGENTS.md,knowledge.md,lessons.md}`.
 - **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL database (`runweld.db`), external task worktrees (`trees/`), task working files and artifacts (`tasks/`), `0600` machine-local test credentials (`local/`), and UI daemon metadata (`daemon.json`).
 - **Target repositories**: contain only product code and product documentation (`docs/spec/`, `CONTEXT.md`, `docs/adr/`).
 
@@ -13,7 +13,7 @@ Inside a task worktree, both project and `TASK_ID` are detected from the working
 
 ---
 
-## Base commands (15)
+## Base commands
 
 ### `help`
 
@@ -29,7 +29,7 @@ Uniform terminal help (`runweld help <path...>` equals `runweld <path...> --help
 Manage factory knowledge folders (each optionally its own Git repository):
 
 - `runweld factory root [PATH | --reset]` — inspect or configure the default directory for factories
-- `runweld factory init <NAME> [PATH] [--primary-provider P --primary-model M ...] [--secondary-provider P --secondary-model M ...]` — write `factory.toml`, create `projects/` and `shared/` directories, and register the factory (does not run `git init`; custom `PATH` is optional)
+- `runweld factory init <NAME> [PATH] [--git] [--remote URL] [--primary-provider P --primary-model M ...] [--secondary-provider P --secondary-model M ...]` — write `factory.toml`, create `projects/` and `shared/` directories, and register the factory (custom `PATH` is optional)
 - `runweld factory clone <NAME> <URL> [PATH] [--branch REF]` — clone an existing factory repository and register it
 - `runweld factory add <NAME> <PATH>` — register an existing local factory folder containing `factory.toml`
 - `runweld factory list` — list registered factories
@@ -40,28 +40,30 @@ Manage factory knowledge folders (each optionally its own Git repository):
 
 Onboard, link, and manage repositories inside a factory:
 
-- `runweld project onboard [--factory F] [--slug S] [--check] [--phase-check CMD ...] [--full-check CMD ...] [--required-check CMD ... | --no-required-checks] [--build CMD] [--port | --no-port] [--data-dir | --no-data-dir] [--dev CMD] [--url URL] [--setup CMD | --no-setup] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [executor flags]` — preview (`--check`) or onboard the current Git checkout into a factory without modifying the target repository
+- `runweld project onboard [--factory F] [--slug S] [--check] [--phase-check CMD ...] [--full-check CMD ...] [--required-check CMD ... | --no-required-checks] [--build CMD] [--port | --no-port] [--data-dir | --no-data-dir] [--workspace worktree|branch] [--env-file PATH ... | --no-env-files] [--dev CMD] [--url URL] [--e2e CMD] [--setup CMD | --no-setup] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [executor flags]` — preview (`--check`) or onboard the current Git checkout into a factory without modifying the target repository (symlinks `<factory>/projects/<slug>/AGENTS.md` to `<repo>/AGENTS.md` when present)
 - `runweld project link [--factory F] [--slug S]` — bind a local checkout to an existing `project.toml` (auto-matches by `git remote` or directory name)
 - `runweld project unlink [PROJECT] [-f F]` — remove the local machine link while keeping factory files
 - `runweld project list [-f F]` — list linked projects
 - `runweld project show [PROJECT] [-f F]` — show merged factory + project configuration and knowledge paths
+- `runweld project schema [--json]` — print authoritative schema, field semantics (`checks.build`, `runtime.e2e`, `env_files`, APFS CoW), `RUNWELD_*` env vars, inheritance rules, and built-in CDP browser driver commands
+- `runweld project validate [PROJECT] [-f F] [--json]` — validate effective project configuration, `AGENTS.md` symlink health, `env_files`, `RUNWELD_PORT`/`RUNWELD_DATA_DIR` references, and finish settings
 - `runweld project secrets [PROJECT] [-f F] [--init]` — inspect or create the `0600` machine-local test credentials file (`$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml`)
 - `runweld project lesson add [PROJECT] [-f F] --text TEXT [--role ROLE] [--shared]` — append a lesson to project or factory `lessons.md`
 - `runweld project lesson list [PROJECT] [-f F]` — show project and shared lessons
 
 ### `next`
 
-Deterministic workflow router:
+Deterministic workflow router across every stage (including Grill and Prototype):
 
-- `runweld next [TASK_ID] [-p PROJECT] [-f FACTORY] [--details] [--json]` — inside a worktree or with a task reference, shows current stage, resolved executors, permitted next actions, and (with `--details`) factory knowledge plus the current stage guide. Outside a repo, summarizes active tasks across all factories.
+- `runweld next [TASK_ID] [-p PROJECT] [-f FACTORY] [--details] [--json]` — inside a worktree or with a task reference, shows canonical state, current stage, resolved executors, permitted next actions, and (with `--details`) full durable context (`goal`, `discovery` Q&A, recorded `decisions`, `handoff_md`, `dashboard_url`), factory knowledge, and the current stage guide. Outside a repo, summarizes active tasks across all factories.
 
 ### `task`
 
 Create and manage isolated tasks:
 
-- `runweld task start <TASK_ID> --goal TEXT [-p PROJECT] [--bug] [--base REF] [--workspace worktree|branch] [--profile NAME] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [executor flags]` — create a task branch (`runweld/<id>`), external worktree (or in-place branch with `--workspace branch`), task directory, and editable `<task>/run.toml`
-- `runweld task list [-p PROJECT] [--all] [--all-projects]` — list active tasks (project-scoped inside a repo, global outside)
-- `runweld task status [TASK_ID] [--details]` — show task stage, approvals, phases, cycles, verdicts, and reports
+- `runweld task start <TASK_ID> --goal TEXT [-p PROJECT] [--bug] [--base REF] [--workspace worktree|branch] [--profile NAME] [--auto [--detach] [--via auto|herdr|process]] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [--runner-bin NAME=PATH ...] [executor flags]` — create a task branch (`runweld/<id>`), external worktree (or in-place branch with `--workspace branch`), task directory, and editable `<task>/run.toml`
+- `runweld task list [-p PROJECT] [--all] [--all-projects]` — list tasks grouped by canonical state (project-scoped inside a repo, global outside)
+- `runweld task status [TASK_ID] [--details]` — show canonical state, stage, approvals, phases, cycles, verdicts, live Herdr terminal or worker PID, and reports
 - `runweld task setup [TASK_ID] [--preview]` — preview or run `[runtime].setup` in the task worktree with allocated `RUNWELD_PORT` / `RUNWELD_DATA_DIR`
 - `runweld task path [TASK_ID] [AREA]` — print the task directory or `<task_dir>/artifacts/<AREA>` (inside a worktree, `runweld task path <AREA>` resolves the current task automatically)
 - `runweld task config show [TASK_ID]` — print effective task (or project) run configuration (`<task>/run.toml` or `project.toml`)
@@ -80,51 +82,70 @@ Manage named executor profiles in `factory.toml`:
 
 ### `ui`
 
-Interactive loopback-only (`127.0.0.1`) global dashboard daemon across all factories and projects:
+Strictly **read-only** loopback-only (`127.0.0.1`) global observatory dashboard daemon across all factories and projects:
 
-- `runweld ui [--port N] [--no-open]` — start the daemon if needed and open Runweld UI
+- `runweld ui [--port N] [--no-open]` — start the daemon if needed and open the read-only observatory in your browser
 - `runweld ui start [--port N]` — start the background daemon (default port `7340`)
-- `runweld ui stop` — cleanly shut down active background runs and stop the daemon
+- `runweld ui stop` — stop the observatory daemon
 - `runweld ui status` — inspect daemon URL, PID, and project/task counts
-- `runweld ui serve [--port N]` — run the HTTP server in the foreground (`--port 0` picks an ephemeral port)
-- `runweld ui open [TASK_ID] [--port N] [--no-open]` — open the UI focused on a specific task
+- `runweld ui serve [--port N]` — run the read-only HTTP server in the foreground (`--port 0` picks an ephemeral port)
+- `runweld ui open [TASK_ID] [--port N] [--no-open]` — open the observatory focused on a specific task
 
 ### `run`
 
 Autonomous execution engine:
 
-- `runweld run [TASK_ID] [--max-parallel N] [--runner-bin NAME=PATH ...]` — autonomously drive an approved task from `build` through parallel phase implementation, full checks, code review, deferred E2E verification, bounded fixes, judge verdicts, feedback rounds, and commit landing until it pauses at `human-gate` (or stops on a judge product question). Acquires an exclusive cross-process task lease and tracks live worker PIDs/PGIDs in SQLite so concurrent invocations cannot collide in the same worktree.
+- `runweld run [TASK_ID] [--detach] [--via auto|herdr|process] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...]` — autonomously drive a task through `spec` drafting, `plan` compilation, parallel `build` phases, full checks, code review, deferred E2E verification, bounded fixes, judge verdicts, feedback rounds, and commit landing until the next human checkpoint (or a judge product question / auto-round cap). Acquires an exclusive cross-process SQLite lease and tracks live worker PIDs/PGIDs and Herdr terminal names so concurrent runs never collide.
+  - `--detach` — launch detached instead of holding the current terminal foreground.
+  - `--via auto|herdr|process` — detached runtime backend (`auto` uses native `herdr` or `herdr-core` `hc` when installed and running for live Herdr tabs/panes, falling back to a detached `start_new_session` background process).
+  - `--grant-round` — explicitly grant `+1` extra auto-round when paused at `[pipeline].max_auto_rounds` (requires human consent).
+  - `--clear-blocker` — explicitly clear a non-round build blocker and resume.
+
+### `stop`
+
+Gracefully stop a live running task without cancelling it:
+
+- `runweld stop [TASK_ID] [--json]` — stops only the specified task's live execution processes and Herdr terminal (leaving sibling tasks untouched), cleans stale attempt records, and transitions the task to `Idle` so it can be resumed cleanly later with `runweld run [TASK_ID] --detach`.
 
 ### `tools`
 
-Probe and test built-in CLI agent runners (`agy`, `codex`, `opencode`):
+Probe installed runners, discover real models, and verify connectivity (`agy`, `codex`, `opencode`, and Herdr `herdr` / `hc`):
 
-- `runweld tools` / `runweld tools check` — discover `git` and installed runner binaries and versions
+- `runweld tools` / `runweld tools check` — discover `git`, installed CLI runner binaries and versions, and Herdr (`herdr` / `hc`) daemon availability
+- `runweld tools models <provider> [--refresh] [--json]` — query and list real available models and supported reasoning efforts for a runner (`--refresh` bypasses cached results)
 - `runweld tools test <provider> [--model M] [--effort E]` — execute a minimal read-only connection check against a runner
 
-### `session`
+### `skills`
 
-Interactive single-window task conversation:
+Install and manage the global thin `/runweld` skill for native AI coding terminals:
 
-- `runweld session [TASK_ID] [-m MESSAGE] [--max-parallel N] [--runner-bin NAME=PATH ...]` — start an interactive REPL (or send one message with `-m`) that routes discovery/planning turns to the `planner` role and execution/review/delivery questions to the `manager` role. Supports built-in REPL commands (`/status`, `/approve`, `/skip`, `/run`, `/handoff`, `/quit`).
+- `runweld skills install [--json]` — install or update the global `/runweld` skill (`SKILL.md`) for supported native AI clients
+- `runweld skills status [--json]` — report installed skill locations and sync status
+- `runweld skills uninstall [--json]` — remove installed `/runweld` skill entries
+
+### `decisions`
+
+Record and inspect durable task trade-off decisions across any stage (including Grill and Prototype):
+
+- `runweld decisions record [TASK_ID] --question Q --answer A --why W --cost C [--by WHO] [--json]` — persist a settled decision into task state so it survives session switches and appears in `runweld next --details --json`, `handoff.md`, and `runweld ui`
 
 ### `approve`
 
-Unified checkpoint approval with automatic context handoff:
+Unified checkpoint approval with automatic handoff and optional detached Engine advance:
 
-- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`grill`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions (`grill`, `prototype`, `spec`), automatically generates `<task>/handoff.md` and resets planner context (unless `--no-handoff`); on `plan`, clears planner session state and with `--run` immediately drives autonomous execution. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
+- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run | --no-auto] [--detach] [--via auto|herdr|process] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`grill`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions, automatically writes durable `<task>/handoff.md` (unless `--no-handoff`). With `--detach`, hands off the next autonomous stage (`spec`, `plan`, or `build -> review -> judge -> land`) directly to the Engine in Herdr. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
 
 ### `skip`
 
 Skip an optional discovery stage:
 
-- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT]` — skips feature `grill` or `prototype` (bug tasks cannot skip `grill bug`, and `plan` can never be skipped).
+- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--via auto|herdr|process] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `grill` or `prototype` with explicit human confirmation (bug tasks cannot skip `grill bug`, and `plan` can never be skipped). Skipping `prototype` with `--detach` immediately launches the Engine in Herdr to draft `spec.md`.
 
 ### `handoff`
 
-Refresh planner context explicitly:
+Persist durable stage context for session switching and Engine handoff:
 
-- `runweld handoff [TASK_ID] [--runner-bin NAME=PATH ...]` — generates `<task>/handoff.md` summarizing settled decisions and artifacts and clears the planner session ID so the next turn starts with fresh context.
+- `runweld handoff [TASK_ID] [--text TEXT | --file PATH] [--summary TEXT] [--runner-bin NAME=PATH ...]` — writes or refreshes `<task>/handoff.md` summarizing settled Q&A, decisions, constraints, and artifacts. Pass `--text` or `--file` (plus optional `--summary`) to record an explicit handoff directly from a native AI terminal, or omit them to synthesize from durable task state.
 
 ### `prune`
 
@@ -140,6 +161,19 @@ Update the installed CLI:
 
 ---
 
+## Canonical task states (6)
+
+Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and the read-only `runweld ui` observatory classify every task into exactly one of **6 canonical states** (strict priority order):
+
+1. **`Cancelled`** (`cancelled`) — archived cancelled task (`runweld task cancel`).
+2. **`Completed`** (`completed`) — completed early (`runweld task complete`) or cleanly merged into the target branch.
+3. **`Waiting on you`** (`waiting`) — active task paused at an explicit human decision or approval checkpoint.
+4. **`Running`** (`running`) — active task with a verified live lease, Herdr terminal, or worker process.
+5. **`Blocked`** (`blocked`) — non-running task halted by an active blocker, failed mandatory check, failed attempt, or pending finish cleanup.
+6. **`Idle`** (`idle`) — active task with no live worker, no pending human decision, and no blocker (including tasks stopped via `runweld stop` and ready to resume via `runweld run --detach`).
+
+---
+
 ## Ordered workflow stages (9)
 
 The state machine enforces strict ordering: `grill` → `prototype` → `spec` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`.
@@ -148,20 +182,20 @@ The state machine enforces strict ordering: `grill` → `prototype` → `spec` �
 
 - Feature tasks:
   - `runweld grill start [TASK_ID]`
-  - `runweld grill save [TASK_ID] [--result TEXT] [--question TEXT ...] [--clear-questions [--answer TEXT]]`
+  - `runweld grill save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]` — record open questions with optional Markdown `--context` and repeatable `--option` choices, persist answered Q&A in one step (`--question "..." --answer "..."`), or archive cleared questions (`--clear-questions --answer "..."`, preserving stored `context` and `options`)
   - `runweld grill done [TASK_ID] --result TEXT --by WHO --words TEXT`
   - `runweld grill skip [TASK_ID] --by WHO --words TEXT [--reason TEXT]`
   - `runweld grill guide`
 - Bug tasks (`task start --bug`, cannot skip):
   - `runweld grill bug start [TASK_ID]`
-  - `runweld grill bug save [TASK_ID] [--result TEXT] [--question TEXT ...] [--clear-questions [--answer TEXT]]`
+  - `runweld grill bug save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]`
   - `runweld grill bug done [TASK_ID] --result TEXT --command CMD --artifact PATH --by WHO --words TEXT`
   - `runweld grill bug guide`
 
 ### 2. `prototype` (Optional throwaway variant)
 
 - `runweld prototype start [TASK_ID]`
-- `runweld prototype save [TASK_ID] [--result TEXT] [--artifact PATH] [--question TEXT ...] [--clear-questions [--answer TEXT]]`
+- `runweld prototype save [TASK_ID] [--result TEXT] [--artifact PATH] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]`
 - `runweld prototype done [TASK_ID] --result TEXT [--artifact PATH] --by WHO --words TEXT`
 - `runweld prototype skip [TASK_ID] --by WHO --words TEXT [--reason TEXT]`
 - `runweld prototype guide`
@@ -194,8 +228,8 @@ The state machine enforces strict ordering: `grill` → `prototype` → `spec` �
 - `runweld build phase done <N> [TASK_ID]` — verify commits, territory/grants, clean paths, and configured phase checks
 - `runweld build owner <PATH> [TASK_ID]` — show which phase owns a path
 - `runweld build grant <N> <PATH> [TASK_ID]` — grant an additional path to an active phase
-- `runweld build decision [TASK_ID] --question Q --from SRC --answer A --why W --cost C [--phase N] [--by WHO]`
-- `runweld build round start [TASK_ID] [--conflict TEXT]`
+- `runweld build decision [TASK_ID] --question Q --from SRC --answer A --why W --cost C [--context TEXT] [--words TEXT] [--phase N] [--by WHO]` — record a reversible decision with optional problem/evidence `--context` and verbatim human `--words` (rejects bare yes/no `--answer` lacking `--context` and substantive `--why` with `underspecified-decision`)
+- `runweld build round start [TASK_ID] [--conflict TEXT] [--run [--detach] [--via auto|herdr|process] [--runner-bin NAME=PATH ...]]`
 - `runweld build round brief [TASK_ID]`
 - `runweld build round report [TASK_ID] --became TEXT [--commit SHA ...]`
 - `runweld build round done [TASK_ID]` — close the round and open a fresh review cycle
@@ -211,13 +245,13 @@ The state machine enforces strict ordering: `grill` → `prototype` → `spec` �
 - `runweld review verify brief [TASK_ID] [--cases 1,2]`
 - `runweld review verify result [TASK_ID] --cycle N --head SHA --case N --outcome passed|failed|not-reached [--capture PATH] [--detail TEXT] [--width PX]`
 - `runweld review verify browser [ARGS...]` — run the Chromium CDP browser automation helper (`workflow/browser-test/tab.mjs`)
-- `runweld review fix start|brief|report|done [TASK_ID]` — run a bounded fix cycle for open defects, failed checks, and failed Done cases
+- `runweld review fix start|brief|report|done [TASK_ID]` — run a bounded fix cycle for open defects, open conventions (written project rule violations), failed checks, and failed Done cases
 - `runweld review guide`
 
 ### 7. `judge` (Fresh primary verdict & hybrid land)
 
 - `runweld judge brief [TASK_ID] [--note TEXT]`
-- `runweld judge answer [TASK_ID] --text TEXT` — record the human's answer to a pending judge product question
+- `runweld judge answer [TASK_ID] --text TEXT [--run [--detach] [--via auto|herdr|process] [--runner-bin NAME=PATH ...]]` — record the human's answer to a pending judge product question and optionally resume execution
 - `runweld judge verdict pass [TASK_ID] --report TEXT [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--evidence-note TEXT]`
 - `runweld judge verdict round [TASK_ID] --report TEXT --note TEXT CAUSE ... [--question TEXT] [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--evidence-note TEXT]`
 - `runweld judge verdict question [TASK_ID] --report TEXT --question TEXT [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--evidence-note TEXT]`
@@ -251,8 +285,10 @@ The state machine enforces strict ordering: `grill` → `prototype` → `spec` �
 ## Start or resume a task
 
 ```sh
-# 1. Verify installed CLI runners
+# 1. Install the global /runweld skill and check installed runners & real models
+runweld skills install
 runweld tools check
+runweld tools models codex
 
 # 2. Initialize a factory (default: ~/.local/state/runweld/factories/personal)
 runweld factory init personal \
@@ -263,36 +299,40 @@ runweld factory init personal \
 cd ~/src/reports
 runweld project onboard --factory personal
 
-# 4. Start a task and work via UI, interactive session, or autonomous runner
+# 4. Start a task (or run `/runweld Search reports by title` in your native AI terminal)
 runweld task start report-search --goal "Search reports by title"
-runweld session report-search        # interactive discovery, spec & plan
-runweld approve report-search --run  # approve plan and run build -> review -> judge -> land
-runweld ui                           # monitor, chat, approve, and inspect diffs
+runweld next report-search --details --json
+
+# 5. Approve checkpoints and hand off autonomous execution to Herdr
+runweld approve report-search --by "Alex" --words "Approved" --detach
+runweld ui                           # open strictly read-only observatory
+runweld stop report-search           # safely stop only this task (-> Idle)
+runweld run report-search --detach   # resume cleanly later
 ```
 
 From outside the repository, address tasks by `<project>/<task_id>` or `-p <project>`:
 
 ```sh
-runweld task list
-runweld next reports/report-search --details
-runweld run report-search -p personal/reports
+runweld task list --all
+runweld next reports/report-search --details --json
+runweld run report-search -p personal/reports --detach
+runweld stop report-search -p personal/reports
 runweld ui open reports/report-search
 ```
 
 ## Runweld UI
 
-Run `runweld ui` to start (or open) the loopback-only HTTP daemon (`127.0.0.1:7340`) serving all factories and projects stored in `$RUNWELD_STATE_DIR/runweld.db`:
+Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTTP observatory (`127.0.0.1:7340`) serving all factories and projects stored in `$RUNWELD_STATE_DIR/runweld.db`:
 
-- **Overview & navigation**: global Needs Human banner, factory/project/task breadcrumbs, and live status polling with ETag caching.
-- **Interactive controls**: start/stop autonomous runs, create tasks, onboard/link repositories, edit factory/project settings and executor profiles, and approve checkpoints (every UI mutation is protected by a CSRF token and binds plan/acceptance approvals to the exact displayed revision).
-- **Agent chat**: chat directly with the `planner` (Stages 1–4) or `manager` (Stages 5–9) from the browser.
-- **Inspection**: interactive SVG phase dependency graph, stage artifacts with sandboxed HTML prototype previews, unified and side-by-side commit diff viewer, and `.patch` download.
+- **Strictly read-only (`GET`/`HEAD` only):** zero mutation endpoints, zero browser chat panels, and zero browser onboarding or settings forms — every approval, stop, config edit, and merge happens explicitly in your terminal.
+- **Overview & live status:** canonical 6-state filters (**Waiting on you**, **Running**, **Blocked**, **Idle**, **Completed**, **Cancelled**), factory/project/task navigation, Herdr runtime status, and ETag-cached live polling.
+- **Inspection & evidence:** SVG phase dependency graph, discovery Q&A and recorded decisions, `handoff.md`, sandboxed HTML prototype previews, unified and side-by-side commit diffs with `.patch` download, review guides, E2E screenshots, and redacted local-secret key status (never secret values).
 
 ## Workflow actions
 
-`runweld next [TASK_ID] --json` returns deterministic routing state:
+`runweld next [TASK_ID] --details --json` returns deterministic routing state and full session-switch context:
 
-- `scope: "task"` — includes `project`, `id`, `status`, `stage`, `task_dir`, `worktree`, `branch`, `executors`, `actions`, `knowledge`, and `guide` (when `--details` is set).
+- `scope: "task"` — includes `project`, `id`, `status`, `state`, `display_status`, `stage`, `task_dir`, `worktree`, `branch`, `executors`, `actions`, durable `context` (`goal`, `discovery` Q&A, `decisions`, `handoff_md`, `dashboard_url`), `knowledge`, and `guide` (when `--details` is set).
 - `scope: "project"` — active tasks or onboarding guidance for the current repository.
 - `scope: "global"` — active tasks across all factories and projects when invoked outside a repository.
 

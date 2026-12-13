@@ -262,6 +262,8 @@ def format_project_toml(cfg: dict[str, Any]) -> str:
         lines.append(f"dev = {_toml_val(runtime['dev'])}")
     if runtime.get("url"):
         lines.append(f"url = {_toml_val(runtime['url'])}")
+    if runtime.get("e2e"):
+        lines.append(f"e2e = {_toml_val(runtime['e2e'])}")
     lines.append("")
 
     finish = cfg.get("finish") or {}
@@ -564,6 +566,7 @@ def load_effective_project_config(
         "env_files": env_files,
         **({"dev": str(runtime["dev"])} if runtime.get("dev") else {}),
         **({"url": str(runtime["url"])} if runtime.get("url") else {}),
+        **({"e2e": str(runtime["e2e"])} if runtime.get("e2e") else {}),
     }
 
     result: dict[str, Any] = {
@@ -593,13 +596,26 @@ def _read_optional_md(path: Path) -> str | None:
 
 
 def load_project_knowledge(project: ProjectRef) -> dict[str, Any]:
-    """Load project AGENTS.md, lessons.md, shared factory lessons, and local secrets summary."""
+    """Load project AGENTS.md (file or repo symlink), knowledge.md, lessons.md, shared factory lessons, and local secrets summary."""
     secrets = read_local_secrets(project)
     env_keys = sorted(secrets.get("env", {}).keys()) if isinstance(secrets.get("env"), dict) else []
     account_keys = sorted(secrets.get("accounts", {}).keys()) if isinstance(secrets.get("accounts"), dict) else []
+    agents_is_symlink = project.agents_path.is_symlink()
+    agents_target = None
+    if agents_is_symlink:
+        try:
+            agents_target = str(os.readlink(project.agents_path))
+        except OSError:
+            agents_target = None
+    repo_agents_exists = (project.checkout / "AGENTS.md").is_file()
     return {
         "agents_path": str(project.agents_path) if project.agents_path.is_file() else None,
         "agents_md": _read_optional_md(project.agents_path),
+        "agents_symlink": agents_is_symlink,
+        "agents_target": agents_target,
+        "repo_agents_exists": repo_agents_exists,
+        "knowledge_path": str(project.knowledge_path) if project.knowledge_path.is_file() else None,
+        "knowledge_md": _read_optional_md(project.knowledge_path),
         "lessons_path": str(project.lessons_path) if project.lessons_path.is_file() else None,
         "lessons_md": _read_optional_md(project.lessons_path),
         "shared_lessons_path": (

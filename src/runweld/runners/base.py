@@ -242,6 +242,16 @@ class BaseRunner:
     async def probe(self, binary_override: str | None = None) -> ToolProbe:
         return await probe_binary(self.name, self.binary, binary_override)
 
+    async def list_models(self, binary_override: str | None = None) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "provider": self.name,
+            "models": [],
+            "default_model": "",
+            "source": "none",
+            "error": f"model discovery is not implemented for {self.name or 'this runner'}",
+        }
+
 
 class RunnerRegistry:
     """Extensible provider runner registry (supports custom third-party runners)."""

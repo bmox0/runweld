@@ -9,6 +9,7 @@ from typing import Any
 
 from runweld.engine.machine import (
     has_open_questions,
+    question_text,
     record_history,
     require_registered,
     require_stage,
@@ -86,15 +87,106 @@ def cmd_grill_start(args: Any) -> int:
     return _emit(bucket, as_json=args.json, msg=f"Started grill for `{tid}`.")
 
 
-def _archive_cleared_questions(bucket: dict[str, Any], *, answer: str | None) -> None:
-    """Preserve cleared questions and their settled answer in `bucket['qa']` for UI/audit history."""
-    prior = [q for q in (bucket.get("questions") or []) if isinstance(q, str) and q.strip()]
+def _normalize_options(raw_options: list[str] | None) -> list[str]:
+    cleaned: list[str] = []
+    for raw in raw_options or []:
+        opt = require_nonempty(raw, "--option")
+        if opt not in cleaned:
+            cleaned.append(opt)
+    return cleaned
+
+
+def _archive_cleared_questions(
+    bucket: dict[str, Any],
+    *,
+    answer: str | None,
+    context: str | None = None,
+    options: list[str] | None = None,
+) -> None:
+    """Preserve cleared questions (including structured context/options) and their settled answer in `bucket['qa']`."""
+    prior = list(bucket.get("questions") or [])
     if prior:
         qa = bucket.setdefault("qa", [])
         settled = (answer or bucket.get("result") or "").strip()
-        for q in prior:
-            qa.append({"question": q, "answer": settled})
+        for item in prior:
+            if not isinstance(item, (str, dict)):
+                continue
+            q_txt = question_text(item).strip()
+            if not q_txt:
+                continue
+            entry: dict[str, Any] = {"question": q_txt, "answer": settled}
+            item_ctx = (item.get("context") or "").strip() if isinstance(item, dict) and isinstance(item.get("context"), str) else ""
+            item_opts = (
+                [o.strip() for o in (item.get("options") or []) if isinstance(o, str) and o.strip()]
+                if isinstance(item, dict)
+                else []
+            )
+            eff_ctx = item_ctx or context
+            eff_opts = item_opts or list(options or [])
+            if eff_ctx:
+                entry["context"] = eff_ctx
+            if eff_opts:
+                entry["options"] = eff_opts
+            qa.append(entry)
     bucket["questions"] = []
+
+
+def _apply_questions_and_answers(
+    bucket: dict[str, Any],
+    *,
+    questions: list[str] | None,
+    answer: str | None,
+    clear_questions: bool,
+    context: str | None = None,
+    options: list[str] | None = None,
+) -> None:
+    """Apply open questions, settled Q&A pairs, or cleared-question archival to a discovery bucket."""
+    opts = list(options or [])
+    if clear_questions:
+        _archive_cleared_questions(bucket, answer=answer, context=context, options=opts)
+    if questions:
+        for q in questions:
+            q_clean = require_nonempty(q, "--question")
+            if answer is not None:
+                prior_ctx: str | None = None
+                prior_opts: list[str] = []
+                remaining: list[Any] = []
+                for existing in bucket.get("questions") or []:
+                    if question_text(existing).strip() == q_clean:
+                        if isinstance(existing, dict):
+                            if not prior_ctx and isinstance(existing.get("context"), str) and existing["context"].strip():
+                                prior_ctx = existing["context"].strip()
+                            if not prior_opts and isinstance(existing.get("options"), list):
+                                prior_opts = [o.strip() for o in existing["options"] if isinstance(o, str) and o.strip()]
+                    else:
+                        remaining.append(existing)
+                bucket["questions"] = remaining
+                entry: dict[str, Any] = {"question": q_clean, "answer": answer}
+                eff_ctx = context or prior_ctx
+                eff_opts = opts or prior_opts
+                if eff_ctx:
+                    entry["context"] = eff_ctx
+                if eff_opts:
+                    entry["options"] = eff_opts
+                qa = bucket.setdefault("qa", [])
+                qa.append(entry)
+            else:
+                if context or opts:
+                    new_item: Any = {"question": q_clean}
+                    if context:
+                        new_item["context"] = context
+                    if opts:
+                        new_item["options"] = list(opts)
+                else:
+                    new_item = q_clean
+                existing_idx = next(
+                    (idx for idx, ex in enumerate(bucket["questions"]) if question_text(ex).strip() == q_clean),
+                    None,
+                )
+                if existing_idx is None:
+                    bucket["questions"].append(new_item)
+                elif isinstance(new_item, dict):
+                    bucket["questions"][existing_idx] = new_item
 
 
 def cmd_grill_save(args: Any) -> int:
@@ -111,13 +203,16 @@ def cmd_grill_save(args: Any) -> int:
         if args.result is not None:
             bucket["result"] = require_nonempty(args.result, "--result")
         answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
-        if args.clear_questions:
-            _archive_cleared_questions(bucket, answer=answer)
-        if args.question:
-            for q in args.question:
-                q_clean = require_nonempty(q, "--question")
-                if q_clean not in bucket["questions"]:
-                    bucket["questions"].append(q_clean)
+        context = require_nonempty(args.context, "--context") if getattr(args, "context", None) else None
+        options = _normalize_options(getattr(args, "option", None))
+        _apply_questions_and_answers(
+            bucket,
+            questions=args.question,
+            answer=answer,
+            clear_questions=bool(args.clear_questions),
+            context=context,
+            options=options,
+        )
         record_history(st, "grill.save", f"questions={len(bucket['questions'])}")
     return _emit(bucket, as_json=args.json, msg=f"Saved grill progress for `{tid}` (open questions: {len(bucket['questions'])}).")
 
@@ -237,13 +332,16 @@ def cmd_grill_bug_save(args: Any) -> int:
         if args.result is not None:
             bucket["result"] = require_nonempty(args.result, "--result")
         answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
-        if args.clear_questions:
-            _archive_cleared_questions(bucket, answer=answer)
-        if args.question:
-            for q in args.question:
-                q_clean = require_nonempty(q, "--question")
-                if q_clean not in bucket["questions"]:
-                    bucket["questions"].append(q_clean)
+        context = require_nonempty(args.context, "--context") if getattr(args, "context", None) else None
+        options = _normalize_options(getattr(args, "option", None))
+        _apply_questions_and_answers(
+            bucket,
+            questions=args.question,
+            answer=answer,
+            clear_questions=bool(args.clear_questions),
+            context=context,
+            options=options,
+        )
         record_history(st, "grill.bug.save", f"questions={len(bucket['questions'])}")
     return _emit(bucket, as_json=args.json, msg=f"Saved bug investigation for `{tid}`.")
 
@@ -320,13 +418,16 @@ def cmd_prototype_save(args: Any) -> int:
         if args.artifact is not None:
             bucket["artifact"] = _resolve_artifact(task_ref, args.artifact)
         answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
-        if args.clear_questions:
-            _archive_cleared_questions(bucket, answer=answer)
-        if args.question:
-            for q in args.question:
-                q_clean = require_nonempty(q, "--question")
-                if q_clean not in bucket["questions"]:
-                    bucket["questions"].append(q_clean)
+        context = require_nonempty(args.context, "--context") if getattr(args, "context", None) else None
+        options = _normalize_options(getattr(args, "option", None))
+        _apply_questions_and_answers(
+            bucket,
+            questions=args.question,
+            answer=answer,
+            clear_questions=bool(args.clear_questions),
+            context=context,
+            options=options,
+        )
         record_history(st, "prototype.save", f"questions={len(bucket['questions'])}")
     return _emit(bucket, as_json=args.json, msg=f"Saved prototype progress for `{tid}`.")
 

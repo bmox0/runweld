@@ -1,37 +1,38 @@
 ---
 name: handoff
-description: Generate `<task>/handoff.md` and reset planner session context cleanly between stages or long interactive sessions.
+description: Persist `<task>/handoff.md` for seamless session switching across native terminals and clean handoff into autonomous Engine stages.
 ---
 
 # Handoff
 
-Runweld manages context handoffs automatically so interactive sessions stay focused and fast without carrying stale chat history across stages.
+Runweld persists `<task>/handoff.md` alongside structured SQLite state so switching terminals, restarting your AI client, or handing work to the autonomous Runweld Engine never loses decisions, Q&A, or artifact paths.
 
 ## Automatic stage handoffs
 
-When you approve a discovery or specification stage via `runweld approve [TASK_ID]` (or `/approve` in `runweld session`), Runweld:
+When you approve a discovery or specification checkpoint from the terminal via `runweld approve [TASK_ID]`:
 
-1. Synthesizes settled decisions, artifact paths, and open constraints from the current stage into `<task>/handoff.md`.
-2. Clears the active planner session ID so the next stage starts in a fresh context seeded with `<task>/handoff.md` plus structured task state.
+1. Runweld synthesizes settled Q&A, recorded trade-off decisions (`runweld decisions record`), artifact paths, and open constraints into `<task>/handoff.md`.
+2. The next stage (whether interactive `prototype` or detached Engine execution of `spec` / `plan` / `build` in Herdr) starts in a fresh context seeded directly with `<task>/handoff.md` plus structured task state.
 
-Pass `--no-handoff` to `runweld approve` only if you intentionally want to skip handoff synthesis.
+Pass `--no-handoff` to `runweld approve [TASK_ID]` only if you intentionally want to skip handoff synthesis.
 
-## Manual handoff mid-stage
+## Manual or explicit handoff mid-stage
 
-If a planning session grows long or you want to reset context cleanly before continuing:
+If a native AI conversation grows long or you plan to switch terminals or models mid-stage, write or refresh `<task>/handoff.md` explicitly:
 
 ```sh
-runweld handoff [TASK_ID]
+runweld handoff [TASK_ID] --text "<settled state and next steps>" --summary "<one-line summary>"
+runweld handoff [TASK_ID] --file <path> --summary "<one-line summary>"
+runweld handoff [TASK_ID]   # synthesize from durable task state
 ```
-
-Or run `/handoff` inside `runweld session [TASK_ID]`, or click **Handoff** in `runweld ui`.
 
 ## Resuming from a fresh terminal or agent
 
-Every approval, artifact path, check outcome, and verdict lives in SQLite (`$RUNWELD_STATE_DIR/runweld.db`) and `<task_dir>/`. To resume any task from a fresh terminal or external agent:
+Every question, answer, decision, approval, artifact path, check outcome, and verdict lives in SQLite (`$RUNWELD_STATE_DIR/runweld.db`) and `<task_dir>/`. To resume any task from a fresh native session (or via `/runweld resume [ID]`):
 
 ```sh
-runweld next <project>/<task_id> --details   # or inside the worktree: runweld next --details
-runweld session <project>/<task_id>          # continue interactive planning
-runweld run <project>/<task_id>              # continue autonomous build -> review -> judge -> land
+runweld next <project>/<task_id> --details --json   # restores Q&A, decisions, handoff.md, actions
+runweld run <project>/<task_id> --detach            # resume autonomous Engine execution in Herdr
 ```
+
+Use the strictly read-only observatory (`runweld ui`) anytime to inspect `handoff.md`, discovery history, and live stage status.

@@ -23,16 +23,21 @@ from runweld.factory.config import (
     write_factory_config,
     write_project_file,
 )
+from runweld.factory.detect import detect_repo_facts, ensure_agents_symlink
 from runweld.factory.models import FactoryRef, ProjectRef, validate_slug
 from runweld.git_ops.verify import git_remote_url, project_root, require_project_root
 from runweld.state import db
 from runweld.state.schema import (
+    ALL_EXECUTOR_KEYS,
     EXECUTOR_ROLES,
     FINISH_MODES,
     SCHEMA_VERSION,
+    WORKSPACE_MODES,
     require_nonempty,
     require_single_line,
+    validate_env_files,
     validate_executors,
+    validate_workspace_mode,
 )
 from runweld.state.store import resolve_project_ref
 
@@ -54,14 +59,12 @@ def _fmt_executor(ec: dict[str, Any]) -> str:
 
 
 def _discover_checks(checkout: Path) -> dict[str, list[str]]:
-    phase: list[str] = []
-    full: list[str] = []
-    if (checkout / "scripts" / "check").is_file():
-        phase.append("scripts/check")
-        full.append("scripts/check")
-    if (checkout / "scripts" / "test").is_file():
-        full.append("scripts/test")
-    return {"phase": phase, "full": full, "required": list(full)}
+    facts = detect_repo_facts(checkout)
+    return {
+        "phase": list(facts["phase"]),
+        "full": list(facts["full"]),
+        "required": list(facts["required"]),
+    }
 
 
 def _default_slug_for_checkout(checkout: Path) -> str:
@@ -161,6 +164,59 @@ def cmd_factory_root(args: Any) -> int:
     return _emit(payload, as_json=args.json, lines=[f"Factories root: {froot} ({source})"])
 
 
+def _init_factory_git(root: Path, *, remote: str | None = None) -> dict[str, Any]:
+    """Initialize a Git repo inside a factory directory, optionally setting `origin` and making an initial commit."""
+    if not (root / ".git").exists():
+        proc = subprocess.run(
+            ["git", "init", "-b", "main"],
+            cwd=str(root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if proc.returncode != 0:
+            proc = subprocess.run(
+                ["git", "init"],
+                cwd=str(root),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip() or f"git init exited {proc.returncode}"
+                raise RunweldError("git-init-failed", f"failed to initialize Git in {root}: {detail}")
+
+    remote_url: str | None = None
+    if remote:
+        remote_url = require_single_line(require_nonempty(remote, "--remote"), "--remote")
+        check = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=str(root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        cmd = ["git", "remote", "set-url", "origin", remote_url] if check.returncode == 0 else ["git", "remote", "add", "origin", remote_url]
+        rproc = subprocess.run(cmd, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if rproc.returncode != 0:
+            detail = (rproc.stderr or rproc.stdout or "").strip() or f"git remote exited {rproc.returncode}"
+            raise RunweldError("git-remote-failed", f"failed to configure Git remote `origin`: {detail}")
+
+    subprocess.run(["git", "add", "-A"], cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    has_head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).returncode == 0
+    committed = False
+    if not has_head:
+        cproc = subprocess.run(
+            ["git", "commit", "-m", "chore: initialize Runweld factory"],
+            cwd=str(root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        committed = cproc.returncode == 0
+    return {"initialized": True, "committed": committed, "remote": remote_url}
+
+
 def cmd_factory_init(args: Any) -> int:
     name = validate_slug(args.name, "factory")
     if getattr(args, "path", None):
@@ -187,20 +243,32 @@ def cmd_factory_init(args: Any) -> int:
     if existing_cfg.get("pipeline"):
         cfg["pipeline"] = existing_cfg["pipeline"]
     cfg_path = write_factory_config(fref, cfg)
+
+    remote_arg = getattr(args, "remote", None)
+    git_flag = bool(getattr(args, "git", False)) or bool(remote_arg and str(remote_arg).strip())
+    git_info: dict[str, Any] | None = None
+    if git_flag:
+        git_info = _init_factory_git(root, remote=str(remote_arg).strip() if remote_arg else None)
+
     registered = db.register_factory(name, root)
 
-    payload = {
+    payload: dict[str, Any] = {
         "name": registered.name,
         "path": str(registered.root),
         "config": str(cfg_path),
         "settings": cfg,
     }
+    if git_info is not None:
+        payload["git"] = git_info
     lines = [
         f"Initialized factory `{registered.name}` at {registered.root}",
         f"  config:   {cfg_path}",
         f"  projects: {registered.projects_dir}",
         f"  shared:   {registered.shared_dir}",
     ]
+    if git_info is not None:
+        r_note = f" (origin={git_info['remote']})" if git_info.get("remote") else ""
+        lines.append(f"  git:      initialized{r_note}")
     if executors.get("primary") and executors.get("secondary"):
         lines.append(
             f"  defaults: primary={_fmt_executor(executors['primary'])} · secondary={_fmt_executor(executors['secondary'])}"
@@ -387,7 +455,8 @@ def cmd_project_onboard(args: Any) -> int:
     fref = existing_link.factory if (existing_link and not args.factory) else _resolve_target_factory(args.factory)
     slug = validate_slug(args.slug, "project") if args.slug else (existing_link.slug if existing_link else _default_slug_for_checkout(checkout))
     remote = git_remote_url(checkout)
-    discovered = _discover_checks(checkout)
+    facts = detect_repo_facts(checkout)
+    discovered = {"phase": list(facts["phase"]), "full": list(facts["full"]), "required": list(facts["required"])}
 
     temp_ref = ProjectRef(id=existing_link.id if existing_link else 0, factory=fref, slug=slug, checkout=checkout, remote_url=remote)
     fcfg = read_factory_config(fref, required=True)
@@ -460,12 +529,31 @@ def cmd_project_onboard(args: Any) -> int:
         req_checks = prev_checks.get("required", list(full_checks))
 
     prev_rt = existing_pcfg.get("runtime") or {}
+    if getattr(args, "no_env_files", False):
+        env_files: list[str] = []
+    elif getattr(args, "env_file", None) is not None:
+        env_files = validate_env_files(args.env_file)
+    else:
+        env_files = validate_env_files(prev_rt.get("env_files", facts.get("env_files", [])))
+    workspace_mode = (
+        validate_workspace_mode(args.workspace)
+        if getattr(args, "workspace", None) is not None
+        else validate_workspace_mode(prev_rt.get("workspace", "worktree"))
+    )
+    e2e_val = (
+        str(args.e2e).strip()
+        if getattr(args, "e2e", None) is not None
+        else str(prev_rt.get("e2e") or "").strip()
+    )
     runtime = {
-        "setup": "" if args.no_setup else (args.setup if args.setup is not None else prev_rt.get("setup", "")),
+        "setup": "" if args.no_setup else (args.setup if args.setup is not None else prev_rt.get("setup", facts.get("setup", ""))),
         "port": args.port if args.port is not None else bool(prev_rt.get("port", False)),
         "data_dir": args.data_dir if args.data_dir is not None else bool(prev_rt.get("data_dir", False)),
-        "dev": args.dev if args.dev is not None else prev_rt.get("dev", ""),
+        "workspace": workspace_mode,
+        "env_files": env_files,
+        "dev": args.dev if args.dev is not None else prev_rt.get("dev", facts.get("dev", "")),
         "url": args.url if args.url is not None else prev_rt.get("url", ""),
+        **({"e2e": e2e_val} if e2e_val else {}),
     }
 
     prev_fin = existing_pcfg.get("finish") or {}
@@ -474,7 +562,7 @@ def cmd_project_onboard(args: Any) -> int:
         raise RunweldError("bad-finish-mode", f"invalid --finish-how {how!r}")
     finish = {
         "how": how,
-        "target": args.finish_target or prev_fin.get("target", "main"),
+        "target": args.finish_target or prev_fin.get("target", facts.get("default_branch", "main")),
         "delete_backups": args.delete_backups if args.delete_backups is not None else bool(prev_fin.get("delete_backups", True)),
         "delete_branch": args.delete_branch if args.delete_branch is not None else bool(prev_fin.get("delete_branch", True)),
     }
@@ -497,6 +585,7 @@ def cmd_project_onboard(args: Any) -> int:
 
     pref = db.register_project(fref.name, slug, checkout, remote_url=pcfg["remote"])
     cfg_path = write_project_file(pref, pcfg)
+    ensure_agents_symlink(pref, force=False)
     effective = load_effective_project_config(pref, required=True)
     assert effective is not None
 
@@ -553,6 +642,8 @@ def cmd_project_link(args: Any) -> int:
             f"run `runweld project onboard --factory {fref.name} --slug {slug}` to create it",
         )
     pref = db.register_project(fref.name, slug, checkout, remote_url=remote)
+    if pref.agents_path.is_symlink() or not pref.agents_path.exists():
+        ensure_agents_symlink(pref, force=False)
     effective = load_effective_project_config(pref, required=True)
     payload = {"key": pref.key, "checkout": str(checkout), "config": str(cfg_path), "settings": effective}
     return _emit(
@@ -707,3 +798,266 @@ def cmd_project_lesson_list(args: Any) -> int:
     if not lines:
         lines = [f"No lessons recorded yet for {pref.key}."]
     return _emit(payload, as_json=args.json, lines=lines)
+
+
+def cmd_project_schema(args: Any) -> int:
+    """Emit the authoritative configuration schema, env vars, inheritance, and field semantics."""
+    payload: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "runweld_version": __version__,
+        "inheritance": [
+            "1. <factory>/factory.toml: default [executors.primary], [executors.secondary], optional [profiles.*], [pipeline], [cleanup]",
+            "2. <factory>/projects/<slug>/project.toml: project overrides for [executors.*], profile, [checks], [runtime], [finish]",
+            "3. <task>/run.toml: per-task copy generated by `runweld task start` (editable until `runweld plan approve` freezes it into SQLite)",
+        ],
+        "files": {
+            "factory.toml": {
+                "location": "<factories_root>/<factory>/factory.toml",
+                "fields": {
+                    "schema_version": "integer (9)",
+                    "name": "lowercase factory slug",
+                    "default_profile": "optional profile name from [profiles.<name>]",
+                    "executors.primary": "{provider, model, effort?} — planning, first review, judge",
+                    "executors.secondary": "{provider, model, effort?} — implementation, verification, fixes, rounds, landing",
+                    "executors.<role>": f"optional per-role overrides ({', '.join(ALL_EXECUTOR_KEYS)})",
+                    "pipeline.max_auto_rounds": "integer >= 0 (default 1); cap on automatic judge-requested fix rounds",
+                    "cleanup.retention_days": "integer >= 0 (default 30); ephemeral artifact retention",
+                },
+            },
+            "project.toml": {
+                "location": "<factories_root>/<factory>/projects/<slug>/project.toml",
+                "cli_command": "runweld project onboard",
+                "sections": {
+                    "checks": {
+                        "phase": {
+                            "type": "list[str]",
+                            "flag": "--phase-check CMD (repeatable)",
+                            "semantics": "Fast lint/typecheck commands run by implementers during each build phase.",
+                        },
+                        "full": {
+                            "type": "list[str]",
+                            "flag": "--full-check CMD (repeatable)",
+                            "semantics": "Full verification commands run automatically by the Engine during Stage 6 (`review`).",
+                        },
+                        "required": {
+                            "type": "list[str]",
+                            "flag": "--required-check CMD (repeatable) | --no-required-checks",
+                            "semantics": "Subset of commands that MUST exit 0 on current HEAD before Stage 7 (`judge`) can pass.",
+                        },
+                        "build": {
+                            "type": "str (optional)",
+                            "flag": "--build CMD",
+                            "semantics": "Informational build command surfaced to agents and the dashboard. NOT executed automatically as a review gate unless also listed in `checks.full` / `checks.required`.",
+                        },
+                    },
+                    "runtime": {
+                        "setup": {
+                            "type": "str",
+                            "flag": "--setup CMD | --no-setup",
+                            "semantics": "Command run once when initializing a task worktree (`runweld task setup`). On macOS APFS, matching JS lockfiles automatically CoW-clone (`cp -cR`) all `node_modules` dirs from the source checkout and skip pure JS installs (`npm`/`pnpm`/`yarn`/`bun install`).",
+                        },
+                        "port": {
+                            "type": "bool (default false)",
+                            "flag": "--port | --no-port",
+                            "semantics": "Allocate a unique loopback TCP port per task and inject it as `RUNWELD_PORT`.",
+                        },
+                        "data_dir": {
+                            "type": "bool (default false)",
+                            "flag": "--data-dir | --no-data-dir",
+                            "semantics": "Allocate an isolated per-task directory `<task_dir>/data` and inject it as `RUNWELD_DATA_DIR`.",
+                        },
+                        "workspace": {
+                            "type": f"enum ({'|'.join(WORKSPACE_MODES)}, default 'worktree')",
+                            "flag": "--workspace MODE",
+                            "semantics": "`worktree` creates an isolated Git worktree under `$RUNWELD_STATE_DIR/trees/`; `branch` works in-place on a task branch.",
+                        },
+                        "env_files": {
+                            "type": "list[str] (repo-relative paths, no '..' or leading '/')",
+                            "flag": "--env-file PATH (repeatable) | --no-env-files",
+                            "semantics": "Untracked env files (e.g. `.env`, `.env.local`) copied directly from the source checkout into each isolated task worktree during worktree setup.",
+                        },
+                        "dev": {
+                            "type": "str (optional)",
+                            "flag": "--dev CMD",
+                            "semantics": "Isolated dev server or app launch command (e.g. Electron with `--user-data-dir=\"${RUNWELD_DATA_DIR:?}\" --remote-debugging-port=\"${RUNWELD_PORT:?}\"`). Passed to verifier/agent briefs.",
+                        },
+                        "url": {
+                            "type": "str (optional)",
+                            "flag": "--url URL",
+                            "semantics": "App URL when serving HTTP (may reference `${RUNWELD_PORT}`; leave empty for non-HTTP/Electron apps).",
+                        },
+                        "e2e": {
+                            "type": "str (optional)",
+                            "flag": "--e2e CMD",
+                            "semantics": "E2E/UI verification command or procedure propagated from `project.toml` -> `<task>/run.toml` -> Verifier brief (e.g. `runweld review verify browser attach \"${RUNWELD_PORT:?}\"`).",
+                        },
+                    },
+                    "finish": {
+                        "how": {
+                            "type": f"enum ({'|'.join(FINISH_MODES)}, default 'ff-only')",
+                            "flag": "--finish-how MODE",
+                            "semantics": "Integration strategy applied by `runweld finish apply` after Human Gate acceptance.",
+                        },
+                        "target": {
+                            "type": "str (default 'main')",
+                            "flag": "--finish-target BRANCH",
+                            "semantics": "Target integration branch.",
+                        },
+                        "delete_backups": {
+                            "type": "bool (default true)",
+                            "flag": "--delete-backups | --no-delete-backups",
+                            "semantics": "Delete `runweld/backup/*` branches after merge cleanup.",
+                        },
+                        "delete_branch": {
+                            "type": "bool (default true)",
+                            "flag": "--delete-branch | --no-delete-branch",
+                            "semantics": "Delete merged `runweld/<task_id>` branch after cleanup.",
+                        },
+                    },
+                },
+            },
+            "knowledge_and_secrets": {
+                "AGENTS.md": "<factory>/projects/<slug>/AGENTS.md — symlinked to <repo>/AGENTS.md when present in target repo.",
+                "knowledge.md": "<factory>/projects/<slug>/knowledge.md — discovered architecture, doc pointers, and verification gotchas not in AGENTS.md.",
+                "lessons.md": "<factory>/projects/<slug>/lessons.md & <factory>/shared/lessons.md — institutional lessons appended via `runweld project lesson add`.",
+                "local_secrets": "$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml (0600, never committed). Empty values are ignored and never override outer `os.environ`. Values are never exposed to `runweld ui`.",
+            },
+        },
+        "env_vars": {
+            "RUNWELD_PORT": "Allocated loopback TCP port when `runtime.port = true` (empty string otherwise).",
+            "RUNWELD_DATA_DIR": "Isolated per-task data directory `<task_dir>/data` when `runtime.data_dir = true` (empty string otherwise).",
+            "RUNWELD_TASK_PATH": "Absolute path to `<task_dir>` (`run.toml`, `spec.md`, `plan.md`, `artifacts/`, `logs/`).",
+            "RUNWELD_WORKTREE": "Absolute path to the task Git worktree.",
+            "RUNWELD_PROJECT_KEY": "Canonical `<factory>/<slug>` key.",
+            "RUNWELD_TASK_ID": "Task slug (injected in agent attempts).",
+            "RUNWELD_SOURCE_CHECKOUT": "Original repository checkout path (injected in `runtime.setup`).",
+            "RUNWELD_FACTORY_PATH": "Factory root directory path (injected in `runtime.setup`).",
+        },
+        "browser_driver": {
+            "command": "runweld review verify browser",
+            "help": "runweld review verify browser help",
+            "web_app": "runweld review verify browser open <url> && wait <selector> && shot <file.png> && close",
+            "electron_cdp": "runweld review verify browser attach \"${RUNWELD_PORT:?}\" && pages && wait <selector> && shot <file.png> && down",
+            "note": "Always prefer Runweld's built-in `runweld review verify browser` driver over external `tab` binaries.",
+        },
+    }
+    lines = [
+        f"Runweld Project Configuration Schema (v{SCHEMA_VERSION}, Runweld {__version__})",
+        "",
+        "Inheritance: factory.toml -> project.toml -> <task>/run.toml (frozen on `plan approve`)",
+        "",
+        "[checks]",
+        "  phase     (--phase-check)     per-phase lint/typecheck commands",
+        "  full      (--full-check)      full review commands run automatically by Engine",
+        "  required  (--required-check)  mandatory exit-0 gates before judge pass",
+        "  build     (--build)           informational build command (add to full/required to gate review)",
+        "",
+        "[runtime]",
+        "  setup     (--setup|--no-setup)      worktree setup (APFS CoW clones node_modules when lockfiles match)",
+        "  port      (--port|--no-port)        allocates loopback port -> RUNWELD_PORT",
+        "  data_dir  (--data-dir|--no-data-dir) allocates <task>/data -> RUNWELD_DATA_DIR",
+        f"  workspace (--workspace)             {'|'.join(WORKSPACE_MODES)} (default: worktree)",
+        "  env_files (--env-file|--no-env-files) untracked repo-relative files copied into worktrees",
+        "  dev       (--dev)                   isolated dev server / Electron launch command",
+        "  url       (--url)                   HTTP URL (leave empty for non-HTTP / Electron apps)",
+        "  e2e       (--e2e)                   E2E command propagated to run.toml & Verifier brief",
+        "",
+        "[finish]",
+        f"  how            (--finish-how)       {'|'.join(FINISH_MODES)} (default: ff-only)",
+        "  target         (--finish-target)    target branch (default: main)",
+        "  delete_backups (--delete-backups)   delete backup branches after merge",
+        "  delete_branch  (--delete-branch)    delete merged task branch after cleanup",
+        "",
+        "Injected env vars: RUNWELD_PORT, RUNWELD_DATA_DIR, RUNWELD_TASK_PATH, RUNWELD_WORKTREE,",
+        "                   RUNWELD_PROJECT_KEY, RUNWELD_TASK_ID, RUNWELD_SOURCE_CHECKOUT, RUNWELD_FACTORY_PATH",
+        "Built-in browser/Electron CDP driver: `runweld review verify browser help` (attach <port>, open <url>, pages, wait, shot, down)",
+        "Tip: pass `--json` for full machine-readable schema.",
+    ]
+    return _emit(payload, as_json=args.json, lines=lines)
+
+
+def cmd_project_validate(args: Any) -> int:
+    """Validate effective project configuration, knowledge links, env_files, and runtime semantics."""
+    pref = resolve_project_ref(factory_name=args.factory, project_slug=args.slug, required=True)
+    assert pref is not None
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not pref.checkout.is_dir():
+        errors.append(f"linked checkout directory does not exist: {pref.checkout}")
+    if not pref.config_path.is_file():
+        errors.append(f"missing project.toml: {pref.config_path}")
+
+    effective: dict[str, Any] | None = None
+    try:
+        effective = load_effective_project_config(pref, required=True)
+    except RunweldError as exc:
+        errors.append(f"{exc.code}: {exc.message}")
+
+    kn = load_project_knowledge(pref)
+    if pref.agents_path.is_symlink() and not pref.agents_path.exists():
+        errors.append(f"broken AGENTS.md symlink: {pref.agents_path} -> {kn.get('agents_target')}")
+    elif kn.get("repo_agents_exists") and not kn.get("agents_symlink"):
+        warnings.append(
+            f"{pref.agents_path} is not a symlink to {pref.checkout / 'AGENTS.md'} (a symlink avoids stale copies)"
+        )
+    if not kn.get("knowledge_path"):
+        warnings.append(f"optional {pref.knowledge_path} not created yet (useful for architecture & verification gotchas)")
+
+    if effective is not None:
+        exec_problems = validate_executors(effective.get("executors"))
+        errors.extend(exec_problems)
+
+        checks = effective.get("checks") or {}
+        if not checks.get("phase") and not checks.get("full") and not checks.get("required"):
+            warnings.append("no checks configured under [checks] (phase/full/required are all empty)")
+        if checks.get("build") and checks["build"] not in (checks.get("full") or []) and checks["build"] not in (checks.get("required") or []):
+            warnings.append(
+                "[checks].build is informational only; add it to [checks].full / [checks].required if review must run it"
+            )
+
+        rt = effective.get("runtime") or {}
+        try:
+            validate_workspace_mode(rt.get("workspace"))
+        except RunweldError as exc:
+            errors.append(exc.message)
+        try:
+            env_files = validate_env_files(rt.get("env_files") or [])
+        except RunweldError as exc:
+            errors.append(exc.message)
+            env_files = []
+        for rel in env_files:
+            if pref.checkout.is_dir() and not (pref.checkout / rel).exists():
+                warnings.append(f"[runtime].env_files entry {rel!r} does not exist in {pref.checkout}")
+        dev_cmd = str(rt.get("dev") or "")
+        e2e_cmd = str(rt.get("e2e") or "")
+        if ("RUNWELD_PORT" in dev_cmd or "RUNWELD_PORT" in e2e_cmd) and not rt.get("port"):
+            errors.append("command references RUNWELD_PORT but [runtime].port is false")
+        if ("RUNWELD_DATA_DIR" in dev_cmd or "RUNWELD_DATA_DIR" in e2e_cmd) and not rt.get("data_dir"):
+            errors.append("command references RUNWELD_DATA_DIR but [runtime].data_dir is false")
+
+        fin = effective.get("finish") or {}
+        if fin.get("how") not in FINISH_MODES:
+            errors.append(f"invalid [finish].how {fin.get('how')!r}")
+        if not str(fin.get("target") or "").strip():
+            errors.append("missing [finish].target branch")
+
+    ok = len(errors) == 0
+    payload = {
+        "ok": ok,
+        "project": pref.key,
+        "checkout": str(pref.checkout),
+        "config_path": str(pref.config_path),
+        "errors": errors,
+        "warnings": warnings,
+        "effective": effective,
+    }
+    lines = [
+        f"Validation {'PASSED' if ok else 'FAILED'} for {pref.key} ({pref.config_path})",
+        *(f"  ERROR: {e}" for e in errors),
+        *(f"  WARN:  {w}" for w in warnings),
+    ]
+    if ok and not warnings:
+        lines.append("  All checks, runtime settings, env_files, and knowledge links look clean.")
+    _emit(payload, as_json=args.json, lines=lines)
+    return 0 if ok else 1

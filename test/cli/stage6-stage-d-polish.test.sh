@@ -115,34 +115,48 @@ async def main() -> None:
         )
         assert ok_gd["grill"]["approved_by"] == "Oleg" and ok_gd["grill"]["approved_words"] == "grill ok"
 
-        # Prototype stage uses role="prototyper" in session_turn AND requires --by/--words on prototype done
-        fake_agy = write_exec(
-            bins / "fake-agy",
-            r'''
-import json, sys
-for raw in sys.stdin:
-    msg = json.loads(raw)
-    mid, method = msg.get("id"), msg.get("method")
-    if method == "initialize":
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
-    elif method == "session/new":
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-proto", "models": {"availableModels": []}}}), flush=True)
-    elif method == "session/set_model":
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
-    elif method == "session/prompt":
-        reply = '```json\n{"reply": "Built prototype v1", "stage_action": "continue", "questions": [], "settled": "proto"}\n```'
-        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": reply}}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 10}}}), flush=True)
-''',
+        # Native-agent prototype flow: prototype start + prototype save (one-shot Q&A + artifact + result),
+        # and prototype done enforces existing --artifact AND mandatory --by/--words
+        run_cli(["prototype", "start", "prof-task", "--json"], cwd=tree_c, state_dir=sdir, check=True)
+        bad_pd_noart = run_cli(
+            ["prototype", "done", "prof-task", "--result", "v1", "--by", "Oleg", "--words", "proto ok"],
+            cwd=tree_c, state_dir=sdir,
         )
-        tref_c = resolve_task_ref(cwd=tree_c, task_id="prof-task")
-        orch_proto = TaskOrchestrator(binary_overrides={"agy": str(fake_agy)})
-        s_res = await orch_proto.session_turn(tref_c, "Show two filter variants")
-        assert s_res["ok"] and s_res["attempt"]["role"] == "prototyper", s_res
+        assert bad_pd_noart.returncode != 0 and "missing-artifact" in bad_pd_noart.stderr, bad_pd_noart.stderr
+        bad_pd_missing = run_cli(
+            [
+                "prototype", "done", "prof-task",
+                "--result", "v1",
+                "--artifact", str(tdir_c / "artifacts" / "does-not-exist.html"),
+                "--by", "Oleg", "--words", "proto ok",
+            ],
+            cwd=tree_c, state_dir=sdir,
+        )
+        assert bad_pd_missing.returncode != 0 and "missing-artifact" in bad_pd_missing.stderr, bad_pd_missing.stderr
 
         proto_art = tdir_c / "artifacts" / "v1.html"
         proto_art.parent.mkdir(parents=True, exist_ok=True)
         proto_art.write_text("<h1>v1</h1>\n", encoding="utf-8")
+        saved_proto = json.loads(
+            run_cli(
+                [
+                    "prototype", "save", "prof-task",
+                    "--question", "Prefer sidebar or inline filter chips?",
+                    "--answer", "Inline filter chips",
+                    "--artifact", str(proto_art),
+                    "--result", "v1 inline filter chips",
+                    "--json",
+                ],
+                cwd=tree_c, state_dir=sdir, check=True,
+            ).stdout
+        )
+        assert saved_proto["questions"] == [], saved_proto
+        assert saved_proto["qa"] == [
+            {"question": "Prefer sidebar or inline filter chips?", "answer": "Inline filter chips"}
+        ], saved_proto
+        assert Path(saved_proto["artifact"]).resolve() == proto_art.resolve(), saved_proto
+        assert saved_proto["result"] == "v1 inline filter chips", saved_proto
+
         bad_pd = run_cli(["prototype", "done", "prof-task", "--result", "v1", "--artifact", str(proto_art)], cwd=tree_c, state_dir=sdir)
         assert bad_pd.returncode != 0 and "--by" in bad_pd.stderr and "--words" in bad_pd.stderr, bad_pd.stderr
         ok_pd = json.loads(
@@ -275,15 +289,22 @@ last_file.write_text(reply, encoding="utf-8")
         st_paused = load_state(tref_k)
         assert st_paused["build_blocker"] and st_paused["build_blocker"]["reason"] == "max_auto_rounds", st_paused["build_blocker"]
 
-        # `runweld next --json` surfaces checkpoint `max-auto-rounds` with BOTH run + judge override actions!
+        # `runweld next --json` surfaces checkpoint `max-auto-rounds` with explicit `--grant-round` + judge override!
         nxt_cap = json.loads(run_cli(["next", "cap-demo", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)
         assert nxt_cap["actions"][0]["checkpoint"] == "max-auto-rounds", nxt_cap["actions"]
         cmds = [a.get("command", "") for a in nxt_cap["actions"]]
-        assert any("runweld run cap-demo" in c for c in cmds), cmds
+        assert any("runweld run cap-demo --grant-round" in c for c in cmds), cmds
         assert any("runweld judge verdict pass cap-demo" in c for c in cmds), cmds
 
-        # Second drive (human resumes): grants +1 round -> executes round-2 -> cycle 3 -> judge passes -> lands at human-gate!
-        r2 = await orch_cap.drive_task(tref_k)
+        # Plain drive_task() without explicit grant_round MUST NOT bypass the max_auto_rounds guard!
+        r_still_blocked = await orch_cap.drive_task(tref_k)
+        assert r_still_blocked["ok"] and r_still_blocked["outcome"] == "waiting_human" and r_still_blocked["stage"] == "judge", r_still_blocked
+        st_still = load_state(tref_k)
+        assert st_still["judge"]["auto_rounds_extra"] == 0
+        assert st_still["build_blocker"] and st_still["build_blocker"]["reason"] == "max_auto_rounds"
+
+        # Explicit human grant (`grant_round=True`): grants +1 round -> executes round-2 -> cycle 3 -> judge passes -> lands at human-gate!
+        r2 = await orch_cap.drive_task(tref_k, grant_round=True)
         assert r2["ok"] and r2["outcome"] == "waiting_human" and r2["stage"] == "human-gate", r2
         st_hg = load_state(tref_k)
         assert st_hg["judge"]["auto_rounds_extra"] == 1

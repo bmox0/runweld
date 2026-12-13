@@ -17,7 +17,7 @@
 **Language.** English
 **Runtime.** a CLI invocation — `bin/runweld`, `scripts/check`, `scripts/test`,
 and `workflow/browser-test/tab.mjs` are run directly from a shell; `runweld ui` starts a
-local loopback-only (`127.0.0.1`) interactive dashboard server
+local loopback-only (`127.0.0.1`) strictly read-only observatory dashboard server
 
 ## Executors
 

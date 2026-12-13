@@ -179,6 +179,8 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
         lines.append(f"dev = {_toml_val(runtime['dev'])}")
     if runtime.get("url"):
         lines.append(f"url = {_toml_val(runtime['url'])}")
+    if runtime.get("e2e"):
+        lines.append(f"e2e = {_toml_val(runtime['e2e'])}")
     lines.append("")
 
     finish = cfg.get("finish", {})
@@ -256,6 +258,7 @@ def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
             "env_files": env_files,
             **({"dev": str(runtime["dev"])} if runtime.get("dev") else {}),
             **({"url": str(runtime["url"])} if runtime.get("url") else {}),
+            **({"e2e": str(runtime["e2e"])} if runtime.get("e2e") else {}),
         },
         "finish": {
             "how": finish.get("how", "ff-only"),

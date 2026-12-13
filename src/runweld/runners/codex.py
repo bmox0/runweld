@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import tempfile
+import tomllib
+from typing import Any
 
 from runweld.runners.base import (
     BaseRunner,
@@ -50,14 +53,180 @@ def codex_args(req: RunRequest, *, last_file: Path, effort: str | None) -> list[
     return args
 
 
+def _codex_home() -> Path:
+    raw = os.environ.get("CODEX_HOME")
+    return Path(raw).expanduser() if raw else (Path.home() / ".codex")
+
+
+def _read_codex_default_model(home: Path) -> str:
+    cfg = home / "config.toml"
+    if not cfg.is_file():
+        return ""
+    try:
+        data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+        val = data.get("model")
+        return str(val).strip() if isinstance(val, str) else ""
+    except (OSError, tomllib.TOMLDecodeError):
+        return ""
+
+
+def parse_codex_models_cache(data: dict[str, Any], *, default_model: str = "") -> tuple[list[dict[str, Any]], str]:
+    """Parse Codex `models_cache.json` (or `model/list` payload) into normalized model records."""
+    raw = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        raw = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return [], ""
+
+    visible = [m for m in raw if isinstance(m, dict) and str(m.get("visibility") or "list").lower() != "hide"]
+    source_list = visible or [m for m in raw if isinstance(m, dict)]
+
+    models: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in source_list:
+        mid = str(item.get("slug") or item.get("id") or item.get("model") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        name = str(item.get("display_name") or item.get("displayName") or item.get("name") or mid).strip()
+        raw_levels = item.get("supported_reasoning_levels") or item.get("supportedReasoningEfforts") or []
+        efforts: list[str] = []
+        if isinstance(raw_levels, list):
+            for lv in raw_levels:
+                eff = str(lv.get("effort") or lv.get("reasoningEffort") or "").strip().lower() if isinstance(lv, dict) else str(lv).strip().lower()
+                if eff and eff not in efforts:
+                    efforts.append(eff)
+        def_eff = str(item.get("default_reasoning_level") or item.get("defaultReasoningEffort") or "").strip().lower()
+        if def_eff and efforts and def_eff not in efforts:
+            def_eff = efforts[0]
+        models.append(
+            {
+                "id": mid,
+                "name": name,
+                "efforts": efforts,
+                "default_effort": def_eff,
+            }
+        )
+
+    chosen_default = default_model if default_model in seen else (models[0]["id"] if models else "")
+    return models, chosen_default
+
+
 class CodexRunner(BaseRunner):
     name = "codex"
     binary = "codex"
     capabilities = RunnerCapabilities(
-        efforts=("low", "medium", "high", "xhigh"),
+        efforts=("low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
         supports_resume=False,
         supports_readonly=True,
     )
+
+    async def list_models(self, binary_override: str | None = None) -> dict[str, Any]:
+        exe = resolve_binary(self.binary, binary_override)
+        if not exe:
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "none",
+                "error": f"`{binary_override or self.binary}` not found in PATH",
+            }
+        home = _codex_home()
+        default_model = _read_codex_default_model(home)
+        cache_path = home / "models_cache.json"
+        if cache_path.is_file():
+            try:
+                raw = json.loads(cache_path.read_text(encoding="utf-8"))
+                models, chosen = parse_codex_models_cache(raw, default_model=default_model)
+                if models:
+                    return {
+                        "ok": True,
+                        "provider": self.name,
+                        "models": models,
+                        "default_model": chosen,
+                        "source": "models_cache.json",
+                    }
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        # Fallback: query `codex app-server --stdio` model/list
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                exe,
+                "app-server",
+                "--stdio",
+                cwd=tempfile.gettempdir(),
+                env=clean_subprocess_env(),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=STREAM_LIMIT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "app-server",
+                "error": f"failed to start codex: {exc}",
+            }
+
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            async def rpc_call(rid: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
+                proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n").encode("utf-8"))
+                await proc.stdin.drain()
+                while True:
+                    line = await asyncio.wait_for(read_stream_line(proc.stdout), timeout=15.0)
+                    if not line:
+                        raise RuntimeError("codex app-server closed stdout")
+                    try:
+                        msg = json.loads(line.decode("utf-8", "replace"))
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(msg, dict) and msg.get("id") == rid:
+                        if msg.get("error"):
+                            raise RuntimeError(str(msg["error"]))
+                        res = msg.get("result")
+                        return res if isinstance(res, dict) else {}
+
+            await rpc_call(1, "initialize", {"clientInfo": {"name": "runweld", "version": "1.0"}})
+            res = await rpc_call(2, "model/list", {})
+            models, chosen = parse_codex_models_cache(res, default_model=default_model)
+            if not models:
+                return {
+                    "ok": False,
+                    "provider": self.name,
+                    "models": [],
+                    "default_model": "",
+                    "source": "app-server",
+                    "error": "codex returned no available models (check `codex login`)",
+                }
+            return {
+                "ok": True,
+                "provider": self.name,
+                "models": models,
+                "default_model": chosen,
+                "source": "app-server",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "app-server",
+                "error": str(exc) or "could not query codex models",
+            }
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            await terminate_process_group(proc)
 
     async def run(self, req: RunRequest, on_event: EventCallback | None = None) -> RunResult:
         exe = resolve_binary(self.binary, req.binary_override)

@@ -59,12 +59,26 @@ def read_commit_patch(project: Path, state: dict[str, Any], sha: str) -> bytes:
     records = [*((state.get("plan") or {}).get("phases") or []), *(state.get("rounds") or [])]
     for cycle in (state.get("review") or {}).get("cycles") or []:
         records.extend(cycle.get("fixes") or [])
-    if not any(
-        sha.lower() == recorded.lower()
+    allowed: list[str] = [
+        recorded
         for record in records
         for recorded in ((record.get("report") or {}).get("commits") or [])
         if isinstance(recorded, str)
-    ):
+    ]
+    land = (state.get("judge") or {}).get("land") or {}
+    verified_head = (land.get("verified") or {}).get("head")
+    if isinstance(verified_head, str):
+        allowed.append(verified_head)
+    for backup in land.get("backups") or []:
+        if isinstance(backup, dict):
+            for key in ("head", "verdict_head"):
+                val = backup.get(key)
+                if isinstance(val, str):
+                    allowed.append(val)
+    merged_commit = (state.get("finish") or {}).get("merged_commit")
+    if isinstance(merged_commit, str):
+        allowed.append(merged_commit)
+    if not any(sha.lower() == recorded.lower() for recorded in allowed):
         raise FileNotFoundError
 
     # A recorded abbreviation identifies a Git object, never a ref with the same name.

@@ -1,4 +1,4 @@
-"""Autonomous parallel async orchestrator for Runweld tasks (Phase DAG, Review, Judge, Land, Chat, Manager)."""
+"""Autonomous parallel async orchestrator for Runweld tasks (Spec/Plan drafting, Phase DAG, Review, Judge, Land)."""
 
 from __future__ import annotations
 
@@ -18,15 +18,16 @@ from runweld.cli.commands.build_review import (
     _review_assignment,
     checks_satisfied,
     open_defects_and_failures,
+    prior_cycle_review_notes,
     project_knowledge_lines,
 )
-from runweld.engine.machine import record_history
+from runweld.engine.machine import question_text, record_history
+from runweld.engine.status import classify_task_status
 from runweld.engine.structured import (
     StructuredValidationError,
     extract_json_object,
     format_output_schema,
     format_repair_prompt,
-    validate_handoff,
     validate_implementer_fix,
     validate_implementer_phase,
     validate_implementer_round,
@@ -38,16 +39,23 @@ from runweld.engine.structured import (
 )
 from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
-from runweld.factory.config import load_project_knowledge, read_local_secrets
+from runweld.factory.config import (
+    load_project_knowledge,
+    read_local_secrets,
+)
 from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import (
     changed_files_in_commit,
+    changed_files_range,
     commit_is_after_base,
     dirty_paths,
     git,
     git_common_dir,
     head_sha,
+    is_ancestor,
+    norm_rel,
     path_inside_roots,
+    paths_overlap,
 )
 from runweld.git_ops.worktree import run_task_setup
 from runweld.guides.loader import load_role_guide, load_stage_guide, package_repo_root
@@ -62,8 +70,66 @@ from runweld.state.store import (
     effective_task_run,
     load_state,
     mutate_state,
+    sha256_text,
     task_worktree_path,
 )
+
+AUTO_SPEC_PROMPT = (
+    "Draft the specification (`spec.md`) based on the goal and discovery so far, "
+    "or confirm if no lasting product rules change."
+)
+AUTO_PLAN_PROMPT = (
+    "Draft the implementation plan (`plan.md`) and concise summary (`summary.md`) "
+    "for the approved specification."
+)
+
+MAX_AUTO_GRANTS_PER_PHASE = 2
+MAX_AUTO_GRANT_PATHS_PER_PHASE = 8
+
+
+def _validate_auto_grant_paths(raw_paths: Any) -> list[str] | None:
+    """Validate and normalize requested auto-grant paths; return None if empty or any path is unsafe."""
+    if not isinstance(raw_paths, list) or not raw_paths:
+        return None
+    cleaned: list[str] = []
+    for raw in raw_paths:
+        if not isinstance(raw, str) or "\0" in raw or "\n" in raw or "\r" in raw:
+            return None
+        stripped = raw.strip()
+        if not stripped:
+            return None
+        if stripped.startswith(("/", "\\")) or Path(stripped).is_absolute():
+            return None
+        rel_raw = stripped.replace("\\", "/")
+        if rel_raw.startswith("/") or ".." in rel_raw.split("/"):
+            return None
+        rel = norm_rel(rel_raw)
+        if not rel or rel == ".":
+            return None
+        parts = rel.split("/")
+        if ".." in parts or ".git" in parts:
+            return None
+        if rel not in cleaned:
+            cleaned.append(rel)
+    return cleaned or None
+
+
+def _is_test_only_path(path: str) -> bool:
+    """Return True if a repo-relative path is a test or markdown documentation file."""
+    rel = norm_rel(path).lower()
+    if not rel:
+        return False
+    parts = rel.split("/")
+    if any(seg in ("tests", "__tests__", "test") for seg in parts[:-1]):
+        return True
+    name = parts[-1]
+    if name.endswith(".md"):
+        return True
+    if ".test." in name or ".spec." in name:
+        return True
+    if name.endswith("_test.py") or (name.startswith("test_") and name.endswith(".py")):
+        return True
+    return False
 
 BusListener = Callable[[dict[str, Any]], None]
 StructuredValidator = Callable[[dict[str, Any], str], dict[str, Any]]
@@ -109,49 +175,305 @@ def _worktree_git_writable_dirs(tree: Path) -> list[str]:
     return dirs
 
 
-def _format_history(messages: list[dict[str, Any]], *, limit: int = 20) -> str:
-    if not messages:
+def _format_bucket_lines(title: str, bucket: dict[str, Any], *, include_bug_fields: bool = False) -> list[str]:
+    status = str(bucket.get("status") or "pending")
+    result = (bucket.get("result") or "").strip()
+    reason = (bucket.get("reason") or "").strip()
+    command = (bucket.get("command") or "").strip() if include_bug_fields else ""
+    artifact = (bucket.get("artifact") or "").strip()
+    qa = [item for item in (bucket.get("qa") or []) if isinstance(item, dict) and (item.get("question") or item.get("answer"))]
+    open_qs = [q for q in (bucket.get("questions") or []) if isinstance(q, (str, dict)) and question_text(q).strip()]
+    approved_by = (bucket.get("approved_by") or "").strip()
+    approved_words = (bucket.get("approved_words") or "").strip()
+    skipped_by = (bucket.get("skipped_by") or "").strip()
+    skipped_words = (bucket.get("skipped_words") or "").strip()
+
+    lines: list[str] = [f"## {title} ({status})"]
+    if result:
+        lines.append(f"- **Settled result:** {result}")
+    if reason and status == "skipped":
+        lines.append(f"- **Skip reason:** {reason}")
+    if command:
+        lines.append(f"- **Repro command:** `{command}`")
+    if artifact:
+        lines.append(f"- **Artifact:** `{artifact}`")
+    if approved_by:
+        lines.append(f"- **Confirmed by:** {approved_by}" + (f' ("{approved_words}")' if approved_words else ""))
+    elif skipped_by:
+        lines.append(f"- **Skipped by:** {skipped_by}" + (f' ("{skipped_words}")' if skipped_words else ""))
+    if qa:
+        lines.append("- **Recorded Q&A:**")
+        for item in qa:
+            q_txt = str(item.get("question") or "").strip()
+            a_txt = str(item.get("answer") or "").strip()
+            ctx_txt = str(item.get("context") or "").strip()
+            opts = [str(o).strip() for o in (item.get("options") or []) if isinstance(o, str) and o.strip()]
+            lines.append(f"  - Q: {q_txt}")
+            if ctx_txt:
+                lines.append(f"    Context: {ctx_txt}")
+            if opts:
+                lines.append(f"    Options: {' | '.join(opts)}")
+            if a_txt:
+                lines.append(f"    A: {a_txt}")
+    if open_qs:
+        lines.append("- **Open questions:**")
+        for q_item in open_qs:
+            q_txt = question_text(q_item).strip()
+            lines.append(f"  - {q_txt}")
+            if isinstance(q_item, dict):
+                ctx_txt = str(q_item.get("context") or "").strip()
+                opts = [str(o).strip() for o in (q_item.get("options") or []) if isinstance(o, str) and o.strip()]
+                if ctx_txt:
+                    lines.append(f"    Context: {ctx_txt}")
+                if opts:
+                    lines.append(f"    Options: {' | '.join(opts)}")
+    return lines
+
+
+def _format_durable_discovery_context(st: dict[str, Any]) -> str:
+    """Format durable discovery Q&A/results, decisions, and notes from `state.json` for spec/plan prompts."""
+    sections: list[str] = []
+    discovery = st.get("discovery") or {}
+    if st.get("bug"):
+        bug = discovery.get("bug") or {}
+        if bug.get("status") != "pending" or bug.get("result") or bug.get("qa") or bug.get("questions") or bug.get("command") or bug.get("artifact"):
+            sections.append("\n".join(_format_bucket_lines("Bug Reproduction", bug, include_bug_fields=True)))
+    else:
+        grill = discovery.get("grill") or {}
+        if grill.get("status") != "pending" or grill.get("result") or grill.get("qa") or grill.get("questions") or grill.get("reason"):
+            sections.append("\n".join(_format_bucket_lines("Grill", grill)))
+
+    proto = discovery.get("prototype") or {}
+    if proto.get("status") not in ("pending", "not-applicable") or proto.get("result") or proto.get("qa") or proto.get("questions") or proto.get("artifact") or proto.get("reason"):
+        sections.append("\n".join(_format_bucket_lines("Prototype", proto)))
+
+    decisions = [d for d in (st.get("decisions") or []) if isinstance(d, dict)]
+    if decisions:
+        d_lines = ["## Decisions"]
+        for d in decisions:
+            did = d.get("id") or "-"
+            by = d.get("by") or "agent"
+            phase_tag = f" P{d['phase']}" if d.get("phase") is not None else ""
+            words_txt = (d.get("words") or "").strip()
+            words_tag = f' [human: "{words_txt}"]' if words_txt else ""
+            d_lines.append(f"- `{did}` ({by}{phase_tag}): {d.get('question', '')} -> {d.get('answer', '')}{words_tag}")
+            ctx_txt = (d.get("context") or "").strip()
+            if ctx_txt:
+                d_lines.append(f"  - context: {ctx_txt}")
+            why = (d.get("why") or "").strip()
+            cost = (d.get("cost") or "").strip()
+            if why or cost:
+                d_lines.append(f"  - why: {why or '-'}; cost: {cost or '-'}")
+        sections.append("\n".join(d_lines))
+
+    notes = [n for n in (st.get("notes") or []) if isinstance(n, dict)]
+    if notes:
+        n_lines = ["## Human Notes"]
+        for n in notes:
+            num = n.get("n") or "?"
+            status = n.get("status") or "open"
+            cause = n.get("cause") or ""
+            author = n.get("author") or "human"
+            src = f" source={n['source']}" if n.get("source") else ""
+            n_lines.append(f"- Note #{num} [{status}/{cause}] ({author}{src}): {n.get('text', '')}")
+        sections.append("\n".join(n_lines))
+
+    if not sections:
         return ""
-    lines = ["## Recent conversation"]
-    for m in messages[-limit:]:
-        who = "Human" if m["role"] == "user" else ("Assistant" if m["role"] == "assistant" else "System")
-        lines.append(f"- **{who}** ({m.get('stage') or '-'}): {m['text']}")
-    return "\n".join(lines)
+    return "## Durable task context (from state.json)\n\n" + "\n\n".join(sections)
 
 
-def _build_state_summary(task_ref: TaskRef, st: dict[str, Any], attempts: list[dict[str, Any]]) -> str:
-    phases = st.get("plan", {}).get("phases") or []
-    lines = [
-        f"- Task: `{task_ref.task_id}` ({task_ref.project.key})",
-        f"- Status: `{st['status']}` · Stage: `{st['stage']}`",
-        f"- Branch: `{st['branch']}` · Worktree: `{task_worktree_path(task_ref, st)}`",
-    ]
-    if st.get("build_blocker"):
-        blk = st["build_blocker"]
-        lines.append(f"- Active blocker: {blk.get('reason')} — {blk.get('question')}")
-    if phases:
-        lines.append("- Phases:")
-        for ph in phases:
-            lines.append(f"  - P{ph['n']} [{ph['status']}]: {ph['title']} (waits={ph.get('waits') or []})")
-    cycles = (st.get("review") or {}).get("cycles") or []
-    if cycles:
-        c = cycles[-1]
-        lines.append(
-            f"- Latest review cycle #{c['id']}: gate={c['gate_level']}, checks={len(c.get('checks') or [])}, "
-            f"reviews={len(c.get('reviews') or [])}, findings={len(c.get('findings') or [])}, fixes={len(c.get('fixes') or [])}"
+def render_durable_handoff_markdown(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    *,
+    extra_summary: str | None = None,
+) -> tuple[str, str]:
+    """Deterministically build `<task>/handoff.md` and a concise summary directly from durable `state.json`."""
+    stage = str(st.get("stage") or "grill")
+    goal = str(st.get("goal") or "").strip()
+    tdir = task_ref.task_dir
+    discovery = st.get("discovery") or {}
+    grill = discovery.get("grill") or {}
+    bug = discovery.get("bug") or {}
+    proto = discovery.get("prototype") or {}
+    sp = st.get("spec") or {}
+    pl = st.get("plan") or {}
+
+    blocks: list[str] = [
+        "\n".join(
+            [
+                f"# Handoff — {task_ref.task_id} ({task_ref.project.key})",
+                "",
+                f"- **Goal:** {goal}",
+                f"- **Stage:** `{stage}` (status: `{st.get('status') or 'active'}`, type: `{'bug' if st.get('bug') else 'feature'}`)",
+                f"- **Branch:** `{st.get('branch') or ''}` (base `{(st.get('base') or '')[:12]}`)",
+                f"- **Worktree:** `{task_worktree_path(task_ref, st)}`",
+            ]
         )
-    verdicts = (st.get("judge") or {}).get("verdicts") or []
-    if verdicts:
-        v = verdicts[-1]
-        lines.append(f"- Latest judge verdict: {v['kind']} (cycle {v.get('cycle')}) — {v.get('report', '')[:200]}")
-    if attempts:
-        lines.append(f"- Recent attempts ({len(attempts)} total):")
-        for a in attempts[-8:]:
-            lines.append(
-                f"  - #{a['id']} [{a['status']}] {a['stage']}/{a['subkey'] or '-'} ({a['role']}: {a['provider']}/{a['model']})"
-                + (f" — {a['error'][:120]}" if a.get("error") else "")
-            )
-    return "\n".join(lines)
+    ]
+
+    clean_extra = (extra_summary or "").strip()
+    if clean_extra:
+        blocks.append(f"## Summary\n\n{clean_extra}")
+
+    if st.get("bug"):
+        blocks.append("\n".join(_format_bucket_lines("Bug Reproduction", bug, include_bug_fields=True)))
+    else:
+        blocks.append("\n".join(_format_bucket_lines("Grill", grill)))
+
+    if (
+        proto.get("status") not in ("pending", "not-applicable")
+        or proto.get("result")
+        or proto.get("artifact")
+        or proto.get("qa")
+        or proto.get("questions")
+        or proto.get("reason")
+    ):
+        blocks.append("\n".join(_format_bucket_lines("Prototype", proto)))
+
+    decisions = [d for d in (st.get("decisions") or []) if isinstance(d, dict)]
+    if decisions:
+        d_lines = ["## Decisions"]
+        for d in decisions:
+            did = d.get("id") or "-"
+            by = d.get("by") or "agent"
+            phase_tag = f" P{d['phase']}" if d.get("phase") is not None else ""
+            words_txt = (d.get("words") or "").strip()
+            words_tag = f' [human: "{words_txt}"]' if words_txt else ""
+            d_lines.append(f"- `{did}` ({by}{phase_tag}): {d.get('question', '')} -> {d.get('answer', '')}{words_tag}")
+            ctx_txt = (d.get("context") or "").strip()
+            if ctx_txt:
+                d_lines.append(f"  - context: {ctx_txt}")
+            why = (d.get("why") or "").strip()
+            cost = (d.get("cost") or "").strip()
+            if why or cost:
+                d_lines.append(f"  - why: {why or '-'}; cost: {cost or '-'}")
+        blocks.append("\n".join(d_lines))
+
+    notes = [n for n in (st.get("notes") or []) if isinstance(n, dict)]
+    if notes:
+        n_lines = ["## Human Notes"]
+        for n in notes:
+            num = n.get("n") or "?"
+            status = n.get("status") or "open"
+            cause = n.get("cause") or ""
+            author = n.get("author") or "human"
+            src = f" source={n['source']}" if n.get("source") else ""
+            n_lines.append(f"- Note #{num} [{status}/{cause}] ({author}{src}): {n.get('text', '')}")
+        blocks.append("\n".join(n_lines))
+
+    sp_lines = ["## Spec & Plan Status"]
+    spec_desc = f"status=`{sp.get('status') or 'pending'}`"
+    if sp.get("none"):
+        spec_desc += f", none ({sp.get('none_reason') or 'no product rules change'})"
+    if (tdir / "spec.md").is_file():
+        spec_desc += ", `spec.md` present"
+    if isinstance(sp.get("approved"), dict) and sp["approved"].get("by"):
+        spec_desc += f", approved by {sp['approved']['by']}"
+    sp_lines.append(f"- **Spec:** {spec_desc}")
+
+    plan_desc = f"status=`{pl.get('status') or 'pending'}`"
+    if pl.get("title"):
+        plan_desc += f", title={pl['title']!r}"
+    if pl.get("gate_level"):
+        plan_desc += f", gate=`{pl['gate_level']}`"
+    if (tdir / "plan.md").is_file():
+        plan_desc += ", `plan.md` present"
+    if (tdir / "summary.md").is_file():
+        plan_desc += ", `summary.md` present"
+    phases = pl.get("phases") or []
+    if phases:
+        done_cnt = sum(1 for ph in phases if ph.get("status") == "done")
+        plan_desc += f", phases={done_cnt}/{len(phases)} done"
+    sp_lines.append(f"- **Plan:** {plan_desc}")
+    for ph in phases:
+        sp_lines.append(f"  - P{ph.get('n', '?')} [{ph.get('status', 'waiting')}]: {ph.get('title', '')}")
+    blocks.append("\n".join(sp_lines))
+
+    summary = clean_extra
+    if not summary:
+        if stage == "grill":
+            summary = ((bug.get("result") if st.get("bug") else grill.get("result")) or "").strip()
+        elif stage == "prototype":
+            summary = (proto.get("result") or "").strip()
+        elif stage == "spec" and sp.get("none"):
+            summary = (sp.get("none_reason") or "No lasting product rules change").strip()
+    if not summary:
+        settled = (
+            (proto.get("result") or "").strip()
+            or ((bug.get("result") if st.get("bug") else grill.get("result")) or "").strip()
+        )
+        if settled:
+            summary = settled[:180]
+        else:
+            summary = f"Handoff from {stage}: {goal[:140]}" if goal else f"Handoff from {stage}"
+
+    markdown = "\n\n".join(blocks).rstrip() + "\n"
+    return markdown, summary[:240]
+
+
+def write_durable_handoff(
+    task_ref: TaskRef,
+    *,
+    custom_markdown: str | None = None,
+    extra_summary: str | None = None,
+    to_stage: str | None = None,
+    reason: str = "manual",
+) -> dict[str, Any]:
+    """Atomically write `<task>/handoff.md` and record durable handoff metadata in SQLite state."""
+    st = load_state(task_ref)
+    stage = str(st.get("stage") or "grill")
+    target_stage = to_stage or stage
+
+    if custom_markdown is not None:
+        md_text = custom_markdown.rstrip() + "\n"
+        summary = (extra_summary or "").strip()
+        if not summary:
+            for raw_line in custom_markdown.splitlines():
+                cleaned = raw_line.strip().lstrip("#").lstrip("-*").strip()
+                if cleaned:
+                    summary = cleaned[:240]
+                    break
+        if not summary:
+            summary = f"Handoff from {stage}"
+    else:
+        md_text, summary = render_durable_handoff_markdown(task_ref, st, extra_summary=extra_summary)
+
+    handoff_path = task_ref.task_dir / "handoff.md"
+    atomic_write_text(handoff_path, md_text)
+
+    with mutate_state(task_ref) as mst:
+        prev_ho = int((mst.get("handoff") or {}).get("count") or 0)
+        prev_ps = int((mst.get("planner_session") or {}).get("handoff_count") or 0)
+        count = max(prev_ho, prev_ps) + 1
+        mst["handoff"] = {
+            "count": count,
+            "at": utc_now(),
+            "from_stage": stage,
+            "summary": summary,
+        }
+        cur_ps = TaskOrchestrator._planner_session(mst)
+        cur_ps["stage"] = target_stage
+        cur_ps["session_id"] = ""
+        cur_ps["handoff_count"] = count
+        mst["planner_session"] = cur_ps
+        detail = f"{stage} -> {target_stage}" if target_stage != stage else stage
+        record_history(mst, "handoff", f"{detail} ({reason}): {summary[:100]}")
+
+    return {
+        "ok": True,
+        "task_uid": task_ref.full_id,
+        "task_id": task_ref.task_id,
+        "from_stage": stage,
+        "to_stage": target_stage,
+        "handoff_count": count,
+        "path": str(handoff_path),
+        "summary": summary,
+    }
+
+
+synthesize_deterministic_handoff = write_durable_handoff
 
 
 def _infer_commits(
@@ -196,6 +518,7 @@ class TaskOrchestrator:
         self._cancels: dict[str, asyncio.Event] = {}
         self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._last_errors: dict[str, str] = {}
+        self._phase_auto_grants: dict[tuple[str, int], int] = {}
         self._task_sem = asyncio.Semaphore(self.max_parallel_tasks)
 
     def subscribe(self, fn: BusListener) -> Callable[[], None]:
@@ -215,8 +538,8 @@ class TaskOrchestrator:
             except Exception:
                 continue
 
-    def recover(self) -> int:
-        return db.mark_running_attempts_stopped(reason="daemon restarted", check_alive=True)
+    def recover(self, task_pk: int | None = None) -> int:
+        return db.mark_running_attempts_stopped(task_pk, reason="previous run exited", check_alive=True)
 
     def is_running(self, task_uid: str) -> bool:
         t = self._running.get(task_uid)
@@ -265,7 +588,7 @@ class TaskOrchestrator:
         local_env = secrets.get("env") if isinstance(secrets.get("env"), dict) else {}
         alloc = st.get("alloc") or {}
         env = {
-            **{str(k): str(v) for k, v in local_env.items()},
+            **{str(k): str(v) for k, v in local_env.items() if str(v) != ""},
             "PATH": path_val,
             "RUNWELD_PROJECT_KEY": task_ref.project.key,
             "RUNWELD_TASK_ID": task_ref.task_id,
@@ -614,16 +937,37 @@ class TaskOrchestrator:
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
         return blocker
 
-    def _clear_blocker(self, task_ref: TaskRef) -> None:
+    def _resolve_blocker_before_run(
+        self,
+        task_ref: TaskRef,
+        *,
+        grant_round: bool = False,
+        clear_blocker: bool = False,
+    ) -> dict[str, Any] | None:
+        """Guard human-gated blockers so automatic recovery or plain re-runs never bypass limits.
+
+        Returns the active blocker dict if execution must remain paused for the human, or None if clear.
+        """
         st = load_state(task_ref)
-        if st.get("build_blocker"):
+        cur = st.get("build_blocker")
+        if not isinstance(cur, dict) or not cur:
+            return None
+        reason = str(cur.get("reason") or "question")
+        if reason == "max_auto_rounds":
+            if not grant_round:
+                return cur
             with mutate_state(task_ref) as mst:
-                cur_blocker = mst.get("build_blocker")
-                if isinstance(cur_blocker, dict) and cur_blocker.get("reason") == "max_auto_rounds":
-                    judge = mst.setdefault("judge", {})
-                    judge["auto_rounds_extra"] = int(judge.get("auto_rounds_extra") or 0) + 1
+                judge = mst.setdefault("judge", {})
+                judge["auto_rounds_extra"] = int(judge.get("auto_rounds_extra") or 0) + 1
                 mst["build_blocker"] = None
-                record_history(mst, "build.unblocked", "resumed autonomous run")
+                record_history(mst, "build.unblocked", "human granted extra auto-round")
+            return None
+        if clear_blocker:
+            with mutate_state(task_ref) as mst:
+                mst["build_blocker"] = None
+                record_history(mst, "build.unblocked", "blocker cleared by human")
+            return None
+        return cur
 
     @staticmethod
     def _planner_session(st: dict[str, Any]) -> dict[str, Any]:
@@ -655,272 +999,193 @@ class TaskOrchestrator:
                 return str(cand)
         return None
 
-    async def session_turn(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
-        """Handle a single interactive session turn (IoC planner on stages 1-4, RO manager on stages 5-9)."""
+    async def _draft_stage_turn(
+        self,
+        task_ref: TaskRef,
+        user_text: str,
+        *,
+        stage: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> dict[str, Any]:
+        """Run an engine-driven drafting & validation turn for `spec` or `plan` ONLY."""
         st = load_state(task_ref)
         if st["status"] != "active":
             raise RunweldError(
                 "task-closed",
-                f"task `{task_ref.task_id}` is `{st['status']}` and cannot accept session turns",
+                f"task `{task_ref.task_id}` is `{st['status']}` and cannot draft stages",
             )
-        stage = st["stage"]
-        if stage in ("build", "review", "judge", "human-gate", "finish"):
-            mgr = await self.ask_manager(task_ref, user_text)
-            return {
-                "ok": mgr["ok"],
-                "stage": stage,
-                "channel": "manager",
-                "reply": mgr["message"]["text"],
-                "ready_for_approval": False,
-                "stage_action": None,
-                "questions": [],
-                "revision": None,
-                "attempt": mgr["attempt"],
-                "message": mgr["message"],
-                "error": None if mgr["ok"] else mgr["message"]["text"],
-            }
+        cur_stage = stage or st["stage"]
+        if cur_stage not in ("spec", "plan"):
+            raise RunweldError(
+                "invalid-draft-stage",
+                f"engine stage drafting only supports `spec` and `plan`, got `{cur_stage}`",
+                "run discovery (`grill` / `prototype`) via `/runweld` in your native agent",
+            )
 
         tree = task_worktree_path(task_ref, st)
+        cwd = tree if tree.is_dir() else task_ref.project.checkout
         tdir = task_ref.task_dir
         tid = task_ref.task_id
         env = self._runner_env(task_ref, st)
+        uid = task_ref.full_id
 
-        # Auto-initialize stage on first turn so planner never has to run `runweld <stage> start`.
-        if stage == "grill":
-            if st["bug"] and st["discovery"]["bug"]["status"] == "pending":
-                await self._run_cli(["grill", "bug", "start", tid], cwd=tree, env_extra=env)
-                st = load_state(task_ref)
-            elif not st["bug"] and st["discovery"]["grill"]["status"] == "pending":
-                await self._run_cli(["grill", "start", tid], cwd=tree, env_extra=env)
-                st = load_state(task_ref)
-        elif stage == "prototype" and st["discovery"]["prototype"]["status"] == "pending":
-            await self._run_cli(["prototype", "start", tid], cwd=tree, env_extra=env)
-            st = load_state(task_ref)
-        elif stage == "spec" and st["spec"]["status"] == "pending":
-            await self._run_cli(["spec", "start", tid], cwd=tree, env_extra=env)
-            st = load_state(task_ref)
-        elif stage == "plan" and st["plan"]["status"] == "pending":
-            await self._run_cli(["plan", "start", tid], cwd=tree, env_extra=env)
-            st = load_state(task_ref)
-
-        user_msg = db.insert_message(task_ref.pk, channel="chat", role="user", stage=stage, text=user_text.strip())
-        self._emit("message.created", {"task_uid": task_ref.full_id, "message": user_msg})
-
-        ps = self._planner_session(st)
-        resume_sid = ps["session_id"] if (ps["stage"] == stage and ps["session_id"]) else None
-        all_chat = db.list_messages(task_ref.pk, channel="chat")
-        prior_msgs = [
-            m for m in all_chat
-            if m["id"] < user_msg["id"] and m["id"] > ps["handoff_cursor_msg_id"] and m["role"] != "system"
-        ]
-
-        handoff_text = self._read_handoff_text(tdir)
-        handoff_block = f"## Handoff from previous context\n\n{handoff_text}" if handoff_text else ""
-
-        kn = load_project_knowledge(task_ref.project)
-        guide_key = "grill-bug" if (stage == "grill" and st["bug"]) else stage
-        try:
-            stage_guide = load_stage_guide(guide_key)
-        except RunweldError:
-            stage_guide = ""
-
-        prompt = render_prompt(
-            "planner",
-            task_id=tid,
-            project=task_ref.project.key,
-            goal=st["goal"],
-            stage=stage,
-            worktree=str(tree),
-            branch=st["branch"],
-            task_dir=str(tdir),
-            spec_file=str(tdir / "spec.md"),
-            plan_file=str(tdir / "plan.md"),
-            summary_file=str(tdir / "summary.md"),
-            run_file=str(tdir / TASK_RUN_FILENAME),
-            knowledge_block=_knowledge_block(kn),
-            handoff_block=handoff_block,
-            stage_guide=stage_guide,
-            conversation_history=_format_history(prior_msgs),
-            user_message=user_text.strip(),
-            output_instructions=format_output_schema("planner_turn", stage=stage, is_bug=bool(st["bug"])),
-        )
-
-        async def _post_check(parsed: dict[str, Any]) -> list[str]:
-            errs: list[str] = []
-            if parsed.get("artifact"):
-                resolved = self._resolve_optional_artifact(task_ref, tree, parsed["artifact"])
-                if resolved is None:
-                    errs.append(f"artifact file `{parsed['artifact']}` does not exist on disk; create it or fix the path")
-                else:
-                    parsed["artifact"] = resolved
-
-            if stage == "spec":
-                spec_path = tdir / "spec.md"
-                if not parsed.get("no_spec_changes") and spec_path.is_file():
-                    spec_txt = spec_path.read_text(encoding="utf-8", errors="replace")
-                    is_placeholder = "<!-- Write `none` if no product rules change" in spec_txt
-                    if parsed["stage_action"] == "ready" or not is_placeholder:
-                        code, out, err = await self._run_cli(["spec", "check", tid], cwd=tree, env_extra=env, check=False)
-                        if code != 0:
-                            detail = (err or out).strip()
-                            errs.append(f"runweld spec check failed — fix `{spec_path}`:\n{detail}")
-            elif stage == "plan":
-                plan_path = tdir / "plan.md"
-                if plan_path.is_file():
-                    plan_txt = plan_path.read_text(encoding="utf-8", errors="replace")
-                    is_placeholder = "<!-- " in plan_txt and "Territory: src/example/" in plan_txt
-                    if parsed["stage_action"] == "ready" or not is_placeholder:
-                        code, out, err = await self._run_cli(["plan", "compile", tid], cwd=tree, env_extra=env, check=False)
-                        if code != 0:
-                            detail = (err or out).strip()
-                            errs.append(f"runweld plan compile failed — fix `{plan_path}`:\n{detail}")
-                if parsed["stage_action"] == "ready" and not (tdir / "summary.md").is_file():
-                    errs.append(f"stage_action is 'ready' but `{tdir / 'summary.md'}` does not exist — write <=350 words to `{tdir / 'summary.md'}`")
-            return errs
-
-        attempt, res, parsed = await self._run_structured_attempt(
-            task_ref,
-            st,
-            stage=stage,
-            subkey=f"session-{stage}",
-            role="prototyper" if stage == "prototype" else "planner",
-            schema_kind="planner_turn",
-            prompt=prompt,
-            validator=lambda d, r: validate_planner_turn(d, stage=stage, is_bug=bool(st["bug"]), raw_text=r),
-            post_check=_post_check,
-            read_only=False,
-            resume_session=resume_sid,
-        )
-
-        if not res.ok or parsed is None:
-            err_text = res.error or "planner runner failed"
-            assistant_msg = db.insert_message(
-                task_ref.pk,
-                channel="chat",
-                role="assistant",
-                stage=stage,
-                text=f"Error: {err_text}",
-                meta={"attempt_id": attempt.get("id"), "ok": False},
-            )
-            self._emit("message.created", {"task_uid": task_ref.full_id, "message": assistant_msg})
+        def _fail_turn(err_text: str, *, attempt_obj: dict[str, Any] | None = None, stopped: bool = False) -> dict[str, Any]:
+            self._emit("task.updated", {"task_uid": uid, "task_id": tid})
             return {
                 "ok": False,
-                "stage": stage,
-                "channel": "chat",
-                "reply": assistant_msg["text"],
+                "stage": cur_stage,
+                "reply": "",
                 "ready_for_approval": False,
                 "stage_action": None,
                 "questions": [],
                 "revision": None,
-                "attempt": attempt,
-                "message": assistant_msg,
+                "attempt": attempt_obj,
                 "error": err_text,
+                "stopped": stopped,
             }
 
-        # Persist planner session id and sync structured stage fields into SQLite state.
-        new_sid = res.session_id or resume_sid or ""
-        with mutate_state(task_ref) as mst:
-            cur_ps = self._planner_session(mst)
-            cur_ps["stage"] = stage
-            cur_ps["session_id"] = new_sid
-            mst["planner_session"] = cur_ps
+        try:
+            if cur_stage == "spec" and st["spec"]["status"] == "pending":
+                await self._run_cli(["spec", "start", tid], cwd=cwd, env_extra=env)
+                st = load_state(task_ref)
+            elif cur_stage == "plan" and st["plan"]["status"] == "pending":
+                await self._run_cli(["plan", "start", tid], cwd=cwd, env_extra=env)
+                st = load_state(task_ref)
 
-            if stage == "grill":
-                bucket = mst["discovery"]["bug"] if mst["bug"] else mst["discovery"]["grill"]
-                if parsed.get("settled"):
-                    bucket["result"] = parsed["settled"]
-                old_qs = [q for q in (bucket.get("questions") or []) if isinstance(q, str) and q.strip()]
-                new_qs = list(parsed.get("questions") or [])
-                if old_qs and not new_qs:
-                    qa = bucket.setdefault("qa", [])
-                    settled_ans = (parsed.get("settled") or user_text).strip()
-                    for q in old_qs:
-                        qa.append({"question": q, "answer": settled_ans})
-                bucket["questions"] = new_qs
-                if mst["bug"]:
-                    if parsed.get("repro_command"):
-                        bucket["command"] = parsed["repro_command"]
-                    if parsed.get("artifact"):
-                        bucket["artifact"] = parsed["artifact"]
-                record_history(mst, "grill.save", f"questions={len(new_qs)}")
-            elif stage == "prototype":
-                bucket = mst["discovery"]["prototype"]
-                if parsed.get("settled"):
-                    bucket["result"] = parsed["settled"]
+            handoff_parts: list[str] = []
+            handoff_text = self._read_handoff_text(tdir)
+            if handoff_text:
+                handoff_parts.append(f"## Handoff from previous context\n\n{handoff_text}")
+            durable_ctx = _format_durable_discovery_context(st)
+            if durable_ctx:
+                handoff_parts.append(durable_ctx)
+            handoff_block = "\n\n".join(handoff_parts)
+
+            kn = load_project_knowledge(task_ref.project)
+            try:
+                stage_guide = load_stage_guide(cur_stage)
+            except RunweldError:
+                stage_guide = ""
+
+            prompt = render_prompt(
+                "planner",
+                task_id=tid,
+                project=task_ref.project.key,
+                goal=st["goal"],
+                stage=cur_stage,
+                worktree=str(tree),
+                branch=st["branch"],
+                task_dir=str(tdir),
+                spec_file=str(tdir / "spec.md"),
+                plan_file=str(tdir / "plan.md"),
+                summary_file=str(tdir / "summary.md"),
+                run_file=str(tdir / TASK_RUN_FILENAME),
+                knowledge_block=_knowledge_block(kn),
+                handoff_block=handoff_block,
+                stage_guide=stage_guide,
+                conversation_history="",
+                user_message=user_text.strip(),
+                output_instructions=format_output_schema("planner_turn", stage=cur_stage, is_bug=bool(st["bug"])),
+            )
+
+            async def _post_check(parsed: dict[str, Any]) -> list[str]:
+                errs: list[str] = []
                 if parsed.get("artifact"):
-                    bucket["artifact"] = parsed["artifact"]
-                old_qs = [q for q in (bucket.get("questions") or []) if isinstance(q, str) and q.strip()]
-                new_qs = list(parsed.get("questions") or [])
-                if old_qs and not new_qs:
-                    qa = bucket.setdefault("qa", [])
-                    settled_ans = (parsed.get("settled") or user_text).strip()
-                    for q in old_qs:
-                        qa.append({"question": q, "answer": settled_ans})
-                bucket["questions"] = new_qs
-                record_history(mst, "prototype.save", f"questions={len(new_qs)}")
-            elif stage == "spec":
-                if parsed.get("no_spec_changes"):
+                    resolved = self._resolve_optional_artifact(task_ref, tree, parsed["artifact"])
+                    if resolved is None:
+                        errs.append(f"artifact file `{parsed['artifact']}` does not exist on disk; create it or fix the path")
+                    else:
+                        parsed["artifact"] = resolved
+
+                if cur_stage == "spec":
+                    spec_path = tdir / "spec.md"
+                    if not parsed.get("no_spec_changes") and spec_path.is_file():
+                        spec_txt = spec_path.read_text(encoding="utf-8", errors="replace")
+                        is_placeholder = "<!-- Write `none` if no product rules change" in spec_txt
+                        if parsed["stage_action"] == "ready" or not is_placeholder:
+                            code, out, err = await self._run_cli(["spec", "check", tid], cwd=cwd, env_extra=env, check=False)
+                            if code != 0:
+                                detail = (err or out).strip()
+                                errs.append(f"runweld spec check failed — fix `{spec_path}`:\n{detail}")
+                elif cur_stage == "plan":
+                    plan_path = tdir / "plan.md"
+                    if plan_path.is_file():
+                        plan_txt = plan_path.read_text(encoding="utf-8", errors="replace")
+                        is_placeholder = "<!-- " in plan_txt and "Territory: src/example/" in plan_txt
+                        if parsed["stage_action"] == "ready" or not is_placeholder:
+                            code, out, err = await self._run_cli(["plan", "compile", tid], cwd=cwd, env_extra=env, check=False)
+                            if code != 0:
+                                detail = (err or out).strip()
+                                errs.append(f"runweld plan compile failed — fix `{plan_path}`:\n{detail}")
+                    if parsed["stage_action"] == "ready" and not (tdir / "summary.md").is_file():
+                        errs.append(f"stage_action is 'ready' but `{tdir / 'summary.md'}` does not exist — write <=350 words to `{tdir / 'summary.md'}`")
+                return errs
+
+            attempt, res, parsed = await self._run_structured_attempt(
+                task_ref,
+                st,
+                stage=cur_stage,
+                subkey=f"draft-{cur_stage}",
+                role="planner",
+                schema_kind="planner_turn",
+                prompt=prompt,
+                validator=lambda d, r: validate_planner_turn(d, stage=cur_stage, is_bug=bool(st["bug"]), raw_text=r),
+                post_check=_post_check,
+                read_only=False,
+                resume_session=None,
+                cancel_event=cancel_event,
+            )
+
+            if res.stopped or (cancel_event is not None and cancel_event.is_set()):
+                return _fail_turn("Stopped", attempt_obj=attempt, stopped=True)
+
+            if not res.ok or parsed is None:
+                err_text = res.error or "planner runner failed"
+                return _fail_turn(err_text, attempt_obj=attempt)
+
+            if cur_stage == "spec" and parsed.get("no_spec_changes"):
+                with mutate_state(task_ref) as mst:
                     mst["spec"]["none"] = True
                     if parsed.get("settled"):
                         mst["spec"]["none_reason"] = parsed["settled"]
+                spec_path = tdir / "spec.md"
+                spec_txt = spec_path.read_text(encoding="utf-8", errors="replace") if spec_path.is_file() else ""
+                if not spec_txt or "<!-- Write `none` if no product rules change" in spec_txt:
+                    reason_txt = (parsed.get("settled") or "No lasting product rules change.").strip()
+                    atomic_write_text(spec_path, f"# {st['goal']}\n\n## Why\n{reason_txt}\n\n## Spec\nnone\n")
+                await self._run_cli(["spec", "check", tid], cwd=cwd, env_extra=env, check=False)
 
-        st_after = load_state(task_ref)
-        ready_for_approval = False
-        revision: str | None = None
-        if stage == "grill":
-            if st_after["bug"]:
-                b = st_after["discovery"]["bug"]
-                ready_for_approval = bool(
-                    parsed["stage_action"] == "ready"
-                    and not b.get("questions")
-                    and b.get("command")
-                    and b.get("artifact")
-                )
-            else:
-                g = st_after["discovery"]["grill"]
-                ready_for_approval = bool(parsed["stage_action"] == "ready" and not g.get("questions"))
-        elif stage == "prototype":
-            p = st_after["discovery"]["prototype"]
-            ready_for_approval = bool(parsed["stage_action"] == "ready" and not p.get("questions") and p.get("artifact"))
-        elif stage == "spec":
-            ready_for_approval = bool(st_after["spec"].get("checked_digest") or st_after["spec"].get("none"))
-        elif stage == "plan":
-            if st_after["plan"].get("compiled_digest") and (tdir / "summary.md").is_file():
-                code, out, _err = await self._run_cli(["plan", "review", tid, "--json"], cwd=tree, env_extra=env, check=False)
-                if code == 0 and out.strip():
-                    revision = json.loads(out).get("revision")
-                    ready_for_approval = True
+            st_after = load_state(task_ref)
+            ready_for_approval = False
+            revision: str | None = None
+            if cur_stage == "spec":
+                ready_for_approval = bool(st_after["spec"].get("checked_digest") or st_after["spec"].get("none"))
+            elif cur_stage == "plan":
+                if st_after["plan"].get("compiled_digest") and (tdir / "summary.md").is_file():
+                    code, out, _err = await self._run_cli(["plan", "review", tid, "--json"], cwd=cwd, env_extra=env, check=False)
+                    if code == 0 and out.strip():
+                        revision = json.loads(out).get("revision")
+                        ready_for_approval = True
 
-        assistant_msg = db.insert_message(
-            task_ref.pk,
-            channel="chat",
-            role="assistant",
-            stage=stage,
-            text=parsed["reply"],
-            meta={
-                "attempt_id": attempt["id"],
+            self._emit("task.updated", {"task_uid": uid, "task_id": tid})
+            return {
                 "ok": True,
-                "stage_action": parsed["stage_action"],
+                "stage": cur_stage,
+                "reply": parsed["reply"],
                 "ready_for_approval": ready_for_approval,
+                "stage_action": parsed["stage_action"],
                 "questions": parsed["questions"],
                 "revision": revision,
-            },
-        )
-        self._emit("message.created", {"task_uid": task_ref.full_id, "message": assistant_msg})
-        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
-        return {
-            "ok": True,
-            "stage": stage,
-            "channel": "chat",
-            "reply": parsed["reply"],
-            "ready_for_approval": ready_for_approval,
-            "stage_action": parsed["stage_action"],
-            "questions": parsed["questions"],
-            "revision": revision,
-            "attempt": attempt,
-            "message": assistant_msg,
-            "error": None,
-        }
+                "attempt": attempt,
+                "error": None,
+            }
+        except RunweldError as exc:
+            detail = f"{exc.message}\n\nFix: {exc.fix}" if exc.fix else exc.message
+            return _fail_turn(detail)
+        except Exception as exc:
+            return _fail_turn(str(exc) or exc.__class__.__name__)
+        finally:
+            self._emit("task.updated", {"task_uid": uid, "task_id": tid})
 
     async def generate_handoff(
         self,
@@ -928,98 +1193,21 @@ class TaskOrchestrator:
         *,
         to_stage: str | None = None,
         reason: str = "manual",
+        custom_markdown: str | None = None,
+        extra_summary: str | None = None,
     ) -> dict[str, Any]:
-        """Synthesize `<task>/handoff.md` in read-only mode and reset planner context into a fresh session."""
-        st = load_state(task_ref)
-        tdir = task_ref.task_dir
-        tid = task_ref.task_id
-        from_stage = st["stage"]
-        target_stage = to_stage or from_stage
-        tree = task_worktree_path(task_ref, st)
-        ps = self._planner_session(st)
-
-        all_chat = db.list_messages(task_ref.pk, channel="chat")
-        recent_msgs = [
-            m for m in all_chat
-            if m["id"] > ps["handoff_cursor_msg_id"] and m["role"] != "system"
-        ]
-        existing_handoff = self._read_handoff_text(tdir) or "(none yet)"
-        kn = load_project_knowledge(task_ref.project)
-        prompt = render_prompt(
-            "handoff",
-            task_id=tid,
-            project=task_ref.project.key,
-            goal=st["goal"],
-            from_stage=from_stage,
-            to_stage=target_stage,
-            worktree=str(tree),
-            task_dir=str(tdir),
-            knowledge_block=_knowledge_block(kn),
-            existing_handoff=existing_handoff,
-            conversation_history=_format_history(recent_msgs, limit=40) or "(no new messages)",
-            output_instructions=format_output_schema("handoff"),
-        )
-
-        next_count = ps["handoff_count"] + 1
-        attempt, res, parsed = await self._run_structured_attempt(
+        """Deterministically write `<task>/handoff.md` from durable task state (zero LLM call)."""
+        payload = write_durable_handoff(
             task_ref,
-            st,
-            stage=from_stage,
-            subkey=f"handoff-{next_count}",
-            role="planner",
-            schema_kind="handoff",
-            prompt=prompt,
-            validator=lambda d, r: validate_handoff(d, raw_text=r),
-            read_only=True,
-            resume_session=ps["session_id"] or None,
+            custom_markdown=custom_markdown,
+            extra_summary=extra_summary,
+            to_stage=to_stage,
+            reason=reason,
         )
-        if not res.ok or parsed is None:
-            err = res.error or "handoff generation failed"
-            return {
-                "ok": False,
-                "path": str(tdir / "handoff.md"),
-                "summary": "",
-                "from_stage": from_stage,
-                "to_stage": target_stage,
-                "handoff_count": ps["handoff_count"],
-                "attempt": attempt,
-                "error": err,
-            }
-
-        handoff_path = tdir / "handoff.md"
-        atomic_write_text(handoff_path, parsed["handoff_markdown"].rstrip() + "\n")
-        sys_msg = db.insert_message(
-            task_ref.pk,
-            channel="chat",
-            role="system",
-            stage=from_stage,
-            text=f"Handoff #{next_count} saved ({parsed['summary']}). Planner context reset for fresh session.",
-            meta={"handoff_count": next_count, "from_stage": from_stage, "to_stage": target_stage, "reason": reason},
-        )
-        self._emit("message.created", {"task_uid": task_ref.full_id, "message": sys_msg})
-
-        with mutate_state(task_ref) as mst:
-            mst["planner_session"] = {
-                "stage": target_stage,
-                "session_id": "",
-                "handoff_cursor_msg_id": int(sys_msg["id"]),
-                "handoff_count": next_count,
-            }
-            record_history(mst, "session.handoff", f"{from_stage} -> {target_stage} ({reason}): {parsed['summary'][:100]}")
-
-        payload = {
-            "ok": True,
-            "path": str(handoff_path),
-            "summary": parsed["summary"],
-            "from_stage": from_stage,
-            "to_stage": target_stage,
-            "handoff_count": next_count,
-            "attempt": attempt,
-            "error": None,
-        }
-        self._emit("task.handoff", {"task_uid": task_ref.full_id, "task_id": tid, **payload})
-        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
-        return payload
+        payload_with_err = {**payload, "error": None}
+        self._emit("task.handoff", payload_with_err)
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
+        return payload_with_err
 
     async def approve_stage(
         self,
@@ -1035,7 +1223,7 @@ class TaskOrchestrator:
         revision: str | None = None,
         do_handoff: bool = True,
     ) -> dict[str, Any]:
-        """Stage-aware human approval with always-on handoff between discovery/spec/plan stages."""
+        """Stage-aware human approval with deterministic handoff between discovery/spec/plan stages."""
         st = load_state(task_ref)
         if st["status"] != "active":
             raise RunweldError("task-closed", f"task `{task_ref.task_id}` is `{st['status']}`")
@@ -1063,7 +1251,7 @@ class TaskOrchestrator:
                     handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
                     if not handoff_res["ok"]:
                         raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
-                res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["bug"].get("result") or words
+                res_txt = reason or st["discovery"]["bug"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
                 _c, out, _e = await self._run_cli(
                     [
                         "grill",
@@ -1094,7 +1282,7 @@ class TaskOrchestrator:
                     handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
                     if not handoff_res["ok"]:
                         raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
-                res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["grill"].get("result") or words
+                res_txt = reason or st["discovery"]["grill"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
                 _c, out, _e = await self._run_cli(
                     ["grill", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"],
                     cwd=tree,
@@ -1110,7 +1298,7 @@ class TaskOrchestrator:
                 handoff_res = await self.generate_handoff(task_ref, to_stage="spec", reason="stage-transition")
                 if not handoff_res["ok"]:
                     raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
-            res_txt = reason or (handoff_res["summary"] if handoff_res else None) or st["discovery"]["prototype"].get("result") or words
+            res_txt = reason or st["discovery"]["prototype"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
             args = ["prototype", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"]
             if art:
                 args.extend(["--artifact", art])
@@ -1144,8 +1332,6 @@ class TaskOrchestrator:
                 cur_ps["stage"] = "build"
                 cur_ps["session_id"] = ""
                 mst["planner_session"] = cur_ps
-            if auto_run:
-                run_res = await self.drive_task(task_ref)
         elif stage == "human-gate":
             hg_args = ["human-gate", "accept", tid, "--by", by, "--words", words, "--json"]
             if revision:
@@ -1162,6 +1348,10 @@ class TaskOrchestrator:
                 f"stage `{stage}` does not have a human approval checkpoint",
                 f"run `runweld next {tid}` to see what is due now",
             )
+
+        after_st = load_state(task_ref)
+        if auto_run and after_st["status"] == "active" and after_st["stage"] in ("spec", "plan", "build", "review", "judge"):
+            run_res = await self.drive_task(task_ref)
 
         final_st = load_state(task_ref)
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
@@ -1181,6 +1371,7 @@ class TaskOrchestrator:
         reason: str = "Skipped",
         by: str = "Human",
         words: str | None = None,
+        auto_run: bool = False,
     ) -> dict[str, Any]:
         """Skip an optional discovery stage (`grill` feature or `prototype`) with explicit human attribution."""
         st = load_state(task_ref)
@@ -1216,65 +1407,77 @@ class TaskOrchestrator:
             )
 
         cli_res = json.loads(out) if out.strip() else {}
-        final_st = load_state(task_ref)
+        after_st = load_state(task_ref)
         with mutate_state(task_ref) as mst:
             cur_ps = self._planner_session(mst)
-            cur_ps["stage"] = final_st["stage"]
+            cur_ps["stage"] = after_st["stage"]
             cur_ps["session_id"] = ""
             mst["planner_session"] = cur_ps
+
+        run_res: dict[str, Any] | None = None
+        if auto_run and after_st["status"] == "active" and after_st["stage"] in ("spec", "plan", "build", "review", "judge"):
+            run_res = await self.drive_task(task_ref)
+
+        final_st = load_state(task_ref)
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
         return {
-            "ok": True,
+            "ok": True if (run_res is None or run_res.get("ok")) else False,
             "skipped_stage": stage,
             "stage": final_st["stage"],
             "result": cli_res,
+            "run": run_res,
         }
 
-    async def ask_manager(self, task_ref: TaskRef, user_text: str) -> dict[str, Any]:
-        """Read-only manager assistant that answers questions about task progress, diffs, and logs."""
+    async def answer_judge(
+        self,
+        task_ref: TaskRef,
+        *,
+        text: str,
+        auto_run: bool = True,
+    ) -> dict[str, Any]:
+        """Record a human answer to a pending judge question and optionally resume the engine."""
         st = load_state(task_ref)
-        stage = st["stage"]
-        user_msg = db.insert_message(task_ref.pk, channel="manager", role="user", stage=stage, text=user_text.strip())
-        self._emit("message.created", {"task_uid": task_ref.full_id, "message": user_msg})
+        tree = task_worktree_path(task_ref, st)
+        env = self._runner_env(task_ref, st)
+        _c, out, _e = await self._run_cli(
+            ["judge", "answer", task_ref.task_id, "--text", text, "--json"],
+            cwd=tree,
+            env_extra=env,
+        )
+        cli_res = json.loads(out) if out.strip() else {}
+        run_res = await self.drive_task(task_ref) if auto_run else None
+        final_st = load_state(task_ref)
+        return {
+            "ok": True if (run_res is None or run_res.get("ok")) else False,
+            "stage": final_st["stage"],
+            "result": cli_res,
+            "run": run_res,
+        }
 
-        history = db.list_messages(task_ref.pk, channel="manager")
-        attempts = db.list_attempts(task_ref.pk)
-        kn = load_project_knowledge(task_ref.project)
-        prompt = render_prompt(
-            "manager",
-            task_id=task_ref.task_id,
-            project=task_ref.project.key,
-            goal=st["goal"],
-            status=st["status"],
-            stage=stage,
-            worktree=str(task_worktree_path(task_ref, st)),
-            branch=st["branch"],
-            task_dir=str(task_ref.task_dir),
-            knowledge_block=_knowledge_block(kn),
-            state_summary=_build_state_summary(task_ref, st, attempts),
-            conversation_history=_format_history(history[:-1]),
-            user_message=user_text.strip(),
+    async def start_round(
+        self,
+        task_ref: TaskRef,
+        *,
+        auto_run: bool = True,
+    ) -> dict[str, Any]:
+        """Start a human-authorized feedback round and optionally drive it through review/judge/land."""
+        st = load_state(task_ref)
+        tree = task_worktree_path(task_ref, st)
+        env = self._runner_env(task_ref, st)
+        _c, out, _e = await self._run_cli(
+            ["build", "round", "start", task_ref.task_id, "--json"],
+            cwd=tree,
+            env_extra=env,
         )
-        attempt, res = await self._run_agent_attempt(
-            task_ref,
-            st,
-            stage=stage,
-            subkey="manager",
-            role="manager",
-            prompt=prompt,
-            read_only=True,
-        )
-        reply_text = res.text.strip() if res.ok else f"Error: {res.error}"
-        assistant_msg = db.insert_message(
-            task_ref.pk,
-            channel="manager",
-            role="assistant",
-            stage=stage,
-            text=reply_text,
-            meta={"attempt_id": attempt["id"], "ok": res.ok},
-        )
-        self._emit("message.created", {"task_uid": task_ref.full_id, "message": assistant_msg})
-        return {"ok": res.ok, "attempt": attempt, "message": assistant_msg}
+        cli_res = json.loads(out) if out.strip() else {}
+        run_res = await self.drive_task(task_ref) if auto_run else None
+        final_st = load_state(task_ref)
+        return {
+            "ok": True if (run_res is None or run_res.get("ok")) else False,
+            "stage": final_st["stage"],
+            "result": cli_res,
+            "run": run_res,
+        }
 
     async def _run_shell_check(
         self,
@@ -1597,17 +1800,18 @@ class TaskOrchestrator:
         if cancel.is_set() or any(r.stopped for _n, _att, r, _p in results):
             return "stopped"
 
+        blocked_results: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
         blocked_item: tuple[int, dict[str, Any], dict[str, Any]] | None = None
         failed_error: str | None = None
 
+        # Process completed phases first so their territories are released before evaluating parallel grant requests.
         for phase_n, att, res, parsed in results:
             if not res.ok or parsed is None:
                 if not failed_error:
                     failed_error = f"phase {phase_n} failed: {res.error}"
                 continue
             if parsed["status"] == "blocked":
-                if blocked_item is None:
-                    blocked_item = (phase_n, att, parsed)
+                blocked_results.append((phase_n, att, parsed))
                 continue
 
             for dec in parsed.get("decisions") or []:
@@ -1644,6 +1848,86 @@ class TaskOrchestrator:
                 rep_args.extend(["--interfaces", parsed["interfaces"]])
             await self._run_cli(rep_args, cwd=tree, env_extra=env)
             await self._run_cli(["build", "phase", "done", str(phase_n), tid], cwd=tree, env_extra=env)
+
+        for phase_n, att, parsed in blocked_results:
+            auto_granted = False
+            if parsed.get("reason") == "needs_grant" and parsed.get("paths"):
+                req_paths = _validate_auto_grant_paths(parsed.get("paths"))
+                if req_paths:
+                    cur_st = load_state(task_ref)
+                    ph = next((p for p in cur_st["plan"]["phases"] if p["n"] == phase_n), None)
+                    if ph is not None and ph.get("status") == "in progress":
+                        existing_grants = list(ph.get("grants") or [])
+                        owned_roots = list(ph.get("territory") or []) + existing_grants
+                        new_paths = [p for p in req_paths if not path_inside_roots(p, owned_roots)]
+                        grant_key = (task_ref.full_id, phase_n)
+                        turns_used = self._phase_auto_grants.get(grant_key, 0)
+                        has_conflict = any(
+                            paths_overlap(rp, root)
+                            for other in cur_st["plan"]["phases"]
+                            if other["n"] != phase_n and other.get("status") == "in progress"
+                            for root in (list(other.get("territory") or []) + list(other.get("grants") or []))
+                            for rp in new_paths
+                        )
+                        within_budget = (
+                            bool(new_paths)
+                            and turns_used < MAX_AUTO_GRANTS_PER_PHASE
+                            and (len(existing_grants) + len(new_paths) <= MAX_AUTO_GRANT_PATHS_PER_PHASE)
+                        )
+                        if within_budget and not has_conflict:
+                            try:
+                                for rp in new_paths:
+                                    await self._run_cli(["build", "grant", str(phase_n), rp, tid], cwd=tree, env_extra=env)
+                                self._phase_auto_grants[grant_key] = turns_used + 1
+                                paths_csv = ", ".join(new_paths)
+                                reason_q = (
+                                    str(parsed.get("question") or "").strip()
+                                    or f"Phase {phase_n} requested territory grant for {paths_csv}"
+                                )
+                                partial_note = str(parsed.get("partial_became") or "").strip()
+                                ctx_parts = [
+                                    f"Phase {phase_n} (`{ph['title']}`) returned blocked (needs_grant) requesting: {paths_csv}."
+                                ]
+                                if partial_note:
+                                    ctx_parts.append(f"Progress so far: {partial_note}")
+                                ctx_parts.append(
+                                    "Verified all requested paths are valid repo-relative paths with no overlap against other active phases."
+                                )
+                                await self._run_cli(
+                                    [
+                                        "build",
+                                        "decision",
+                                        tid,
+                                        "--phase",
+                                        str(phase_n),
+                                        "--context",
+                                        " ".join(ctx_parts),
+                                        "--question",
+                                        reason_q,
+                                        "--from",
+                                        paths_csv,
+                                        "--answer",
+                                        f"Auto-granted {paths_csv} to Phase {phase_n}",
+                                        "--why",
+                                        (
+                                            f"Non-conflicting territory expansion within auto-grant budget "
+                                            f"({turns_used + 1}/{MAX_AUTO_GRANTS_PER_PHASE} turns, "
+                                            f"{len(existing_grants) + len(new_paths)}/{MAX_AUTO_GRANT_PATHS_PER_PHASE} paths)"
+                                        ),
+                                        "--cost",
+                                        "Low — reversible before land; audited by Reviewer and Judge",
+                                        "--by",
+                                        "engine",
+                                    ],
+                                    cwd=tree,
+                                    env_extra=env,
+                                )
+                                self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
+                                auto_granted = True
+                            except RunweldError:
+                                auto_granted = False
+            if not auto_granted and blocked_item is None:
+                blocked_item = (phase_n, att, parsed)
 
         if blocked_item is not None:
             phase_n, att, parsed = blocked_item
@@ -1743,7 +2027,7 @@ class TaskOrchestrator:
             return "continue"
 
         all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
-        exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+        exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
         verdicts = st["judge"].get("verdicts") or []
         last_v = verdicts[-1] if verdicts else None
         ev_owed = (
@@ -1799,6 +2083,7 @@ class TaskOrchestrator:
             tier = "primary" if is_initial else "secondary"
             ec = resolve_role_executor(st["run"], "reviewer", cycle_id=cycle["id"], is_initial_review=is_initial)
             r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
+            r_kn_lines = ([kn_block] if kn_block else []) + prior_cycle_review_notes(st, cycle)
             r_prompt = render_prompt(
                 "reviewer",
                 task_id=tid,
@@ -1810,7 +2095,7 @@ class TaskOrchestrator:
                 commit_range=exp_range,
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
-                knowledge_block=kn_block,
+                knowledge_block="\n".join(r_kn_lines),
                 output_instructions=format_output_schema("reviewer"),
                 role_guide=load_role_guide("reviewer").strip(),
             )
@@ -1891,11 +2176,86 @@ class TaskOrchestrator:
 
         # Phase B: checks + reviewer are clean (or fix budget exhausted); run deferred E2E verifier once on this HEAD.
         if missing_cases:
+            verify_delta_note = ""
+            if (
+                cycle["id"] > 1
+                and cycle["gate_level"] == "normal"
+                and not (ev_owed and ev_owed.get("owed") == "verify")
+            ):
+                cycles = (st.get("review") or {}).get("cycles") or []
+                prev_cycle = cycles[-2] if len(cycles) >= 2 else None
+                prev_head = str((prev_cycle or {}).get("head") or "").strip()
+                if prev_cycle is not None and prev_head and is_ancestor(tree, prev_head, cur_head):
+                    prev_latest_res: dict[int, dict[str, Any]] = {}
+                    for r in prev_cycle.get("results") or []:
+                        if r.get("head") == prev_head:
+                            prev_latest_res[r["case"]] = r
+                    all_prev_passed = bool(auto_cases) and all(
+                        prev_latest_res.get(c["n"], {}).get("outcome") == "passed" for c in auto_cases
+                    )
+                    try:
+                        delta_files = changed_files_range(tree, prev_head, cur_head)
+                    except RunweldError:
+                        delta_files = []
+                    if all_prev_passed and delta_files:
+                        if all(_is_test_only_path(f) for f in delta_files):
+                            resolved_caps: dict[int, str | None] = {}
+                            for c_num in missing_cases:
+                                raw_cap = (prev_latest_res.get(c_num) or {}).get("capture")
+                                resolved_caps[c_num] = (
+                                    self._resolve_optional_artifact(task_ref, tree, raw_cap)
+                                    if isinstance(raw_cap, str) and raw_cap.strip()
+                                    else None
+                                )
+                            if all(resolved_caps.values()):
+                                for c_num in missing_cases:
+                                    prev_rec = prev_latest_res[c_num]
+                                    v_args = [
+                                        "review",
+                                        "verify",
+                                        "result",
+                                        tid,
+                                        "--cycle",
+                                        str(cycle["id"]),
+                                        "--head",
+                                        cur_head,
+                                        "--case",
+                                        str(c_num),
+                                        "--outcome",
+                                        "passed",
+                                        "--capture",
+                                        str(resolved_caps[c_num]),
+                                        "--detail",
+                                        f"Carried forward from Cycle {prev_cycle['id']} (test/doc-only delta)",
+                                    ]
+                                    if prev_rec.get("width") is not None and str(prev_rec["width"]).isdigit():
+                                        v_args.extend(["--width", str(prev_rec["width"])])
+                                    await self._run_cli(v_args, cwd=tree, env_extra=env)
+                                return "continue"
+                        shown = delta_files[:20]
+                        extra = f" (+{len(delta_files) - 20} more)" if len(delta_files) > 20 else ""
+                        verify_delta_note = (
+                            f"Cycle {prev_cycle['id']} already passed all Done cases on `{prev_head[:12]}`. "
+                            f"Files changed since Cycle {prev_cycle['id']}: "
+                            f"{', '.join(f'`{f}`' for f in shown)}{extra}. "
+                            "Prioritize re-verifying cases affected by these changed files cleanly."
+                        )
+
             artifacts_dir = tdir / "artifacts"
             artifacts_dir.mkdir(parents=True, exist_ok=True)
             v_ec = resolve_role_executor(st["run"], "verifier")
             v_brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
             case_lines = [f"- Case #{c['n']}: {c['text']}" for c in missing_case_objs]
+            rt_cfg = (st.get("run") or {}).get("runtime") or {}
+            v_kn_lines = [kn_block] if kn_block else []
+            if rt_cfg.get("dev"):
+                v_kn_lines.append(f"- **Dev command:** `{rt_cfg['dev']}`")
+            if rt_cfg.get("url"):
+                v_kn_lines.append(f"- **App URL:** `{rt_cfg['url']}`")
+            if rt_cfg.get("e2e"):
+                v_kn_lines.append(f"- **E2E verification:** {rt_cfg['e2e']}")
+            if verify_delta_note:
+                v_kn_lines.append(f"- **Incremental verify note:** {verify_delta_note}")
             v_prompt = render_prompt(
                 "verifier",
                 task_id=tid,
@@ -1904,7 +2264,7 @@ class TaskOrchestrator:
                 worktree=str(tree),
                 head=cur_head,
                 artifacts_dir=str(artifacts_dir),
-                knowledge_block=kn_block,
+                knowledge_block="\n".join(v_kn_lines),
                 output_instructions=format_output_schema("verifier", expected_cases=missing_cases),
                 cases_block="\n".join(case_lines),
             )
@@ -2098,7 +2458,7 @@ class TaskOrchestrator:
                         "question": (
                             f"Judge requested another fix round after {prior_judge_rounds} automatic round(s) "
                             f"(limit={max_auto}): {str(last.get('report') or '')[:240]}. "
-                            f"Resume with `runweld run {tid}` to grant one more round, or override with "
+                            f"Resume with `runweld run {tid} --grant-round` to grant one more round, or override with "
                             f"`runweld judge verdict pass {tid}`."
                         ),
                     },
@@ -2206,13 +2566,55 @@ class TaskOrchestrator:
             )
         return "waiting_human"
 
-    async def drive_task(self, task_ref: TaskRef) -> dict[str, Any]:
-        """Autonomously drive an approved task through build -> review -> judge -> land until human-gate or stop."""
+    def _spec_ready_for_human(self, task_ref: TaskRef, st: dict[str, Any]) -> bool:
+        sp = st.get("spec") or {}
+        if sp.get("none") and sp.get("status") != "pending":
+            return True
+        spec_file = task_ref.task_dir / "spec.md"
+        if not spec_file.is_file() or sp.get("status") == "pending":
+            return False
+        try:
+            cur_digest = sha256_text(spec_file.read_text(encoding="utf-8"))
+        except OSError:
+            return False
+        return bool(sp.get("checked_digest") and sp.get("checked_digest") == cur_digest)
+
+    def _plan_ready_for_human(self, task_ref: TaskRef, st: dict[str, Any]) -> bool:
+        pl = st.get("plan") or {}
+        plan_file = task_ref.task_dir / "plan.md"
+        summary_file = task_ref.task_dir / "summary.md"
+        if pl.get("status") == "pending" or not plan_file.is_file() or not summary_file.is_file():
+            return False
+        try:
+            cur_digest = sha256_text(plan_file.read_text(encoding="utf-8"))
+        except OSError:
+            return False
+        return bool(pl.get("compiled_digest") and pl.get("compiled_digest") == cur_digest)
+
+    async def drive_task(
+        self,
+        task_ref: TaskRef,
+        *,
+        cancel_event: asyncio.Event | None = None,
+        grant_round: bool = False,
+        clear_blocker: bool = False,
+    ) -> dict[str, Any]:
+        """Drive a task autonomously across the full lifecycle until the next human gate, stop, or completion.
+
+        Handles:
+        - `grill` / `prototype` -> native-agent discovery (never spawns an LLM; immediately returns routed waiting_human)
+        - `spec` (pending/unchecked) -> draft & check spec.md -> pause for human approval
+        - `plan` (pending/uncompiled) -> draft & compile plan.md + summary.md -> pause for human approval
+        - `build` -> `review` -> `judge` -> `land` -> pause at `human-gate` (or judge question / blocker)
+        """
         uid = task_ref.full_id
         current = asyncio.current_task()
         existing = self._running.get(uid)
         if existing is not None and existing is not current and not existing.done():
             return {"ok": False, "outcome": "already_running", "task_uid": uid}
+
+        # Recover stale attempts for this task before acquiring the execution lease.
+        self.recover(task_ref.pk)
 
         st0 = load_state(task_ref)
         tree0 = task_worktree_path(task_ref, st0)
@@ -2229,13 +2631,15 @@ class TaskOrchestrator:
 
         if current is not None:
             self._running[uid] = current
-        cancel = asyncio.Event()
+        cancel = cancel_event or asyncio.Event()
         self._cancels[uid] = cancel
         self._last_errors.pop(uid, None)
-        self._clear_blocker(task_ref)
         self._emit("run.started", {"task_uid": uid, "task_id": task_ref.task_id})
         outcome = "waiting_human"
         error = ""
+        last_turn: dict[str, Any] | None = None
+        pending_grant = bool(grant_round)
+        pending_clear = bool(clear_blocker)
 
         try:
             async with self._task_sem:
@@ -2245,9 +2649,56 @@ class TaskOrchestrator:
                         outcome = st["status"]
                         break
                     stage = st["stage"]
-                    if stage in ("grill", "prototype", "spec", "plan", "human-gate", "finish"):
+
+                    if stage in ("grill", "prototype"):
                         outcome = "waiting_human"
                         break
+
+                    if stage == "spec":
+                        if self._spec_ready_for_human(task_ref, st):
+                            outcome = "waiting_human"
+                            break
+                        last_turn = await self._draft_stage_turn(task_ref, AUTO_SPEC_PROMPT, stage="spec", cancel_event=cancel)
+                        if last_turn.get("stopped") or cancel.is_set():
+                            outcome = "stopped"
+                        elif not last_turn.get("ok"):
+                            outcome = "failed"
+                            error = str(last_turn.get("error") or "spec drafting failed")
+                        else:
+                            outcome = "waiting_human"
+                        break
+
+                    if stage == "plan":
+                        if self._plan_ready_for_human(task_ref, st):
+                            outcome = "waiting_human"
+                            break
+                        last_turn = await self._draft_stage_turn(task_ref, AUTO_PLAN_PROMPT, stage="plan", cancel_event=cancel)
+                        if last_turn.get("stopped") or cancel.is_set():
+                            outcome = "stopped"
+                        elif not last_turn.get("ok"):
+                            outcome = "failed"
+                            error = str(last_turn.get("error") or "plan drafting failed")
+                        else:
+                            outcome = "waiting_human"
+                        break
+
+                    if stage in ("human-gate", "finish"):
+                        outcome = "waiting_human"
+                        break
+
+                    if stage in ("build", "judge"):
+                        blocker = self._resolve_blocker_before_run(
+                            task_ref,
+                            grant_round=pending_grant,
+                            clear_blocker=pending_clear,
+                        )
+                        pending_grant = False
+                        pending_clear = False
+                        if blocker is not None:
+                            outcome = "waiting_human"
+                            break
+                        st = load_state(task_ref)
+
                     if stage == "build":
                         step = await self._drive_build_step(task_ref, st, cancel)
                     elif stage == "review":
@@ -2264,6 +2715,10 @@ class TaskOrchestrator:
                     if step == "failed" and not error:
                         error = self._last_errors.pop(uid, "")
                     break
+                else:
+                    outcome = "stopped"
+        except asyncio.CancelledError:
+            outcome = "stopped"
         except RunweldError as exc:
             outcome = "failed"
             error = exc.message
@@ -2277,15 +2732,47 @@ class TaskOrchestrator:
             db.release_task_lease(task_ref.pk, owner_pid=os.getpid())
 
         final_st = load_state(task_ref)
-        result = {
+        from runweld.engine.next_router import _route_task
+
+        try:
+            routed = _route_task(task_ref, final_st)
+        except (RunweldError, OSError, KeyError, UnicodeError):
+            routed = {"actions": []}
+        display = classify_task_status(task_ref, final_st, routed=routed, live_process=False)
+        revision = last_turn.get("revision") if isinstance(last_turn, dict) else None
+        if not revision and final_st["stage"] == "plan":
+            from runweld.cli.commands.spec_plan import compute_live_plan_revision
+
+            revision = compute_live_plan_revision(task_ref.task_dir, final_st)
+        elif not revision and final_st["stage"] == "human-gate":
+            page = (final_st.get("human_gate") or {}).get("page")
+            if isinstance(page, dict):
+                from runweld.cli.commands.judge_finish import compute_live_human_gate_page_revision
+
+                revision, _drifted = compute_live_human_gate_page_revision(task_ref.task_dir, page)
+
+        result: dict[str, Any] = {
             "ok": outcome in ("waiting_human", "merged", "completed"),
             "outcome": outcome,
+            "state": display["state"],
+            "reason": display["reason"],
+            "checkpoint": display["checkpoint"],
+            "next_action": display["next_action"],
+            "actions": list(routed.get("actions") or []),
             "task_uid": uid,
             "task_id": task_ref.task_id,
             "stage": final_st["stage"],
             "status": final_st["status"],
             "error": error or None,
         }
+        if revision:
+            result["revision"] = revision
+        if isinstance(last_turn, dict):
+            if last_turn.get("reply"):
+                result["reply"] = last_turn["reply"]
+            if last_turn.get("questions"):
+                result["questions"] = last_turn["questions"]
+            result["ready_for_approval"] = bool(last_turn.get("ready_for_approval"))
         self._emit("run.finished", result)
         self._emit("task.updated", {"task_uid": uid, "task_id": task_ref.task_id})
         return result

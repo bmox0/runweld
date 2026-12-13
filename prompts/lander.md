@@ -34,7 +34,7 @@
 
 - Write a clear, actionable Markdown guide in the language of the task.
 - State the exact URL, artifact, screenshot, or worktree path to open, how to inspect it, and how to respond.
-- When linking to local files or screenshots in Markdown, use plain absolute file paths (e.g. `[Screenshot](/abs/path/to/file.png)`) — NEVER add a `sandbox:` URL prefix.
+- When linking to task documents, prototypes, or screenshots in Markdown, ALWAYS use **task-relative links** (e.g., `[Prototype](artifacts/prototypes/demo.html)`, `![Screenshot](artifacts/case-1.png)`, `[Plan](plan.md)`, `[Spec](spec.md)`) so links and inline images render cleanly in the read-only dashboard — NEVER write machine-local absolute `/Users/...` or `/home/...` paths and NEVER add a `sandbox:` URL prefix.
 - Include two level-four (`####`) Markdown headings:
   1. **Checks for the human:** list each manual check on its own line as `- **Done N** action → visible result`. Cover every manual Done case listed above, and add `Check N` entries for notable behavior decided during implementation. Use `- —` if there are none.
   2. **Open decisions & deferred items:** one bullet per outstanding human decision or recorded agent decision worth reviewing, naming the item ID, impact, choices, and anything deferred if accepted. Use `- —` if there are none.

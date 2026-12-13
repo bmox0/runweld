@@ -193,5 +193,65 @@ with tempfile.TemporaryDirectory() as td:
     assert repo.is_dir()
     assert git_run(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo) == "main"
 
+    # 7. Self-sufficient project schema, validate, onboard --e2e/--env-file/--workspace, and run.toml e2e round-trip!
+    schema = json.loads(run_cli(["project", "schema", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    assert "RUNWELD_PORT" in schema["env_vars"] and "RUNWELD_DATA_DIR" in schema["env_vars"], schema
+    assert "e2e" in schema["files"]["project.toml"]["sections"]["runtime"], schema
+    assert "build" in schema["files"]["project.toml"]["sections"]["checks"], schema
+    assert schema["browser_driver"]["command"] == "runweld review verify browser"
+
+    (repo / ".env").write_text("SAMPLE=1\n", encoding="utf-8")
+    e2e_cmd = 'runweld review verify browser attach "${RUNWELD_PORT:?}"'
+    onb_e2e = json.loads(
+        run_cli(
+            [
+                "project",
+                "onboard",
+                "--factory",
+                "work",
+                "--port",
+                "--data-dir",
+                "--workspace",
+                "worktree",
+                "--env-file",
+                ".env",
+                "--build",
+                "echo build",
+                "--e2e",
+                e2e_cmd,
+                "--json",
+            ],
+            cwd=repo,
+            state_dir=sdir,
+            check=True,
+        ).stdout
+    )
+    assert onb_e2e["settings"]["runtime"]["e2e"] == e2e_cmd, onb_e2e
+    assert onb_e2e["settings"]["runtime"]["env_files"] == [".env"], onb_e2e
+    assert onb_e2e["settings"]["checks"]["build"] == "echo build", onb_e2e
+
+    val_ok = json.loads(run_cli(["project", "validate", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    assert val_ok["ok"] is True and val_ok["errors"] == [], val_ok
+
+    # Starting a task MUST preserve runtime.e2e inside <task>/run.toml and loaded state!
+    from runweld.state.store import effective_task_run, load_state, read_task_run_toml, resolve_task_ref
+    e2e_task = json.loads(
+        run_cli(["task", "start", "e2e-check", "--goal", "Verify e2e propagation", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+    )
+    run_toml_text = Path(e2e_task["run_file"]).read_text(encoding="utf-8")
+    assert "e2e =" in run_toml_text and "browser attach" in run_toml_text, run_toml_text
+    tref_e2e = resolve_task_ref(task_id="e2e-check", cwd=Path(e2e_task["worktree"]))
+    parsed_run, _ = read_task_run_toml(tref_e2e.task_dir)
+    assert parsed_run["runtime"]["e2e"] == e2e_cmd, parsed_run
+    eff_run, _, _ = effective_task_run(tref_e2e.task_dir, load_state(tref_e2e))
+    assert eff_run["runtime"]["e2e"] == e2e_cmd, eff_run
+
+    # Validation MUST fail when command uses RUNWELD_PORT while runtime.port is false!
+    run_cli(["project", "onboard", "--factory", "work", "--no-port", "--json"], cwd=repo, state_dir=sdir, check=True)
+    val_bad = run_cli(["project", "validate", "--json"], cwd=repo, state_dir=sdir)
+    assert val_bad.returncode == 1, val_bad.stdout
+    val_bad_data = json.loads(val_bad.stdout)
+    assert val_bad_data["ok"] is False and any("RUNWELD_PORT" in e for e in val_bad_data["errors"]), val_bad_data
+
 print("ok")
 PY

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from typing import Any
 
 from runweld.runners.base import (
     BaseRunner,
@@ -60,6 +61,21 @@ def opencode_args(req: RunRequest, *, major: int = 1) -> list[str]:
     return args
 
 
+_OPENCODE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+
+
+def parse_opencode_models_output(text: str) -> list[dict[str, Any]]:
+    models: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_line in text.splitlines():
+        token = raw_line.strip().split()[0] if raw_line.strip() else ""
+        if not token or token in seen or not _OPENCODE_MODEL_RE.match(token):
+            continue
+        seen.add(token)
+        models.append({"id": token, "name": token, "efforts": [], "default_effort": ""})
+    return models
+
+
 class OpencodeRunner(BaseRunner):
     name = "opencode"
     binary = "opencode"
@@ -71,6 +87,66 @@ class OpencodeRunner(BaseRunner):
 
     def __init__(self) -> None:
         self._major_cache: dict[str, int] = {}
+
+    async def list_models(self, binary_override: str | None = None) -> dict[str, Any]:
+        exe = resolve_binary(self.binary, binary_override)
+        if not exe:
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "none",
+                "error": f"`{binary_override or self.binary}` not found in PATH",
+            }
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                exe,
+                "models",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=clean_subprocess_env(),
+                start_new_session=True,
+            )
+            try:
+                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            except asyncio.TimeoutError:
+                await terminate_process_group(proc)
+                return {
+                    "ok": False,
+                    "provider": self.name,
+                    "models": [],
+                    "default_model": "",
+                    "source": "cli",
+                    "error": "opencode models timed out",
+                }
+            models = parse_opencode_models_output(out_b.decode("utf-8", "replace"))
+            if not models:
+                err_txt = err_b.decode("utf-8", "replace").strip()
+                return {
+                    "ok": False,
+                    "provider": self.name,
+                    "models": [],
+                    "default_model": "",
+                    "source": "cli",
+                    "error": err_txt or "opencode returned no available models",
+                }
+            return {
+                "ok": True,
+                "provider": self.name,
+                "models": models,
+                "default_model": models[0]["id"],
+                "source": "cli",
+            }
+        except OSError as exc:
+            return {
+                "ok": False,
+                "provider": self.name,
+                "models": [],
+                "default_model": "",
+                "source": "cli",
+                "error": f"failed to start opencode: {exc}",
+            }
 
     async def _detect_major(self, exe: str, env: dict[str, str]) -> int:
         if exe in self._major_cache:

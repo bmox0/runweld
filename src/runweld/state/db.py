@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 from pathlib import Path
 import signal
 import sqlite3
+import struct
+import sys
 import time
 from typing import Any, Callable, Iterator
 
@@ -95,16 +98,21 @@ CREATE TABLE IF NOT EXISTS task_attempts (
     error TEXT NOT NULL DEFAULT '',
     result_json TEXT NOT NULL DEFAULT '',
     owner_pid INTEGER,
+    owner_start_token TEXT NOT NULL DEFAULT '',
     worker_pid INTEGER,
-    worker_pgid INTEGER
+    worker_pgid INTEGER,
+    worker_start_token TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS task_leases (
     task_pk INTEGER PRIMARY KEY REFERENCES tasks(pk) ON DELETE CASCADE,
     owner_pid INTEGER NOT NULL,
+    owner_start_token TEXT NOT NULL DEFAULT '',
     owner_kind TEXT NOT NULL DEFAULT 'cli',
     worker_pid INTEGER,
     worker_pgid INTEGER,
+    worker_start_token TEXT NOT NULL DEFAULT '',
+    herdr_terminal TEXT NOT NULL DEFAULT '',
     worktree_path TEXT NOT NULL DEFAULT '',
     acquired_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -150,10 +158,21 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE task_attempts ADD COLUMN result_json TEXT NOT NULL DEFAULT ''")
     if "owner_pid" not in attempt_cols:
         conn.execute("ALTER TABLE task_attempts ADD COLUMN owner_pid INTEGER")
+    if "owner_start_token" not in attempt_cols:
+        conn.execute("ALTER TABLE task_attempts ADD COLUMN owner_start_token TEXT NOT NULL DEFAULT ''")
     if "worker_pid" not in attempt_cols:
         conn.execute("ALTER TABLE task_attempts ADD COLUMN worker_pid INTEGER")
     if "worker_pgid" not in attempt_cols:
         conn.execute("ALTER TABLE task_attempts ADD COLUMN worker_pgid INTEGER")
+    if "worker_start_token" not in attempt_cols:
+        conn.execute("ALTER TABLE task_attempts ADD COLUMN worker_start_token TEXT NOT NULL DEFAULT ''")
+    lease_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_leases)").fetchall()}
+    if "owner_start_token" not in lease_cols:
+        conn.execute("ALTER TABLE task_leases ADD COLUMN owner_start_token TEXT NOT NULL DEFAULT ''")
+    if "worker_start_token" not in lease_cols:
+        conn.execute("ALTER TABLE task_leases ADD COLUMN worker_start_token TEXT NOT NULL DEFAULT ''")
+    if "herdr_terminal" not in lease_cols:
+        conn.execute("ALTER TABLE task_leases ADD COLUMN herdr_terminal TEXT NOT NULL DEFAULT ''")
     row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
     if row is None:
         conn.execute(
@@ -645,6 +664,71 @@ def allocate_port_db(
 # Task Attempts & Messages (Timeline, Runner & Chat Telemetry)
 # ---------------------------------------------------------------------------
 
+_DARWIN_LIBC: Any | None = None
+_DARWIN_LIBC_LOADED = False
+_PROC_PIDTBSDINFO = 3
+_PROC_BSDINFO_SIZE = 136
+_DARWIN_SZOMB = 5
+
+
+def _get_darwin_libc() -> Any | None:
+    global _DARWIN_LIBC, _DARWIN_LIBC_LOADED
+    if not _DARWIN_LIBC_LOADED:
+        _DARWIN_LIBC_LOADED = True
+        if sys.platform == "darwin":
+            try:
+                _DARWIN_LIBC = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            except OSError:
+                _DARWIN_LIBC = None
+    return _DARWIN_LIBC
+
+
+def _probe_process_info(pid: int | None) -> tuple[bool, str]:
+    """Return `(alive_non_zombie, start_token)` without spawning any subprocess."""
+    if pid is None or int(pid) <= 1:
+        return False, ""
+    ipid = int(pid)
+    if sys.platform == "darwin":
+        libc = _get_darwin_libc()
+        if libc is not None:
+            buf = ctypes.create_string_buffer(_PROC_BSDINFO_SIZE)
+            try:
+                n = libc.proc_pidinfo(ipid, _PROC_PIDTBSDINFO, 0, buf, _PROC_BSDINFO_SIZE)
+            except Exception:
+                n = -1
+            if n >= _PROC_BSDINFO_SIZE:
+                vals = struct.unpack("<12I16s32s5IiQQ", buf.raw)
+                status = vals[1]
+                if status == _DARWIN_SZOMB:
+                    return False, ""
+                return True, f"darwin:{vals[20]}.{vals[21]:06d}"
+            # proc_pidinfo returns 0 when the PID does not exist (or cannot be inspected under EPERM)
+            if not pid_alive(ipid):
+                return False, ""
+            return True, ""
+    elif sys.platform.startswith("linux"):
+        stat_path = Path(f"/proc/{ipid}/stat")
+        try:
+            raw = stat_path.read_text(encoding="ascii", errors="replace")
+        except OSError:
+            return pid_alive(ipid), ""
+        rparen = raw.rfind(")")
+        if rparen != -1:
+            fields = raw[rparen + 2 :].split()
+            if len(fields) > 19:
+                state_ch = fields[0]
+                if state_ch in ("Z", "X", "x"):
+                    return False, ""
+                return True, f"linux:{fields[19]}"
+    return pid_alive(ipid), ""
+
+
+def process_start_token(pid: int | None) -> str:
+    """Return an OS-level process start identity token for `pid`, or `''` if dead/unavailable."""
+    alive, token = _probe_process_info(pid)
+    return token if alive else ""
+
+
 def pid_alive(pid: int | None) -> bool:
     if pid is None or int(pid) <= 1:
         return False
@@ -657,6 +741,21 @@ def pid_alive(pid: int | None) -> bool:
         return True
     except OSError:
         return False
+
+
+def pid_matches(pid: int | None, expected_token: str | None = None) -> bool:
+    """Return True iff `pid` is live (non-zombie) and matches `expected_token` (guards against PID reuse)."""
+    if not pid_alive(pid):
+        return False
+    alive, cur_token = _probe_process_info(pid)
+    if not alive:
+        return False
+    exp = str(expected_token or "").strip()
+    if exp:
+        if not cur_token:
+            return False
+        return cur_token == exp
+    return True
 
 
 def pgid_alive(pgid: int | None) -> bool:
@@ -673,15 +772,40 @@ def pgid_alive(pgid: int | None) -> bool:
         return False
 
 
+def pgid_matches(
+    pgid: int | None,
+    worker_pid: int | None = None,
+    worker_token: str | None = None,
+) -> bool:
+    """Return True iff `pgid` is live and has not been recycled by an unrelated process group."""
+    if not pgid_alive(pgid):
+        return False
+    exp = str(worker_token or "").strip()
+    if worker_pid is not None and exp:
+        # If the leader PID is alive with a DIFFERENT start token, the old process group exited
+        # and the OS recycled the PID/PGID for an unrelated process.
+        if pid_alive(worker_pid) and not pid_matches(worker_pid, exp):
+            return False
+    return True
+
+
+def _row_field(row: dict[str, Any] | sqlite3.Row, key: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(key, default)
+    return row[key] if key in row.keys() else default
+
+
 def attempt_process_alive(attempt: dict[str, Any] | sqlite3.Row) -> bool:
-    worker_pgid = attempt["worker_pgid"] if "worker_pgid" in attempt.keys() else None
-    worker_pid = attempt["worker_pid"] if "worker_pid" in attempt.keys() else None
-    owner_pid = attempt["owner_pid"] if "owner_pid" in attempt.keys() else None
-    if pgid_alive(worker_pgid):
+    worker_pgid = _row_field(attempt, "worker_pgid")
+    worker_pid = _row_field(attempt, "worker_pid")
+    worker_token = _row_field(attempt, "worker_start_token", "")
+    owner_pid = _row_field(attempt, "owner_pid")
+    owner_token = _row_field(attempt, "owner_start_token", "")
+    if pgid_matches(worker_pgid, worker_pid, worker_token):
         return True
-    if pid_alive(worker_pid):
+    if pid_matches(worker_pid, worker_token):
         return True
-    if pid_alive(owner_pid):
+    if pid_matches(owner_pid, owner_token):
         return True
     return False
 
@@ -690,9 +814,12 @@ def _row_to_lease(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "task_pk": int(row["task_pk"]),
         "owner_pid": int(row["owner_pid"]),
+        "owner_start_token": str(_row_field(row, "owner_start_token", "") or ""),
         "owner_kind": str(row["owner_kind"] or "cli"),
         "worker_pid": int(row["worker_pid"]) if row["worker_pid"] is not None else None,
         "worker_pgid": int(row["worker_pgid"]) if row["worker_pgid"] is not None else None,
+        "worker_start_token": str(_row_field(row, "worker_start_token", "") or ""),
+        "herdr_terminal": str(_row_field(row, "herdr_terminal", "") or ""),
         "worktree_path": str(row["worktree_path"] or ""),
         "acquired_at": str(row["acquired_at"]),
         "updated_at": str(row["updated_at"]),
@@ -721,8 +848,10 @@ def _row_to_attempt(row: sqlite3.Row) -> dict[str, Any]:
         "error": str(row["error"] or ""),
         "result_json": str(row["result_json"] or ""),
         "owner_pid": int(row["owner_pid"]) if row["owner_pid"] is not None else None,
+        "owner_start_token": str(_row_field(row, "owner_start_token", "") or ""),
         "worker_pid": int(row["worker_pid"]) if row["worker_pid"] is not None else None,
         "worker_pgid": int(row["worker_pgid"]) if row["worker_pgid"] is not None else None,
+        "worker_start_token": str(_row_field(row, "worker_start_token", "") or ""),
     }
 
 
@@ -757,19 +886,31 @@ def insert_attempt(
     session_id: str = "",
     log_path: str = "",
     owner_pid: int | None = None,
+    owner_start_token: str | None = None,
     worker_pid: int | None = None,
     worker_pgid: int | None = None,
+    worker_start_token: str | None = None,
     db_file: Path | None = None,
 ) -> dict[str, Any]:
     now = started_at or utc_now()
+    resolved_owner_token = (
+        str(owner_start_token)
+        if owner_start_token is not None
+        else (process_start_token(owner_pid) if owner_pid is not None else "")
+    )
+    resolved_worker_token = (
+        str(worker_start_token)
+        if worker_start_token is not None
+        else (process_start_token(worker_pid) if worker_pid is not None else "")
+    )
     with transaction(db_file) as conn:
         cur = conn.execute(
             """
             INSERT INTO task_attempts(
                 task_pk, stage, subkey, role, provider, model, effort,
                 status, started_at, session_id, log_path,
-                owner_pid, worker_pid, worker_pgid
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                owner_pid, owner_start_token, worker_pid, worker_pgid, worker_start_token
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_pk,
@@ -784,8 +925,10 @@ def insert_attempt(
                 session_id,
                 log_path,
                 owner_pid,
+                resolved_owner_token,
                 worker_pid,
                 worker_pgid,
+                resolved_worker_token,
             ),
         )
         row = conn.execute("SELECT * FROM task_attempts WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -797,22 +940,40 @@ def update_attempt_process(
     *,
     worker_pid: int | None = None,
     worker_pgid: int | None = None,
+    worker_start_token: str | None = None,
     owner_pid: int | None = None,
+    owner_start_token: str | None = None,
     db_file: Path | None = None,
 ) -> None:
+    resolved_owner_token = (
+        str(owner_start_token)
+        if owner_start_token is not None
+        else (process_start_token(owner_pid) if owner_pid is not None else None)
+    )
+    resolved_worker_token = (
+        str(worker_start_token)
+        if worker_start_token is not None
+        else (process_start_token(worker_pid) if worker_pid is not None else None)
+    )
     with transaction(db_file) as conn:
         row = conn.execute(
-            "SELECT owner_pid, worker_pid, worker_pgid FROM task_attempts WHERE id = ?",
+            "SELECT owner_pid, owner_start_token, worker_pid, worker_pgid, worker_start_token FROM task_attempts WHERE id = ?",
             (attempt_id,),
         ).fetchone()
         if row is None:
             return
         conn.execute(
-            "UPDATE task_attempts SET owner_pid = ?, worker_pid = ?, worker_pgid = ? WHERE id = ?",
+            """
+            UPDATE task_attempts
+            SET owner_pid = ?, owner_start_token = ?, worker_pid = ?, worker_pgid = ?, worker_start_token = ?
+            WHERE id = ?
+            """,
             (
                 row["owner_pid"] if owner_pid is None else int(owner_pid),
+                row["owner_start_token"] if resolved_owner_token is None else resolved_owner_token,
                 row["worker_pid"] if worker_pid is None else int(worker_pid),
                 row["worker_pgid"] if worker_pgid is None else int(worker_pgid),
+                row["worker_start_token"] if resolved_worker_token is None else resolved_worker_token,
                 attempt_id,
             ),
         )
@@ -929,11 +1090,15 @@ def acquire_task_lease(
     owner_pid: int,
     owner_kind: str = "cli",
     worktree_path: str = "",
+    herdr_terminal: str = "",
+    owner_start_token: str | None = None,
     db_file: Path | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Atomically acquire a cross-process execution lease for a task (and its worktree)."""
     now = utc_now()
     norm_tree = str(Path(worktree_path).resolve()) if worktree_path else ""
+    resolved_token = str(owner_start_token) if owner_start_token is not None else process_start_token(owner_pid)
+    resolved_herdr = str(herdr_terminal or os.environ.get("RUNWELD_HERDR_TERMINAL") or "").strip()
     with transaction(db_file) as conn:
         # 1. Check existing lease on this task or on the same worktree path
         existing_rows = conn.execute(
@@ -961,9 +1126,12 @@ def acquire_task_lease(
                 return False, {
                     "task_pk": int(arow["task_pk"]),
                     "owner_pid": int(arow["owner_pid"]) if arow["owner_pid"] is not None else 0,
+                    "owner_start_token": str(_row_field(arow, "owner_start_token", "") or ""),
                     "owner_kind": "attempt",
                     "worker_pid": int(arow["worker_pid"]) if arow["worker_pid"] is not None else None,
                     "worker_pgid": int(arow["worker_pgid"]) if arow["worker_pgid"] is not None else None,
+                    "worker_start_token": str(_row_field(arow, "worker_start_token", "") or ""),
+                    "herdr_terminal": "",
                     "worktree_path": str(arow["worktree_path"] or ""),
                     "acquired_at": str(arow["started_at"]),
                     "updated_at": str(arow["started_at"]),
@@ -976,13 +1144,23 @@ def acquire_task_lease(
 
         conn.execute(
             """
-            INSERT INTO task_leases(task_pk, owner_pid, owner_kind, worker_pid, worker_pgid, worktree_path, acquired_at, updated_at)
-            VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)
+            INSERT INTO task_leases(
+                task_pk, owner_pid, owner_start_token, owner_kind,
+                worker_pid, worker_pgid, worker_start_token, herdr_terminal,
+                worktree_path, acquired_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, NULL, NULL, '', ?, ?, ?, ?)
             """,
-            (task_pk, int(owner_pid), owner_kind, norm_tree, now, now),
+            (task_pk, int(owner_pid), resolved_token, owner_kind, resolved_herdr, norm_tree, now, now),
         )
         new_row = conn.execute("SELECT * FROM task_leases WHERE task_pk = ?", (task_pk,)).fetchone()
     return True, _row_to_lease(new_row)
+
+
+def get_task_lease(task_pk: int, *, db_file: Path | None = None) -> dict[str, Any] | None:
+    with readonly(db_file) as conn:
+        row = conn.execute("SELECT * FROM task_leases WHERE task_pk = ?", (task_pk,)).fetchone()
+    return _row_to_lease(row) if row is not None else None
 
 
 def update_task_lease_worker(
@@ -990,13 +1168,19 @@ def update_task_lease_worker(
     *,
     worker_pid: int | None,
     worker_pgid: int | None,
+    worker_start_token: str | None = None,
     db_file: Path | None = None,
 ) -> None:
     now = utc_now()
+    resolved_token = (
+        str(worker_start_token)
+        if worker_start_token is not None
+        else (process_start_token(worker_pid) if worker_pid is not None else "")
+    )
     with transaction(db_file) as conn:
         conn.execute(
-            "UPDATE task_leases SET worker_pid = ?, worker_pgid = ?, updated_at = ? WHERE task_pk = ?",
-            (worker_pid, worker_pgid, now, task_pk),
+            "UPDATE task_leases SET worker_pid = ?, worker_pgid = ?, worker_start_token = ?, updated_at = ? WHERE task_pk = ?",
+            (worker_pid, worker_pgid, resolved_token, now, task_pk),
         )
 
 
@@ -1084,69 +1268,203 @@ def list_live_running_task_uids(*, db_file: Path | None = None) -> list[str]:
     return uids
 
 
-def stop_external_task_processes(task_pk: int, *, db_file: Path | None = None) -> bool:
-    """Terminate live external worker/owner processes for a task (never signaling current process)."""
+def list_live_session_task_uids(*, db_file: Path | None = None) -> list[str]:
+    """Return task UIDs (`factory/slug:task_id`) with a live interactive planner/manager/handoff attempt."""
+    uids: list[str] = []
+    seen: set[str] = set()
+    with readonly(db_file) as conn:
+        rows = conn.execute(
+            """
+            SELECT a.*, p.factory_name, p.slug, t.task_id
+            FROM task_attempts a
+            JOIN tasks t ON t.pk = a.task_pk
+            JOIN projects p ON p.id = t.project_id
+            WHERE a.status = 'running'
+              AND (a.subkey = 'manager' OR a.subkey LIKE 'session-%' OR a.subkey LIKE 'handoff-%')
+            """
+        ).fetchall()
+        for row in rows:
+            if attempt_process_alive(row):
+                uid = f"{row['factory_name']}/{row['slug']}:{row['task_id']}"
+                if uid not in seen:
+                    seen.add(uid)
+                    uids.append(uid)
+    return uids
+
+
+def stop_task_processes(
+    task_pk: int,
+    *,
+    grace_seconds: float = 3.0,
+    kill_grace_seconds: float = 2.0,
+    on_herdr_stop: Callable[[str], bool] | None = None,
+    db_file: Path | None = None,
+) -> dict[str, Any]:
+    """Safely terminate verified live owner/worker processes for a single task (PID-reuse safe).
+
+    Guarantees:
+    - Strictly scoped to `task_pk` (never signals processes of sibling tasks).
+    - Verifies OS start tokens (`pid_matches` / `pgid_matches`) before EVERY signal so a recycled
+      PID can never kill an unrelated process.
+    - Signals verified owner (`runweld run`) first so it can shut down its parallel workers
+      cooperatively, preserving task state and releasing its lease cleanly.
+    - Cleans up dead attempts/leases for `task_pk` only; never cancels the task.
+    """
     self_pid = os.getpid()
     try:
         self_pgid = os.getpgid(self_pid)
     except OSError:
         self_pgid = self_pid
-    targets_pgid: set[int] = set()
-    targets_pid: set[int] = set()
-    with readonly(db_file) as conn:
-        for row in conn.execute("SELECT owner_pid, worker_pid, worker_pgid FROM task_leases WHERE task_pk = ?", (task_pk,)).fetchall():
-            if row["worker_pgid"] and int(row["worker_pgid"]) != self_pgid and pgid_alive(row["worker_pgid"]):
-                targets_pgid.add(int(row["worker_pgid"]))
-            elif row["worker_pid"] and int(row["worker_pid"]) != self_pid and pid_alive(row["worker_pid"]):
-                targets_pid.add(int(row["worker_pid"]))
-            if row["owner_pid"] and int(row["owner_pid"]) != self_pid and pid_alive(row["owner_pid"]):
-                targets_pid.add(int(row["owner_pid"]))
-        for row in conn.execute(
-            "SELECT owner_pid, worker_pid, worker_pgid FROM task_attempts WHERE task_pk = ? AND status = 'running'",
-            (task_pk,),
-        ).fetchall():
-            if row["worker_pgid"] and int(row["worker_pgid"]) != self_pgid and pgid_alive(row["worker_pgid"]):
-                targets_pgid.add(int(row["worker_pgid"]))
-            elif row["worker_pid"] and int(row["worker_pid"]) != self_pid and pid_alive(row["worker_pid"]):
-                targets_pid.add(int(row["worker_pid"]))
-            if row["owner_pid"] and int(row["owner_pid"]) != self_pid and pid_alive(row["owner_pid"]):
-                targets_pid.add(int(row["owner_pid"]))
 
-    if not targets_pgid and not targets_pid:
+    owners: dict[int, str] = {}
+    worker_pgids: dict[int, tuple[int | None, str]] = {}
+    worker_pids: dict[int, str] = {}
+    herdr_terminals: set[str] = set()
+
+    with readonly(db_file) as conn:
+        lease_rows = conn.execute(
+            "SELECT owner_pid, owner_start_token, worker_pid, worker_pgid, worker_start_token, herdr_terminal "
+            "FROM task_leases WHERE task_pk = ?",
+            (task_pk,),
+        ).fetchall()
+        att_rows = conn.execute(
+            "SELECT owner_pid, owner_start_token, worker_pid, worker_pgid, worker_start_token "
+            "FROM task_attempts WHERE task_pk = ? AND status = 'running'",
+            (task_pk,),
+        ).fetchall()
+
+    for row in (*lease_rows, *att_rows):
+        ht = str(_row_field(row, "herdr_terminal", "") or "").strip()
+        if ht:
+            herdr_terminals.add(ht)
+        opid = row["owner_pid"]
+        otok = str(_row_field(row, "owner_start_token", "") or "")
+        if opid is not None and int(opid) != self_pid and pid_matches(int(opid), otok):
+            owners[int(opid)] = otok
+        wpid = row["worker_pid"]
+        wpgid = row["worker_pgid"]
+        wtok = str(_row_field(row, "worker_start_token", "") or "")
+        if wpgid is not None and int(wpgid) != self_pgid and pgid_matches(int(wpgid), wpid, wtok):
+            worker_pgids[int(wpgid)] = (int(wpid) if wpid is not None else None, wtok)
+        elif wpid is not None and int(wpid) != self_pid and pid_matches(int(wpid), wtok):
+            worker_pids[int(wpid)] = wtok
+
+    signaled_owners: list[int] = []
+    signaled_workers: list[int] = []
+    stopped_herdr: list[str] = []
+
+    def _any_target_alive() -> bool:
+        if any(pid_matches(p, tok) for p, tok in owners.items()):
+            return True
+        if any(pgid_matches(g, wp, tok) for g, (wp, tok) in worker_pgids.items()):
+            return True
+        if any(pid_matches(p, tok) for p, tok in worker_pids.items()):
+            return True
         return False
 
-    for pgid in targets_pgid:
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except OSError:
-            pass
-    for pid in targets_pid:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        if not any(pgid_alive(g) for g in targets_pgid) and not any(pid_alive(p) for p in targets_pid):
-            break
-        time.sleep(0.05)
-
-    for pgid in targets_pgid:
-        if pgid_alive(pgid):
+    # Step 1: Cooperative SIGTERM to verified owner(s) first so `runweld run` cleans up gracefully
+    for opid, otok in list(owners.items()):
+        if pid_matches(opid, otok):
             try:
-                os.killpg(pgid, signal.SIGKILL)
-            except OSError:
-                pass
-    for pid in targets_pid:
-        if pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(opid, signal.SIGTERM)
+                signaled_owners.append(opid)
             except OSError:
                 pass
 
-    mark_running_attempts_stopped(task_pk, reason="stopped by user", check_alive=True, db_file=db_file)
-    return True
+    if signaled_owners:
+        deadline = time.monotonic() + max(0.2, grace_seconds)
+        while time.monotonic() < deadline and _any_target_alive():
+            time.sleep(0.05)
+
+    # Step 2: Re-check for any orphaned or still-alive verified workers (or freshly spawned ones)
+    with readonly(db_file) as conn:
+        for row in conn.execute(
+            "SELECT worker_pid, worker_pgid, worker_start_token FROM task_attempts WHERE task_pk = ? AND status = 'running'",
+            (task_pk,),
+        ).fetchall():
+            wpid = row["worker_pid"]
+            wpgid = row["worker_pgid"]
+            wtok = str(_row_field(row, "worker_start_token", "") or "")
+            if wpgid is not None and int(wpgid) != self_pgid and pgid_matches(int(wpgid), wpid, wtok):
+                worker_pgids[int(wpgid)] = (int(wpid) if wpid is not None else None, wtok)
+            elif wpid is not None and int(wpid) != self_pid and pid_matches(int(wpid), wtok):
+                worker_pids[int(wpid)] = wtok
+
+    for wpgid, (wpid, wtok) in list(worker_pgids.items()):
+        if pgid_matches(wpgid, wpid, wtok):
+            try:
+                os.killpg(wpgid, signal.SIGTERM)
+                signaled_workers.append(wpgid)
+            except OSError:
+                pass
+    for wpid, wtok in list(worker_pids.items()):
+        if pid_matches(wpid, wtok):
+            try:
+                os.kill(wpid, signal.SIGTERM)
+                signaled_workers.append(wpid)
+            except OSError:
+                pass
+
+    if signaled_workers:
+        deadline = time.monotonic() + max(0.2, kill_grace_seconds)
+        while time.monotonic() < deadline and _any_target_alive():
+            time.sleep(0.05)
+
+    # Step 3: Force SIGKILL ONLY on verified targets that ignored SIGTERM
+    for wpgid, (wpid, wtok) in list(worker_pgids.items()):
+        if pgid_matches(wpgid, wpid, wtok):
+            try:
+                os.killpg(wpgid, signal.SIGKILL)
+            except OSError:
+                pass
+    for wpid, wtok in list(worker_pids.items()):
+        if pid_matches(wpid, wtok):
+            try:
+                os.kill(wpid, signal.SIGKILL)
+            except OSError:
+                pass
+    for opid, otok in list(owners.items()):
+        if pid_matches(opid, otok):
+            try:
+                os.kill(opid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    if _any_target_alive():
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and _any_target_alive():
+            time.sleep(0.05)
+
+    # Step 4: Ask Herdr callback to stop/clean up any recorded herdr terminal if still active
+    if on_herdr_stop is not None:
+        for hterm in sorted(herdr_terminals):
+            try:
+                if on_herdr_stop(hterm):
+                    stopped_herdr.append(hterm)
+            except Exception:
+                pass
+
+    still_alive = [
+        *[p for p, tok in owners.items() if pid_matches(p, tok)],
+        *[p for p, tok in worker_pids.items() if pid_matches(p, tok)],
+        *[g for g, (wp, tok) in worker_pgids.items() if pgid_matches(g, wp, tok)],
+    ]
+    cleaned_stale = mark_running_attempts_stopped(task_pk, reason="stopped by user", check_alive=True, db_file=db_file)
+    stopped = bool(signaled_owners or signaled_workers or stopped_herdr)
+    return {
+        "stopped": stopped,
+        "signaled_owners": sorted(set(signaled_owners)),
+        "signaled_workers": sorted(set(signaled_workers)),
+        "stopped_herdr": stopped_herdr,
+        "cleaned_stale": cleaned_stale,
+        "still_alive": sorted(set(still_alive)),
+    }
+
+
+def stop_external_task_processes(task_pk: int, *, db_file: Path | None = None) -> bool:
+    """Terminate live external worker/owner processes for a task (never signaling current process)."""
+    res = stop_task_processes(task_pk, db_file=db_file)
+    return bool(res["stopped"])
 
 
 def insert_message(

@@ -13,6 +13,11 @@
 
 {{items_block}}
 
+## Verdict policy
+
+- Open `defect` and `convention` findings (explicit written project rule violations) are **blocking** — NEVER wave them through as "non-blocking" or pass while they remain unresolved. Order a fix round whenever an open `defect` or `convention` remains unfixed.
+- Only `observation` items are non-blocking.
+
 {{output_instructions}}
 
 ---

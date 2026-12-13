@@ -21,7 +21,7 @@ def write_exec(path: Path, code: str) -> Path:
     return path
 
 
-# Pure IoC fake Agy runner (handles planner_turn, handoff, judge, manager — ZERO `runweld` CLI calls!)
+# Pure IoC fake Agy runner (handles Engine spec/plan drafting + auto-repair + RO judge — ZERO `runweld` CLI calls!)
 FAKE_AGY = r'''
 import json, os, re, sys
 from pathlib import Path
@@ -71,22 +71,13 @@ for raw in sys.stdin:
         blocks = params.get("prompt") or []
         prompt = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict))
 
-        if "Handoff Synthesis" in prompt:
-            assert "Read-only mode:" in prompt, "Handoff MUST run with read_only=True"
-            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
-            payload = {
-                "handoff_markdown": (
-                    "# Handoff — full-ioc\n\n"
-                    "- **Goal:** Add greeting helper\n"
-                    "- **Decided:** Default greeting is 'Hello' (simple, matches CLI).\n"
-                    "- **Rejected:** Uppercase mode — rejected by human as unnecessary complexity.\n"
-                ),
-                "summary": "Settled default 'Hello' greeting; rejected uppercase mode",
-            }
-            reply = "```json\n" + json.dumps(payload) + "\n```"
-        elif "Task Manager (Read-Only)" in prompt:
-            assert "Read-only mode:" in prompt, "Manager MUST run with read_only=True"
-            reply = "Manager report: greeting helper implemented, reviewed, and landed cleanly."
+        if (
+            "Handoff Synthesis" in prompt
+            or "Task Manager" in prompt
+            or "**Current stage:** `grill`" in prompt
+            or "**Current stage:** `prototype`" in prompt
+        ):
+            raise AssertionError(f"Removed/non-LLM prompt must not be invoked: {prompt[:200]}")
         elif "Judge Brief" in prompt:
             assert "Read-only mode:" in prompt, "Judge MUST run with read_only=True"
             assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
@@ -97,7 +88,7 @@ for raw in sys.stdin:
                 "decisions": [],
             }
             reply = "```json\n" + json.dumps(payload) + "\n```"
-        elif "failed validation" in prompt and "planner_turn" in prompt:
+        elif "failed validation" in prompt:
             # Repair turn for either invalid spec.md or cyclic plan.md!
             if "spec check failed" in prompt:
                 (tdir / "spec.md").write_text(
@@ -129,66 +120,41 @@ for raw in sys.stdin:
             else:
                 payload = {"reply": "Repaired.", "stage_action": "continue", "questions": []}
             reply = "```json\n" + json.dumps(payload) + "\n```"
-        elif "Planner Session" in prompt:
+        elif "**Current stage:** `spec`" in prompt:
             assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower()
-            user_part = prompt.split("## Human message", 1)[-1]
-            if "**Current stage:** `grill`" in prompt:
-                if "Start grill" in user_part:
-                    payload = {
-                        "reply": "Should greeting default to 'Hello'?",
-                        "stage_action": "continue",
-                        "questions": ["Should greeting default to 'Hello'?"],
-                        "settled": "Goal understood",
-                    }
-                elif "Confirm after handoff" in user_part:
-                    assert "Rejected:" in prompt and "Uppercase mode" in prompt, "handoff.md must be injected into fresh session!"
-                    payload = {
-                        "reply": "Handoff received cleanly. Ready to move on!",
-                        "stage_action": "ready",
-                        "questions": [],
-                        "settled": "Default Hello confirmed; uppercase mode rejected",
-                    }
-                else:
-                    payload = {
-                        "reply": "Got it — default 'Hello', no uppercase mode. Ready for approval.",
-                        "stage_action": "ready",
-                        "questions": [],
-                        "settled": "Default Hello confirmed; uppercase mode rejected",
-                    }
-            elif "**Current stage:** `spec`" in prompt:
-                assert "Rejected:" in prompt, "spec stage must receive handoff.md!"
-                # Intentionally write an INVALID spec.md first (missing Why:) to exercise engine auto-repair!
-                (tdir / "spec.md").write_text(
-                    "# Greeting Spec\n\n## Why\nProvide greeting.\n\n## Spec\n+ greet#default\nAbout: Greeting\nReturn Hello.\n",
-                    encoding="utf-8",
-                )
-                payload = {
-                    "reply": "Drafted spec.md.",
-                    "stage_action": "ready",
-                    "questions": [],
-                    "settled": "Spec drafted",
-                }
-            elif "**Current stage:** `plan`" in prompt:
-                assert "Rejected:" in prompt, "plan stage must receive handoff.md!"
-                # Intentionally write a CYCLIC plan.md first to exercise engine auto-repair!
-                (tdir / "plan.md").write_text(
-                    "# Cyclic Plan\n\nGate: small\n\n## Phases\n\n"
-                    "### Phase 1: A\nTerritory: src/a.py\nWaits: 2\n\n"
-                    "### Phase 2: B\nTerritory: src/b.py\nWaits: 1\n\n"
-                    "## Done\n\n1. Works — you check\n",
-                    encoding="utf-8",
-                )
-                payload = {
-                    "reply": "Drafted plan.md.",
-                    "stage_action": "ready",
-                    "questions": [],
-                    "settled": "Plan drafted",
-                }
-            else:
-                payload = {"reply": "OK", "stage_action": "continue", "questions": []}
+            assert "Default Hello" in prompt and "reject uppercase mode" in prompt, "spec stage must receive deterministic handoff.md!"
+            # Intentionally write an INVALID spec.md first (missing Why:) to exercise engine auto-repair!
+            (tdir / "spec.md").write_text(
+                "# Greeting Spec\n\n## Why\nProvide greeting.\n\n## Spec\n+ greet#default\nAbout: Greeting\nReturn Hello.\n",
+                encoding="utf-8",
+            )
+            payload = {
+                "reply": "Drafted spec.md.",
+                "stage_action": "ready",
+                "questions": [],
+                "settled": "Spec drafted",
+            }
+            reply = "```json\n" + json.dumps(payload) + "\n```"
+        elif "**Current stage:** `plan`" in prompt:
+            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower()
+            assert "Default Hello" in prompt and "reject uppercase mode" in prompt, "plan stage must receive deterministic handoff.md!"
+            # Intentionally write a CYCLIC plan.md first to exercise engine auto-repair!
+            (tdir / "plan.md").write_text(
+                "# Cyclic Plan\n\nGate: small\n\n## Phases\n\n"
+                "### Phase 1: A\nTerritory: src/a.py\nWaits: 2\n\n"
+                "### Phase 2: B\nTerritory: src/b.py\nWaits: 1\n\n"
+                "## Done\n\n1. Works — you check\n",
+                encoding="utf-8",
+            )
+            payload = {
+                "reply": "Drafted plan.md.",
+                "stage_action": "ready",
+                "questions": [],
+                "settled": "Plan drafted",
+            }
             reply = "```json\n" + json.dumps(payload) + "\n```"
         else:
-            reply = "OK"
+            raise AssertionError(f"Unexpected Agy prompt: {prompt[:200]}")
 
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
             "sessionUpdate": "agent_message_chunk",
@@ -307,7 +273,6 @@ with tempfile.TemporaryDirectory() as td:
     pref = db.get_project_by_key("work", "app")
     eff = load_effective_project_config(pref)
     eff["executors"]["reviewer"] = {"provider": "codex", "model": "gpt-5.4"}
-    eff["executors"]["manager"] = {"provider": "agy", "model": "gemini-3.8-flash"}
     write_project_file(pref, eff)
 
     started = json.loads(
@@ -315,91 +280,105 @@ with tempfile.TemporaryDirectory() as td:
     )
     tree, tdir = Path(started["worktree"]), Path(started["task_dir"])
 
-    # 1. Grill turn 1 (auto-starts grill, saves open question)
-    t1 = json.loads(
-        run_cli(["session", "full-ioc", "-m", "Start grill", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    # 1. Native-agent Grill via durable CLI (ZERO nested LLM calls!)
+    run_cli(["grill", "start", "full-ioc", "--json"], cwd=tree, state_dir=sdir, check=True)
+    g1 = json.loads(
+        run_cli(
+            [
+                "grill", "save", "full-ioc",
+                "--question", "Should greeting default to 'Hello' and support uppercase mode?",
+                "--answer", "Default Hello; reject uppercase mode as unnecessary complexity",
+                "--result", "Default Hello; reject uppercase mode",
+                "--json",
+            ],
+            cwd=tree, state_dir=sdir, check=True,
+        ).stdout
     )
-    assert t1["ok"] and t1["stage"] == "grill" and not t1["ready_for_approval"]
-    assert len(t1["questions"]) == 1
+    assert g1["questions"] == [] and len(g1["qa"]) == 1, g1
+    assert "Default Hello" in g1["qa"][0]["answer"] and "reject uppercase mode" in g1["qa"][0]["answer"], g1
 
-    # 2. Grill turn 2 (resumes same session, clears question, ready)
-    t2 = json.loads(
-        run_cli(["session", "full-ioc", "-m", "Yes default Hello; reject uppercase mode", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    # 2. Manual mid-grill deterministic `runweld handoff` -> writes handoff.md with ZERO LLM call!
+    ho = json.loads(
+        run_cli(["handoff", "full-ioc", "--summary", "Default Hello; reject uppercase mode", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert t2["ok"] and t2["ready_for_approval"] and t2["questions"] == []
+    assert ho["ok"] and ho["handoff_count"] == 1, ho
+    assert (tdir / "handoff.md").is_file()
+    ho_text = (tdir / "handoff.md").read_text(encoding="utf-8")
+    assert "Default Hello" in ho_text and "reject uppercase mode" in ho_text, ho_text
+    assert not (tdir / ".agy-session-counter").exists(), "grill & handoff must NOT spawn an LLM"
+
+    # 3. Approve grill (--no-auto) -> deterministic auto-handoff #2 + advances to prototype!
+    ap_grill = json.loads(
+        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "grill done", "--no-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    )
+    assert ap_grill["ok"] and ap_grill["approved_stage"] == "grill" and ap_grill["stage"] == "prototype", ap_grill
+    assert ap_grill["handoff"] and ap_grill["handoff"]["handoff_count"] == 2, ap_grill
+    assert not (tdir / ".agy-session-counter").exists(), "grill approval handoff must remain deterministic"
+
+    # 4. Skip prototype (--no-auto to exercise explicit `runweld run` on spec below) -> advances to spec!
+    sk_proto = json.loads(
+        run_cli(["skip", "full-ioc", "--reason", "Simple helper", "--no-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    )
+    assert sk_proto["ok"] and sk_proto["skipped_stage"] == "prototype" and sk_proto["stage"] == "spec", sk_proto
+
+    # 5. Engine `spec` drafting via `runweld run` -> fake Agy writes invalid spec.md first -> engine auto-repairs -> spec-approval!
+    r_spec = json.loads(
+        run_cli(["run", "full-ioc", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    )
+    assert r_spec["ok"] and r_spec["outcome"] == "waiting_human" and r_spec["stage"] == "spec", r_spec
+    assert r_spec["checkpoint"] == "spec-approval", r_spec
+    assert "Why:" in (tdir / "spec.md").read_text(encoding="utf-8")
     resumed_entries = (tdir / ".agy-resumed-log").read_text(encoding="utf-8").splitlines()
     assert resumed_entries == ["new:agy-s-1", "resume:agy-s-1"], resumed_entries
 
-    # 3. Manual mid-grill `runweld handoff` -> writes handoff.md & resets planner session_id!
-    ho = json.loads(
-        run_cli(["handoff", "full-ioc", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert ho["ok"] and ho["handoff_count"] == 1
-    assert (tdir / "handoff.md").is_file()
-    assert "Uppercase mode" in (tdir / "handoff.md").read_text(encoding="utf-8")
-
-    # Next turn MUST start a fresh session (`new:agy-s-2`) and receive handoff.md!
-    t3 = json.loads(
-        run_cli(["session", "full-ioc", "-m", "Confirm after handoff", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert t3["ok"] and t3["ready_for_approval"]
-    resumed_entries = (tdir / ".agy-resumed-log").read_text(encoding="utf-8").splitlines()
-    assert resumed_entries[-1] == "new:agy-s-2", resumed_entries
-
-    # 4. Approve grill -> auto-handoff #2 + advances to prototype!
-    ap_grill = json.loads(
-        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "grill done", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert ap_grill["ok"] and ap_grill["approved_stage"] == "grill" and ap_grill["stage"] == "prototype"
-    assert ap_grill["handoff"] and ap_grill["handoff"]["handoff_count"] == 2
-
-    # 5. Skip prototype -> advances to spec!
-    sk_proto = json.loads(
-        run_cli(["skip", "full-ioc", "--reason", "Simple helper", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert sk_proto["ok"] and sk_proto["skipped_stage"] == "prototype" and sk_proto["stage"] == "spec"
-
-    # 6. Spec turn -> intentionally invalid spec.md -> engine runs `spec check` + auto-repairs -> ready!
-    t_spec = json.loads(
-        run_cli(["session", "full-ioc", "-m", "Draft the spec", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert t_spec["ok"] and t_spec["stage"] == "spec" and t_spec["ready_for_approval"], t_spec
-    assert "Fixed spec.md" in t_spec["reply"]
-
-    # Approve spec -> auto-handoff #3 + resets session + advances to plan!
+    # 6. Approve spec (--no-auto) -> deterministic auto-handoff #3 + resets session + advances to plan!
     ap_spec = json.loads(
-        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "spec ok", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "spec ok", "--no-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert ap_spec["ok"] and ap_spec["approved_stage"] == "spec" and ap_spec["stage"] == "plan"
-    assert ap_spec["handoff"] and ap_spec["handoff"]["handoff_count"] == 3
+    assert ap_spec["ok"] and ap_spec["approved_stage"] == "spec" and ap_spec["stage"] == "plan", ap_spec
+    assert ap_spec["handoff"] and ap_spec["handoff"]["handoff_count"] == 3, ap_spec
+    ho_after_spec = (tdir / "handoff.md").read_text(encoding="utf-8")
+    assert "Default Hello" in ho_after_spec and "reject uppercase mode" in ho_after_spec, ho_after_spec
 
-    # 7. Plan turn -> intentionally cyclic plan.md -> engine runs `plan compile` + auto-repairs -> ready + revision!
-    t_plan = json.loads(
-        run_cli(["session", "full-ioc", "-m", "Draft the plan", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    # 7. Engine `plan` drafting via `runweld run` -> fake Agy writes cyclic plan.md first -> engine auto-repairs DAG -> plan-approval!
+    r_plan = json.loads(
+        run_cli(["run", "full-ioc", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert t_plan["ok"] and t_plan["stage"] == "plan" and t_plan["ready_for_approval"] and t_plan["revision"], t_plan
-    assert "Fixed DAG cycle" in t_plan["reply"]
+    assert r_plan["ok"] and r_plan["outcome"] == "waiting_human" and r_plan["stage"] == "plan", r_plan
+    assert r_plan["checkpoint"] == "plan-approval" and r_plan.get("revision"), r_plan
+    plan_rev = r_plan["revision"]
+    assert "Phase 1: Greeting module" in (tdir / "plan.md").read_text(encoding="utf-8")
+    resumed_entries = (tdir / ".agy-resumed-log").read_text(encoding="utf-8").splitlines()
+    assert resumed_entries[-2:] == ["new:agy-s-2", "resume:agy-s-2"], resumed_entries
 
-    # 8. Approve plan with `--run` -> drives autonomous build -> review -> judge -> land -> human-gate!
+    # 8. Approve plan (revision-bound!) -> drives Implementer (OpenCode) -> Reviewer (Codex RO) -> Judge (Agy RO) -> Lander (OpenCode) -> human-gate!
     ap_plan = json.loads(
-        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "build it", "--run", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+        run_cli(
+            ["approve", "full-ioc", "--revision", plan_rev, "--by", "Oleg", "--words", "build it", *rbins, "--json"],
+            cwd=tree, state_dir=sdir, check=True,
+        ).stdout
     )
     assert ap_plan["ok"] and ap_plan["approved_stage"] == "plan" and ap_plan["stage"] == "human-gate", ap_plan
-    assert ap_plan["run"] and ap_plan["run"]["outcome"] == "waiting_human"
+    assert ap_plan["run"] and ap_plan["run"]["outcome"] == "waiting_human", ap_plan
     assert (tree / "src" / "greet.py").is_file()
     assert (tdir / "guide.md").is_file()
 
-    # 9. `runweld session` on human-gate auto-routes to read-only Manager!
-    t_mgr = json.loads(
-        run_cli(["session", "full-ioc", "-m", "What changed?", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    # 9. `runweld next full-ioc --details --json` on human-gate exposes complete durable resume context!
+    nxt_hg = json.loads(
+        run_cli(["next", "full-ioc", "--details", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert t_mgr["ok"] and t_mgr["channel"] == "manager" and "Manager report" in t_mgr["reply"], t_mgr
+    assert nxt_hg["stage"] == "human-gate" and nxt_hg["goal"] == "Add greeting helper", nxt_hg
+    ctx_hg = nxt_hg.get("context") or {}
+    assert "Default Hello" in (ctx_hg.get("handoff_md") or "") and "reject uppercase mode" in (ctx_hg.get("handoff_md") or ""), ctx_hg
+    assert (ctx_hg.get("discovery") or {}).get("grill", {}).get("qa"), ctx_hg
+    hg_rev = ctx_hg.get("human_gate_revision")
+    assert hg_rev, ctx_hg
 
-    # 10. `runweld approve` on human-gate -> accepts -> `finish apply` merges & cleans ephemeral dirs!
+    # 10. `runweld approve` on human-gate (revision-bound!) -> accepts -> `finish apply` merges & retains durable files!
     ap_hg = json.loads(
-        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "ship it", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+        run_cli(["approve", "full-ioc", "--revision", hg_rev, "--by", "Oleg", "--words", "ship it", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert ap_hg["ok"] and ap_hg["approved_stage"] == "human-gate" and ap_hg["stage"] == "finish"
+    assert ap_hg["ok"] and ap_hg["approved_stage"] == "human-gate" and ap_hg["stage"] == "finish", ap_hg
 
     fin = json.loads(run_cli(["finish", "apply", "full-ioc", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert fin["status"] == "merged", fin

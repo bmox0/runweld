@@ -130,16 +130,45 @@ for raw in sys.stdin:
                 ],
             }
             reply = "```json\n" + json.dumps(payload) + "\n```"
-        elif "Planner Session" in prompt:
-            payload = {
-                "reply": f"Planner reply on {selected_model}",
-                "stage_action": "continue",
-                "questions": [],
-                "settled": "Initial alignment",
-            }
-            reply = "```json\n" + json.dumps(payload) + "\n```"
         elif "Task Manager" in prompt:
-            reply = "Manager status: looking healthy."
+            raise AssertionError("Removed Task Manager prompt must not be invoked")
+        elif "Setup Assistant" in prompt and "Runweld Factory" in prompt:
+            assert "Read-only mode:" in prompt, "project sync MUST run read-only"
+            if "Only keep scripts/test in required" in prompt:
+                payload = {
+                    "reply": "Updated required checks to scripts/test only.",
+                    "summary": "Trimmed required checks to scripts/test.",
+                    "apply": True,
+                    "checks": {"required": ["scripts/test"]},
+                }
+            else:
+                payload = {
+                    "reply": "Configured Python checks, worktree setup, and AGENTS.md.",
+                    "summary": "Detected Python repo with scripts/check, scripts/test, and dev server.",
+                    "apply": True,
+                    "checks": {
+                        "phase": ["scripts/check"],
+                        "full": ["scripts/check", "scripts/test"],
+                        "required": ["scripts/check", "scripts/test"],
+                        "build": None,
+                    },
+                    "runtime": {
+                        "workspace": "worktree",
+                        "setup": "echo copying from $RUNWELD_SOURCE_CHECKOUT\necho ready",
+                        "env_files": [".env.local", ".env.example"],
+                        "dev": "python3 -m http.server",
+                        "url": "http://127.0.0.1:8000",
+                        "e2e": "Run Playwright against http://127.0.0.1:$RUNWELD_PORT",
+                        "port": True,
+                        "data_dir": True,
+                    },
+                    "finish": {"how": "ff-only", "target": "main"},
+                    "env_vars": [{"name": "API_BASE_URL", "description": "Backend base URL"}],
+                    "agents_mode": "generate",
+                    "agents_md": "# Demo Project\n\n## Environment\n- Lint: `scripts/check`\n",
+                    "knowledge_md": "# Knowledge\n- Docs live in `docs/`.\n",
+                }
+            reply = "```json\n" + json.dumps(payload) + "\n```"
         else:
             reply = f"OK from agy ({selected_model})"
 
@@ -207,6 +236,9 @@ from pathlib import Path
 if "--version" in sys.argv:
     print("opencode 2.1.0")
     sys.exit(0)
+if len(sys.argv) > 1 and sys.argv[1] == "models":
+    print("openai/gpt-5.4\nanthropic/claude-sonnet-4")
+    sys.exit(0)
 
 prompt = sys.stdin.read()
 print(json.dumps({"type": "step_start", "sessionID": "oc-sess-42"}), flush=True)
@@ -249,6 +281,15 @@ elif "Implementer Brief" in prompt:
             "question": "Need permission to edit shared.py for shared constant",
             "paths": ["shared.py"],
             "partial_became": "Analyzed territory; waiting for shared.py grant",
+        }
+        reply = "Blocked.\n```json\n" + json.dumps(payload) + "\n```"
+    elif os.environ.get("RUNWELD_TASK_ID") == "question-demo":
+        payload = {
+            "status": "blocked",
+            "reason": "question",
+            "question": "Should empty query return all items or require explicit input?",
+            "paths": [],
+            "partial_became": "Need product decision before implementing",
         }
         reply = "Blocked.\n```json\n" + json.dumps(payload) + "\n```"
     else:
@@ -408,7 +449,6 @@ async def main() -> None:
         eff = load_effective_project_config(pref)
         eff["executors"]["reviewer"] = {"provider": "codex", "model": "gpt-5.4", "effort": "high"}
         eff["executors"]["verifier"] = {"provider": "agy", "model": "gemini-3.8-flash", "effort": "high"}
-        eff["executors"]["manager"] = {"provider": "agy", "model": "gemini-3.8-flash"}
         write_project_file(pref, eff)
 
         started = json.loads(
@@ -420,12 +460,32 @@ async def main() -> None:
             binary_overrides={"agy": str(agy_bin), "codex": str(codex_bin), "opencode": str(oc_bin)},
             max_parallel_phases=2,
         )
+        assert not hasattr(orch, "ask_manager"), "ask_manager must be removed from TaskOrchestrator"
+        assert not hasattr(orch, "start_session_background"), "start_session_background must be removed from TaskOrchestrator"
         events = []
         orch.subscribe(events.append)
 
         tref, _ = db.get_task(pref.id, "parallel-demo")
-        chat_res = await orch.session_turn(tref, "Let's plan this task")
-        assert chat_res["ok"] and "Planner reply" in chat_res["message"]["text"]
+        # drive_task on grill returns waiting_human without spawning any nested LLM
+        grill_drive = await orch.drive_task(tref)
+        assert grill_drive["ok"] and grill_drive["outcome"] == "waiting_human" and grill_drive["stage"] == "grill", grill_drive
+        assert db.list_attempts(tref.pk) == [], "grill drive_task must NOT spawn an LLM"
+
+        # Deterministic handoff via CLI writes handoff.md with zero LLM attempts
+        ho_res = json.loads(
+            run_cli(
+                [
+                    "handoff", "parallel-demo",
+                    "--text", "# Custom Handoff\n\nBuild A and B in parallel.",
+                    "--summary", "Custom parallel handoff",
+                    "--json",
+                ],
+                cwd=tree, state_dir=sdir, check=True,
+            ).stdout
+        )
+        assert ho_res["ok"] and (tdir / "handoff.md").is_file(), ho_res
+        assert "Build A and B in parallel." in (tdir / "handoff.md").read_text(encoding="utf-8")
+        assert db.list_attempts(tref.pk) == [], "deterministic handoff must NOT spawn an LLM"
 
         run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=tree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=tree, state_dir=sdir, check=True)
@@ -467,14 +527,10 @@ async def main() -> None:
         # Verify auto-repair fired on Phase 2 and succeeded
         assert any(ev["type"] == "attempt.repairing" and ev["subkey"] == "phase-2" for ev in events), events
 
-        # Manager read-only Q&A works at human-gate
-        mgr_res = await orch.ask_manager(tref, "How did it go?")
-        assert mgr_res["ok"] and "Manager status" in mgr_res["message"]["text"]
-
-        # Verify SQLite telemetry recorded every role including lander + structured result_json!
+        # Verify SQLite telemetry recorded every autonomous engine role including lander + structured result_json!
         attempts = db.list_attempts(tref.pk)
         roles_seen = {a["role"] for a in attempts}
-        assert {"planner", "implementer", "checks", "reviewer", "verifier", "judge", "lander", "manager"} <= roles_seen, roles_seen
+        assert {"implementer", "checks", "reviewer", "verifier", "judge", "lander"} <= roles_seen, roles_seen
         # Deferred verifier: must run ONLY ONCE (after defect fix + clean re-review), never wasted on dirty initial review!
         verifier_attempts = [a for a in attempts if a["role"] == "verifier"]
         assert len(verifier_attempts) == 1, f"expected deferred verifier to run once, got {len(verifier_attempts)}: {verifier_attempts}"
@@ -490,13 +546,14 @@ async def main() -> None:
         assert (tdir / "report.md").is_file(), "deterministic report.md must be written on finish"
         assert "parallel-demo" in (tdir / "report.md").read_text(encoding="utf-8")
         assert (tdir / "briefs").is_dir() and (tdir / "logs").is_dir(), "fresh task retains briefs/ and logs/ under 30d TTL"
-        for durable in ("run.toml", "spec.md", "plan.md", "summary.md", "guide.md", "judge.md", "report.md"):
+        for durable in ("run.toml", "handoff.md", "spec.md", "plan.md", "summary.md", "guide.md", "judge.md", "report.md"):
             assert (tdir / durable).is_file(), f"missing durable artifact {durable}"
         assert (tdir / "artifacts" / "case-1.png").is_file(), "E2E screenshot must be preserved after finish"
 
-        # 4. Blocked implementer (`needs_grant`) -> pauses cleanly as waiting_human -> grant -> resumes & completes!
+        # 4. Non-conflicting `needs_grant` is auto-granted by Engine without interrupting the human,
+        #    while a genuine product `question` blocker pauses cleanly as waiting_human!
         b_started = json.loads(
-            run_cli(["task", "start", "blocked-demo", "--goal", "Test needs_grant pause/resume", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+            run_cli(["task", "start", "blocked-demo", "--goal", "Test needs_grant auto-grant", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
         b_tree, b_tdir = Path(b_started["worktree"]), Path(b_started["task_dir"])
         run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=b_tree, state_dir=sdir, check=True)
@@ -516,22 +573,161 @@ async def main() -> None:
         run_cli(["plan", "approve", "--revision", b_rev, "--by", "Oleg", "--words", "go"], cwd=b_tree, state_dir=sdir, check=True)
 
         b_tref, _ = db.get_task(pref.id, "blocked-demo")
-        b_res1 = await orch.drive_task(b_tref)
-        assert b_res1["ok"] and b_res1["outcome"] == "waiting_human" and b_res1["stage"] == "build", b_res1
-
-        nxt_blocked = json.loads(run_cli(["next", "blocked-demo", "--json"], cwd=b_tree, state_dir=sdir, check=True).stdout)
-        assert nxt_blocked.get("build_blocker") and nxt_blocked["build_blocker"]["reason"] == "needs_grant", nxt_blocked
-        assert nxt_blocked["actions"][0]["kind"] == "ask" and nxt_blocked["actions"][0]["checkpoint"] == "build-blocker", nxt_blocked["actions"]
-        assert any(ev["type"] == "task.blocked" and ev["task_id"] == "blocked-demo" for ev in events)
-
-        # Grant requested path and resume autonomous run -> reaches human-gate cleanly!
-        run_cli(["build", "grant", "1", "shared.py", "blocked-demo"], cwd=b_tree, state_dir=sdir, check=True)
-        nxt_unblocked = json.loads(run_cli(["next", "blocked-demo", "--json"], cwd=b_tree, state_dir=sdir, check=True).stdout)
-        assert nxt_unblocked.get("build_blocker") is None, nxt_unblocked
-
-        b_res2 = await orch.drive_task(b_tref)
-        assert b_res2["ok"] and b_res2["outcome"] == "waiting_human" and b_res2["stage"] == "human-gate", b_res2
+        b_res = await orch.drive_task(b_tref)
+        assert b_res["ok"] and b_res["outcome"] == "waiting_human" and b_res["stage"] == "human-gate", b_res
         assert (b_tree / "src" / "c.py").is_file() and (b_tree / "shared.py").is_file()
+        _, b_st_after = db.get_task(pref.id, "blocked-demo")
+        assert "shared.py" in (b_st_after["plan"]["phases"][0].get("grants") or []), b_st_after["plan"]["phases"][0]
+
+        # Genuine product `question` blocker MUST pause and emit task.blocked!
+        q_started = json.loads(
+            run_cli(["task", "start", "question-demo", "--goal", "Test product question pause", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+        )
+        q_tree, q_tdir = Path(q_started["worktree"]), Path(q_started["task_dir"])
+        run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=q_tree, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=q_tree, state_dir=sdir, check=True)
+        run_cli(["spec", "start"], cwd=q_tree, state_dir=sdir, check=True)
+        run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "ok"], cwd=q_tree, state_dir=sdir, check=True)
+        run_cli(["plan", "start"], cwd=q_tree, state_dir=sdir, check=True)
+        (q_tdir / "plan.md").write_text(
+            "# Question Demo\n\nGate: small\n\n## Phases\n\n"
+            "### Phase 1: Module Q\nTerritory: src/q.py\nWaits: none\n\n"
+            "## Done\n\n1. Module Q exists — you check\n",
+            encoding="utf-8",
+        )
+        (q_tdir / "summary.md").write_text("One phase with product question.\n", encoding="utf-8")
+        run_cli(["plan", "compile"], cwd=q_tree, state_dir=sdir, check=True)
+        q_rev = json.loads(run_cli(["plan", "review", "--json"], cwd=q_tree, state_dir=sdir, check=True).stdout)["revision"]
+        run_cli(["plan", "approve", "--revision", q_rev, "--by", "Oleg", "--words", "go"], cwd=q_tree, state_dir=sdir, check=True)
+
+        q_tref, _ = db.get_task(pref.id, "question-demo")
+        q_res = await orch.drive_task(q_tref)
+        assert q_res["ok"] and q_res["outcome"] == "waiting_human" and q_res["stage"] == "build", q_res
+        nxt_q = json.loads(run_cli(["next", "question-demo", "--json"], cwd=q_tree, state_dir=sdir, check=True).stdout)
+        assert nxt_q.get("build_blocker") and nxt_q["build_blocker"]["reason"] == "question", nxt_q
+        assert nxt_q["actions"][0]["kind"] == "ask" and nxt_q["actions"][0]["checkpoint"] == "build-blocker", nxt_q["actions"]
+        assert any(ev["type"] == "task.blocked" and ev["task_id"] == "question-demo" for ev in events)
+
+        # 5. Live model discovery across agy, codex, and opencode (pure fixtures)
+        from runweld.runners.agy import agy_model_id, group_agy_models
+        from runweld.runners.opencode import parse_opencode_models_output
+
+        grouped, def_agy = group_agy_models(
+            [
+                {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+                {"modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},
+                {"modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
+                {"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            ],
+            current_model_id="gemini-4-neon-high",
+        )
+        assert def_agy == "gemini-4-neon"
+        assert grouped[0] == {"id": "gemini-4-neon", "name": "Gemini 4 Neon", "efforts": ["low", "high", "xhigh"], "default_effort": "high"}
+        assert grouped[1] == {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)", "efforts": [], "default_effort": ""}
+        assert agy_model_id("gemini-4-neon", None, ["gemini-4-neon-high", "gemini-4-neon-low"]) == "gemini-4-neon-high"
+
+        agy_disc = await AgyRunner().list_models(binary_override=str(agy_bin))
+        assert agy_disc["ok"] and any(m["id"] == "gemini-3.8-pro" for m in agy_disc["models"]), agy_disc
+
+        codex_home = tmp / "codex-home"
+        codex_home.mkdir(parents=True, exist_ok=True)
+        (codex_home / "config.toml").write_text('model = "gpt-6.3-astra"\n', encoding="utf-8")
+        (codex_home / "models_cache.json").write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "gpt-6.3-astra",
+                            "display_name": "GPT-6.3-Astra",
+                            "visibility": "list",
+                            "default_reasoning_level": "medium",
+                            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "max"}],
+                        },
+                        {"slug": "internal-hidden", "display_name": "Hidden", "visibility": "hide"},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        old_ch = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(codex_home)
+        try:
+            cdx_disc = await CodexRunner().list_models(binary_override=str(codex_bin))
+            assert cdx_disc["ok"] and cdx_disc["default_model"] == "gpt-6.3-astra", cdx_disc
+            assert len(cdx_disc["models"]) == 1 and cdx_disc["models"][0]["efforts"] == ["low", "medium", "max"], cdx_disc
+        finally:
+            if old_ch is None:
+                os.environ.pop("CODEX_HOME", None)
+            else:
+                os.environ["CODEX_HOME"] = old_ch
+
+        oc_parsed = parse_opencode_models_output("Fetching...\nopenai/gpt-5.4\nanthropic/claude-sonnet-4\nopenai/gpt-5.4\n")
+        assert [m["id"] for m in oc_parsed] == ["openai/gpt-5.4", "anthropic/claude-sonnet-4"]
+
+        # CLI `runweld tools models <provider> [--refresh] [--json]` using fake binaries on PATH
+        models_env = {
+            "PATH": f"{bins}:{os.environ.get('PATH', '')}",
+            "CODEX_HOME": str(codex_home),
+        }
+        cli_cdx = json.loads(
+            run_cli(["tools", "models", "codex", "--json"], cwd=tmp, env=models_env, state_dir=sdir, check=True).stdout
+        )
+        assert cli_cdx["ok"] and cli_cdx["provider"] == "codex" and cli_cdx["default_model"] == "gpt-6.3-astra", cli_cdx
+        assert [m["id"] for m in cli_cdx["models"]] == ["gpt-6.3-astra"], cli_cdx
+
+        cli_agy = json.loads(
+            run_cli(["tools", "models", "agy", "--refresh", "--json"], cwd=tmp, env=models_env, state_dir=sdir, check=True).stdout
+        )
+        assert cli_agy["ok"] and cli_agy["provider"] == "agy" and any(m["id"] == "gemini-3.8-pro" for m in cli_agy["models"]), cli_agy
+
+        cli_oc = json.loads(
+            run_cli(["tools", "models", "opencode", "--json"], cwd=tmp, env=models_env, state_dir=sdir, check=True).stdout
+        )
+        assert cli_oc["ok"] and cli_oc["provider"] == "opencode", cli_oc
+        assert [m["id"] for m in cli_oc["models"]] == ["openai/gpt-5.4", "anthropic/claude-sonnet-4"], cli_oc
+
+        bad_mod = run_cli(["tools", "models", "bogus", "--json"], cwd=tmp, env=models_env, state_dir=sdir)
+        assert bad_mod.returncode == 1 and "unknown-provider" in (bad_mod.stderr + bad_mod.stdout), (bad_mod.returncode, bad_mod.stdout, bad_mod.stderr)
+
+        # 6. AGENTS.md symlink helper & deterministic detect_repo_facts skip hidden and dist-* dirs
+        from runweld.factory.config import load_project_knowledge
+        from runweld.factory.detect import detect_repo_facts, ensure_agents_symlink, find_node_modules_dirs
+
+        (repo / "AGENTS.md").write_text("# Repo AGENTS\nReal source of truth.\n", encoding="utf-8")
+        assert ensure_agents_symlink(pref, force=True) is True
+        assert pref.agents_path.is_symlink()
+        kn_sym = load_project_knowledge(pref)
+        assert kn_sym["agents_symlink"] is True and "Real source of truth." in (kn_sym["agents_md"] or "")
+
+        (repo / ".ai-workflow" / "proto" / "node_modules" / "x").mkdir(parents=True)
+        (repo / "apps" / "server" / "dist-server" / "node_modules" / "y").mkdir(parents=True)
+        (repo / "apps" / "desktop" / "node_modules" / "z").mkdir(parents=True)
+        nm_found = find_node_modules_dirs(repo)
+        assert nm_found == ["apps/desktop/node_modules"], f"must skip hidden and dist-* dirs: {nm_found}"
+        facts = detect_repo_facts(repo)
+        assert facts["has_agents_md"] is True and facts["node_modules_dirs"] == ["apps/desktop/node_modules"]
+
+        # 7. APFS CoW dependency cloning (`clone_worktree_deps`): requires lockfile AND complete monorepo clone
+        from runweld.git_ops.worktree import _lockfiles_match, clone_worktree_deps
+
+        cow_nolock_src = tmp / "cow-nolock-src"
+        cow_nolock_dst = tmp / "cow-nolock-dst"
+        (cow_nolock_src / "node_modules" / "pkg").mkdir(parents=True)
+        cow_nolock_dst.mkdir()
+        assert _lockfiles_match(cow_nolock_src, cow_nolock_dst) is False, "no lockfile must NOT count as matching"
+        dep_nolock = clone_worktree_deps(cow_nolock_src, cow_nolock_dst)
+        assert dep_nolock["all_cloned"] is True and dep_nolock["lockfiles_match"] is False, dep_nolock
+
+        cow_src = tmp / "cow-src"
+        cow_dst = tmp / "cow-dst"
+        (cow_src / "node_modules" / "pkg").mkdir(parents=True)
+        (cow_src / "node_modules" / "pkg" / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+        (cow_src / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+        cow_dst.mkdir()
+        (cow_dst / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+        dep_res = clone_worktree_deps(cow_src, cow_dst)
+        assert dep_res["cloned"] == ["node_modules"] and dep_res["all_cloned"] is True and dep_res["lockfiles_match"] is True, dep_res
+        assert (cow_dst / "node_modules" / "pkg" / "index.js").is_file()
 
 asyncio.run(main())
 print("ok")

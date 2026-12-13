@@ -31,6 +31,23 @@ runweld review verify browser network
 runweld review verify browser close
 ```
 
+## Electron and CDP attachment
+
+For desktop Electron apps or any already-running Chromium instance launched with `--remote-debugging-port=<port>`, attach directly instead of launching a new browser:
+
+```sh
+runweld review verify browser attach "${RUNWELD_PORT:?}"
+runweld review verify browser pages
+runweld review verify browser wait '#app > *' --timeout 10000
+runweld review verify browser shot <output.png>
+runweld review verify browser console
+runweld review verify browser down
+```
+
+- Prefer `runweld review verify browser` over any external `tab` binary so verification never depends on host-specific global scripts.
+- Use `pages` when multiple windows or devtools targets exist, then `down` to detach cleanly without leaving stray sessions.
+- Run `runweld review verify browser help` for all subcommands and flags.
+
 ## Verification rules
 
 - Wait for real UI/DOM conditions (`wait <selector>`), never arbitrary sleeps.

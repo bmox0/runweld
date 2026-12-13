@@ -9,11 +9,13 @@ import subprocess
 from typing import Any
 
 from runweld import __version__
+from runweld.engine.herdr import hc_stop_terminal, launch_detached_run
 from runweld.engine.machine import (
     record_history,
     require_active_task,
     require_registered,
 )
+from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     factory_retention_days,
@@ -69,7 +71,7 @@ def _fmt_executor(ec: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# task {start|list|status|setup|path|handoff|complete|cancel}
+# task {start|list|status|setup|path|config|executors|complete|cancel}
 # ---------------------------------------------------------------------------
 
 def cmd_task_start(args: Any) -> int:
@@ -169,7 +171,29 @@ def cmd_task_start(args: Any) -> int:
         original_branch=original_branch,
     )
     state["alloc"]["managed_files"] = managed_files
-    db.insert_task(pref, task_id=task_id, folder=folder, task_dir=task_dir, worktree=tree, state=state)
+    tref = db.insert_task(pref, task_id=task_id, folder=folder, task_dir=task_dir, worktree=tree, state=state)
+
+    run_res: dict[str, Any] | None = None
+    if getattr(args, "auto", False):
+        runner_bins: dict[str, str] = {}
+        for item in getattr(args, "runner_bin", None) or []:
+            if "=" not in item:
+                raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
+            k, v = item.split("=", 1)
+            runner_bins[k.strip().lower()] = v.strip()
+        if getattr(args, "detach", False) and state["stage"] not in ("grill", "prototype"):
+            run_res = launch_detached_run(
+                tref,
+                via=getattr(args, "via", "auto") or "auto",
+                runner_bins=runner_bins,
+            )
+        else:
+            import asyncio
+            from runweld.engine.runner import TaskOrchestrator
+
+            orch = TaskOrchestrator(binary_overrides=runner_bins)
+            run_res = asyncio.run(orch.drive_task(tref))
+            state = load_state(tref)
 
     payload = {
         "project": pref.key,
@@ -185,6 +209,7 @@ def cmd_task_start(args: Any) -> int:
         "bug": state["bug"],
         "managed_files": managed_files,
         **({"profile": run_cfg["profile"]} if run_cfg.get("profile") else {}),
+        **({"run": run_res} if run_res is not None else {}),
     }
     return _emit(
         payload,
@@ -198,7 +223,14 @@ def cmd_task_start(args: Any) -> int:
             f"  run file: {run_file} (editable until `runweld plan approve`)",
             *(["  profile: " + run_cfg["profile"]] if run_cfg.get("profile") else []),
             f"  executors: primary={_fmt_executor(run_cfg['executors']['primary'])} · secondary={_fmt_executor(run_cfg['executors']['secondary'])}",
-            f"Next: run `runweld next {task_id}`",
+            *(
+                [
+                    f"  auto-run: outcome={run_res.get('outcome')} · state={run_res.get('state') or run_res.get('status')}",
+                    *(["  next: " + run_res["next_action"]] if run_res.get("next_action") else []),
+                ]
+                if isinstance(run_res, dict)
+                else [f"Next: run `runweld next {task_id}`"]
+            ),
         ],
     )
 
@@ -221,11 +253,16 @@ def cmd_task_list(args: Any) -> int:
     for tref, st in items:
         if not args.all and st.get("status") in ("completed", "cancelled", "merged") and not (st.get("finish") or {}).get("cleanup_pending"):
             continue
+        disp = classify_task_status(tref, st)
         rows.append(
             {
                 "project": tref.project.key,
                 "id": tref.task_id,
                 "status": st["status"],
+                "state": disp["state"],
+                "state_label": disp["label"],
+                "reason": disp["reason"],
+                "next_action": disp["next_action"],
                 "stage": st["stage"],
                 "bug": st["bug"],
                 "branch": st["branch"],
@@ -234,9 +271,9 @@ def cmd_task_list(args: Any) -> int:
             }
         )
     if pref is None:
-        lines = [f"{r['project']:<24} {r['id']:<20} {r['status']:<10} stage={r['stage']:<12} branch={r['branch']}" for r in rows]
+        lines = [f"{r['project']:<24} {r['id']:<20} {r['state']:<10} stage={r['stage']:<12} branch={r['branch']}" for r in rows]
     else:
-        lines = [f"{r['id']:<24} {r['status']:<10} stage={r['stage']:<12} branch={r['branch']}" for r in rows]
+        lines = [f"{r['id']:<24} {r['state']:<10} stage={r['stage']:<12} branch={r['branch']}" for r in rows]
     if not lines:
         lines = ["No active tasks. Start one with `runweld task start <id> --goal \"...\"`."]
     return _emit(rows, as_json=args.json, lines=lines)
@@ -249,15 +286,19 @@ def cmd_task_status(args: Any) -> int:
         task_id=args.id,
     )
     st = load_state(tref)
+    disp = classify_task_status(tref, st)
     tree = task_worktree_path(tref, st)
     lines = [
         f"Task: {tref.task_id} ({'bug' if st['bug'] else 'feature'}) · Project: {tref.project.key}",
-        f"Status: {st['status']} · Stage: {st['stage']}",
+        f"Status: {st['status']} · State: {disp['label']} · Stage: {st['stage']}",
+        f"Reason: {disp['reason']}",
         f"Goal: {st['goal']}",
         f"Branch: {st['branch']} (base {st['base'][:12]})",
         f"Worktree: {tree}",
         f"Task dir: {tref.task_dir}",
     ]
+    if disp.get("next_action"):
+        lines.append(f"Next: {disp['next_action']}")
     if st.get("outcome"):
         o = st["outcome"]
         lines.append(f"Outcome: {o['kind']} by {o['by']} — {o['reason']}")
@@ -265,7 +306,8 @@ def cmd_task_status(args: Any) -> int:
         lines.append("Phases:")
         for ph in st["plan"]["phases"]:
             lines.append(f"  P{ph['n']} [{ph['status']}]: {ph['title']}")
-    return _emit(st, as_json=args.json, lines=lines)
+    payload = {**st, "display_status": disp, "state": disp["state"]}
+    return _emit(payload, as_json=args.json, lines=lines)
 
 
 def cmd_task_setup(args: Any) -> int:
@@ -334,6 +376,7 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
     )
     by = require_single_line(args.by, "--by")
     reason = require_nonempty(args.reason, "--reason")
+    db.stop_task_processes(tref.pk, on_herdr_stop=hc_stop_terminal)
 
     final_state: dict[str, Any] = {}
     with mutate_state(tref) as st:

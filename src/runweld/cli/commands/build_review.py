@@ -27,6 +27,7 @@ from runweld.git_ops.verify import (
     is_ancestor,
     norm_rel,
     path_inside_roots,
+    paths_overlap,
     require_clean_tree,
     require_on_branch,
     resolve_commit,
@@ -51,6 +52,9 @@ from runweld.state.store import (
 )
 
 MAX_FIXES_PER_CYCLE = 2
+_TRIVIAL_CONFIRMATION_WORDS = frozenset(
+    {"yes", "no", "ok", "okay", "y", "n", "да", "нет", "ок", "ага", "угу", "approved"}
+)
 
 
 def _resolve_task(args: argparse.Namespace) -> TaskRef:
@@ -66,6 +70,8 @@ def project_knowledge_lines(knowledge: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     if knowledge.get("agents_path"):
         lines.append(f"- **Project AGENTS.md:** `{knowledge['agents_path']}`")
+    if knowledge.get("knowledge_path"):
+        lines.append(f"- **Project knowledge:** `{knowledge['knowledge_path']}`")
     if knowledge.get("lessons_path"):
         lines.append(f"- **Project lessons:** `{knowledge['lessons_path']}`")
     if knowledge.get("shared_lessons_path"):
@@ -85,6 +91,7 @@ def project_knowledge_summary(knowledge: dict[str, Any]) -> dict[str, Any]:
     """Return a compact, secret-safe summary of factory knowledge paths and key names."""
     return {
         "agents_path": knowledge.get("agents_path"),
+        "knowledge_path": knowledge.get("knowledge_path"),
         "lessons_path": knowledge.get("lessons_path"),
         "shared_lessons_path": knowledge.get("shared_lessons_path"),
         "local_secrets_path": knowledge.get("local_secrets_path"),
@@ -134,14 +141,79 @@ def _open_fix(cycle: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _review_assignment(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tuple[str, str]:
+def _previous_cycle(st: dict[str, Any], cycle: dict[str, Any]) -> dict[str, Any] | None:
+    cycles = (st.get("review") or {}).get("cycles") or []
+    for idx, c in enumerate(cycles):
+        if c.get("id") == cycle.get("id") and idx > 0:
+            return cycles[idx - 1]
+    if len(cycles) >= 2 and cycles[-1].get("id") == cycle.get("id"):
+        return cycles[-2]
+    return None
+
+
+def _review_assignment(
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    head: str,
+    *,
+    tree: Path | None = None,
+) -> tuple[str, str]:
     """Return (assignment_id, commit_range) for the current review scope."""
     finished_fixes = [f for f in cycle["fixes"] if f["status"] == "done"]
     if finished_fixes:
         idx = len(finished_fixes)
         base = finished_fixes[-1]["before_head"]
         return f"cycle-{cycle['id']}-fix-{idx}", f"{base}..{head}"
+
+    # On Cycle 2+, use an incremental commit range from the previous cycle's last completed review HEAD
+    # whenever that HEAD is a strict ancestor of `head` (falls back to `base..head` if history was rewritten).
+    if cycle["id"] > 1:
+        prev_cycle = _previous_cycle(st, cycle)
+        prev_reviews = (prev_cycle or {}).get("reviews") or []
+        if prev_reviews:
+            prev_head = prev_reviews[-1].get("head")
+            if isinstance(prev_head, str) and prev_head.strip() and prev_head.strip() != head:
+                prev_sha = prev_head.strip()
+                git_tree = tree
+                if git_tree is None:
+                    raw_wt = st.get("worktree")
+                    if isinstance(raw_wt, str) and raw_wt.strip():
+                        cand = Path(raw_wt)
+                        if cand.is_dir():
+                            git_tree = cand
+                if git_tree is not None and git_tree.is_dir() and is_ancestor(git_tree, prev_sha, head):
+                    return f"cycle-{cycle['id']}-initial", f"{prev_sha}..{head}"
+
     return f"cycle-{cycle['id']}-initial", f"{st['base']}..{head}"
+
+
+def prior_cycle_review_notes(st: dict[str, Any], cycle: dict[str, Any]) -> list[str]:
+    """Return markdown lines summarizing prior-cycle open findings and round notes to verify closed on Cycle 2+."""
+    if cycle.get("id", 1) <= 1:
+        return []
+    items: list[str] = []
+    prev_cycle = _previous_cycle(st, cycle)
+    if prev_cycle is not None:
+        for f in prev_cycle.get("findings") or []:
+            if f.get("kind") in ("defect", "convention") and f.get("status", "open") == "open":
+                where = f"{f['where']} " if f.get("where") else ""
+                items.append(f"  - Prior Cycle {prev_cycle['id']} finding `{f['id']}` ({f['kind']}): {where}{f['text']}".strip())
+    rnd_n = cycle.get("round")
+    if rnd_n is not None:
+        rnd = next((r for r in (st.get("rounds") or []) if r.get("n") == rnd_n), None)
+        if isinstance(rnd, dict):
+            if rnd.get("conflict"):
+                items.append(f"  - R{rnd_n} merge conflict: {rnd['conflict']}")
+            taken = set(rnd.get("notes") or [])
+            for n in st.get("notes") or []:
+                if n.get("n") in taken:
+                    items.append(f"  - R{rnd_n} note #{n['n']} [{n.get('cause', '')}]: {n.get('text', '')}")
+    if not items:
+        return []
+    return [
+        f"- **Prior cycle / feedback items to verify closed (Cycle {cycle['id']}):**",
+        *items,
+    ]
 
 
 def checks_satisfied(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tuple[bool, list[str], list[str]]:
@@ -182,7 +254,7 @@ def require_cycle_evidence_ready(
             f"missing check record(s) at HEAD {cur_head[:12]}: {', '.join(missing_chk)}",
             "run each check and record it with `runweld review checks record`",
         )
-    exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+    exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
     reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
     if not reviewed:
         raise RunweldError(
@@ -204,7 +276,7 @@ def require_cycle_evidence_ready(
 
 
 def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
-    """Return the unified open fix list: failed checks, open defects, failed verify cases."""
+    """Return the unified open fix list: failed checks, open defects/conventions, failed verify cases."""
     items: list[dict[str, Any]] = []
     # Failed full checks on current HEAD
     latest_checks: dict[str, dict[str, Any]] = {}
@@ -214,10 +286,10 @@ def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: s
     for idx, (cmd, rec) in enumerate(latest_checks.items(), start=1):
         if rec["exit_code"] != 0:
             items.append({"id": f"check-{idx}", "kind": "check", "summary": f"`{cmd}` exited {rec['exit_code']}"})
-    # Open defects not closed by a later fix
+    # Open defects and convention violations not closed by a later fix
     for f in cycle.get("findings", []):
-        if f["kind"] == "defect" and f.get("status", "open") == "open":
-            items.append({"id": f["id"], "kind": "defect", "summary": f"{f.get('where') or ''} {f['text']}".strip()})
+        if f["kind"] in ("defect", "convention") and f.get("status", "open") == "open":
+            items.append({"id": f["id"], "kind": f["kind"], "summary": f"{f.get('where') or ''} {f['text']}".strip()})
     # Latest verify outcome per case
     latest_res: dict[int, dict[str, Any]] = {}
     for r in cycle.get("results", []):
@@ -521,7 +593,8 @@ def cmd_build_grant(args: Any) -> int:
             )
         for other in st["plan"]["phases"]:
             if other["n"] != args.n and other["status"] == "in progress":
-                if path_inside_roots(rel, list(other["territory"]) + list(other.get("grants", []))):
+                other_roots = list(other["territory"]) + list(other.get("grants", []))
+                if any(paths_overlap(rel, root) for root in other_roots):
                     raise RunweldError(
                         "territory-conflict",
                         f"`{rel}` is currently owned by active Phase {other['n']}",
@@ -548,17 +621,34 @@ def cmd_build_decision(args: Any) -> int:
         require_stage(st, "build", "review")
         if args.phase is not None:
             _phase_by_n(st, args.phase)
-        entry = {
+        question = require_nonempty(args.question, "--question")
+        source = require_nonempty(args.source, "--from")
+        answer = require_nonempty(args.answer, "--answer")
+        why = require_nonempty(args.why, "--why")
+        cost = require_nonempty(args.cost, "--cost")
+        context = require_nonempty(args.context, "--context") if getattr(args, "context", None) else None
+        words = require_nonempty(args.words, "--words") if getattr(args, "words", None) else None
+        if answer.strip().lower() in _TRIVIAL_CONFIRMATION_WORDS and not context and len(why.strip()) < 15:
+            raise RunweldError(
+                "underspecified-decision",
+                "bare confirmation answer without context cannot be understood outside chat",
+                'pass `--context "..."` describing the problem/files and state the actual settled decision in `--answer` (put verbatim human reply in `--words`)',
+            )
+        entry: dict[str, Any] = {
             "id": f"DEC-{len(st['decisions']) + 1}",
             "phase": args.phase,
-            "question": require_nonempty(args.question, "--question"),
-            "source": require_nonempty(args.source, "--from"),
-            "answer": require_nonempty(args.answer, "--answer"),
-            "why": require_nonempty(args.why, "--why"),
-            "cost": require_nonempty(args.cost, "--cost"),
+            "question": question,
+            "source": source,
+            "answer": answer,
+            "why": why,
+            "cost": cost,
             "by": args.by,
             "at": utc_now(),
         }
+        if context is not None:
+            entry["context"] = context
+        if words is not None:
+            entry["words"] = words
         st["decisions"].append(entry)
         record_history(st, "build.decision", f"{entry['id']}: {entry['question']}")
     return _emit(entry, as_json=args.json, lines=[f"Recorded decision {entry['id']} for `{tid}`."])
@@ -624,7 +714,36 @@ def cmd_build_round_start(args: Any) -> int:
         st["human_gate"]["acceptance"] = None
         transition(st, "build", action="build.round.start", detail=f"R{rnd_n} ({kind})")
 
-    return _emit(rnd, as_json=args.json, lines=[f"Started Round {rnd_n} ({kind}) for `{tid}` (`stage = build`)."])
+    run_res: dict[str, Any] | None = None
+    if getattr(args, "run", False):
+        runner_bins: dict[str, str] = {}
+        for item in getattr(args, "runner_bin", None) or []:
+            if "=" not in item:
+                raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
+            k, v = item.split("=", 1)
+            runner_bins[k.strip().lower()] = v.strip()
+        if getattr(args, "detach", False):
+            from runweld.engine.herdr import launch_detached_run
+
+            run_res = launch_detached_run(
+                task_ref,
+                via=getattr(args, "via", "auto") or "auto",
+                runner_bins=runner_bins,
+            )
+        else:
+            import asyncio
+            from runweld.engine.runner import TaskOrchestrator
+
+            run_res = asyncio.run(TaskOrchestrator(binary_overrides=runner_bins).drive_task(task_ref))
+    payload = {**rnd, "run": run_res} if run_res is not None else rnd
+    return _emit(
+        payload,
+        as_json=args.json,
+        lines=[
+            f"Started Round {rnd_n} ({kind}) for `{tid}` (`stage = build`)."
+            + (f" Run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')}" if isinstance(run_res, dict) else ""),
+        ],
+    )
 
 
 def cmd_build_round_brief(args: Any) -> int:
@@ -883,13 +1002,13 @@ def cmd_review_brief(args: Any) -> int:
     cycle = _current_cycle(st)
     tree = task_worktree_path(task_ref, st)
     cur_head = head_sha(tree)
-    assignment, commit_range = _review_assignment(st, cycle, cur_head)
+    assignment, commit_range = _review_assignment(st, cycle, cur_head, tree=tree)
     # First review defaults to primary executor; follow-up reviews default to secondary (unless reviewer role overridden)
     is_initial = cycle["id"] == 1 and not [f for f in cycle["fixes"] if f["status"] == "done"]
     tier = "primary" if is_initial else "secondary"
     ec = resolve_role_executor(st["run"], "reviewer", cycle_id=cycle["id"], is_initial_review=is_initial)
     knowledge = load_project_knowledge(task_ref.project)
-    knowledge_lines = project_knowledge_lines(knowledge)
+    knowledge_lines = [*project_knowledge_lines(knowledge), *prior_cycle_review_notes(st, cycle)]
     brief_path = tdir / "briefs" / f"reviewer-{assignment}.md"
     content = render_prompt(
         "reviewer",
@@ -942,7 +1061,7 @@ def cmd_review_finding(args: Any) -> int:
             raise RunweldError("fix-open", "cannot record findings while a fix is open")
         tree = task_worktree_path(task_ref, st)
         cur_head = head_sha(tree)
-        exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+        exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
         if args.assignment != exp_assign or args.range != exp_range:
             raise RunweldError(
                 "review-target-mismatch",
@@ -980,7 +1099,7 @@ def cmd_review_complete(args: Any) -> int:
             raise RunweldError("fix-open", "cannot complete review while a fix is open")
         tree = task_worktree_path(task_ref, st)
         cur_head = head_sha(tree)
-        exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+        exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
         if args.assignment != exp_assign or args.range != exp_range:
             raise RunweldError(
                 "review-target-mismatch",
@@ -1006,6 +1125,9 @@ def cmd_review_verify_brief(args: Any) -> int:
     ec = resolve_role_executor(st["run"], "verifier")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
+    verify_note = getattr(args, "note", None)
+    if isinstance(verify_note, str) and verify_note.strip():
+        knowledge_lines.append(f"- **Incremental verify note:** {verify_note.strip()}")
 
     auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
     if args.cases:
@@ -1137,7 +1259,7 @@ def cmd_review_fix_start(args: Any) -> int:
             )
         items = open_defects_and_failures(st, cycle, cur_head)
         if not items:
-            raise RunweldError("nothing-open", "there are no open defects, failed checks, or failed verify cases to fix")
+            raise RunweldError("nothing-open", "there are no open defects, convention violations, failed checks, or failed verify cases to fix")
         fix = {
             "n": len(cycle["fixes"]) + 1,
             "items": items,

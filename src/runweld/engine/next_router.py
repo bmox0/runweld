@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import quote
 
 from runweld.cli.commands.build_review import (
     MAX_FIXES_PER_CYCLE,
@@ -13,6 +14,8 @@ from runweld.cli.commands.build_review import (
     checks_satisfied,
     open_defects_and_failures,
 )
+from runweld.engine.machine import has_open_questions, question_text
+from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
 from runweld.factory.config import load_effective_project_config, load_project_knowledge
 from runweld.factory.models import TaskRef
@@ -62,8 +65,8 @@ def _max_auto_rounds_actions(tid: str, blocker: dict[str, Any]) -> list[dict[str
     return [
         _act(
             "ask",
-            f"Auto-round cap reached: {question} — grant one more round & resume (or `runweld build round start {tid}`)",
-            command=f"runweld run {tid}",
+            f"Auto-round cap reached: {question} — grant one more round & resume",
+            command=f"runweld run {tid} --grant-round",
             checkpoint="max-auto-rounds",
         ),
         _act(
@@ -75,10 +78,63 @@ def _max_auto_rounds_actions(tid: str, blocker: dict[str, Any]) -> list[dict[str
     ]
 
 
+def _build_durable_context(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    *,
+    direct: bool = False,
+    plan_revision: str | None = None,
+    human_gate_revision: str | None = None,
+    live_proc: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    tdir = task_ref.task_dir
+    tid = st["id"]
+    handoff_file = tdir / "handoff.md"
+    handoff_path: str | None = str(handoff_file) if handoff_file.is_file() else None
+    handoff_md: str | None = None
+    if handoff_path:
+        try:
+            handoff_md = read_task_text(handoff_file, direct=direct)
+        except (RunweldError, OSError, UnicodeError):
+            handoff_md = None
+
+    herdr_terminal: str | None = None
+    if isinstance(live_proc, dict) and live_proc.get("herdr_terminal"):
+        herdr_terminal = str(live_proc["herdr_terminal"])
+
+    dashboard_url: str | None = None
+    if not direct:
+        try:
+            from runweld.ui.daemon import daemon_status
+
+            dstat = daemon_status()
+            if dstat.get("running") and dstat.get("url"):
+                dashboard_url = (
+                    f"{dstat['url']}/?project={quote(task_ref.project.key, safe='')}"
+                    f"&task={quote(tid, safe='')}"
+                )
+        except Exception:
+            dashboard_url = None
+
+    return {
+        "discovery": st.get("discovery") or {},
+        "decisions": st.get("decisions") or [],
+        "notes": st.get("notes") or [],
+        "handoff_path": handoff_path,
+        "handoff_md": handoff_md,
+        "handoff_summary": (st.get("handoff") or {}).get("summary"),
+        "plan_revision": plan_revision,
+        "human_gate_revision": human_gate_revision,
+        "herdr_terminal": herdr_terminal,
+        "dashboard_url": dashboard_url,
+    }
+
+
 def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
     tdir = task_ref.task_dir
     tree = task_worktree_path(task_ref, st)
     tid = st["id"]
+    goal = st.get("goal", "")
     stage = st["stage"]
     status = st["status"]
     actions: list[dict[str, Any]] = []
@@ -95,16 +151,56 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
     sec_label = _fmt_exec(executors.get("secondary"))
     knowledge = load_project_knowledge(task_ref.project)
 
+    live_proc: dict[str, Any] | None = None
+    if status == "active":
+        try:
+            live_proc = db.has_live_task_process(task_ref.pk, worktree_path=str(tree))
+        except Exception:
+            live_proc = None
+
+    plan_revision: str | None = None
+    if status == "active" and stage == "plan":
+        try:
+            from runweld.cli.commands.spec_plan import compute_live_plan_revision
+
+            plan_revision = compute_live_plan_revision(tdir, st, direct=direct)
+        except Exception:
+            plan_revision = None
+
+    human_gate_revision: str | None = None
+    if status == "active" and stage == "human-gate":
+        hg_page = (st.get("human_gate") or {}).get("page")
+        if isinstance(hg_page, dict):
+            try:
+                from runweld.cli.commands.judge_finish import compute_live_human_gate_page_revision
+
+                human_gate_revision, _drifted = compute_live_human_gate_page_revision(tdir, hg_page, direct=direct)
+            except Exception:
+                human_gate_revision = None
+
+    context = _build_durable_context(
+        task_ref,
+        st,
+        direct=direct,
+        plan_revision=plan_revision,
+        human_gate_revision=human_gate_revision,
+        live_proc=live_proc,
+    )
+
     # Terminal / cleanup states
     if status == "merged":
         pending = (st.get("finish") or {}).get("cleanup_pending") or []
         if pending:
             actions.append(_act("run", f"Remove leftover ignored files ({', '.join(pending)}) and finish cleanup", command=f"runweld finish cleanup {tid}"))
+        display = classify_task_status(task_ref, st, routed={"actions": actions}, live_process=False, direct=direct)
         return {
             "scope": "task",
             "project": task_ref.project.key,
             "id": tid,
+            "goal": goal,
             "status": status,
+            "state": display["state"],
+            "display_status": display,
             "stage": stage,
             "task_dir": str(tdir),
             "worktree": str(tree),
@@ -113,13 +209,18 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "actions": actions,
             "guide": None,
             "knowledge": knowledge,
+            "context": context,
         }
     if status in ("completed", "cancelled"):
+        display = classify_task_status(task_ref, st, routed={"actions": []}, live_process=False, direct=direct)
         return {
             "scope": "task",
             "project": task_ref.project.key,
             "id": tid,
+            "goal": goal,
             "status": status,
+            "state": display["state"],
+            "display_status": display,
             "stage": stage,
             "task_dir": str(tdir),
             "worktree": str(tree),
@@ -128,9 +229,10 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "actions": [],
             "guide": None,
             "knowledge": knowledge,
+            "context": context,
         }
 
-    # Stage 1: grill (feature or bug)
+    # Stage 1: grill (feature or bug — native-agent led, engine routed)
     if stage == "grill":
         if st["bug"]:
             b = st["discovery"]["bug"]
@@ -139,16 +241,34 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 actions.append(_act("work", "Read the bug reproduction guide", command="runweld grill bug guide", role="coordinator"))
                 actions.append(_act("run", "Start bug reproduction on base commit", command=f"runweld grill bug start {tid}"))
             else:
-                if b["questions"]:
-                    actions.append(_act("ask", f"Resolve open bug question(s): {'; '.join(b['questions'])}", checkpoint="grill-bug"))
-                actions.append(_act("run", "Save investigation notes or open questions", command=f"runweld grill bug save {tid} --result \"...\""))
-                actions.append(
-                    _act(
-                        "run",
-                        "Confirm root cause + red test patch",
-                        command=f'runweld grill bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                b_open = has_open_questions(b)
+                if b_open:
+                    actions.append(
+                        _act(
+                            "ask",
+                            f"Resolve open bug question(s): {'; '.join(b_open)}",
+                            command=f'runweld grill bug save {tid} --clear-questions --answer "<answer>" --result "..."',
+                            checkpoint="grill-bug",
+                        )
                     )
-                )
+                actions.append(_act("run", "Save investigation notes or Q&A", command=f'runweld grill bug save {tid} --result "..."'))
+                if not b_open and b.get("command") and b.get("artifact"):
+                    actions.append(
+                        _act(
+                            "ask",
+                            "Confirm root cause + red test patch with the human, then finish bug reproduction",
+                            command=f'runweld grill bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                            checkpoint="grill-bug-confirm",
+                        )
+                    )
+                else:
+                    actions.append(
+                        _act(
+                            "run",
+                            "Confirm root cause + red test patch",
+                            command=f'runweld grill bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                        )
+                    )
         else:
             g = st["discovery"]["grill"]
             guide_ref = "workflow/grill/GUIDE.md" if g["status"] == "pending" else "workflow/grill/references/INTERVIEW.md"
@@ -163,43 +283,67 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     )
                 )
             else:
-                if g["questions"]:
-                    actions.append(_act("ask", f"Ask human open question(s): {'; '.join(g['questions'])}", checkpoint="grill-questions"))
-                actions.append(_act("run", "Save settled answers or clear answered questions", command=f"runweld grill save {tid} --result \"...\" [--clear-questions]"))
-                if not g["questions"]:
+                g_open = has_open_questions(g)
+                if g_open:
+                    actions.append(
+                        _act(
+                            "ask",
+                            f"Ask human open question(s): {'; '.join(g_open)}",
+                            command=f'runweld grill save {tid} --clear-questions --answer "<answer>" --result "..."',
+                            checkpoint="grill-questions",
+                        )
+                    )
+                actions.append(_act("run", "Save settled answers or clear answered questions", command=f'runweld grill save {tid} --result "..." [--clear-questions]'))
+                if not g_open and (g.get("result") or g.get("qa")):
                     actions.append(
                         _act(
                             "ask",
                             "Confirm shared understanding with the human, then finish grill",
-                            command=f'runweld grill done {tid} --result "..." --by "<Human>" --words "<unchanged human words>"',
+                            command=f'runweld approve {tid} --by "<Human>" --words "<unchanged human words>"',
                             checkpoint="grill-confirm",
                         )
                     )
 
-    # Stage 2: prototype
+    # Stage 2: prototype (optional, native-agent led, engine routed)
     elif stage == "prototype":
         p = st["discovery"]["prototype"]
         guide_ref = "workflow/prototype/GUIDE.md"
         if p["status"] == "pending":
+            actions.append(
+                _act(
+                    "ask",
+                    "Ask the human whether to build a prototype or skip straight to spec",
+                    command=f'runweld skip {tid} --by "<Human>" --words "<unchanged human words>" --detach',
+                    checkpoint="prototype-choice",
+                )
+            )
             actions.append(_act("work", "Offer the prototype options from the guide", command="runweld prototype guide", role="coordinator"))
             actions.append(_act("run", "Start prototyping", command=f"runweld prototype start {tid}"))
             actions.append(
                 _act(
                     "run",
                     "Or skip prototype only after explicit human confirmation",
-                    command=f'runweld prototype skip {tid} --by "<Human>" --words "<unchanged human words>"',
+                    command=f'runweld skip {tid} --by "<Human>" --words "<unchanged human words>" --detach',
                 )
             )
         else:
-            if p["questions"]:
-                actions.append(_act("ask", f"Resolve prototype question(s): {'; '.join(p['questions'])}", checkpoint="prototype-questions"))
-            actions.append(_act("run", "Save prototype progress/artifact", command=f"runweld prototype save {tid} --result \"...\" --artifact <path>"))
-            if not p["questions"]:
+            p_open = has_open_questions(p)
+            if p_open:
+                actions.append(
+                    _act(
+                        "ask",
+                        f"Resolve prototype question(s): {'; '.join(p_open)}",
+                        command=f'runweld prototype save {tid} --clear-questions --answer "<answer>" --result "..."',
+                        checkpoint="prototype-questions",
+                    )
+                )
+            actions.append(_act("run", "Save prototype progress/artifact", command=f'runweld prototype save {tid} --result "..." --artifact <path>'))
+            if not p_open and p.get("artifact"):
                 actions.append(
                     _act(
                         "ask",
                         "Have the human pick a variant, then finish prototype",
-                        command=f'runweld prototype done {tid} --result "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                        command=f'runweld approve {tid} --by "<Human>" --words "<unchanged human words>" --detach',
                         checkpoint="prototype-choice",
                     )
                 )
@@ -209,8 +353,19 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         sp = st["spec"]
         guide_ref = "workflow/spec/GUIDE.md"
         spec_file = tdir / "spec.md"
-        if sp["status"] == "pending" or not spec_file.is_file():
-            actions.append(_act("run", "Initialize standalone OpenSpec draft (`spec.md`)", command=f"runweld spec start {tid}"))
+        if sp.get("none") and not sp.get("checked_digest") and sp["status"] != "pending":
+            reason = sp.get("none_reason") or "No lasting product rules change"
+            actions.append(
+                _act(
+                    "ask",
+                    f"Confirm no lasting product rules change ({reason}) to open `plan`",
+                    command=f'runweld approve {tid} --none --reason "{reason}" --by "<Human>" --words "<approval>" --detach',
+                    checkpoint="spec-approval",
+                )
+            )
+        elif sp["status"] == "pending" or not spec_file.is_file():
+            actions.append(_act("run", "Auto-draft & check `spec.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
+            actions.append(_act("run", "Or initialize standalone OpenSpec draft (`spec.md`) manually", command=f"runweld spec start {tid}"))
             actions.append(_act("work", "Inspect existing rules (`runweld spec list`) and author `spec.md` (*what & why*)", command="runweld spec guide", role="primary"))
         else:
             cur_digest = sha256_text(read_task_text(spec_file, direct=direct))
@@ -221,7 +376,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     _act(
                         "ask",
                         f"Present `{spec_file}` (*what & why*) to the human for explicit spec approval",
-                        command=f"runweld spec approve {tid} --by \"<Human>\" --words \"<approval>\"",
+                        command=f'runweld approve {tid} --by "<Human>" --words "<approval>" --detach',
                         checkpoint="spec-approval",
                     )
                 )
@@ -233,7 +388,8 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         plan_file = tdir / "plan.md"
         summary_file = tdir / "summary.md"
         if pl["status"] == "pending" or not plan_file.is_file():
-            actions.append(_act("run", "Initialize implementation plan (`plan.md`)", command=f"runweld plan start {tid}"))
+            actions.append(_act("run", "Auto-draft & compile `plan.md` + `summary.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
+            actions.append(_act("run", "Or initialize implementation plan (`plan.md`) manually", command=f"runweld plan start {tid}"))
             actions.append(_act("work", "Author `plan.md` (*how* to implement the approved spec) and `summary.md` (<= 350 words)", command="runweld plan guide", role="primary"))
         else:
             cur_digest = sha256_text(read_task_text(plan_file, direct=direct))
@@ -242,14 +398,16 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             elif pl.get("compiled_digest") != cur_digest:
                 actions.append(_act("run", "Validate and compile `plan.md` into task state", command=f"runweld plan compile {tid}"))
             elif not summary_file.is_file():
+                actions.append(_act("run", "Auto-draft missing `summary.md` via Runweld engine", command=f"runweld run {tid} --detach"))
                 actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="primary"))
             else:
+                rev_arg = plan_revision or "<REV>"
                 actions.append(_act("run", f"Render plan & run.toml review (`{tdir / TASK_RUN_FILENAME}`) and revision hash", command=f"runweld plan review {tid}"))
                 actions.append(
                     _act(
                         "ask",
                         f"Present plan summary & executors (primary={prim_label}, secondary={sec_label}) to the human; approval immediately opens `build`",
-                        command=f"runweld plan approve {tid} --revision <REV> --by \"<Human>\" --words \"<approval>\"",
+                        command=f'runweld approve {tid} --revision {rev_arg} --by "<Human>" --words "<approval>" --detach',
                         checkpoint="plan-approval",
                     )
                 )
@@ -280,7 +438,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 _act(
                     "run",
                     "Drive autonomous build -> review -> judge -> land via Runweld engine (recommended)",
-                    command=f"runweld run {tid}",
+                    command=f"runweld run {tid} --detach",
                 )
             )
         rnd = _open_round(st)
@@ -328,7 +486,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 _act(
                     "run",
                     "Continue autonomous review -> judge -> land via Runweld engine (recommended)",
-                    command=f"runweld run {tid}",
+                    command=f"runweld run {tid} --detach",
                 )
             )
         fix = _open_fix(cycle)
@@ -340,7 +498,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
         else:
             all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
-            exp_assign, exp_range = _review_assignment(st, cycle, cur_head)
+            exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
             reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
             auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
             rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
@@ -370,7 +528,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     actions.append(_act("work", f"Mandatory check(s) failed ({', '.join(failed_req)}) — fix and re-record checks"))
                 else:
                     if pq and not pq.get("answer"):
-                        actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
+                        actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
                     else:
                         actions.append(_act("run", "All verification evidence ready — brief fresh primary Judge", command=f"runweld judge brief {tid}", role="primary"))
 
@@ -384,13 +542,13 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         if isinstance(blocker, dict) and blocker.get("reason") == "max_auto_rounds":
             actions.extend(_max_auto_rounds_actions(tid, blocker))
         elif pq and not pq.get("answer"):
-            actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\"", checkpoint="judge-question"))
+            actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
         else:
             actions.append(
                 _act(
                     "run",
                     "Continue autonomous judge -> land via Runweld engine (recommended)",
-                    command=f"runweld run {tid}",
+                    command=f"runweld run {tid} --detach",
                 )
             )
             if last and last["kind"] == "round" and not last.get("stopped"):
@@ -417,9 +575,17 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         if not page:
             actions.append(_act("run", "Publish human-gate review guide", command=f"runweld human-gate page write {tid} --guide-file <path>"))
         elif open_notes:
-            actions.append(_act("ask", f"{len(open_notes)} human feedback note(s) open — authorize a feedback round", command=f"runweld build round start {tid}", checkpoint="round-authorization"))
+            actions.append(_act("ask", f"{len(open_notes)} human feedback note(s) open — authorize a feedback round", command=f"runweld build round start {tid} --run --detach", checkpoint="round-authorization"))
         else:
-            actions.append(_act("ask", "Present human-gate review guide to the human for acceptance (or record feedback notes)", command=f"runweld human-gate accept {tid} --by \"<Human>\" --words \"<acceptance>\"", checkpoint="human-acceptance"))
+            rev_flag = f" --revision {human_gate_revision}" if human_gate_revision else ""
+            actions.append(
+                _act(
+                    "ask",
+                    "Present human-gate review guide to the human for acceptance (or record feedback notes)",
+                    command=f'runweld approve {tid}{rev_flag} --by "<Human>" --words "<acceptance>"',
+                    checkpoint="human-acceptance",
+                )
+            )
 
     # Stage 9: finish
     elif stage == "finish":
@@ -441,11 +607,21 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         except RunweldError:
             guide_text = None
 
+    display = classify_task_status(
+        task_ref,
+        st,
+        routed={"actions": actions},
+        live_process=(live_proc if live_proc is not None else False),
+        direct=direct,
+    )
     return {
         "scope": "task",
         "project": task_ref.project.key,
         "id": tid,
+        "goal": goal,
         "status": status,
+        "state": display["state"],
+        "display_status": display,
         "stage": stage,
         "bug": st["bug"],
         "task_dir": str(tdir),
@@ -458,6 +634,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         "guide_source": guide_ref,
         "guide": guide_text,
         "knowledge": knowledge,
+        "context": context,
     }
 
 
@@ -530,8 +707,17 @@ def cmd_next(args: Any) -> int:
         actions = []
         for tref, st in list_project_tasks(factory_name=factory_arg):
             if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending")):
-                open_tasks.append({"project": tref.project.key, "id": tref.task_id, "stage": st["stage"], "status": st["status"], "goal": st["goal"]})
-                actions.append(_act("run", f"Resume `{tref.project.key}:{tref.task_id}` (stage: {st['stage']}) — {st['goal']}", command=f"runweld next -p {tref.project.key} {tref.task_id}"))
+                disp = classify_task_status(tref, st)
+                open_tasks.append({
+                    "project": tref.project.key,
+                    "id": tref.task_id,
+                    "stage": st["stage"],
+                    "status": st["status"],
+                    "state": disp["state"],
+                    "reason": disp["reason"],
+                    "goal": st["goal"],
+                })
+                actions.append(_act("run", f"Resume `{tref.project.key}:{tref.task_id}` [{disp['state']}] (stage: {st['stage']}) — {st['goal']}", command=f"runweld next -p {tref.project.key} {tref.task_id}"))
         if not actions:
             actions.append(_act("ask", "Open a linked repository and start a task, or open the global UI", command="runweld ui", checkpoint="new-task"))
         payload = {"scope": "global", "factories": [f.name for f in factories], "tasks": open_tasks, "actions": actions}
@@ -562,8 +748,16 @@ def cmd_next(args: Any) -> int:
     actions = []
     for tref, st in list_project_tasks(pref):
         if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending")):
-            open_tasks.append({"id": tref.task_id, "stage": st["stage"], "status": st["status"], "goal": st["goal"]})
-            actions.append(_act("run", f"Resume `{tref.task_id}` (stage: {st['stage']}) — {st['goal']}", command=f"runweld next {tref.task_id}"))
+            disp = classify_task_status(tref, st)
+            open_tasks.append({
+                "id": tref.task_id,
+                "stage": st["stage"],
+                "status": st["status"],
+                "state": disp["state"],
+                "reason": disp["reason"],
+                "goal": st["goal"],
+            })
+            actions.append(_act("run", f"Resume `{tref.task_id}` [{disp['state']}] (stage: {st['stage']}) — {st['goal']}", command=f"runweld next {tref.task_id}"))
     actions.append(_act("ask", "Start a new parallel task in its own worktree", command='runweld task start <id> --goal "<goal>" [--bug]', checkpoint="new-task"))
     payload = {
         "scope": "project",
@@ -576,6 +770,68 @@ def cmd_next(args: Any) -> int:
     return _print_next(payload, as_json=args.json, details=args.details)
 
 
+def _print_durable_context(ctx: dict[str, Any]) -> None:
+    parts: list[str] = []
+    if ctx.get("handoff_md"):
+        parts.append(f"[handoff.md: {ctx.get('handoff_path')}]\n{str(ctx['handoff_md']).rstrip()}")
+    discovery = ctx.get("discovery") if isinstance(ctx.get("discovery"), dict) else {}
+    for key, label in (("grill", "Grill"), ("bug", "Bug"), ("prototype", "Prototype")):
+        bucket = discovery.get(key)
+        if not isinstance(bucket, dict):
+            continue
+        qa = [item for item in (bucket.get("qa") or []) if isinstance(item, dict) and (item.get("question") or item.get("answer"))]
+        raw_open_qs = [q for q in (bucket.get("questions") or []) if isinstance(q, (str, dict)) and question_text(q).strip()]
+        result = (bucket.get("result") or "").strip()
+        cmd = (bucket.get("command") or "").strip()
+        art = (bucket.get("artifact") or "").strip()
+        if not (qa or raw_open_qs or result or cmd or art):
+            continue
+        lines = [f"[{label} ({bucket.get('status') or 'pending'})]"]
+        if result:
+            lines.append(f"  Result: {result}")
+        if cmd:
+            lines.append(f"  Command: {cmd}")
+        if art:
+            lines.append(f"  Artifact: {art}")
+        for item in qa:
+            if item.get("context"):
+                lines.append(f"  Context: {item['context']}")
+            lines.append(f"  Q: {item.get('question', '')}")
+            if item.get("options"):
+                lines.append(f"  Options: {' | '.join(str(o) for o in item['options'])}")
+            if item.get("answer"):
+                lines.append(f"  A: {item.get('answer', '')}")
+        for q in raw_open_qs:
+            if isinstance(q, dict):
+                if q.get("context"):
+                    lines.append(f"  Context: {q['context']}")
+                lines.append(f"  Open Q: {question_text(q).strip()}")
+                if q.get("options"):
+                    lines.append(f"  Options: {' | '.join(str(o) for o in q['options'])}")
+            else:
+                lines.append(f"  Open Q: {question_text(q).strip()}")
+        parts.append("\n".join(lines))
+    decisions = [d for d in (ctx.get("decisions") or []) if isinstance(d, dict)]
+    if decisions:
+        d_lines = ["[Decisions]"]
+        for d in decisions:
+            if d.get("context"):
+                d_lines.append(f"  - {d.get('id', '-')} context: {d['context']}")
+            words_tag = f' (human: "{d["words"]}")' if d.get("words") else ""
+            d_lines.append(f"  - {d.get('id', '-')}: {d.get('question', '')} -> {d.get('answer', '')}{words_tag}")
+        parts.append("\n".join(d_lines))
+    notes = [n for n in (ctx.get("notes") or []) if isinstance(n, dict)]
+    if notes:
+        n_lines = ["[Notes]"]
+        for n in notes:
+            n_lines.append(f"  - #{n.get('n', '?')} [{n.get('status', 'open')}/{n.get('cause', '')}]: {n.get('text', '')}")
+        parts.append("\n".join(n_lines))
+    if not parts:
+        return
+    print("\n--- Task context (durable) ---\n")
+    print("\n\n".join(parts) + "\n")
+
+
 def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int:
     if as_json:
         out = dict(payload)
@@ -585,12 +841,22 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
                 out["knowledge"] = {
                     k: v for k, v in out["knowledge"].items() if not k.endswith("_md")
                 }
+            if isinstance(out.get("context"), dict):
+                out["context"] = {
+                    k: v for k, v in out["context"].items() if k != "handoff_md"
+                }
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
     if payload["scope"] == "task":
         proj_tag = f" · Project: {payload['project']}" if payload.get("project") else ""
-        print(f"Task: {payload['id']} · Status: {payload['status']} · Stage: {payload['stage']}{proj_tag}")
+        disp = payload.get("display_status") if isinstance(payload.get("display_status"), dict) else {}
+        state_tag = f" · State: {disp['label']}" if disp.get("label") else ""
+        print(f"Task: {payload['id']} · Status: {payload['status']}{state_tag} · Stage: {payload['stage']}{proj_tag}")
+        if payload.get("goal"):
+            print(f"Goal: {payload['goal']}")
+        if disp.get("reason"):
+            print(f"Reason: {disp['reason']}")
         wt = payload.get("worktree")
         br = payload.get("branch")
         if wt and br:
@@ -602,6 +868,12 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
         ex = payload.get("executors")
         if isinstance(ex, dict):
             print(f"Executors: primary={ex.get('primary', '-')} · secondary={ex.get('secondary', '-')}")
+        ctx = payload.get("context")
+        if isinstance(ctx, dict):
+            if ctx.get("herdr_terminal"):
+                print(f"Herdr: {ctx['herdr_terminal']}")
+            if ctx.get("dashboard_url"):
+                print(f"Dashboard: {ctx['dashboard_url']}")
     elif payload["scope"] == "project":
         print(f"Project: {payload['project']}")
     elif payload["scope"] == "global":
@@ -623,11 +895,16 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
                 print(f"          $ {a['command']}")
 
     if details:
+        ctx = payload.get("context")
+        if isinstance(ctx, dict):
+            _print_durable_context(ctx)
         kn = payload.get("knowledge")
-        if isinstance(kn, dict) and any(kn.get(k) for k in ("agents_md", "lessons_md", "shared_lessons_md", "local_secrets_path")):
+        if isinstance(kn, dict) and any(kn.get(k) for k in ("agents_md", "knowledge_md", "lessons_md", "shared_lessons_md", "local_secrets_path")):
             print("\n--- Project knowledge (from factory) ---\n")
             if kn.get("agents_md"):
                 print(f"[AGENTS.md: {kn['agents_path']}]\n{kn['agents_md']}\n")
+            if kn.get("knowledge_md"):
+                print(f"[knowledge.md: {kn['knowledge_path']}]\n{kn['knowledge_md']}\n")
             if kn.get("shared_lessons_md"):
                 print(f"[Shared lessons: {kn['shared_lessons_path']}]\n{kn['shared_lessons_md']}\n")
             if kn.get("lessons_md"):

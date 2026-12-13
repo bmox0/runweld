@@ -110,6 +110,10 @@ class ProjectRef:
         return self.project_dir / "AGENTS.md"
 
     @property
+    def knowledge_path(self) -> Path:
+        return self.project_dir / "knowledge.md"
+
+    @property
     def lessons_path(self) -> Path:
         return self.project_dir / "lessons.md"
 

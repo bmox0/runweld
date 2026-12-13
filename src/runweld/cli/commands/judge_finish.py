@@ -175,7 +175,36 @@ def cmd_judge_answer(args: Any) -> int:
         pq["answer"] = ans
         pq["answered_at"] = utc_now()
         record_history(st, "judge.answer", ans[:80])
-    return _emit(pq, as_json=args.json, lines=[f"Recorded human answer for `{tid}`. Next: `runweld judge brief {tid}`."])
+    run_res: dict[str, Any] | None = None
+    if getattr(args, "run", False):
+        runner_bins: dict[str, str] = {}
+        for item in getattr(args, "runner_bin", None) or []:
+            if "=" not in item:
+                raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
+            k, v = item.split("=", 1)
+            runner_bins[k.strip().lower()] = v.strip()
+        if getattr(args, "detach", False):
+            from runweld.engine.herdr import launch_detached_run
+
+            run_res = launch_detached_run(
+                task_ref,
+                via=getattr(args, "via", "auto") or "auto",
+                runner_bins=runner_bins,
+            )
+        else:
+            import asyncio
+            from runweld.engine.runner import TaskOrchestrator
+
+            run_res = asyncio.run(TaskOrchestrator(binary_overrides=runner_bins).drive_task(task_ref))
+    payload = {**pq, "run": run_res} if run_res is not None else pq
+    return _emit(
+        payload,
+        as_json=args.json,
+        lines=[
+            f"Recorded human answer for `{tid}`."
+            + (f" Run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')}" if isinstance(run_res, dict) else f" Next: `runweld run {tid}`."),
+        ],
+    )
 
 
 def cmd_judge_verdict(args: Any, *, kind: str) -> int:
@@ -901,6 +930,7 @@ def cmd_finish_apply(args: Any) -> int:
 
         msg = (st["human_gate"].get("page") or {}).get("message")
         merge_info = local_merge(project, branch=st["branch"], target=fin["target"], how=how, message=msg)
+        st["finish"]["merged_commit"] = merge_info.get("merged_head") or head_sha(project)
         cleanup = _complete_merge_and_cleanup(task_ref, st)
         final_state = json.loads(json.dumps(st))
 

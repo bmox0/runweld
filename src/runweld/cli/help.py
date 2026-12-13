@@ -25,20 +25,21 @@ Usage:
 Start here:
   runweld next [TASK_ID] [-p PROJECT] [--details] [--json]   See current stage, actions, and instructions
 
-Base commands (15):
+Base commands (16):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
   factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
-  next         Route to what is due next (auto-detects task in worktree or summarizes globally)
+  next         Route to what is due next (single source of truth; `--details --json` includes durable context)
   task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `config show|check`, `executors`, `complete`, `cancel`)
   profile      Manage named executor profiles in `factory.toml` (`list`, `add`, `use`)
   ui           Global multi-project Runweld UI daemon (`ui [start|stop|status|serve|open]`)
-  run          Autonomously drive an approved task through parallel build, review, and judge
-  tools        Probe and test installed CLI runners (`check`, `test <provider>`)
-  session      Interactive single-window task session (REPL or single turn with `-m`)
-  approve      Approve the current stage checkpoint (`grill|prototype|spec|plan|human-gate`) with handoff
+  run          Autonomously drive `spec`/`plan` drafting and `build -> review -> judge -> land` (supports `--detach`)
+  stop         Safely stop a running task execution without cancelling the task
+  tools        Probe, inspect models, and test installed CLI runners (`check`, `models <provider>`, `test <provider>`)
+  skills       Install, inspect, or remove the global `/runweld` agent skill (`install`, `status`, `uninstall`)
+  approve      Approve the current stage checkpoint (`grill|prototype|spec|plan|human-gate`) with durable handoff
   skip         Skip an optional discovery stage (`grill` feature or `prototype`)
-  handoff      Generate `<task>/handoff.md` and reset planner context into a fresh session
+  handoff      Write durable `<task>/handoff.md` from task state (or custom `--text`/`--file`)
   prune        Prune expired ephemeral task files (`briefs/` and `logs/`)
   update       Update the installed Runweld CLI to the latest stable release (restarts running UI daemon)
 
@@ -54,17 +55,21 @@ Workflow stages (9, strictly ordered by State Machine):
   finish       Stage 9: merge / PR & cleanup (`apply|link|confirm|cleanup|guide`)
 
 Examples:
+  runweld skills install
   runweld factory root
   runweld factory init personal
   runweld factory clone work git@github.com:org/work-factory.git
   runweld project onboard --factory personal
   runweld project link --factory work
+  runweld tools models codex
   runweld profile add codex --primary-provider codex --primary-model gpt-5.4 --secondary-provider codex --secondary-model gpt-5.4-mini --default
   runweld profile list
   runweld profile use codex --project
   runweld task start report-search --goal "Find reports by title" --profile codex
-  runweld session report-search
   runweld next report-search --details
+  runweld approve report-search --by "Human" --words "Confirmed" --detach
+  runweld run report-search --detach
+  runweld stop report-search
   runweld ui
   runweld help guide install
   runweld help plan approve
@@ -72,9 +77,9 @@ Examples:
 
 AGENT_HELP = """# Runweld Agent Guide
 
-1. Always start or resume with `runweld next [TASK_ID] [--details] [--json]`.
+1. Always start or resume with `runweld next [TASK_ID] [--details] [--json]` — it is the single source of truth for stage, allowed actions, durable context (`handoff.md`, discovery Q&A, decisions, notes), and verbatim stage instructions.
 2. Three-layer storage model (zero target-repo footprint — no `.runweld/`, no lockfiles, and no `.gitignore` edits):
-   - **CLI engine (`runweld`)**: installed program only; never stores user factory configs.
+   - **CLI engine (`runweld`)**: installed program only; never stores user factory configs. Install the global `/runweld` skill into client home directories via `runweld skills install`.
    - **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL `runweld.db`, isolated task worktrees (`trees/`), local run history (`tasks/`), `0600` test credentials (`local/`), and UI daemon metadata. Machine-specific and never committed to Git.
    - **Unified portable factories (`factories_root`, default `~/.local/state/runweld/factories` or `$RUNWELD_FACTORIES_DIR`)**: each factory lives in `<factories_root>/<name>/` with `factory.toml`, `shared/lessons.md`, and `projects/<slug>/{{project.toml,AGENTS.md,lessons.md}}` (portable across laptops and servers, zero machine-local paths).
    - Product specs (`docs/spec/`), `CONTEXT.md`, and ADRs stay inside the target repository with the code.
@@ -83,26 +88,26 @@ AGENT_HELP = """# Runweld Agent Guide
      a. Inspect the unified storage root with `runweld factory root` (change via `runweld factory root <path>` if the human prefers a custom folder).
      b. Ask whether to **create a new factory** or **clone an existing remote factory repo**:
         - Clone existing (reproducible server/laptop setup): `runweld factory clone <name> <git-url>` (clones into `<factories_root>/<name>`, validates `factory.toml`, registers it, and lists `defined_projects`).
-        - Create new: probe installed runners with `runweld tools check`, confirm primary/secondary provider & model with the human, then run `runweld factory init <name> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2` (defaults to `<factories_root>/<name>`).
+        - Create new: probe installed runners with `runweld tools check` and inspect available models with `runweld tools models <provider>`, confirm primary/secondary provider & model with the human, then run `runweld factory init <name> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2` (defaults to `<factories_root>/<name>`).
         - Register an already-cloned folder outside `factories_root`: `runweld factory add <name> <path>`.
      c. Link or onboard repositories:
         - If the cloned factory already defines projects (`runweld factory show <name>`), run `runweld project link --factory <name>` inside each local repo checkout (auto-matches by `git remote`).
         - For a brand-new repository, run `runweld project onboard --check` (read-only; confirm checks & executors with the human), then `runweld project onboard --factory <name>`.
-     d. Start or open the dashboard via `runweld ui` so the human can manage tasks visually.
+     d. Install the global `/runweld` skill with `runweld skills install` and start the dashboard via `runweld ui` so the human can monitor tasks visually.
    - Knowledge & secrets: edit `<factory>/projects/<slug>/AGENTS.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
    - Executor profiles: manage named presets in `factory.toml` via `runweld profile list|add|use` and start tasks with `runweld task start <id> --goal "..." --profile <name>`.
 4. Stages are strictly enforced in order:
    {stages}
 5. Separation of concerns:
+   - `grill` & `prototype` are led directly in your native AI client via `/runweld`, persisting every settled Q&A, result, artifact, and decision into Runweld (`grill save --question "..." --answer "..." --result "..."`, `prototype save ...`, `runweld handoff`).
    - `spec` defines **what & why** (`spec.md` -> `docs/spec/`).
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for nonmanual Done cases (on normal gate).
-6. Single-session & autonomous execution:
-   - By default one task runs in a single session (or via the Runweld engine/UI) from `grill` through `finish`.
-   - After `plan approve`, prefer running `runweld run <TASK_ID>` so the Runweld IoC engine drives `build -> review -> judge -> land` autonomously until `human-gate` (instead of orchestrating phases manually in chat).
+6. Autonomous execution & session-switch resilience:
+   - Use `runweld approve <TASK_ID> --by "<Human>" --words "<words>" --detach` (or `runweld run <TASK_ID> --detach`) so the Runweld Engine drives `spec`, `plan`, and `build -> review -> judge -> land` autonomously in Herdr until the next human checkpoint. Stop safely at any time with `runweld stop <TASK_ID>`.
    - Heavy implementation, review, verify, and judge work runs in isolated role contexts using the approved executors.
-   - Any task can be resumed from a fresh session at any stage with `runweld next <id> --details`.
-7. Human checkpoints: `project onboard`, `grill` / `grill bug` (completing via `done` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done` or `skip` requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
+   - Any task can be resumed from a fresh client or session at any stage with `runweld next <id> --details --json` (all Q&A, decisions, notes, and `handoff.md` live durably in Runweld).
+7. Human checkpoints: `project onboard`, `grill` / `grill bug` (completing via `done`/`approve` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done`/`approve` or `skip` requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
 8. Ephemeral files (`briefs/`, `logs/`) are retained after finish for UI inspection and retro, then pruned after `[cleanup].retention_days` (default 30) or manually via `runweld prune [--days N] [--dry-run]`.
 9. Available guides (`runweld help guide <topic>`): {guides}
 10. Available roles (`runweld help role <name>`): {roles}
