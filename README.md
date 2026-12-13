@@ -21,6 +21,11 @@
   <a href="docs/cli.md">CLI reference</a>
 </p>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/build-dark.png">
+  <img src="docs/ui/build-light.png" alt="The report search workspace shows manager chat, two parallel build phases and the checks and commit for tag matching.">
+</picture>
+
 ---
 
 ## What is Runweld
@@ -214,7 +219,32 @@ Need another CLI agent beyond `agy`, `codex`, and `opencode`? See [Adding a runn
 
 ## Runweld UI
 
-Run `runweld ui` to launch the local loopback-only (`127.0.0.1:7340`) interactive dashboard across every registered factory and project:
+Run `runweld ui` to open the local dashboard at `127.0.0.1:7340`. It listens only on the loopback interface. The screenshots use sample projects and tasks.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/projects-dark.png">
+  <img src="docs/ui/projects-light.png" alt="All Projects groups six repositories by factory and shows how many tasks are waiting, in progress or completed in each one.">
+</picture>
+
+<details>
+<summary>See which tasks need your approval</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/tasks-dark.png">
+  <img src="docs/ui/tasks-light.png" alt="The Reports project highlights a plan awaiting approval and a CSV export ready for acceptance above the running and completed tasks.">
+</picture>
+
+</details>
+
+<details>
+<summary>Inspect a commit from the report search build</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/diff-dark.png">
+  <img src="docs/ui/diff-light.png" alt="Side-by-side diff of tags.py showing how report search now matches every selected tag and ignores case.">
+</picture>
+
+</details>
 
 - **Global overview & Needs Human banner** — see Waiting on you, In progress, and Completed tasks across all factories and projects, switch scopes via the top breadcrumb bar, and jump straight to any checkpoint.
 - **Interactive control plane** — initialize/clone factories, onboard/link repositories, create or close tasks, edit factory/project settings and executor profiles, start/stop autonomous runs, and approve checkpoints. Every write request is protected by a CSRF token, and UI approvals bind to the exact displayed spec digest, plan revision, or acceptance page revision so stale approvals are refused.
