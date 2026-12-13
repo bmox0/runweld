@@ -2,9 +2,9 @@
   <img src="docs/runweld-wordmark.svg" width="280" alt="Runweld">
 </h1>
 
-<p align="center"><strong>An autonomous multi-agent software factory, from task to merge.</strong></p>
+<p align="center"><strong>Agent Factory Management System (AFMS) for software development</strong></p>
 
-<p align="center">Describe a task and approve the plan. Coding agents work in parallel, run tests, and review the changes. You decide what gets merged.</p>
+<p align="center">Manage multiple factories from one dashboard. Choose the agents and models for each factory, approve plans, and decide what gets merged.</p>
 
 <p align="center">
   <a href="https://github.com/bmox0/runweld/actions/workflows/ci.yml"><img src="https://github.com/bmox0/runweld/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
@@ -27,7 +27,7 @@
 
 ## Why Runweld
 
-Runweld coordinates coding agents across Git repositories. It works with **Codex**, **OpenCode**, and **Antigravity**.
+Each factory groups Git repositories that share agent settings and instructions. Runweld coordinates **Codex**, **OpenCode**, and **Antigravity** across those projects, from planning and implementation through testing and review.
 
 - **Parallel work.** One agent can build a search API while another builds the filter controls. Runweld checks the plan for overlapping file assignments before work starts.
 - **Independent review.** A separate agent compares the changes with the approved plan. Required checks must pass before final approval.
@@ -49,7 +49,7 @@ The dashboard opens in the browser. If a new terminal can't find `runweld`, add 
 
 ### Connect a repository
 
-A **factory** groups projects that share agent settings and instructions. One factory is enough to get started.
+Start with one factory for your personal projects.
 
 1. Click **Add factory**, name it `personal`, and click **Create factory**.
 2. Click the gear next to `personal` and open **Agents**. Choose a provider and model for **Primary** (planning) and **Secondary** (implementation). Both can use the same model. Click **Save factory defaults**.
