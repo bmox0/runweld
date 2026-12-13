@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Agent Factory Management System (AFMS) for software development</strong></p>
 
-<p align="center">Manage multiple factories from one dashboard. Choose the agents and models for each factory, approve plans, and decide what gets merged.</p>
+<p align="center">Runweld coordinates coding agents across Git repositories. You approve the plan and decide what gets merged.</p>
 
 <p align="center">
   <a href="https://github.com/bmox0/runweld/actions/workflows/ci.yml"><img src="https://github.com/bmox0/runweld/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
@@ -14,10 +14,10 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#runweld-ui">Dashboard</a> ·
+  <a href="#how-runweld-works">How Runweld works</a> ·
+  <a href="#runweld-ui">Runweld UI</a> ·
   <a href="#workflow">Workflow</a> ·
-  <a href="#how-factories-work">Factories</a> ·
-  <a href="docs/cli.md">CLI reference</a>
+  <a href="#documentation">Documentation</a>
 </p>
 
 <picture>
@@ -25,13 +25,11 @@
   <img src="docs/ui/build-light.png" alt="The report search workspace shows manager chat, two parallel build phases and the checks and commit for tag matching.">
 </picture>
 
-## Why Runweld
+## What is Runweld?
 
-Each factory groups Git repositories that share agent settings and instructions. Runweld coordinates **Codex**, **OpenCode**, and **Antigravity** across those projects, from planning and implementation through testing and review.
+Runweld is a local CLI and dashboard for managing one or more agent factories. A **factory** groups projects that share agent settings and instructions. Runweld supports **Codex**, **OpenCode**, and **Antigravity**.
 
-- **Parallel work.** One agent can build a search API while another builds the filter controls. Runweld checks the plan for overlapping file assignments before work starts.
-- **Independent review.** A separate agent compares the changes with the approved plan. Required checks must pass before final approval.
-- **Isolated tasks.** By default, each task gets its own branch and Git worktree. That leaves the original working directory free for other work.
+You describe a task and review the plan. Runweld checks for overlapping file assignments before agents start work in parallel. A separate agent reviews the changes against the plan. Required checks must pass before final approval.
 
 ## Quick start
 
@@ -84,6 +82,16 @@ Discuss the task in the session. Use `/approve` at each checkpoint. After approv
 
 </details>
 
+## How Runweld works
+
+Each **factory** manages a set of **projects**. Each project links to a Git repository and can have several **tasks** in progress. In the Reports project below, agents are building CSV export while report search awaits your approval.
+
+![Three factories branch into six projects and twelve tasks. Each task shows its current stage or outcome.](docs/factory-overview.png)
+
+One dashboard manages all your factories. You can choose different agents and models for Work and Personal. Within Work, Reports and Accounts share those defaults but each project keeps its own test commands.
+
+Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and Git worktree, leaving your original working directory free.
+
 ## Runweld UI
 
 Run `runweld ui` to see projects across factories. Select **Waiting on you** to find tasks that need a decision. The screenshots use sample data.
@@ -135,14 +143,6 @@ After acceptance, click **Merge / Apply** to merge the task branch locally witho
 ![How the planner, implementers, reviewers and other agents share work across stages.](docs/workflow-stages/roles-and-handoffs.png)
 
 </details>
-
-## How factories work
-
-One factory can serve several repositories. For example, Reports and Accounts can share agent settings while each project keeps its own test commands. Use separate factories for work and personal projects if they need different defaults.
-
-Runweld stores its configuration and task history outside the project repositories. Adding a repository leaves its files untouched.
-
-![Runweld manages three example factories, each with two projects and four tasks. Under Work, the Reports project is building CSV export while Report search awaits human approval.](docs/factory-overview.png)
 
 ## Documentation
 
