@@ -142,7 +142,7 @@ One factory can serve several repositories. For example, Reports and Accounts ca
 
 Runweld stores its configuration and task history outside the project repositories. Adding a repository leaves its files untouched.
 
-![Reports and Accounts share a factory. Each task has its own worktree and local task folder.](docs/factory-overview.png)
+![Runweld manages three example factories, each with two projects and four tasks. Under Work, the Reports project is building CSV export while Report search awaits human approval.](docs/factory-overview.png)
 
 ## Documentation
 
