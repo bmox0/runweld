@@ -16,13 +16,13 @@ Done: Run `runweld project onboard --check --json` in an unlinked repo, verify n
 
 ## executor-profiles-and-roles
 
-Runweld resolves executors across two base tiers (`primary` and `secondary`) plus 8 optional per-role overrides (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`). Named profiles live under `[profiles.<name>]` in `factory.toml` and are managed via `runweld admin profile list|add|use` or selected per task via `task start --profile <name>`. Every executor specifies an opaque `provider`, `model`, and optional `effort`; overriding a role's `provider` without `model` never leaks the fallback tier's model.
+Runweld resolves executors across two base tiers (`primary` and `secondary`) plus 8 optional per-role overrides (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`). Named profiles live under `[profiles.<name>]` in `factory.toml` and are managed via `runweld profile list|add|use` or selected per task via `task start --profile <name>`. Every executor specifies an opaque `provider`, `model`, and optional `effort`; overriding a role's `provider` without `model` never leaks the fallback tier's model.
 Why: Teams can switch model stacks cleanly across factories, projects, or individual tasks and specialize roles (such as reviewer or judge) without editing code.
-Done: Define two profiles in `factory.toml`, apply one at project scope and override a role (such as `reviewer`), and verify `runweld admin executor show [TASK_ID]` resolves each role deterministically without cross-provider model leakage.
+Done: Define two profiles in `factory.toml`, apply one at project scope and override a role (such as `reviewer`), and verify `runweld task executors [TASK_ID]` resolves each role deterministically without cross-provider model leakage.
 
 ## approval-freezes-run
 
-`<task>/run.toml` remains editable through `grill`, `prototype`, `spec`, and `plan`, and is validated by `runweld admin run check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev>`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
+`<task>/run.toml` remains editable through `grill`, `prototype`, `spec`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev>`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
 Why: Human approval binds both what is being built and how it will be executed, verified, and merged.
 Done: Edit `<task>/run.toml` before `plan approve` and verify `plan review` updates the revision hash; verify changing a finish target or check command invalidates a previously computed revision.
 

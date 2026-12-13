@@ -16,7 +16,7 @@ runweld tools test codex --model gpt-5.4
 Assign Codex as a factory default or named profile:
 
 ```sh
-runweld admin profile add codex \
+runweld profile add codex \
   --primary-provider codex --primary-model gpt-5.4 --primary-effort high \
   --secondary-provider codex --secondary-model gpt-5.4-mini --secondary-effort medium \
   --default

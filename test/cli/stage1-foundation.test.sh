@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as td:
     assert loaded_sec["env"]["SECRET_KEY"] == "s3cr3t"
     assert loaded_sec["accounts"]["admin"] == "a@b.c"
 
-    # 4. Worktree task copies env_files and exposes role overrides in admin executor show
+    # 4. Worktree task copies env_files and exposes role overrides in `task executors`
     wt_task = json.loads(
         run_cli(["task", "start", "wt-env", "--goal", "Verify env copy", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
     )
@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory() as td:
     assert (wt_tree / ".env").read_text(encoding="utf-8") == "API_URL=http://localhost:8080\n"
     assert ".env" in wt_task["managed_files"]
 
-    ex_out = json.loads(run_cli(["admin", "executor", "show", "wt-env", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    ex_out = json.loads(run_cli(["task", "executors", "wt-env", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert ex_out["roles"]["reviewer"]["provider"] == "codex"
     assert ex_out["roles"]["implementer"]["provider"] == "opencode"
 

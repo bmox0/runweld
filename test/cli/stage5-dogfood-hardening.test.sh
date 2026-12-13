@@ -225,7 +225,7 @@ last_file.write_text("ok", encoding="utf-8")
         assert not tree1.exists()
 
         # ------------------------------------------------------------------
-        # 6. Deterministic report.md + TTL retention + admin prune
+        # 6. Deterministic report.md + TTL retention + prune
         # ------------------------------------------------------------------
         (tdir1 / "briefs").mkdir(exist_ok=True)
         (tdir1 / "briefs" / "phase-1.md").write_text("# Brief\n", encoding="utf-8")
@@ -247,7 +247,7 @@ last_file.write_text("ok", encoding="utf-8")
         (tdir2 / "briefs" / "keep.md").write_text("keep", encoding="utf-8")
 
         # Fresh prune does nothing
-        pr_fresh = json.loads(run_cli(["admin", "prune", "--days", "30", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        pr_fresh = json.loads(run_cli(["prune", "--days", "30", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert pr_fresh["pruned"] == [], pr_fresh
         assert (tdir1 / "briefs").is_dir()
 
@@ -257,12 +257,12 @@ last_file.write_text("ok", encoding="utf-8")
             conn.execute("UPDATE tasks SET updated_at = ?", (old_ts,))
 
         # Dry run previews without deleting
-        pr_dry = json.loads(run_cli(["admin", "prune", "--days", "30", "--dry-run", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        pr_dry = json.loads(run_cli(["prune", "--days", "30", "--dry-run", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert len(pr_dry["pruned"]) == 1 and pr_dry["pruned"][0]["task_id"] == "hardening-1", pr_dry
         assert (tdir1 / "briefs").is_dir() and (tdir1 / "logs").is_dir()
 
         # Real prune removes ONLY expired closed task's briefs/ and logs/, preserves report.md + artifacts + active task!
-        pr_real = json.loads(run_cli(["admin", "prune", "--days", "30", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        pr_real = json.loads(run_cli(["prune", "--days", "30", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert len(pr_real["pruned"]) == 1 and pr_real["pruned"][0]["task_id"] == "hardening-1", pr_real
         assert not (tdir1 / "briefs").exists() and not (tdir1 / "logs").exists()
         assert (tdir1 / "report.md").is_file() and (tdir1 / "artifacts" / "case-1.png").is_file()

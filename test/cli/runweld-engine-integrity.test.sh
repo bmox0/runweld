@@ -447,7 +447,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
 
     # ------------------------------------------------------------------
     # 8. Live docs/CLI integrity checks: FORMAT.md, reviewer.md, task path,
-    #    admin run check --json
+    #    task config check --json & task executors --json
     # ------------------------------------------------------------------
     fmt_text = (REPO_ROOT / "workflow" / "spec" / "references" / "FORMAT.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```markdown\n(.*?)\n```", fmt_text, flags=re.DOTALL)
@@ -465,9 +465,11 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     tp = run_cli(["task", "path", "browser-test"], cwd=tree7, state_dir=sdir7, check=True).stdout.strip()
     assert tp == str(tref7.task_dir / "artifacts" / "browser-test"), f"unexpected task path: {tp}"
 
-    # `runweld admin run check --json` outputs valid JSON
-    chk_json = json.loads(run_cli(["admin", "run", "check", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
-    assert chk_json["ok"] is True
+    # `runweld task config check --json` & `runweld task executors --json` inside worktree auto-detect task!
+    chk_json = json.loads(run_cli(["task", "config", "check", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
+    assert chk_json["ok"] is True and f"task:{tref7.task_id}" in chk_json["source"], chk_json
+    ex_json = json.loads(run_cli(["task", "executors", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
+    assert f"task:{tref7.task_id}" in ex_json["source"] and ex_json["executors"]["primary"]["provider"] == "codex", ex_json
 
     # `workflow/run-file/references/example.run.toml` parses cleanly with current schema
     ex_toml = tomllib.loads((REPO_ROOT / "workflow" / "run-file" / "references" / "example.run.toml").read_text(encoding="utf-8"))
@@ -568,6 +570,38 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     git(tree9, "reset", "--hard", sha9)
     fin9 = json.loads(run_cli(["finish", "confirm", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)
     assert fin9["status"] == "merged"
+
+    # ------------------------------------------------------------------
+    # 10. `runweld update` auto-restarts a running UI daemon on the same port
+    #     (and respects `--no-restart`)
+    # ------------------------------------------------------------------
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from runweld.cli.commands.base import cmd_update
+
+    calls = []
+    def fake_subproc_run(cmd, check=False):
+        calls.append(list(cmd))
+        return SimpleNamespace(returncode=0)
+
+    stopped = []
+    with (
+        patch("runweld.ui.daemon.daemon_status", return_value={"running": True, "port": 7456}),
+        patch("runweld.ui.daemon.stop_daemon", side_effect=lambda: stopped.append(True)),
+        patch("runweld.cli.commands.base.subprocess.run", side_effect=fake_subproc_run),
+    ):
+        rc = cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=False))
+        assert rc == 0
+        assert len(stopped) == 1
+        assert len(calls) == 2
+        assert calls[0][0] == "bash" and calls[0][1].endswith("install.sh")
+        assert "--prefix" in calls[0]
+        assert calls[1][1:] == ["ui", "start", "--port", "7456"], calls[1]
+
+        calls.clear()
+        stopped.clear()
+        rc2 = cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=True))
+        assert rc2 == 0 and stopped == [] and len(calls) == 1
 
 print("ok")
 PY

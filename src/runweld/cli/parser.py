@@ -1,4 +1,4 @@
-"""Strict 22-branch CLI parser (13 base + 9 stages, Runweld v9 Global Factory)."""
+"""Strict 24-branch CLI parser (15 base + 9 stages)."""
 
 from __future__ import annotations
 
@@ -71,8 +71,8 @@ def build_parser() -> TreeParser:
     top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
 
     # =========================================================================
-    # 13 BASE COMMANDS: help, factory, project, next, task, admin, ui, run,
-    #                   tools, session, approve, skip, handoff
+    # 15 BASE COMMANDS: help, factory, project, next, task, profile, ui, run,
+    #                   tools, session, approve, skip, handoff, prune, update
     # =========================================================================
 
     # 1. help
@@ -262,8 +262,8 @@ Examples:
     _add_json(p_next)
     p_next.set_defaults(handler=cmd_next)
 
-    # 5. task {start|list|status|setup|path|complete|cancel}
-    p_task = top.add_parser("task", help="manage isolated tasks and external worktrees")
+    # 5. task {start|list|status|setup|path|config|executors|complete|cancel}
+    p_task = top.add_parser("task", help="manage isolated tasks, run configs, executors, and external worktrees")
     s_task = p_task.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_ts = s_task.add_parser("start", help="create a new task with its own branch, external worktree, and state")
@@ -306,6 +306,19 @@ Examples:
     p_tp.add_argument("area", nargs="?", help="optional subdirectory name")
     p_tp.set_defaults(handler=base.cmd_task_path)
 
+    p_tcfg = s_task.add_parser("config", help="inspect or validate task (or project) run configuration")
+    s_tcfg = p_tcfg.add_subparsers(dest="action", metavar="ACTION", required=True)
+    for act in ("show", "check"):
+        p_tcfga = s_tcfg.add_parser(act, help=f"{act} task or project run configuration")
+        _add_opt_id(p_tcfga)
+        _add_json(p_tcfga)
+        p_tcfga.set_defaults(handler=base.cmd_task_config)
+
+    p_tex = s_task.add_parser("executors", help="show resolved primary, secondary, and per-role executors")
+    _add_opt_id(p_tex)
+    _add_json(p_tex)
+    p_tex.set_defaults(handler=base.cmd_task_executors)
+
     for outcome_cmd in ("complete", "cancel"):
         p_tc = s_task.add_parser(outcome_cmd, help=f"close a task early as `{outcome_cmd}`")
         _add_opt_id(p_tc)
@@ -315,39 +328,16 @@ Examples:
         kind = "completed" if outcome_cmd == "complete" else "cancelled"
         p_tc.set_defaults(handler=lambda a, k=kind: base.cmd_task_close(a, outcome_kind=k))
 
-    # 6. admin {update|run|executor|profile|prune}
-    p_adm = top.add_parser("admin", help="CLI updates, run config checks, executor & profile management, and cleanup pruning")
-    s_adm = p_adm.add_subparsers(dest="l2", metavar="GROUP", required=True)
+    # 6. profile {list|add|use}
+    p_pr_top = top.add_parser("profile", help="manage named executor profiles in factory.toml")
+    s_pr_top = p_pr_top.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
-    p_au = s_adm.add_parser("update", help="update the installed CLI")
-    s_au = p_au.add_subparsers(dest="target", metavar="TARGET", required=True)
-    p_au_cli = s_au.add_parser("cli", help="update installed Runweld CLI")
-    p_au_cli.set_defaults(handler=base.cmd_admin_update)
-
-    p_ar = s_adm.add_parser("run", help="inspect or validate run configuration")
-    s_ar = p_ar.add_subparsers(dest="action", metavar="ACTION", required=True)
-    for act in ("show", "check"):
-        p_ara = s_ar.add_parser(act, help=f"{act} project or task run configuration")
-        _add_opt_id(p_ara)
-        _add_json(p_ara)
-        p_ara.set_defaults(handler=base.cmd_admin_run)
-
-    p_ae = s_adm.add_parser("executor", help="inspect configured primary/secondary executors")
-    s_ae = p_ae.add_subparsers(dest="l3", metavar="ACTION", required=True)
-    p_aes = s_ae.add_parser("show", help="show primary and secondary executors")
-    _add_opt_id(p_aes)
-    _add_json(p_aes)
-    p_aes.set_defaults(handler=base.cmd_admin_executor_show)
-
-    p_apr = s_adm.add_parser("profile", help="manage named executor profiles in factory.toml")
-    s_apr = p_apr.add_subparsers(dest="l3", metavar="ACTION", required=True)
-
-    p_apr_l = s_apr.add_parser("list", help="list executor profiles defined in factory.toml")
+    p_apr_l = s_pr_top.add_parser("list", help="list executor profiles defined in factory.toml")
     _add_project_flags(p_apr_l)
     _add_json(p_apr_l)
-    p_apr_l.set_defaults(handler=runtime_ops.cmd_admin_profile_list)
+    p_apr_l.set_defaults(handler=runtime_ops.cmd_profile_list)
 
-    p_apr_a = s_apr.add_parser("add", help="add or update a named executor profile in factory.toml")
+    p_apr_a = s_pr_top.add_parser("add", help="add or update a named executor profile in factory.toml")
     p_apr_a.add_argument("name", metavar="NAME", help="lowercase profile slug (e.g. codex, claude)")
     p_apr_a.add_argument("-f", "--factory", help="factory name (auto-detected from cwd or single factory)")
     p_apr_a.add_argument("--primary-provider", required=True, help="primary executor provider name")
@@ -358,9 +348,9 @@ Examples:
     p_apr_a.add_argument("--secondary-effort", help="optional secondary effort level")
     p_apr_a.add_argument("--default", action="store_true", help="set as factory default_profile")
     _add_json(p_apr_a)
-    p_apr_a.set_defaults(handler=runtime_ops.cmd_admin_profile_add)
+    p_apr_a.set_defaults(handler=runtime_ops.cmd_profile_add)
 
-    p_apr_u = s_apr.add_parser(
+    p_apr_u = s_pr_top.add_parser(
         "use",
         help="apply an executor profile to a task (default), project (`--project`), or factory (`--factory`)",
     )
@@ -384,18 +374,7 @@ Examples:
         help="project selector, or bare `--project` to set project.toml profile",
     )
     _add_json(p_apr_u)
-    p_apr_u.set_defaults(handler=runtime_ops.cmd_admin_profile_use)
-
-    p_ap = s_adm.add_parser("prune", help="prune expired ephemeral task files (briefs/ and logs/)")
-    p_ap.add_argument(
-        "--days",
-        type=int,
-        default=None,
-        help="retention window in days (default: factory retention_days or 30; 0 disables)",
-    )
-    p_ap.add_argument("--dry-run", action="store_true", help="report what would be pruned without deleting files")
-    _add_json(p_ap)
-    p_ap.set_defaults(handler=runtime_ops.cmd_admin_prune)
+    p_apr_u.set_defaults(handler=runtime_ops.cmd_profile_use)
 
     # 7. ui (global multi-project desktop dashboard daemon)
     p_ui = top.add_parser(
@@ -510,6 +489,24 @@ Examples:
     p_ho.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_ho)
     p_ho.set_defaults(handler=runtime_ops.cmd_handoff)
+
+    # 14. prune (prune expired ephemeral briefs/ and logs/)
+    p_prn = top.add_parser("prune", help="prune expired ephemeral task files (briefs/ and logs/)")
+    p_prn.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="retention window in days (default: factory retention_days or 30; 0 disables)",
+    )
+    p_prn.add_argument("--dry-run", action="store_true", help="report what would be pruned without deleting files")
+    _add_json(p_prn)
+    p_prn.set_defaults(handler=runtime_ops.cmd_prune)
+
+    # 15. update (update installed Runweld CLI and restart running UI daemon)
+    p_upd = top.add_parser("update", help="update the installed Runweld CLI to the latest stable release")
+    p_upd.add_argument("--prefix", help="installation prefix (default: ~/.local)")
+    p_upd.add_argument("--no-restart", action="store_true", help="do not restart a running `runweld ui` daemon after updating")
+    p_upd.set_defaults(handler=base.cmd_update)
 
     # =========================================================================
     # 9 WORKFLOW STAGES: grill, prototype, spec, plan, build, review, judge, human-gate, finish

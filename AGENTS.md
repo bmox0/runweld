@@ -22,12 +22,12 @@ local loopback-only (`127.0.0.1`) interactive dashboard server
 ## Executors
 
 Configure primary and secondary defaults in `factory.toml` (or via named profiles
-with `runweld admin profile add|use`) and optional project or role overrides in
+with `runweld profile add|use`) and optional project or role overrides in
 `project.toml` or `<task>/run.toml`. Planning, coordination, the first review of a
 range (including a small gate), and every judge use primary; prototyping,
 implementation, E2E verification, fixes, rounds, landing, manager turns, and
 rechecks use secondary unless overridden by role. Provider and model names are
 opaque identifiers and effort is optional. Read resolved executors from
-`runweld admin executor show [TASK_ID]`. Apply the selected settings explicitly to
+`runweld task executors [TASK_ID]`. Apply the selected settings explicitly to
 each dispatch. [SESSIONS.md](references/SESSIONS.md) holds the shared handoff and
 acceptance rules.

@@ -238,7 +238,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         else:
             cur_digest = sha256_text(read_task_text(plan_file, direct=direct))
             if run_error:
-                actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld admin run check {tid}", role="coordinator"))
+                actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld task config check {tid}", role="coordinator"))
             elif pl.get("compiled_digest") != cur_digest:
                 actions.append(_act("run", "Validate and compile `plan.md` into task state", command=f"runweld plan compile {tid}"))
             elif not summary_file.is_file():

@@ -343,7 +343,7 @@ class TaskOrchestrator:
             raise RunweldError(
                 "missing-runner-binary",
                 f"CLI binary `{bin_override or runner.binary}` for provider `{runner.name}` (role `{role}`) not found in PATH",
-                "install the CLI or update executors via `runweld admin profile add|use` or `factory.toml`/`project.toml`",
+                "install the CLI or update executors via `runweld profile add|use` or `factory.toml`/`project.toml`",
             )
 
         logs_dir = task_ref.task_dir / "logs"

@@ -9,7 +9,7 @@ Runweld splits work across two default tiers and eight named agent roles:
 - **Primary** — planning (`planner`), initial cycle-1 code review (`reviewer`), and every judgment (`judge`).
 - **Secondary** — prototyping (`prototyper`), implementation (`implementer`), fixes, feedback rounds, re-reviews, end-to-end verification (`verifier`), commit landing (`lander`), and read-only run Q&A (`manager`).
 
-Inspect active assignments with `runweld admin executor show [TASK_ID]`. Manage reusable presets with `runweld admin profile list|add|use`, or configure per-role overrides in `factory.toml`, `project.toml`, or `<task>/run.toml`.
+Inspect active assignments with `runweld task executors [TASK_ID]`. Manage reusable presets with `runweld profile list|add|use`, or configure per-role overrides in `factory.toml`, `project.toml`, or `<task>/run.toml`.
 
 Provider and model names are opaque identifiers passed to the registered CLI runners (`agy`, `codex`, `opencode`); reasoning effort is optional.
 

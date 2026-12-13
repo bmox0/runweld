@@ -61,7 +61,9 @@ _READ_ONLY_CMD_PREFIXES = (
     "runweld task list",
     "runweld spec list",
     "runweld spec show",
-    "runweld admin ",
+    "runweld task config",
+    "runweld task executors",
+    "runweld profile list",
 )
 _MUTATING_CMD_TOKENS = (" >", ">>", "| tee", "rm ", "mv ", "cp ", "chmod ", "git commit", "git push", "git reset", "git checkout")
 

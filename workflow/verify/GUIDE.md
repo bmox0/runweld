@@ -11,7 +11,7 @@ Verification runs on **secondary** (or the `verifier` role override) during Stag
 
 ## Setup and runtime
 
-- Inspect `[runtime]` (`setup`, `dev`, `url`, `port`, `data_dir`) and `[checks]` via `runweld admin run show [TASK_ID]`.
+- Inspect `[runtime]` (`setup`, `dev`, `url`, `port`, `data_dir`) and `[checks]` via `runweld task config show [TASK_ID]`.
 - Machine-local test credentials and environment variables come from `runweld project secrets` (`$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml`) and are injected into the runner environment automatically.
 - For browser flows, drive a real browser via `runweld review verify browser <cmd>` (see `runweld help guide browser-test`).
 - Save screenshots, logs, or command captures under `<task_dir>/artifacts/` (find the path with `runweld task path captures`).

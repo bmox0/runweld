@@ -98,7 +98,7 @@ def resolve_profile_executors(fcfg: dict[str, Any], profile_name: str | None) ->
             raise RunweldError(
                 "unknown-profile",
                 f"executor profile {profile_name!r} not found in factory",
-                f"available profiles: {', '.join(sorted(profiles)) or '(none)'} — add one with `runweld admin profile add`",
+                f"available profiles: {', '.join(sorted(profiles)) or '(none)'} — add one with `runweld profile add`",
             )
         return profile_name, copy.deepcopy(profiles[profile_name])
 
@@ -316,7 +316,7 @@ def read_factory_config(factory: FactoryRef, *, required: bool = True) -> dict[s
             raise RunweldError(
                 "unknown-profile",
                 f"default_profile {raw_default!r} not found in factory",
-                f"available profiles: {', '.join(sorted(data['profiles'])) or '(none)'} — add one with `runweld admin profile add`",
+                f"available profiles: {', '.join(sorted(data['profiles'])) or '(none)'} — add one with `runweld profile add`",
             )
         default_profile = raw_default
     else:

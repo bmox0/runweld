@@ -369,7 +369,7 @@ def _default_prune_retention_days() -> int:
     return DEFAULT_RETENTION_DAYS
 
 
-def cmd_admin_prune(args: Any) -> int:
+def cmd_prune(args: Any) -> int:
     days_arg = getattr(args, "days", None)
     if days_arg is not None:
         if days_arg < 0:
@@ -418,7 +418,7 @@ def cmd_admin_prune(args: Any) -> int:
 
 
 # ---------------------------------------------------------------------------
-# admin profile {list|add|use}
+# profile {list|add|use}
 # ---------------------------------------------------------------------------
 
 def _fmt_executor(ec: dict[str, Any] | None) -> str:
@@ -467,7 +467,7 @@ def _resolve_factory(
     )
 
 
-def cmd_admin_profile_list(args: Any) -> int:
+def cmd_profile_list(args: Any) -> int:
     fref = _resolve_factory(
         factory_name=getattr(args, "factory", None),
         project_slug=getattr(args, "project", None),
@@ -484,7 +484,7 @@ def cmd_admin_profile_list(args: Any) -> int:
     if not profiles:
         lines = [
             f"No executor profiles defined in factory `{fref.name}`.",
-            "Add one with `runweld admin profile add <name> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2`.",
+            "Add one with `runweld profile add <name> --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2`.",
         ]
     else:
         lines = [f"Executor profiles in factory `{fref.name}`:"]
@@ -500,7 +500,7 @@ def cmd_admin_profile_list(args: Any) -> int:
     return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
 
 
-def cmd_admin_profile_add(args: Any) -> int:
+def cmd_profile_add(args: Any) -> int:
     fref = _resolve_factory(factory_name=getattr(args, "factory", None))
     name = validate_slug(args.name, "profile")
 
@@ -554,7 +554,7 @@ def cmd_admin_profile_add(args: Any) -> int:
     return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
 
 
-def cmd_admin_profile_use(args: Any) -> int:
+def cmd_profile_use(args: Any) -> int:
     task_id = getattr(args, "id", None)
     factory_arg = getattr(args, "factory", None)
     project_arg = getattr(args, "project", None)
@@ -686,7 +686,7 @@ def cmd_admin_profile_use(args: Any) -> int:
         run_cfg["executors"] = merged_execs
         run_file = write_task_run_toml(tref.task_dir, run_cfg)
         st["run"] = run_cfg
-        record_history(st, "admin.profile.use", f"profile={prof_name}")
+        record_history(st, "profile.use", f"profile={prof_name}")
 
     payload = {
         "scope": "task",

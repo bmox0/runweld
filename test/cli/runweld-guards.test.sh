@@ -11,19 +11,19 @@ sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
 
-# 1. Exact 22-branch tree (13 base + 9 stages) and zero removed/legacy v8 commands
+# 1. Exact 24-branch tree (15 base + 9 stages) and zero removed/legacy commands
 parser = build_parser()
 expected_l1 = {
-    "help", "factory", "project", "next", "task", "admin", "ui", "run", "tools",
-    "session", "approve", "skip", "handoff",
+    "help", "factory", "project", "next", "task", "profile", "ui", "run", "tools",
+    "session", "approve", "skip", "handoff", "prune", "update",
     "grill", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }
 assert set(parser.subcommand_map.keys()) == expected_l1, set(parser.subcommand_map.keys())
+assert "admin" not in parser.subcommand_map
 assert "onboard" not in parser.subcommand_map
-assert "project" not in parser.subcommand_map["admin"].subcommand_map["update"].subcommand_map
 assert "skip" not in parser.subcommand_map["plan"].subcommand_map
 assert "skip" not in parser.subcommand_map["grill"].subcommand_map["bug"].subcommand_map
-assert "new" not in parser.subcommand_map["admin"].subcommand_map["run"].subcommand_map
+assert "new" not in parser.subcommand_map["task"].subcommand_map["config"].subcommand_map
 
 # 2. 100% help parity across every single node in the tree
 paths = []
@@ -138,15 +138,15 @@ with tempfile.TemporaryDirectory() as td:
     run_toml.write_text(run_toml.read_text(encoding="utf-8").replace('model = "gpt-5-mini"', 'model = "gpt-5-custom"'), encoding="utf-8")
     stale = run_cli(["plan", "approve", "--revision", rev1, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir)
     assert stale.returncode != 0 and "review-stale" in stale.stderr
-    # Live admin executor show reflects edited run.toml before approval
-    ex_live = json.loads(run_cli(["admin", "executor", "show", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    # Live `task executors` reflects edited run.toml before approval
+    ex_live = json.loads(run_cli(["task", "executors", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert ex_live["executors"]["secondary"]["model"] == "gpt-5-custom"
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
     assert rev != rev1
     run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
     # Post-approval edits to run.toml do NOT silently alter frozen executors and are flagged as drifted
     run_toml.write_text(run_toml.read_text(encoding="utf-8").replace('model = "gpt-5-custom"', 'model = "gpt-5-drifted"'), encoding="utf-8")
-    ex_frozen = json.loads(run_cli(["admin", "executor", "show", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    ex_frozen = json.loads(run_cli(["task", "executors", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert ex_frozen["executors"]["secondary"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
 
     # Single-session build works without any terminal-multiplexer handoff (even if HERDR env vars are present)

@@ -1,6 +1,6 @@
 # Runweld CLI Reference
 
-Runweld uses a stage-first command tree (`runweld <command> [subcommand...] [flags]`) with **22 top-level commands**: **13 base commands** and **9 ordered workflow stages**.
+Runweld uses a stage-first command tree (`runweld <command> [subcommand...] [flags]`) with **24 top-level commands**: **15 base commands** and **9 ordered workflow stages**.
 
 Runweld keeps a strict three-layer storage boundary with **zero footprint in target repositories**:
 
@@ -13,7 +13,7 @@ Inside a task worktree, both project and `TASK_ID` are detected from the working
 
 ---
 
-## Base commands (13)
+## Base commands (15)
 
 ### `help`
 
@@ -64,21 +64,19 @@ Create and manage isolated tasks:
 - `runweld task status [TASK_ID] [--details]` — show task stage, approvals, phases, cycles, verdicts, and reports
 - `runweld task setup [TASK_ID] [--preview]` — preview or run `[runtime].setup` in the task worktree with allocated `RUNWELD_PORT` / `RUNWELD_DATA_DIR`
 - `runweld task path [TASK_ID] [AREA]` — print the task directory or `<task_dir>/artifacts/<AREA>` (inside a worktree, `runweld task path <AREA>` resolves the current task automatically)
+- `runweld task config show [TASK_ID]` — print effective task (or project) run configuration (`<task>/run.toml` or `project.toml`)
+- `runweld task config check [TASK_ID]` — validate task (or project) run configuration
+- `runweld task executors [TASK_ID]` — print resolved primary, secondary, and per-role executors for a task (or project)
 - `runweld task complete [TASK_ID] --by WHO --reason TEXT` — close a task early as `completed` at its current stage
 - `runweld task cancel [TASK_ID] --by WHO --reason TEXT` — close a task early as `cancelled` at its current stage
 
-### `admin`
+### `profile`
 
-CLI updates, configuration checks, executor profiles, and artifact pruning:
+Manage named executor profiles in `factory.toml`:
 
-- `runweld admin update cli` — update the installed Runweld CLI to the latest published stable release
-- `runweld admin run show [TASK_ID]` — print effective project or task run configuration
-- `runweld admin run check [TASK_ID]` — validate project or task run configuration
-- `runweld admin executor show [TASK_ID]` — print resolved primary, secondary, and per-role executors
-- `runweld admin profile list [-p PROJECT] [-f FACTORY]` — list named executor profiles defined in `factory.toml`
-- `runweld admin profile add <NAME> [-f FACTORY] --primary-provider P --primary-model M [--primary-effort E] --secondary-provider P --secondary-model M [--secondary-effort E] [--default]` — add or update a named executor profile
-- `runweld admin profile use <NAME> [TASK_ID] [-p [PROJECT]] [-f [FACTORY]]` — apply a profile to a task (default), project (`--project`), or factory default (`--factory`)
-- `runweld admin prune [--days N] [--dry-run]` — remove expired ephemeral `briefs/` and `logs/` directories from finished tasks (defaults to `[cleanup].retention_days`, 30 days; `0` disables)
+- `runweld profile list [-p PROJECT] [-f FACTORY]` — list executor profiles defined in `factory.toml`
+- `runweld profile add <NAME> [-f FACTORY] --primary-provider P --primary-model M [--primary-effort E] --secondary-provider P --secondary-model M [--secondary-effort E] [--default]` — add or update a named executor profile
+- `runweld profile use <NAME> [TASK_ID] [-p [PROJECT]] [-f [FACTORY]]` — apply a profile to a task (default), project (`--project`), or factory default (`--factory`)
 
 ### `ui`
 
@@ -127,6 +125,18 @@ Skip an optional discovery stage:
 Refresh planner context explicitly:
 
 - `runweld handoff [TASK_ID] [--runner-bin NAME=PATH ...]` — generates `<task>/handoff.md` summarizing settled decisions and artifacts and clears the planner session ID so the next turn starts with fresh context.
+
+### `prune`
+
+Clean up expired ephemeral task artifacts:
+
+- `runweld prune [--days N] [--dry-run]` — remove expired ephemeral `briefs/` and `logs/` directories from finished tasks (defaults to `[cleanup].retention_days`, 30 days; `0` disables).
+
+### `update`
+
+Update the installed CLI:
+
+- `runweld update [--prefix DIR] [--no-restart]` — install the latest published stable Runweld release and automatically restart a running `runweld ui` daemon on the same port (pass `--no-restart` to keep the running daemon untouched).
 
 ---
 
@@ -288,5 +298,5 @@ Run `runweld ui` to start (or open) the loopback-only HTTP daemon (`127.0.0.1:73
 
 ## Update the CLI
 
-- Update to the latest published stable release: `runweld admin update cli`
+- Update to the latest published stable release (and restart a running `runweld ui` daemon): `runweld update`
 - Install from a local Runweld source checkout: `./scripts/install-runweld`

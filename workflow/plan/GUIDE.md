@@ -33,8 +33,8 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
   (`runweld prototype guide`).
 - Inspect the affected codebase paths, interfaces, relevant guides, and
   `runweld spec list` areas before splitting work into phases.
-- Inspect the task's editable `<task>/run.toml` (`runweld admin run show` and
-  `runweld admin run check`; see `runweld help guide run-file`) so checks,
+- Inspect the task's editable `<task>/run.toml` (`runweld task config show` and
+  `runweld task config check`; see `runweld help guide run-file`) so checks,
   executors, profiles, and finish settings are ready before approval freezes them.
 - Write the plan in the project's document language from
   [environment-contract.md](references/environment-contract.md). Use the original
@@ -115,7 +115,7 @@ Before showing it:
 - **What e2e cannot do.** A Done use case e2e cannot reach with what `<task>/run.toml`
   gives (`[runtime]`, `[checks]`), or one judged by its look alone, is marked
   `— you check`: the human checks it at the human gate. What e2e needs goes into
-  `<task>/run.toml` (`runweld admin run check`); what the file lacks is `— you check`.
+  `<task>/run.toml` (`runweld task config check`); what the file lacks is `— you check`.
 - **The gate level** follows [gate.md](../build/references/gate.md) and is set on
   the top-level `Gate: small | normal` line.
 

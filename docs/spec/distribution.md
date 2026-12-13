@@ -4,9 +4,9 @@ About: CLI installation, updates, factory repositories, project onboarding, and 
 
 ## published-install
 
-The installer (`install.sh`) and CLI updater (`runweld admin update cli`) install an exact published stable release into `~/.local/lib/runweld/` and link `~/.local/bin/runweld`. A local checkout installs with `./scripts/install-runweld`. Failed lookups or corrupted downloads leave any existing installation intact.
+The installer (`install.sh`) and CLI updater (`runweld update`) install an exact published stable release into `~/.local/lib/runweld/` and link `~/.local/bin/runweld`, automatically restarting a running `runweld ui` daemon unless `--no-restart` is passed. A local checkout installs with `./scripts/install-runweld`. Failed lookups or corrupted downloads leave any existing installation intact.
 Why: Reproducible installs ensure operators and servers run the exact same CLI code, prompts, and guides.
-Done: Install against a fixture release index containing an unpublished branch, a prerelease, and a stable release; verify both fresh install and `admin update cli` select the stable release and preserve the prior install when a download fails.
+Done: Install against a fixture release index containing an unpublished branch, a prerelease, and a stable release; verify both fresh install and `runweld update` select the stable release and preserve the prior install when a download fails.
 
 ## shared-resources
 
@@ -29,9 +29,9 @@ Done: Start tasks across two projects and verify worktrees live under `$RUNWELD_
 
 ## task-artifacts-and-pruning
 
-Each task keeps its spec, plan, summary, `run.toml`, handoff, briefs, logs, reports, and artifacts in one dated directory (`$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<date>-<id>/`) that survives worktree removal. Ephemeral `briefs/` and `logs/` directories on finished tasks can be pruned manually (`runweld admin prune [--days N] [--dry-run]`) or according to `[cleanup].retention_days` (default `30`, `0` disables).
+Each task keeps its spec, plan, summary, `run.toml`, handoff, briefs, logs, reports, and artifacts in one dated directory (`$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<date>-<id>/`) that survives worktree removal. Ephemeral `briefs/` and `logs/` directories on finished tasks can be pruned manually (`runweld prune [--days N] [--dry-run]`) or according to `[cleanup].retention_days` (default `30`, `0` disables).
 Why: Evidence stays browsable after merge and worktree cleanup without growing unbounded on disk.
-Done: Finish a task, remove its worktree, verify its artifacts remain readable in Runweld UI, and verify `runweld admin prune --dry-run` and `runweld admin prune --days 0` / `--days N` respect retention rules.
+Done: Finish a task, remove its worktree, verify its artifacts remain readable in Runweld UI, and verify `runweld prune --dry-run` and `runweld prune --days 0` / `--days N` respect retention rules.
 
 ## task-outcome
 
@@ -41,6 +41,6 @@ Done: Close one task as `completed` at `prototype` and another as `cancelled` at
 
 ## command-help
 
-`runweld help [PATH...]` and `runweld <PATH...> --help` produce identical help across all 22 top-level commands (13 base commands and 9 ordered stages), alongside `runweld help agents`, `runweld help guide <topic>`, and `runweld help role <name>`. Unknown command paths return a structured usage error naming the valid parent help command.
+`runweld help [PATH...]` and `runweld <PATH...> --help` produce identical help across all 24 top-level commands (15 base commands and 9 ordered stages), alongside `runweld help agents`, `runweld help guide <topic>`, and `runweld help role <name>`. Unknown command paths return a structured usage error naming the valid parent help command.
 Why: Both humans and fresh agents need authoritative, discoverable command syntax and workflow guides directly from the installed binary.
 Done: Compare `runweld help plan approve` with `runweld plan approve --help`, verify `runweld help agents` and every referenced `runweld help guide <topic>` resolve cleanly, and confirm unknown paths return exit code 2 with a recovery hint.

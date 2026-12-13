@@ -1,8 +1,10 @@
-"""Base command handlers: task, admin (Runweld v9 Global Factory)."""
+"""Base command handlers: task, update."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import shutil
 import subprocess
 from typing import Any
 
@@ -39,6 +41,7 @@ from runweld.state.schema import (
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     effective_task_run,
+    infer_task_from_cwd,
     list_project_tasks,
     load_state,
     mutate_state,
@@ -380,36 +383,81 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# admin {update|run|executor}
+# update, task config, task executors
 # ---------------------------------------------------------------------------
 
-def cmd_admin_update(args: Any) -> int:
+def cmd_update(args: Any) -> int:
     install_sh = package_repo_root() / "install.sh"
     if not install_sh.is_file():
         raise RunweldError("missing-installer", f"{install_sh} not found")
-    proc = subprocess.run(["bash", str(install_sh)], check=False)
-    return proc.returncode
+
+    no_restart = bool(getattr(args, "no_restart", False))
+    was_running = False
+    ui_port: int | None = None
+    if not no_restart:
+        try:
+            from runweld.ui.daemon import daemon_status
+
+            st = daemon_status()
+            if st.get("running"):
+                was_running = True
+                ui_port = int(st["port"]) if st.get("port") else None
+        except (OSError, RunweldError, ValueError):
+            was_running = False
+
+    prefix_arg = getattr(args, "prefix", None)
+    cmd = ["bash", str(install_sh)]
+    if prefix_arg:
+        cmd.extend(["--prefix", str(prefix_arg)])
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0:
+        return proc.returncode
+
+    if was_running and not no_restart:
+        from runweld.ui.daemon import stop_daemon
+
+        stop_daemon()
+        prefix_dir = Path(prefix_arg).expanduser().resolve() if prefix_arg else (Path.home() / ".local")
+        launcher = prefix_dir / "bin" / "runweld"
+        exe = str(launcher) if launcher.is_file() else (shutil.which("runweld") or str(launcher))
+        restart_cmd = [exe, "ui", "start"]
+        if ui_port:
+            restart_cmd.extend(["--port", str(ui_port)])
+        rproc = subprocess.run(restart_cmd, check=False)
+        if rproc.returncode != 0:
+            return rproc.returncode
+
+    return 0
 
 
-def cmd_admin_run(args: Any) -> int:
-    drifted = False
+def _resolve_optional_task_or_project(args: Any) -> tuple[dict[str, Any], str, bool]:
+    tref = None
     if args.id:
         tref = resolve_task_ref(
             factory_name=getattr(args, "factory", None),
             project_slug=getattr(args, "project", None),
             task_id=args.id,
         )
+    elif not getattr(args, "factory", None) and not getattr(args, "project", None):
+        tref = infer_task_from_cwd()
+
+    if tref is not None:
         st = load_state(tref)
         cfg, source, drifted = effective_task_run(tref.task_dir, st)
-    else:
-        pref = resolve_project_ref(
-            factory_name=getattr(args, "factory", None),
-            project_slug=getattr(args, "project", None),
-            required=True,
-        )
-        assert pref is not None
-        cfg = require_registered(pref)
-        source = str(pref.config_path)
+        return cfg, source, drifted
+
+    pref = resolve_project_ref(
+        factory_name=getattr(args, "factory", None),
+        project_slug=getattr(args, "project", None),
+        required=True,
+    )
+    assert pref is not None
+    cfg = require_registered(pref)
+    return cfg, str(pref.config_path), False
+
+
+def cmd_task_config(args: Any) -> int:
+    cfg, source, drifted = _resolve_optional_task_or_project(args)
 
     problems = validate_executors(cfg.get("executors"))
     if (cfg.get("finish") or {}).get("how") not in FINISH_MODES:
@@ -448,27 +496,9 @@ def cmd_admin_run(args: Any) -> int:
     )
 
 
-def cmd_admin_executor_show(args: Any) -> int:
-    drifted = False
-    if args.id:
-        tref = resolve_task_ref(
-            factory_name=getattr(args, "factory", None),
-            project_slug=getattr(args, "project", None),
-            task_id=args.id,
-        )
-        st = load_state(tref)
-        cfg, source, drifted = effective_task_run(tref.task_dir, st)
-        executors = cfg["executors"]
-    else:
-        pref = resolve_project_ref(
-            factory_name=getattr(args, "factory", None),
-            project_slug=getattr(args, "project", None),
-            required=True,
-        )
-        assert pref is not None
-        cfg = require_registered(pref)
-        executors = cfg["executors"]
-        source = str(pref.config_path)
+def cmd_task_executors(args: Any) -> int:
+    cfg, source, drifted = _resolve_optional_task_or_project(args)
+    executors = cfg["executors"]
 
     resolved_roles = {role: resolve_role_executor(cfg, role) for role in NAMED_AGENT_ROLES}
     lines = [f"Executors ({source}):"]

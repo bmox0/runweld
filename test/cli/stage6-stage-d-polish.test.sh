@@ -52,7 +52,7 @@ async def main() -> None:
         added_codex = json.loads(
             run_cli(
                 [
-                    "admin", "profile", "add", "codex",
+                    "profile", "add", "codex",
                     "--primary-provider", "codex", "--primary-model", "gpt-6.2-astra", "--primary-effort", "high",
                     "--secondary-provider", "codex", "--secondary-model", "gpt-6.2-sol", "--secondary-effort", "high",
                     "--default", "--json",
@@ -64,7 +64,7 @@ async def main() -> None:
 
         run_cli(
             [
-                "admin", "profile", "add", "agy",
+                "profile", "add", "agy",
                 "--primary-provider", "agy", "--primary-model", "gemini-3.8-pro",
                 "--secondary-provider", "agy", "--secondary-model", "gemini-3.8-flash",
                 "--json",
@@ -72,25 +72,25 @@ async def main() -> None:
             cwd=repo, state_dir=sdir, check=True,
         )
 
-        listed = json.loads(run_cli(["admin", "profile", "list", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        listed = json.loads(run_cli(["profile", "list", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert set(listed["profiles"].keys()) == {"codex", "agy"}, listed
         assert listed["default_profile"] == "codex", listed
 
         # Switch project to `agy`, verify project.toml updated, then create a task with explicit `--profile codex`
-        run_cli(["admin", "profile", "use", "agy", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["profile", "use", "agy", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
         t_codex = json.loads(
             run_cli(["task", "start", "prof-task", "--goal", "Test profile & gates", "--profile", "codex", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
         tree_c, tdir_c = Path(t_codex["worktree"]), Path(t_codex["task_dir"])
-        ex_show = json.loads(run_cli(["admin", "executor", "show", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        ex_show = json.loads(run_cli(["task", "executors", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert ex_show.get("profile") == "codex", ex_show
         assert ex_show["executors"]["primary"]["provider"] == "codex"
         assert ex_show["executors"]["primary"]["model"] == "gpt-6.2-astra"
         assert resolve_role_executor(ex_show, "prototyper")["model"] == "gpt-6.2-sol"
 
-        # Switch task profile via `admin profile use agy prof-task`
-        run_cli(["admin", "profile", "use", "agy", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True)
-        ex_after = json.loads(run_cli(["admin", "executor", "show", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        # Switch task profile via `profile use agy prof-task`
+        run_cli(["profile", "use", "agy", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True)
+        ex_after = json.loads(run_cli(["task", "executors", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert ex_after.get("profile") == "agy" and ex_after["executors"]["secondary"]["model"] == "gemini-3.8-flash", ex_after
 
         # UI snapshot exposes factory profiles, project profile, and task prototyper role!
@@ -173,7 +173,7 @@ for raw in sys.stdin:
         assert factory_max_auto_rounds(fref) == 1
         fcfg["pipeline"] = {"max_auto_rounds": 1}
         write_factory_config(fref, fcfg)
-        run_cli(["admin", "profile", "use", "codex", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["profile", "use", "codex", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
 
         t_cap = json.loads(run_cli(["task", "start", "cap-demo", "--goal", "Test auto round cap", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         tree_k, tdir_k = Path(t_cap["worktree"]), Path(t_cap["task_dir"])
