@@ -17,7 +17,7 @@ Run the Runweld engine to drive `build -> review -> judge -> land` automatically
 runweld run [TASK_ID]
 ```
 
-Both foreground and detached runs require local herdr-core (`hc`). Run `hc server start` and `runweld tools check`. Add `--detach` to return after a confirmed start or immediate outcome. The daemon starts automatically and reconciles authorized runs even if the client disconnects. `runweld daemon stop` leaves live workers running. To stop only this task until explicit resumption, use `runweld stop [TASK_ID]`.
+Both foreground and detached runs require local herdr-core (`hc`). Clean runs auto-start installed `hc` (or run `hc server start` and `runweld tools check`); unresolved running worker reservations fail closed if `hc` is stopped. Add `--detach` to return after a confirmed start or immediate outcome. The daemon starts automatically and reconciles authorized runs even if the client disconnects. `runweld daemon stop` leaves live workers running. To stop only this task until explicit resumption, use `runweld stop [TASK_ID]`.
 
 Use `runweld ui` to monitor progress. Run copied commands in the terminal. The engine dispatches isolated `implementer`, `reviewer`, `verifier`, `judge`, and `lander` workers using the approved executors, runs configured checks, enforces territory boundaries, and pauses cleanly for human decisions.
 

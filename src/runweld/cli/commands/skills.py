@@ -103,6 +103,21 @@ def _read_marker(dst_dir: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def list_installed_managed_targets(*, home: Path | None = None) -> list[str]:
+    """Return target names that currently have a Runweld-managed `/runweld` skill installed."""
+    use_env = home is None
+    resolved_home = Path.home().resolve() if home is None else home.expanduser().resolve()
+    managed: list[str] = []
+    for name in SKILL_TARGETS:
+        dst = resolve_target_path(name, home=resolved_home, use_env=use_env)
+        if not (dst / "SKILL.md").is_file():
+            continue
+        marker = _read_marker(dst)
+        if isinstance(marker, dict) and marker.get("skill") == SKILL_NAME:
+            managed.append(name)
+    return managed
+
+
 def _atomic_install_skill_dir(src_dir: Path, dst_dir: Path, marker: dict[str, Any]) -> None:
     dst_dir.parent.mkdir(parents=True, exist_ok=True)
     stage_parent = Path(tempfile.mkdtemp(prefix=f".{SKILL_NAME}.stage.", dir=str(dst_dir.parent)))

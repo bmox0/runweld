@@ -449,7 +449,7 @@ Examples:
     p_run = top.add_parser(
         "run",
         help="drive autonomous work to the next checkpoint or blocker",
-        description="Foreground and detached runs require running local herdr-core (hc). "
+        description="Foreground and detached runs require local herdr-core (hc), auto-started on clean runs when installed. "
                     "The execution daemon starts automatically. Closing the client leaves work running.",
         epilog="Inspect an interrupted step with `runweld task status [TASK_ID] --details` and "
                "`runweld next [TASK_ID] --details`. Check the log and worktree before acknowledging "
@@ -617,10 +617,16 @@ Examples:
     _add_json(p_prn)
     p_prn.set_defaults(handler=runtime_ops.cmd_prune)
 
-    # 15. update (update installed Runweld CLI and restart running UI daemon)
-    p_upd = top.add_parser("update", help="update the installed Runweld CLI to the latest stable release")
+    # 15. update (update installed Runweld CLI, refresh managed skills, and restart running daemons)
+    p_upd = top.add_parser(
+        "update",
+        help="update the installed Runweld CLI, refresh managed `/runweld` skills, and restart running daemons",
+        description="Install the latest published stable Runweld release, refresh already-installed Runweld-managed "
+                    "`/runweld` skill targets, and restart running `runweld ui` and `runweld daemon` processes "
+                    "(unless `--no-restart` is passed).",
+    )
     p_upd.add_argument("--prefix", help="installation prefix (default: ~/.local)")
-    p_upd.add_argument("--no-restart", action="store_true", help="do not restart a running `runweld ui` daemon after updating")
+    p_upd.add_argument("--no-restart", action="store_true", help="do not restart running `runweld ui` or `runweld daemon` processes after updating")
     p_upd.set_defaults(handler=base.cmd_update)
 
     # =========================================================================

@@ -13,4 +13,4 @@ For a preview, show the proposed version and notes in chat. For publication, sho
 
 The existing CI publishes on a green push that changes `VERSION`. It creates `v<version>` at the tested push SHA. Follow the run for that SHA with `gh run list --workflow ci.yml --commit SHA` and `gh run watch RUN_ID --exit-status`. Check the resulting tag, title, notes and URL with `gh release view TAG` and confirm the tag resolves to the tested commit. On failure, inspect the failed job; retry that run for a transient failure. An existing tag on another commit requires the owner's decision.
 
-Report the release URL. Users upgrade their installed CLI with `runweld update` (which also restarts a running `runweld ui` daemon). Each task records the Runweld release used when it started.
+Report the release URL. Users upgrade their installed CLI with `runweld update` (which also refreshes already-installed managed `/runweld` skills and restarts running `runweld ui` and execution daemon processes). Each task records the Runweld release used when it started.

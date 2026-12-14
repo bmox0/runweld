@@ -24,7 +24,7 @@ Usage:
 
 Start here:
   runweld next [TASK_ID] [-p PROJECT] [--details] [--json]   See current stage, actions, and instructions
-  Autonomous execution requires running local herdr-core (hc). See `runweld help guide install`.
+  Autonomous execution requires running local herdr-core (hc), auto-started on clean runs when installed. See `runweld help guide install`.
   The execution daemon starts automatically. Check `runweld daemon status` for pending notifications.
 
 Base commands (17):
@@ -44,7 +44,7 @@ Base commands (17):
   skip         Skip an optional discovery stage (`clarify` feature or `prototype`)
   handoff      Write durable `<task>/handoff.md` from task state (or custom `--text`/`--file`)
   prune        Prune expired ephemeral task files (`briefs/` and `logs/`)
-  update       Update the installed Runweld CLI to the latest stable release (restarts running UI daemon)
+  update       Update the installed Runweld CLI, refresh managed skills, and restart running daemons
 
 Workflow stages (9, strictly ordered by State Machine):
   clarify      Stage 1: feature interview (`start|save|done --by --words|skip --by --words|guide`) or bug repro (`bug start|save|done --by --words|guide`)
@@ -110,7 +110,7 @@ AGENT_HELP = """# Runweld Agent Guide
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for nonmanual Done cases (on normal gate).
 6. Autonomous execution & session-switch resilience:
-   - Install hc from https://herdr.dev/core/ and run `hc server start`. Foreground and detached runs use only local hc. Use `runweld task list --all-projects` to find live runs.
+   - Install hc from https://herdr.dev/core/. Clean autonomous runs start local hc automatically when installed (or run `hc server start` manually); tasks with an unresolved running worker fail closed if hc is stopped. Foreground and detached runs use only local hc. Use `runweld task list --all-projects` to find live runs.
    - Autonomous requests start one execution daemon per `RUNWELD_STATE_DIR` automatically. Use `runweld daemon start|stop|status` to manage it independently of the UI. On start and while running it reconciles authorized tasks, adopts confirmed workers, and applies eligible saved results. `daemon stop` leaves live workers running. `runweld stop <TASK_ID>` stops just that task and records the stop until explicitly resumed.
    - Observe live attempts with `hc ls` and `hc attach --observe <terminal>`. Cleanup requires a finished terminal with verified identity. Successful results need committed application. On active tasks only a matching applied repair releases a rejected attempt. On closed tasks failed and stopped terminals wait for all running attempts and pending or uncertain results to clear.
    - From a fresh client, read `runweld next <TASK_ID> --details --json`. For a blocker, inspect `runweld task status <TASK_ID> --details` and its logs before retrying. `runweld daemon status` shows pending notifications and next actions. The daemon deduplicates notices and retries failed native Herdr delivery.

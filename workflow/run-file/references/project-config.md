@@ -1,6 +1,6 @@
 # Factory installation and project onboarding
 
-Install [herdr-core (`hc`)](https://herdr.dev/core/), run `hc server start` and check for `hc` status `OK` with `runweld tools check`. Foreground and detached autonomous runs require local `hc`. One execution daemon starts automatically per `RUNWELD_STATE_DIR`.
+Install [herdr-core (`hc`)](https://herdr.dev/core/). Clean autonomous runs auto-start local `hc` when installed (or run `hc server start` and check `runweld tools check`). Foreground and detached runs require local `hc`, and one execution daemon starts automatically per `RUNWELD_STATE_DIR`.
 
 Use `runweld skills install` to refresh the agent guide and `runweld daemon status` to inspect the execution daemon.
 

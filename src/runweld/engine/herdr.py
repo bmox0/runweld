@@ -10,12 +10,16 @@ import re
 import shutil
 import socket
 import subprocess
+import time
 from typing import Any
 
 from runweld.errors import RunweldError
 from runweld.factory.models import TaskRef
 
 HERDR_SPACE = "runweld"
+_HC_START_TIMEOUT = 10.0
+_HC_READY_TIMEOUT = 3.0
+_HC_POLL_INTERVAL = 0.1
 _SAFE_NAME_RE = re.compile(r"[^a-z0-9-]+")
 _HERDR_PANE_RE = re.compile(r"^w\d+:p[A-Za-z0-9_-]+$")
 
@@ -104,6 +108,37 @@ def hc_status(hc_bin: str | None = None, *, herdr_bin: str | None = None) -> dic
         "core_id": core["id"] if running else "",
         "error": "" if running else error,
     }
+
+
+def ensure_hc_running(hc_bin: str | None = None) -> dict[str, Any]:
+    """Return local hc status, auto-starting the server when `hc` is installed but stopped."""
+    info = hc_status(hc_bin)
+    if info["server_running"] or not info["available"] or not info["path"]:
+        return info
+    path = str(info["path"])
+    proc = _run_bin(path, ["server", "start"], timeout=_HC_START_TIMEOUT)
+    if proc.returncode != 0:
+        recheck = hc_status(path)
+        if recheck["server_running"]:
+            return recheck
+        detail = (proc.stderr or proc.stdout or "").strip()[:400]
+        msg = f"`hc server start` failed (exit {proc.returncode})"
+        if detail:
+            msg = f"{msg}: {detail}"
+        return {**recheck, "error": msg}
+
+    deadline = time.monotonic() + _HC_READY_TIMEOUT
+    latest = hc_status(path)
+    while not latest["server_running"] and time.monotonic() < deadline:
+        time.sleep(_HC_POLL_INTERVAL)
+        latest = hc_status(path)
+    if latest["server_running"]:
+        return latest
+    detail = (proc.stderr or proc.stdout or "").strip()[:400]
+    msg = "local herdr-core did not become ready after `hc server start`"
+    if detail:
+        msg = f"{msg}: {detail}"
+    return {**latest, "error": msg}
 
 
 def herdr_terminal_name(task_ref: TaskRef) -> str:

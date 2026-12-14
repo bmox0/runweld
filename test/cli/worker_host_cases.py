@@ -538,6 +538,228 @@ async def isolated_hc_smoke(tmp, hc_bin):
         hc("server", "stop", "--json", check=False)
 
 
+async def hc_autostarts_on_clean_run_and_keeps_hc_status_readonly(tmp):
+    from runweld.engine.herdr import ensure_hc_running, hc_status
+    from runweld.engine.supervisor import require_hc
+
+    state_file = tmp / "hc-state.json"
+    calls_log = tmp / "hc-calls.log"
+    fake_hc = tmp / "controllable-hc"
+    fake_hc.write_text(f"""#!{sys.executable}
+import json, pathlib, sys, time
+
+state_path = pathlib.Path({str(state_file)!r})
+calls_path = pathlib.Path({str(calls_log)!r})
+args = sys.argv[1:]
+with calls_path.open("a", encoding="utf-8") as handle:
+    handle.write(" ".join(args) + "\\n")
+
+cfg = json.loads(state_path.read_text(encoding="utf-8"))
+if args[:2] == ["server", "status"]:
+    ready_at = cfg.get("ready_at", 0.0)
+    if cfg.get("running") and time.monotonic() >= ready_at:
+        print(json.dumps({{"core": {{"id": cfg.get("core_id", "autostart-core"), "name": "test-local"}}, "version": "0.1.23"}}))
+        sys.exit(0)
+    sys.exit(1)
+
+if args[:2] == ["server", "start"]:
+    mode = cfg.get("start_mode", "ok")
+    if mode == "fail":
+        print(cfg.get("start_stderr", "socket bind failed"), file=sys.stderr)
+        sys.exit(1)
+    if mode == "race":
+        cfg["running"] = True
+        cfg["ready_at"] = 0.0
+        state_path.write_text(json.dumps(cfg), encoding="utf-8")
+        print("already running", file=sys.stderr)
+        sys.exit(1)
+    cfg["running"] = True
+    cfg["ready_at"] = time.monotonic() + float(cfg.get("delay", 0.0))
+    state_path.write_text(json.dumps(cfg), encoding="utf-8")
+    sys.exit(0)
+
+sys.exit(2)
+""", encoding="utf-8")
+    fake_hc.chmod(0o700)
+
+    def set_state(**kwargs):
+        state_file.write_text(json.dumps(kwargs), encoding="utf-8")
+
+    def read_calls():
+        return calls_log.read_text(encoding="utf-8").splitlines() if calls_log.is_file() else []
+
+    previous = os.environ.get("RUNWELD_HC_BIN")
+    os.environ["RUNWELD_HC_BIN"] = str(fake_hc)
+    try:
+        # 1. hc_status() is strictly read-only when stopped
+        set_state(running=False, start_mode="ok", delay=0.15)
+        st = hc_status()
+        assert st["available"] is True and st["server_running"] is False, st
+        assert all(not line.startswith("server start") for line in read_calls()), read_calls()
+
+        # 2. ensure_hc_running() starts stopped hc and polls until ready
+        calls_log.unlink(missing_ok=True)
+        started = ensure_hc_running()
+        assert started["server_running"] is True and started["core_id"] == "autostart-core", started
+        calls = read_calls()
+        assert calls.count("server start") == 1, calls
+        assert calls.count("server status --json") >= 2, calls
+
+        # 3. Already running -> immediate return without calling server start again
+        calls_log.unlink(missing_ok=True)
+        again = ensure_hc_running()
+        assert again["server_running"] is True
+        assert read_calls() == ["server status --json"], read_calls()
+
+        # 4. Concurrent start race: server start exits 1 while another starter brought it up
+        set_state(running=False, start_mode="race", core_id="raced-core")
+        calls_log.unlink(missing_ok=True)
+        raced = ensure_hc_running()
+        assert raced["server_running"] is True and raced["core_id"] == "raced-core", raced
+        assert read_calls().count("server start") == 1
+
+        # 5. Failing server start surfaces actionable stderr detail in hc-unavailable
+        set_state(running=False, start_mode="fail", start_stderr="socket bind failed: permission denied")
+        calls_log.unlink(missing_ok=True)
+        try:
+            require_hc()
+        except RunweldError as exc:
+            assert exc.code == "hc-unavailable", exc
+            assert "socket bind failed: permission denied" in str(exc), exc
+        else:
+            raise AssertionError("failing hc server start did not raise hc-unavailable")
+
+        # 5b. server start exits 0 but server never becomes ready -> hc-unavailable after ready timeout
+        from runweld.engine import herdr as herdr_mod
+
+        set_state(running=False, start_mode="ok", delay=30.0)
+        calls_log.unlink(missing_ok=True)
+        with patch.object(herdr_mod, "_HC_READY_TIMEOUT", 0.05), patch.object(herdr_mod, "_HC_POLL_INTERVAL", 0.01):
+            try:
+                require_hc()
+            except RunweldError as exc:
+                assert exc.code == "hc-unavailable" and "did not become ready" in str(exc), exc
+            else:
+                raise AssertionError("unready hc server did not raise hc-unavailable")
+
+        # 6. Missing hc binary still raises hc-unavailable
+        try:
+            require_hc(str(tmp / "missing-hc"))
+        except RunweldError as exc:
+            assert exc.code == "hc-unavailable", exc
+        else:
+            raise AssertionError("missing hc binary did not raise hc-unavailable")
+    finally:
+        if previous is None:
+            os.environ.pop("RUNWELD_HC_BIN", None)
+        else:
+            os.environ["RUNWELD_HC_BIN"] = previous
+
+
+async def hc_autostart_blocked_when_unresolved_running_worker_exists(tmp):
+    from runweld.engine.runner import TaskOrchestrator
+    from runweld.engine.supervisor import has_unresolved_hc_worker, run_supervised, stop_daemon
+    from runweld.state.schema import initial_task_state
+    from runweld.state.store import sha256_text
+
+    init_state_env(tmp)
+    repo = make_repo(tmp)
+    db.register_factory("work", tmp)
+    project = db.register_project("work", "demo", repo)
+    task_dir = tmp / "task-guard"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    spec_text = "# Spec\n\n## Why\nTest.\n"
+    (task_dir / "spec.md").write_text(spec_text, encoding="utf-8")
+    head = git_run(["rev-parse", "HEAD"], cwd=repo)
+    executor = {"provider": "codex", "model": "fixture"}
+    state = initial_task_state(
+        task_id="guard-task", folder="guard-task", goal="Verify autostart guard", bug=False,
+        branch="main", base=head, worktree=str(repo),
+        run_config={"executors": {"primary": executor, "secondary": executor}, "finish": {"how": "ff-only"}},
+    )
+    state["stage"] = "spec"
+    state["spec"]["status"] = "checked"
+    state["spec"]["checked_digest"] = sha256_text(spec_text)
+    task = db.insert_task(project, task_id="guard-task", folder="guard-task", task_dir=task_dir, worktree=repo, state=state)
+
+    state_file = tmp / "hc-guard-state.json"
+    calls_log = tmp / "hc-guard-calls.log"
+    fake_hc = tmp / "guard-hc"
+    fake_hc.write_text(f"""#!{sys.executable}
+import json, pathlib, sys
+
+state_path = pathlib.Path({str(state_file)!r})
+calls_path = pathlib.Path({str(calls_log)!r})
+args = sys.argv[1:]
+with calls_path.open("a", encoding="utf-8") as handle:
+    handle.write(" ".join(args) + "\\n")
+
+cfg = json.loads(state_path.read_text(encoding="utf-8"))
+if args[:2] == ["server", "status"]:
+    if cfg.get("running"):
+        print(json.dumps({{"core": {{"id": "guard-core", "name": "test-local"}}, "version": "0.1.23"}}))
+        sys.exit(0)
+    sys.exit(1)
+if args[:2] == ["server", "start"]:
+    cfg["running"] = True
+    state_path.write_text(json.dumps(cfg), encoding="utf-8")
+    sys.exit(0)
+sys.exit(2)
+""", encoding="utf-8")
+    fake_hc.chmod(0o700)
+
+    def reset_hc(running=False):
+        state_file.write_text(json.dumps({"running": running}), encoding="utf-8")
+        calls_log.unlink(missing_ok=True)
+
+    def read_calls():
+        return calls_log.read_text(encoding="utf-8").splitlines() if calls_log.is_file() else []
+
+    previous = os.environ.get("RUNWELD_HC_BIN")
+    os.environ["RUNWELD_HC_BIN"] = str(fake_hc)
+    try:
+        # Insert an unresolved running hc worker reservation
+        attempt = db.insert_attempt(
+            task.pk, stage="spec", role="planner", subkey="spec-draft", provider="codex", status="running",
+            assignment={"version": 11, "schema": "planner_turn", "scope": "s", "subkey": "spec-draft", "before_head": head},
+        )
+        assert has_unresolved_hc_worker(task) is True
+
+        # 1. run_supervised MUST NOT auto-start hc while unresolved running reservation exists
+        reset_hc(running=False)
+        try:
+            run_supervised(task, detach=True)
+        except RunweldError as exc:
+            assert exc.code == "hc-unavailable", exc
+        else:
+            raise AssertionError("run_supervised auto-started hc despite unresolved running worker reservation")
+        assert "server start" not in read_calls(), read_calls()
+
+        # 2. drive_task MUST NOT auto-start hc while unresolved running reservation exists
+        reset_hc(running=False)
+        try:
+            await TaskOrchestrator().drive_task(task)
+        except RunweldError as exc:
+            assert exc.code == "hc-unavailable", exc
+        else:
+            raise AssertionError("drive_task auto-started hc despite unresolved running worker reservation")
+        assert "server start" not in read_calls(), read_calls()
+
+        # 3. Once the reservation is no longer running, a clean run auto-starts hc cleanly
+        db.finish_attempt(attempt["id"], status="stopped", error="stopped by user")
+        assert has_unresolved_hc_worker(task) is False
+        reset_hc(running=False)
+        res = run_supervised(task, detach=False)
+        assert res["ok"] is True and res["outcome"] == "waiting_human", res
+        assert read_calls().count("server start") == 1, read_calls()
+    finally:
+        stop_daemon()
+        if previous is None:
+            os.environ.pop("RUNWELD_HC_BIN", None)
+        else:
+            os.environ["RUNWELD_HC_BIN"] = previous
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--launch"]:
         asyncio.run(launch_for_smoke(Path(sys.argv[2]), sys.argv[3]))
@@ -546,7 +768,10 @@ if __name__ == "__main__":
             asyncio.run(isolated_hc_smoke(Path(directory).resolve(), sys.argv[2]))
     else:
         for case in (
-            hc_is_required_and_daemon_notifications_can_reach_herdr, saved_result_survives_reattachment,
+            hc_is_required_and_daemon_notifications_can_reach_herdr,
+            hc_autostarts_on_clean_run_and_keeps_hc_status_readonly,
+            hc_autostart_blocked_when_unresolved_running_worker_exists,
+            saved_result_survives_reattachment,
             lost_ack_and_live_reattachment_use_one_provider,
             uncertainty_cleans_requests_and_never_retries, provider_inactivity_and_unavailable_host_preserve_reservation,
             abandoned_launch_removes_private_request_at_timeout, maintenance_expires_abandoned_requests_with_hc_offline,

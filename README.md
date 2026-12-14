@@ -35,7 +35,7 @@ Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and ev
 
 ## Quick start
 
-Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Both foreground and detached autonomous execution require running local herdr-core (`hc`). [Install herdr-core](https://herdr.dev/core/), run `hc server start` and check that `runweld tools check` shows `hc` as `OK` after installing Runweld.
+Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Both foreground and detached autonomous execution require local herdr-core (`hc`). [Install herdr-core](https://herdr.dev/core/) — clean runs start `hc` automatically when installed (or run `hc server start` and check `runweld tools check`).
 
 ### 1. Install Runweld and the `/runweld` skill
 

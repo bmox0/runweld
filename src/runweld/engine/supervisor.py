@@ -20,7 +20,7 @@ import time
 import traceback
 from typing import Any
 
-from runweld.engine.herdr import find_hc, find_herdr, hc_status, hc_stop_terminal, notify_herdr
+from runweld.engine.herdr import ensure_hc_running, find_hc, find_herdr, hc_status, hc_stop_terminal, notify_herdr
 from runweld.engine.status import (
     pending_run_inspection, queue_run_notice, read_run_status, read_run_status_record, record_run_failure,
     recover_waiting_notice, run_inspection, run_log_path, write_run_status,
@@ -35,13 +35,27 @@ from runweld.state.schema import utc_now
 from runweld.state.store import atomic_write_text, load_state, read_direct_bytes, resolve_task_ref, sha256_text, task_worktree_path
 
 
-def require_hc(hc_bin: str | None = None) -> str:
-    info = hc_status(hc_bin)
+def has_unresolved_hc_worker(task_ref: TaskRef) -> bool:
+    """Return True when the task has an unresolved running hc worker reservation."""
+    return any(
+        a["status"] == "running" and bool(a.get("assignment_json"))
+        for a in db.list_attempts(task_ref.pk)
+    )
+
+
+def require_hc(hc_bin: str | None = None, *, allow_autostart: bool = True) -> str:
+    info = ensure_hc_running(hc_bin) if allow_autostart else hc_status(hc_bin)
     if info.get("backend") != "hc" or not info.get("server_running") or not info.get("path"):
         detail = info.get("error") or "local hc server is unavailable"
+        hint = (
+            "check `hc server status` and inspect the reserved attempt before resuming"
+            if not allow_autostart
+            else "install hc (https://herdr.dev/core/) or run `hc server start`, then rerun the command"
+        )
         raise RunweldError(
-            "hc-unavailable", f"Autonomous execution requires running local herdr-core (hc): {detail}",
-            "install hc and start its local server, then rerun the command",
+            "hc-unavailable",
+            f"Autonomous execution requires running local herdr-core (hc): {detail}",
+            hint,
         )
     return str(info["path"])
 
@@ -327,7 +341,11 @@ def run_supervised(
             **_base_result(task_ref, detach=False),
             "ok": False, "outcome": st["status"], "error": f"task is `{st['status']}`",
         }
-    host = require_hc(hc_bin) if st["stage"] in ("spec", "plan", "build", "review", "judge") else find_hc(hc_bin)
+    host = (
+        require_hc(hc_bin, allow_autostart=not has_unresolved_hc_worker(task_ref))
+        if st["stage"] in ("spec", "plan", "build", "review", "judge")
+        else find_hc(hc_bin)
+    )
     notifier = find_herdr()
     binaries = dict(runner_bins or {})
     for name in DEFAULT_REGISTRY.list_names():

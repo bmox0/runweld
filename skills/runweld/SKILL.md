@@ -15,7 +15,7 @@ This skill is the thin operating contract between your native AI terminal, the h
 2. **Zero target-repo footprint.** Never create Runweld files, configs, drafts, `.runweld/`, or `.gitignore` edits inside the target repository. Factory files live under `<factories_root>/<factory>/` and task/worktree files live under `$RUNWELD_STATE_DIR`. Only product code and product docs (`docs/spec/`, `CONTEXT.md`, `docs/adr/`) belong inside the task worktree.
 3. **Session-switch durability.** Never rely on chat history alone. Persist every clarifying question (including the `--context` proposal and `--option` choices shown to the human), human answer, settled agreement, prototype artifact, trade-off decision, and handoff into Runweld immediately (`runweld clarify save`, `runweld prototype save`, `runweld build decision`, `runweld handoff`). Never store bare `"yes"` / `"да"` as a standalone answer — always store the concrete settled decision with self-contained `--context` (and optional verbatim `--words`). Any fresh native session must be able to run `runweld next [TASK_ID] --details --json` and restore 100% of context.
 4. **Never bypass human gates.** Never fabricate approval or skip a checkpoint. Capture the human's actual name and words (`--by`, `--words`) on every approval or skip, and pass the exact live `--revision` hash when approving `plan` or `human-gate`.
-5. **Delegate autonomous stages to the Engine.** Do not manually draft `spec.md`, author `plan.md`, or run build/review/judge phases unless the human explicitly asks. Use `--detach` to submit through the local Runweld daemon. Foreground and detached requests require running local `hc`.
+5. **Delegate autonomous stages to the Engine.** Do not manually draft `spec.md`, author `plan.md`, or run build/review/judge phases unless the human explicitly asks. Use `--detach` to submit through the local Runweld daemon. Foreground and detached requests require local `hc` (started automatically on clean runs when installed; tasks with an unresolved running worker fail closed if `hc` is stopped).
 6. **Read-only dashboard.** `runweld ui` is strictly read-only. Share its link (`context.dashboard_url` or `runweld ui status --json`) so the human can inspect status, HTML prototypes, diffs, review guides, and E2E screenshots; execute all state transitions from the terminal.
 
 ---
@@ -27,7 +27,7 @@ This skill is the thin operating contract between your native AI terminal, the h
 Zero target-repo footprint. Stay strictly within Runweld's public CLI (never read Runweld installation source files). Execute from the target Git repository root:
 
 1. **Discover Runweld capabilities & existing setup:**
-   - Check `herdr.server_running` in `runweld tools check --json` for local `hc`. For autonomous execution, install herdr-core and run `hc server start`. [Official installation](https://herdr.dev/core/)
+   - Check `herdr` in `runweld tools check --json` for local `hc`. For autonomous execution, install herdr-core ([official installation](https://herdr.dev/core/)); clean runs auto-start `hc` when installed, or run `hc server start` manually.
    - `runweld factory list --json`
    - `runweld project schema --json` (authoritative fields for `project.toml`/`run.toml`, `RUNWELD_PORT` & `RUNWELD_DATA_DIR`, `.env` copying, APFS CoW `node_modules`, and `checks.build` semantics)
    - For web or Electron UI apps: `runweld review verify browser help` (always prefer Runweld's built-in `runweld review verify browser` CDP driver — including `attach <port>` for Electron — over external `tab` binaries).

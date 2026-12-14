@@ -428,18 +428,33 @@ def cmd_update(args: Any) -> int:
         raise RunweldError("missing-installer", f"{install_sh} not found")
 
     no_restart = bool(getattr(args, "no_restart", False))
-    was_running = False
+    ui_was_running = False
     ui_port: int | None = None
+    exec_daemon_was_running = False
     if not no_restart:
         try:
-            from runweld.ui.daemon import daemon_status
+            from runweld.ui.daemon import daemon_status as ui_daemon_status
 
-            st = daemon_status()
+            st = ui_daemon_status()
             if st.get("running"):
-                was_running = True
+                ui_was_running = True
                 ui_port = int(st["port"]) if st.get("port") else None
         except (OSError, RunweldError, ValueError):
-            was_running = False
+            ui_was_running = False
+        try:
+            from runweld.engine.supervisor import daemon_status as exec_daemon_status
+
+            exec_daemon_was_running = bool(exec_daemon_status().get("running"))
+        except (OSError, RunweldError, ValueError):
+            exec_daemon_was_running = False
+
+    managed_skills: list[str] = []
+    try:
+        from runweld.cli.commands.skills import list_installed_managed_targets
+
+        managed_skills = list_installed_managed_targets()
+    except (OSError, RunweldError, ValueError):
+        managed_skills = []
 
     prefix_arg = getattr(args, "prefix", None)
     cmd = ["bash", str(install_sh)]
@@ -449,19 +464,42 @@ def cmd_update(args: Any) -> int:
     if proc.returncode != 0:
         return proc.returncode
 
-    if was_running and not no_restart:
-        from runweld.ui.daemon import stop_daemon
+    prefix_dir = Path(prefix_arg).expanduser().resolve() if prefix_arg else (Path.home() / ".local")
+    launcher = prefix_dir / "bin" / "runweld"
+    exe = str(launcher) if launcher.is_file() else (shutil.which("runweld") or str(launcher))
 
-        stop_daemon()
-        prefix_dir = Path(prefix_arg).expanduser().resolve() if prefix_arg else (Path.home() / ".local")
-        launcher = prefix_dir / "bin" / "runweld"
-        exe = str(launcher) if launcher.is_file() else (shutil.which("runweld") or str(launcher))
+    if managed_skills:
+        skills_cmd = [exe, "skills", "install"]
+        for target in managed_skills:
+            skills_cmd.extend(["--target", target])
+        sproc = subprocess.run(skills_cmd, check=False)
+        if sproc.returncode != 0:
+            return sproc.returncode
+
+    if ui_was_running and not no_restart:
+        from runweld.ui.daemon import stop_daemon as stop_ui_daemon
+
+        stop_ui_daemon()
         restart_cmd = [exe, "ui", "start"]
         if ui_port:
             restart_cmd.extend(["--port", str(ui_port)])
         rproc = subprocess.run(restart_cmd, check=False)
         if rproc.returncode != 0:
             return rproc.returncode
+
+    if exec_daemon_was_running and not no_restart:
+        from runweld.engine.supervisor import stop_daemon as stop_exec_daemon
+
+        stopped = stop_exec_daemon()
+        if isinstance(stopped, dict) and stopped.get("running"):
+            raise RunweldError(
+                "daemon-stop-failed",
+                "The running execution daemon did not stop during `runweld update`",
+                "run `runweld daemon stop` and then `runweld daemon start` manually",
+            )
+        dproc = subprocess.run([exe, "daemon", "start"], check=False)
+        if dproc.returncode != 0:
+            return dproc.returncode
 
     return 0
 

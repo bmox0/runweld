@@ -648,12 +648,27 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     assert fin9["status"] == "merged"
 
     # ------------------------------------------------------------------
-    # 10. `runweld update` auto-restarts a running UI daemon on the same port
-    #     (and respects `--no-restart`)
+    # 10. `runweld update` refreshes already-installed managed skills and
+    #     auto-restarts running UI + execution daemons (respecting `--no-restart`)
     # ------------------------------------------------------------------
     from types import SimpleNamespace
     from unittest.mock import patch
     from runweld.cli.commands.base import cmd_update
+
+    upd_home = tmp / "upd-home"
+    upd_home.mkdir()
+    # Managed targets: agents + agy (both have SKILL.md AND .runweld-skill.json)
+    for rel_skill in (".agents/skills/runweld", ".gemini/config/skills/runweld"):
+        sdir_skill = upd_home / rel_skill
+        sdir_skill.mkdir(parents=True, exist_ok=True)
+        (sdir_skill / "SKILL.md").write_text("# old skill\n", encoding="utf-8")
+        (sdir_skill / ".runweld-skill.json").write_text(json.dumps({"skill": "runweld", "version": "0.0.1"}), encoding="utf-8")
+    # Unmanaged skill target: claude has SKILL.md but NO .runweld-skill.json marker -> MUST stay untouched
+    unmanaged_claude = upd_home / ".claude" / "skills" / "runweld"
+    unmanaged_claude.mkdir(parents=True, exist_ok=True)
+    (unmanaged_claude / "SKILL.md").write_text("# custom user skill\n", encoding="utf-8")
+    # Detected client directory without skill installed: codex -> MUST NOT be installed
+    (upd_home / ".codex").mkdir(parents=True, exist_ok=True)
 
     calls = []
     def fake_subproc_run(cmd, check=False):
@@ -661,23 +676,86 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
         return SimpleNamespace(returncode=0)
 
     stopped = []
+    env_upd = {k: v for k, v in os.environ.items() if k != "CODEX_HOME"}
+    env_upd["HOME"] = str(upd_home)
     with (
+        patch.dict(os.environ, env_upd, clear=True),
         patch("runweld.ui.daemon.daemon_status", return_value={"running": True, "port": 7456}),
-        patch("runweld.ui.daemon.stop_daemon", side_effect=lambda: stopped.append(True)),
+        patch("runweld.ui.daemon.stop_daemon", side_effect=lambda: stopped.append("ui")),
+        patch("runweld.engine.supervisor.daemon_status", return_value={"running": True, "pid": 99999}),
+        patch("runweld.engine.supervisor.stop_daemon", side_effect=lambda: stopped.append("exec") or {"running": False, "pid": None}),
         patch("runweld.cli.commands.base.subprocess.run", side_effect=fake_subproc_run),
     ):
         rc = cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=False))
         assert rc == 0
-        assert len(stopped) == 1
-        assert len(calls) == 2
+        assert stopped == ["ui", "exec"], stopped
+        assert len(calls) == 4, calls
         assert calls[0][0] == "bash" and calls[0][1].endswith("install.sh")
         assert "--prefix" in calls[0]
-        assert calls[1][1:] == ["ui", "start", "--port", "7456"], calls[1]
+        assert calls[1][1:] == ["skills", "install", "--target", "agents", "--target", "agy"], calls[1]
+        assert calls[2][1:] == ["ui", "start", "--port", "7456"], calls[2]
+        assert calls[3][1:] == ["daemon", "start"], calls[3]
 
+        # `--no-restart` skips UI and execution daemon restarts but still refreshes managed skills
         calls.clear()
         stopped.clear()
         rc2 = cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=True))
-        assert rc2 == 0 and stopped == [] and len(calls) == 1
+        assert rc2 == 0 and stopped == [], (rc2, stopped)
+        assert len(calls) == 2, calls
+        assert calls[0][0] == "bash" and calls[0][1].endswith("install.sh")
+        assert calls[1][1:] == ["skills", "install", "--target", "agents", "--target", "agy"], calls[1]
+
+    # When daemons are stopped and no managed skills exist, only `install.sh` runs
+    empty_home = tmp / "upd-empty-home"
+    empty_home.mkdir()
+    env_empty = {**env_upd, "HOME": str(empty_home)}
+    calls.clear()
+    stopped.clear()
+    with (
+        patch.dict(os.environ, env_empty, clear=True),
+        patch("runweld.ui.daemon.daemon_status", return_value={"running": False, "port": None}),
+        patch("runweld.ui.daemon.stop_daemon", side_effect=lambda: stopped.append("ui")),
+        patch("runweld.engine.supervisor.daemon_status", return_value={"running": False, "pid": None}),
+        patch("runweld.engine.supervisor.stop_daemon", side_effect=lambda: stopped.append("exec")),
+        patch("runweld.cli.commands.base.subprocess.run", side_effect=fake_subproc_run),
+    ):
+        rc3 = cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=False))
+        assert rc3 == 0 and stopped == [] and len(calls) == 1, (rc3, stopped, calls)
+
+    # Non-zero exit from skills refresh aborts before daemon restarts
+    calls.clear()
+    stopped.clear()
+    def fail_on_skills(cmd, check=False):
+        calls.append(list(cmd))
+        return SimpleNamespace(returncode=2 if len(cmd) > 1 and cmd[1] == "skills" else 0)
+
+    with (
+        patch.dict(os.environ, env_upd, clear=True),
+        patch("runweld.ui.daemon.daemon_status", return_value={"running": True, "port": 7456}),
+        patch("runweld.ui.daemon.stop_daemon", side_effect=lambda: stopped.append("ui")),
+        patch("runweld.engine.supervisor.daemon_status", return_value={"running": True, "pid": 99999}),
+        patch("runweld.engine.supervisor.stop_daemon", side_effect=lambda: stopped.append("exec")),
+        patch("runweld.cli.commands.base.subprocess.run", side_effect=fail_on_skills),
+    ):
+        rc4 = cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=False))
+        assert rc4 == 2 and stopped == [] and len(calls) == 2, (rc4, stopped, calls)
+
+    # If the old execution daemon refuses to stop, fail loudly instead of silently keeping it
+    calls.clear()
+    with (
+        patch.dict(os.environ, env_empty, clear=True),
+        patch("runweld.ui.daemon.daemon_status", return_value={"running": False, "port": None}),
+        patch("runweld.engine.supervisor.daemon_status", return_value={"running": True, "pid": 99999}),
+        patch("runweld.engine.supervisor.stop_daemon", return_value={"running": True, "pid": 99999}),
+        patch("runweld.cli.commands.base.subprocess.run", side_effect=fake_subproc_run),
+    ):
+        try:
+            cmd_update(SimpleNamespace(prefix=str(tmp / "pfx"), no_restart=False))
+        except RunweldError as exc:
+            assert exc.code == "daemon-stop-failed", exc
+        else:
+            raise AssertionError("update did not fail when execution daemon stayed running")
+        assert len(calls) == 1, calls
 
     # ------------------------------------------------------------------
     # 11. UI Independence: starting & shutting down the read-only UI server

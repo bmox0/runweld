@@ -4,7 +4,7 @@ About: CLI installation, updates, factory repositories, project onboarding, and 
 
 ## published-install
 
-By default, the installer (`install.sh`) and CLI updater (`runweld update`) install an exact published stable release into `~/.local/lib/runweld/` and write the launcher to `~/.local/bin/runweld`. The updater restarts a running `runweld ui` daemon unless `--no-restart` is passed. The execution daemon has a separate lifecycle. A local checkout installs with `./scripts/install-runweld`. Failed lookups or corrupted downloads leave any existing installation intact.
+By default, the installer (`install.sh`) and CLI updater (`runweld update`) install an exact published stable release into `~/.local/lib/runweld/` and write the launcher to `~/.local/bin/runweld`. After a successful update, `runweld update` refreshes already-installed Runweld-managed `/runweld` skill targets (leaving unmanaged or uninstalled targets untouched) and restarts running `runweld ui` (on the same port) and execution daemon processes (leaving live `hc` workers running) unless `--no-restart` is passed; stopped daemons stay stopped. A local checkout installs with `./scripts/install-runweld`. Failed lookups or corrupted downloads leave any existing installation intact.
 Why: Reproducible installs ensure operators and servers run the exact same CLI code, prompts, and guides.
 Done: Install against a fixture release index containing an unpublished branch, a prerelease, and a stable release; verify both fresh install and `runweld update` select the stable release and preserve the prior install when a download fails.
 
@@ -47,7 +47,7 @@ Done: Compare both help forms across the command tree, including `daemon start|s
 
 ## execution-host
 
-Runweld requires a running local herdr-core (`hc`) for autonomous execution. Both foreground and detached requests use it. A missing or unreachable host produces an actionable error before dispatch. There is no fallback to native Herdr panes or direct execution.
+Runweld requires local herdr-core (`hc`) for autonomous execution. Both foreground and detached requests use it. When `hc` is installed and stopped, clean runs auto-start it before dispatch; tasks with an unresolved running worker reservation fail closed rather than starting a fresh server. A missing or unreachable host produces an actionable error before dispatch. There is no fallback to native Herdr panes or direct execution.
 
 One persistent local Runweld daemon per `RUNWELD_STATE_DIR` holds an exclusive `flock` independently of the UI. `runweld daemon start|stop|status` manages its lifecycle. Any autonomous request starts it when needed and records authorized run intent before dispatch. Stopping or restarting the daemon leaves live `hc` agents running.
 Why: Operators need the same supervision and recovery guarantees for every launch.

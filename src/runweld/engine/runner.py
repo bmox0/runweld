@@ -2801,7 +2801,7 @@ class TaskOrchestrator:
             acknowledged_legacy_attempt_ids, inspection_command, pending_run_inspection, read_run_status_record,
             record_run_failure, record_run_waiting, run_log_path, run_step_checkpoint, write_run_status,
         )
-        from runweld.engine.supervisor import require_hc
+        from runweld.engine.supervisor import has_unresolved_hc_worker, require_hc
         from runweld.engine.worker import worker_result_path
 
         uid = task_ref.full_id
@@ -2812,7 +2812,7 @@ class TaskOrchestrator:
 
         st0 = load_state(task_ref)
         if st0["status"] == "active" and st0["stage"] in ("spec", "plan", "build", "review", "judge"):
-            require_hc()
+            require_hc(allow_autostart=not has_unresolved_hc_worker(task_ref))
         pending_clear = bool(clear_blocker)
         with db.transaction():
             st0 = load_state(task_ref)

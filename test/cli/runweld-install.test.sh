@@ -161,5 +161,72 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         run_cli(["ui", "stop"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
 
+    # End-to-end `runweld update` refreshes already-installed managed skills & restarts running execution daemon
+    upd_home = tmp / "upd-home"
+    upd_home.mkdir()
+    upd_env = {"HOME": str(upd_home), "CODEX_HOME": ""}
+    # Install managed skills only for agents + agy
+    run_cli(
+        ["skills", "install", "--target", "agents", "--target", "agy", "--json"],
+        cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True,
+    )
+    # Downgrade managed targets to verify update refreshes them
+    bundled_skill = (REPO_ROOT / "skills" / "runweld" / "SKILL.md").read_text(encoding="utf-8")
+    for managed_dir in (upd_home / ".agents/skills/runweld", upd_home / ".gemini/config/skills/runweld"):
+        (managed_dir / "SKILL.md").write_text("# stale skill\n", encoding="utf-8")
+        (managed_dir / ".runweld-skill.json").write_text(json.dumps({"skill": "runweld", "version": "0.0.1"}), encoding="utf-8")
+    # Unmanaged custom skill in claude (no .runweld-skill.json) + empty .codex dir
+    custom_claude = upd_home / ".claude/skills/runweld"
+    custom_claude.mkdir(parents=True, exist_ok=True)
+    (custom_claude / "SKILL.md").write_text("# custom unmanaged skill\n", encoding="utf-8")
+    (upd_home / ".codex").mkdir(parents=True, exist_ok=True)
+
+    def patch_local_installer():
+        cur_id = (prefix / "lib" / "runweld" / "current").read_text(encoding="utf-8").strip()
+        cur_installer = prefix / "lib" / "runweld" / "releases" / cur_id / "install.sh"
+        cur_installer.write_text(
+            f"#!/usr/bin/env bash\nset -euo pipefail\nexec {str(REPO_ROOT / 'scripts' / 'install-runweld')!r} \"$@\"\n",
+            encoding="utf-8",
+        )
+        cur_installer.chmod(0o755)
+
+    try:
+        # Start execution daemon before update
+        d_before = json.loads(run_cli(["daemon", "start", "--json"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True).stdout)
+        assert d_before["running"] is True and isinstance(d_before["pid"], int), d_before
+        old_daemon_pid = d_before["pid"]
+
+        patch_local_installer()
+        run_cli(["update", "--prefix", str(prefix)], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True)
+
+        # Managed targets refreshed to current bundled SKILL.md and VERSION
+        for managed_dir in (upd_home / ".agents/skills/runweld", upd_home / ".gemini/config/skills/runweld"):
+            assert (managed_dir / "SKILL.md").read_text(encoding="utf-8") == bundled_skill
+            marker = json.loads((managed_dir / ".runweld-skill.json").read_text(encoding="utf-8"))
+            assert marker["version"] == version, marker
+        # Unmanaged and uninstalled targets left untouched
+        assert (custom_claude / "SKILL.md").read_text(encoding="utf-8") == "# custom unmanaged skill\n"
+        assert not (custom_claude / ".runweld-skill.json").exists()
+        assert not (upd_home / ".codex/skills/runweld/SKILL.md").exists()
+        assert not (upd_home / ".config/opencode/skills/runweld/SKILL.md").exists()
+        # Execution daemon restarted with a new PID
+        d_after = json.loads(run_cli(["daemon", "status", "--json"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True).stdout)
+        assert d_after["running"] is True and d_after["pid"] != old_daemon_pid, (old_daemon_pid, d_after)
+
+        # `--no-restart` keeps the execution daemon PID unchanged
+        patch_local_installer()
+        run_cli(["update", "--prefix", str(prefix), "--no-restart"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True)
+        d_same = json.loads(run_cli(["daemon", "status", "--json"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True).stdout)
+        assert d_same["running"] is True and d_same["pid"] == d_after["pid"], (d_after, d_same)
+
+        # Stopped execution daemon stays stopped across update
+        run_cli(["daemon", "stop", "--json"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True)
+        patch_local_installer()
+        run_cli(["update", "--prefix", str(prefix)], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True)
+        d_stopped = json.loads(run_cli(["daemon", "status", "--json"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True).stdout)
+        assert d_stopped["running"] is False, d_stopped
+    finally:
+        run_cli(["daemon", "stop"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=False)
+
 print("ok")
 PY

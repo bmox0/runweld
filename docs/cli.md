@@ -101,7 +101,7 @@ One execution daemon holds an exclusive lock per `RUNWELD_STATE_DIR` and coordin
 
 ### `run`
 
-Autonomous execution requires a running local herdr-core (`hc`). Install it, run `hc server start`, and confirm it is reachable with `runweld tools check`. Both foreground and detached requests use the same host. Native Herdr is optional for notifications. Autonomous execution has no fallback host. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)
+Autonomous execution requires local herdr-core (`hc`). Install it and verify availability with `runweld tools check` — clean autonomous runs start `hc` automatically when installed (or run `hc server start` manually). If a task already has an unresolved running worker reservation while `hc` is stopped, Runweld fails closed instead of starting a fresh server so a crashed host is never masked. Both foreground and detached requests use the same host. Native Herdr is optional for notifications. Autonomous execution has no fallback host. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)
 
 - `runweld run [TASK_ID] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task.
   - `--detach` — return after a confirmed worker start (`started`) or an immediate outcome (`finished_immediately` on success). Without it, the client waits for the outcome. A client disconnect leaves the request with the daemon.
@@ -172,7 +172,7 @@ Clean up expired ephemeral task artifacts:
 
 Update the installed CLI:
 
-- `runweld update [--prefix DIR] [--no-restart]` — install the latest published stable Runweld release and automatically restart a running `runweld ui` daemon on the same port (pass `--no-restart` to keep the running daemon untouched).
+- `runweld update [--prefix DIR] [--no-restart]` — install the latest published stable Runweld release, automatically refresh already-installed Runweld-managed `/runweld` skill targets (leaving unmanaged or uninstalled targets untouched), and restart running `runweld ui` (on the same port) and `runweld daemon` processes (leaving live `hc` workers running; pass `--no-restart` to keep running daemons untouched).
 
 ---
 
@@ -372,8 +372,6 @@ Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTT
 
 ## Update the CLI
 
-1. Check `runweld task list --all-projects` in each state directory. Let live runs finish or stop individual tasks with `runweld stop <project>/<task_id>` and confirm their status. A live worker retains ownership of its worktree.
-2. Run `runweld daemon stop` to pause coordination. Live `hc` workers continue running.
-3. Run `runweld update` to install the latest stable release. The updater restarts a running dashboard by default. To install from a local source checkout, run `./scripts/install-runweld`.
-4. Refresh the agent guide with `runweld skills install` and check `runweld skills status`. Start local herdr-core with `hc server start` and verify it with `runweld tools check`.
-5. Run `runweld daemon start` in each state directory to reconcile authorized work. Check `runweld daemon status` for pending notifications and `runweld next [TASK_ID] --details` for the current checkpoint. Explicitly stopped tasks stay stopped until resumed.
+1. Run `runweld update` to install the latest published stable release. It automatically refreshes already-installed Runweld-managed `/runweld` skill targets (leaving unmanaged or uninstalled targets untouched) and restarts running `runweld ui` (on the same port) and `runweld daemon` processes while leaving live `hc` workers running. Stopped daemons stay stopped, and `--no-restart` skips daemon restarts.
+2. To install from a local source checkout instead, run `./scripts/install-runweld`, then refresh skills with `runweld skills install` and restart any running `runweld ui` or `runweld daemon`.
+3. If you manage multiple `RUNWELD_STATE_DIR` directories, run `runweld daemon stop && runweld daemon start` in any other state directories that run their own daemon. Check `runweld daemon status`, `runweld skills status`, and `runweld tools check` to verify everything is healthy.
