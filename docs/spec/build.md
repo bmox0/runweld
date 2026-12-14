@@ -50,9 +50,9 @@ Done: Create a `Gate: small` plan with a nonmanual Done case, modify a file outs
 
 ## checks-and-review-first
 
-Every review cycle runs the union of `[checks].full` and `[checks].required` bound to exact HEAD alongside independent code review (primary executor on the first review of a range; secondary on targeted rechecks). In autonomous `runweld run`, full checks and code review run and fix any defects before dispatching the E2E verifier on the clean revision, avoiding wasted E2E runs on broken code.
+Every review cycle runs the union of `[checks].full` and `[checks].required` bound to exact HEAD alongside independent code review. By default the initial review in cycle 1 uses primary, including on a small gate. Rechecks after a fix and reviews in later cycles use secondary. A reviewer override takes precedence. In autonomous `runweld run`, checks and review precede E2E verification. The Engine addresses eligible failures within the fix budget before dispatching the verifier.
 Why: Running fast checks and code review first catches defects immediately and keeps E2E verification focused on a green build.
-Done: Drive a `normal` gate task through `review`; verify full and required checks plus primary code review complete before E2E verification runs on the clean commit, and verify changing HEAD invalidates prior check and review coverage.
+Done: Drive a normal gate through review. Verify full and required checks and the initial primary review precede E2E verification. Change HEAD and confirm earlier check and review coverage no longer suffices. Verify secondary handles the fix recheck and a subsequent feedback cycle unless the reviewer role overrides the default.
 
 ## findings-and-bounded-fixes
 

@@ -4,7 +4,9 @@ Runweld dispatches agent roles (`planner`, `prototyper`, `implementer`, `reviewe
 
 Adding another provider (for example `claude`, `gemini`, or a custom internal CLI) requires one module and one registration line.
 
-For autonomous execution, Runweld starts each attempt in a local `hc` terminal. The runner owns the provider subprocess and its structured events and result. Advertise `supports_resume` only if the runner can pass the supplied `req.resume_session` to the provider with the current request and permissions. Runweld selects compatible sessions within each task's implementation scopes.
+For autonomous execution, the Runweld daemon supervises a worker in a separate local `hc` terminal per agent attempt. The runner owns the provider subprocess. Stream structured events so the worker log reflects provider activity. Return the final result to the worker. The Engine validates and applies it, including after a restart.
+
+Advertise `supports_resume` only if the adapter can continue the exact `req.resume_session` with the current prompt and permissions. For providers with optional persistence, honor `req.persist_session` on a fresh invocation. Return the provider session ID in `RunResult`. Never pick a recent conversation based on the working directory. Parallel phases can share a worktree. See the [Codex example](../references/CODEX.md) and [session rules](../references/SESSIONS.md).
 
 ## 1. Implement `BaseRunner`
 
@@ -71,4 +73,4 @@ def build_default_registry() -> RunnerRegistry:
 
 1. Run `runweld tools check` to confirm the binary and version are discovered.
 2. Assign the provider in `factory.toml`, `project.toml`, or `<task>/run.toml` (either under `[executors.primary]`/`[executors.secondary]` or a role override like `[executors.reviewer]`).
-3. Test with `runweld tools test mycli --model <model>` and add an offline stub test alongside `test/cli/stage2-runners.test.sh`.
+3. Add offline tests alongside `test/cli/stage2-runners.test.sh` for fresh, resumed and read-only requests, cancellation and event delivery. To make a live read-only request, use `runweld tools test mycli --model <model>`. This probes the runner directly. Autonomous tasks also require `hc`.

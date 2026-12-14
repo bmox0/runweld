@@ -1,4 +1,4 @@
-"""Strict 25-branch CLI parser (16 base + 9 stages)."""
+"""Parser for base commands and the nine workflow stages."""
 
 from __future__ import annotations
 
@@ -71,8 +71,7 @@ def build_parser() -> TreeParser:
     top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
 
     # =========================================================================
-    # 16 BASE COMMANDS: help, factory, project, next, task, profile, ui, run,
-    #                   stop, tools, skills, approve, skip, handoff, prune, update
+    # Base commands
     # =========================================================================
 
     # 1. help
@@ -159,9 +158,9 @@ Examples:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
   # 1. Inspect checks and factory defaults in a Git checkout (read-only):
-  runweld project onboard --check
+  runweld project onboard --factory personal --check
 
-  # 2. Onboard the checkout into a factory (writes ONLY to <factory>/projects/<slug>/project.toml):
+  # 2. Register the checkout and store project settings in the factory:
   runweld project onboard --factory personal --finish-how ff-only --finish-target main
 
   # 3. On another machine, link a checkout to an existing project.toml (auto-matches git remote):
@@ -181,7 +180,7 @@ Examples:
         help="inspect (--check) or onboard current Git repo into a factory",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
-  runweld project onboard --check
+  runweld project onboard --factory personal --check
   runweld project onboard --factory work --phase-check "npm run lint" --full-check "npm test"
   runweld project onboard --factory personal --port --data-dir --finish-how merge-request --finish-target main""",
     )
@@ -302,7 +301,7 @@ Examples:
     p_ts.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--profile", default=None, help="Executor profile name from factory.toml")
     p_ts.add_argument("--auto", action="store_true", help="immediately invoke the engine router after creating the task")
-    p_ts.add_argument("--detach", action="store_true", help="with --auto, submit the run to the local supervisor without waiting")
+    p_ts.add_argument("--detach", action="store_true", help="with --auto, return after a confirmed start or immediate outcome")
     p_ts.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_executor_flags(p_ts)
     _add_json(p_ts)
@@ -405,14 +404,14 @@ Examples:
     # 7. ui (global multi-project desktop dashboard daemon)
     p_ui = top.add_parser(
         "ui",
-        help="global multi-project interactive dashboard daemon (127.0.0.1)",
+        help="global read-only dashboard daemon (127.0.0.1)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
   runweld ui                         # start daemon if needed and open Runweld UI
   runweld ui open my-task            # deep-link to a task in the current or specified project
   runweld ui start --port 7340       # start background daemon explicitly
   runweld ui status                  # check daemon URL, PID, and project/task counts
-  runweld ui stop                    # stop background daemon
+  runweld ui stop                    # stop only the dashboard, leaving execution alone
   runweld ui serve --port 7340       # run foreground server (e.g. for launchd/systemd)""",
     )
     p_ui.add_argument("--port", type=int, help="local loopback port (default: 7340)")
@@ -447,30 +446,47 @@ Examples:
     p_ui_op.set_defaults(handler=cmd_ui)
 
     # 8. run (autonomous engine across the full task lifecycle until the next human gate)
-    p_run = top.add_parser("run", help="autonomously drive a task through the workflow until the next human gate")
+    p_run = top.add_parser(
+        "run",
+        help="drive autonomous work to the next checkpoint or blocker",
+        description="Foreground and detached runs require running local herdr-core (hc). "
+                    "The execution daemon starts automatically. Closing the client leaves work running.",
+        epilog="Inspect an interrupted step with `runweld task status [TASK_ID] --details` and "
+               "`runweld next [TASK_ID] --details`. Check the log and worktree before acknowledging "
+               "needs_inspection. Approvals, live workers and round limits still guard resumption.",
+    )
     _add_opt_id(p_run)
     p_run.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
     p_run.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
-    p_run.add_argument("--detach", action="store_true", help="submit to the local supervisor without waiting (requires running hc)")
-    p_run.add_argument("--grant-round", action="store_true", help="explicitly grant +1 extra auto-round when paused at max_auto_rounds")
-    p_run.add_argument("--clear-blocker", action="store_true", help="explicitly clear a non-round build blocker and resume")
+    p_run.add_argument("--detach", action="store_true", help="return after a confirmed start or immediate outcome")
+    p_run.add_argument("--grant-round", action="store_true", help="with human consent, grant one more judge round at max_auto_rounds")
+    p_run.add_argument("--clear-blocker", action="store_true", help="acknowledge an inspected interruption or clear a resolved non-round build blocker and resume")
     _add_json(p_run)
     p_run.set_defaults(handler=runtime_ops.cmd_run)
 
     # 8b. stop (safely stop a live running task without cancelling it)
-    p_stop = top.add_parser("stop", help="safely stop a running task execution without cancelling the task")
+    p_stop = top.add_parser(
+        "stop",
+        help="stop only the selected task's run and workers",
+        description="Stop this task's run and workers without cancelling the task. "
+                    "A confirmed stop persists across daemon restarts until you explicitly resume with `runweld run [TASK_ID]`.",
+    )
     _add_opt_id(p_stop)
     _add_json(p_stop)
     p_stop.set_defaults(handler=runtime_ops.cmd_stop)
 
-    p_daemon = top.add_parser("daemon", help="manage the local execution daemon")
+    p_daemon = top.add_parser(
+        "daemon",
+        help="manage the local execution daemon",
+        description="One execution daemon per RUNWELD_STATE_DIR coordinates authorized runs independently of the UI.",
+    )
     s_daemon = p_daemon.add_subparsers(dest="l2", metavar="ACTION", required=True)
     for action, help_text in (
-        ("start", "start the daemon and reconcile outstanding runs"),
-        ("stop", "stop the daemon while leaving task workers alone"),
-        ("status", "show daemon status and pending notifications"),
+        ("start", "start the daemon and reconcile authorized runs across tasks"),
+        ("stop", "stop coordination while live hc workers continue. Use `runweld stop [TASK_ID]` to stop a task"),
+        ("status", "show daemon status, log path and pending notifications with causes and next actions"),
     ):
-        p_daemon_action = s_daemon.add_parser(action, help=help_text)
+        p_daemon_action = s_daemon.add_parser(action, help=help_text, description=help_text)
         _add_json(p_daemon_action)
         p_daemon_action.set_defaults(handler=runtime_ops.cmd_daemon)
 
@@ -480,13 +496,13 @@ Examples:
     p_tools.set_defaults(handler=runtime_ops.cmd_tools_check)
     _add_json(p_tools)
 
-    p_tchk = s_tools.add_parser("check", help="probe git and registered CLI agent runners")
+    p_tchk = s_tools.add_parser("check", help="probe git, registered CLI agent runners and the local hc server")
     _add_json(p_tchk)
     p_tchk.set_defaults(handler=runtime_ops.cmd_tools_check)
 
     p_tmod = s_tools.add_parser("models", help="list available models and reasoning efforts for a CLI runner")
     p_tmod.add_argument("provider", help="runner name (agy|codex|opencode)")
-    p_tmod.add_argument("--refresh", action="store_true", help="request a fresh model query")
+    p_tmod.add_argument("--refresh", action="store_true", help="query the runner for models (it may use a local cache)")
     _add_json(p_tmod)
     p_tmod.set_defaults(handler=runtime_ops.cmd_tools_models)
 
@@ -558,8 +574,8 @@ Examples:
     p_app.add_argument("--artifact", help="artifact path (for `clarify bug` or `prototype`)")
     p_app.add_argument("--command", help="reproduction command (for `clarify bug`)")
     p_app.add_argument("--run", action="store_true", help="continue driving the next stage automatically (default behavior)")
-    p_app.add_argument("--no-auto", action="store_true", help="record approval without automatically advancing the next stage")
-    p_app.add_argument("--detach", action="store_true", help="submit the next stage to the local supervisor without waiting")
+    p_app.add_argument("--no-auto", action="store_true", help="record approval and open the next stage without dispatching workers")
+    p_app.add_argument("--detach", action="store_true", help="return after a confirmed start or immediate outcome for autonomous work (requires local hc)")
     p_app.add_argument("--no-handoff", action="store_true", help="skip automatic handoff generation")
     p_app.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
     p_app.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
@@ -572,8 +588,8 @@ Examples:
     p_skip.add_argument("--by", default="Human", help="human confirming the skip (default: Human)")
     p_skip.add_argument("--words", default=None, help="human's exact confirmation words (defaults to --reason)")
     p_skip.add_argument("--reason", default="Skipped", help="reason for skipping (default: Skipped)")
-    p_skip.add_argument("--no-auto", action="store_true", help="record skip without automatically advancing the next stage")
-    p_skip.add_argument("--detach", action="store_true", help="submit the next stage to the local supervisor without waiting")
+    p_skip.add_argument("--no-auto", action="store_true", help="record skip and open the next stage without dispatching workers")
+    p_skip.add_argument("--detach", action="store_true", help="return after a confirmed start or immediate outcome for autonomous work (requires local hc)")
     p_skip.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
     p_skip.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_skip)
@@ -886,7 +902,7 @@ Examples:
     _add_opt_id(p_rn_s)
     p_rn_s.add_argument("--conflict", help="merge conflict reason")
     p_rn_s.add_argument("--run", action="store_true", help="immediately drive the round through review, judge, and land")
-    p_rn_s.add_argument("--detach", action="store_true", help="with --run, submit to the local supervisor without waiting")
+    p_rn_s.add_argument("--detach", action="store_true", help="with --run, return after a confirmed start or immediate outcome (requires local hc)")
     p_rn_s.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_rn_s)
     p_rn_s.set_defaults(handler=build_review.cmd_build_round_start)
@@ -1024,7 +1040,7 @@ Examples:
     _add_opt_id(p_jd_a)
     p_jd_a.add_argument("--text", required=True, help="human's answer")
     p_jd_a.add_argument("--run", action="store_true", help="immediately resume autonomous execution after recording the answer")
-    p_jd_a.add_argument("--detach", action="store_true", help="with --run, submit to the local supervisor without waiting")
+    p_jd_a.add_argument("--detach", action="store_true", help="with --run, return after a confirmed start or immediate outcome (requires local hc)")
     p_jd_a.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_jd_a)
     p_jd_a.set_defaults(handler=judge_finish.cmd_judge_answer)
@@ -1064,7 +1080,7 @@ Examples:
     _add_json(p_ve)
     p_ve.set_defaults(handler=lambda a: judge_finish.cmd_judge_verdict(a, kind="evidence-owed"))
 
-    p_jd_l = s_jd.add_parser("land", help="hybrid land: CLI creates backup & verifies tree_id; agent shapes commits")
+    p_jd_l = s_jd.add_parser("land", help="back up the judged commit, prepare and record history, then verify the tree")
     s_jd_l = p_jd_l.add_subparsers(dest="l3", metavar="ACTION", required=True)
 
     p_lb = s_jd_l.add_parser("backup", help="create backup/<branch>-N and record checked tree_id")
@@ -1072,7 +1088,12 @@ Examples:
     _add_json(p_lb)
     p_lb.set_defaults(handler=judge_finish.cmd_judge_land_backup)
 
-    p_lrec = s_jd_l.add_parser("record", help="record reviewable history against the judged backup")
+    p_lrec = s_jd_l.add_parser(
+        "record",
+        help="record reviewable history against the judged backup",
+        description="Bind the judged backup to the clean task branch HEAD after preparing history. "
+                    "Both verify and accept-diff require this record for the current HEAD.",
+    )
     _add_opt_id(p_lrec)
     p_lrec.add_argument("--head", required=True, help="resulting commit on the task branch")
     p_lrec.add_argument("--summary", help="required explanation for split or retained multi-commit history")
@@ -1080,12 +1101,12 @@ Examples:
     _add_json(p_lrec)
     p_lrec.set_defaults(handler=judge_finish.cmd_judge_land_record)
 
-    p_lv = s_jd_l.add_parser("verify", help="verify HEAD^{tree} == backup^{tree} and open human-gate")
+    p_lv = s_jd_l.add_parser("verify", help="verify the recorded HEAD tree against the backup and open human-gate")
     _add_opt_id(p_lv)
     _add_json(p_lv)
     p_lv.set_defaults(handler=judge_finish.cmd_judge_land_verify)
 
-    p_la = s_jd_l.add_parser("accept-diff", help="explicitly accept hook-altered tree difference")
+    p_la = s_jd_l.add_parser("accept-diff", help="accept a recorded landing's tree difference with a reason for Human Gate")
     _add_opt_id(p_la)
     p_la.add_argument("--note", required=True, help="why the tree diff is acceptable")
     _add_json(p_la)
@@ -1150,7 +1171,7 @@ Examples:
     _add_opt_id(p_hg_ac)
     p_hg_ac.add_argument("--by", required=True)
     p_hg_ac.add_argument("--words", required=True)
-    p_hg_ac.add_argument("--page-revision", help="expected acceptance page revision hash (refuses on mismatch)")
+    p_hg_ac.add_argument("--page-revision", help="reviewed revision from `runweld human-gate page show [TASK_ID] --json` (refuses on mismatch)")
     _add_json(p_hg_ac)
     p_hg_ac.set_defaults(handler=judge_finish.cmd_human_gate_accept)
 

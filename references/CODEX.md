@@ -1,13 +1,15 @@
 # Codex Runner
 
-Runweld includes a built-in `codex` CLI runner (`codex exec --json`) for both interactive planning sessions and autonomous build, review, verify, judge, and land workers.
+Runweld uses `codex exec --json` for autonomous Codex attempts. Each runs in a separate local herdr-core (`hc`) terminal supervised by the Runweld daemon. Interactive discovery stays in your native client.
 
 ## Checking and testing
 
-Verify that `codex` is available and authenticated before starting tasks:
+Start `hc` and check the installed runners. The last command sends a live read-only test request to Codex.
 
 ```sh
+hc server start
 runweld tools check
+runweld tools models codex
 runweld tools test codex --model gpt-5.4
 ```
 
@@ -22,14 +24,18 @@ runweld profile add codex \
   --default
 ```
 
-Supported reasoning efforts for `codex`: `low`, `medium`, `high`, `xhigh`.
+Choose a model and effort supported by your installation. Check `runweld tools models codex` for available options.
 
 ## Sandboxing and isolation
 
-Runweld selects the Codex sandbox per role automatically:
+Reviewers and judges start each assessment in a fresh, read-only session. Autonomous writable roles, including the planner, implementer, verifier and lander, request `danger-full-access` by default. A Git worktree separates changes but does not confine filesystem access. Use trusted repositories and check the approved commands and executors.
 
-- Read-only roles (`reviewer`, `judge`, `manager`) run with `-s read-only`.
-- Writable roles (`implementer`, `verifier`, `lander`, `planner`, `prototyper`) run inside the isolated task worktree with task and factory paths attached.
-- Each worker runs in its own process group so timeouts and `Stop` terminate the full process tree cleanly.
+## Session reuse
+
+The initial Codex invocation keeps a persistent thread for each implementation phase and a separate thread for sequential fixes and feedback rounds in the same task. Other fresh invocations use `--ephemeral`.
+
+For a compatible retry, grant or follow-up, the runner uses `codex exec resume --json` with the specific thread ID and the current prompt on stdin. It sets the working directory on the subprocess and passes the sandbox through `-c sandbox_mode=...`. The selected model and effort still apply. Runweld checks the assignment scope, executor, permissions and grants before reusing context. It never selects a session by recency alone.
+
+A saved result can be applied without resuming a conversation. Inspect interruptions with `runweld task status [TASK_ID] --details` and follow the reported next action.
 
 Use `runweld help guide plan` or `runweld next --details` to inspect workflow stage guides directly from a terminal or external Codex session.

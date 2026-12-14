@@ -25,14 +25,14 @@
 ### 1. Shape commits (history only, never the code)
 
 - Inspect `git log {{base_sha}}..{{head}}` and `git diff --stat {{base_sha}}..{{head}}` on `{{branch}}` inside `{{worktree}}`.
-- Rewrite commit history cleanly on `{{branch}}` using standard Git commands (e.g., `git reset --soft {{base_sha}}`, staging logical file groups, and creating clean commits).
+- Keep a clean, reviewable single commit as it stands. If the history needs work, reshape it on `{{branch}}` using standard Git commands. Explain any split or retained multi-commit history in `history_note`.
 - Default to **one commit**. Split into **a few commits** only when the diff has distinct logical parts a reviewer reads separately (for example, core logic and UI on top, a migration and its usage, or a refactor and the feature built on it). Cut by meaning, never by implementation phase or review round; each commit should hold coherent whole files and build on the commits before it.
 - Write concise, descriptive commit messages explaining what changed and why.
 - Strictly preserve the exact verified Git tree at `{{head}}` (`git diff {{head}}` must be empty). Never alter code, leave dirty or untracked files, stash or drop changes, switch branches, or push.
 
 ### 2. Author the human review guide
 
-- Write a clear, actionable Markdown guide in the language of the task.
+- Write a clear, actionable Markdown guide in the human's conversation language.
 - State the exact URL, artifact, screenshot, or worktree path to open, how to inspect it, and how to respond.
 - When linking to task documents, prototypes, or screenshots in Markdown, ALWAYS use **task-relative links** (e.g., `[Prototype](artifacts/prototypes/demo.html)`, `![Screenshot](artifacts/case-1.png)`, `[Plan](plan.md)`, `[Spec](spec.md)`) so links and inline images render cleanly in the read-only dashboard — NEVER write machine-local absolute `/Users/...` or `/home/...` paths and NEVER add a `sandbox:` URL prefix.
 - Include two level-four (`####`) Markdown headings:
@@ -43,6 +43,6 @@
 
 ### 3. Output
 
-Follow the output instructions below.
+Return the guide and history explanation in the structured result below. The Engine records the landing against the judged backup, verifies the tree and publishes the guide. Leave these transitions and human acceptance to their owners.
 
 {{output_instructions}}

@@ -1,32 +1,15 @@
 # Factory installation and project onboarding
 
-Keep Runweld files outside target repositories.
+Install [herdr-core (`hc`)](https://herdr.dev/core/), run `hc server start` and check for `hc` status `OK` with `runweld tools check`. Foreground and detached autonomous runs require local `hc`. One execution daemon starts automatically per `RUNWELD_STATE_DIR`.
 
-## Storage model
-- **Runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: `runweld.db`, `trees/`, local `tasks/`, `0600` `local/` secrets. Never committed.
-- **Factories (`factories_root`, default `~/.local/state/runweld/factories` or `$RUNWELD_FACTORIES_DIR`)**: portable `<factories_root>/<name>/` folders (`factory.toml`, `shared/lessons.md`, `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`), each optionally its own Git repo with zero machine-local paths.
+Before upgrading from 10.x, inspect `runweld task list --all-projects`. Let live runs finish or explicitly stop them. Remove `--via` from older scripts. Refresh the client skill with `runweld skills install`.
 
-## Installing or setting up a factory
-Install [herdr-core (`hc`)](https://herdr.dev/core/) for autonomous execution. Run `hc server start`, then `runweld tools check`.
+## Set up a factory
 
-1. Set or inspect the factory root.
-   ```sh
-   runweld factory root [PATH | --reset]
-   ```
-2. Ask the human whether to **clone** an existing factory or **create** a new one:
-   - Clone:
-     ```sh
-     runweld factory clone work git@github.com:org/work-factory.git
-     ```
-   - Create after confirming executors.
-     ```sh
-     runweld factory init personal --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2
-     ```
-   - Existing clone outside `factories_root`: `runweld factory add <name> <path>`.
-3. Link or onboard repos:
-   - For configuration fields and environment variables, run `runweld project schema --json`.
-   - Existing project: `runweld project link --factory <name>`.
-   - New repo: `runweld project onboard --factory <name> --check --json`, confirm, run `runweld project onboard --factory <name>`, then `runweld project validate --json`.
-4. Symlink `AGENTS.md`, add `knowledge.md`, lessons (`runweld project lesson add`), optional `0600` secrets (`runweld project secrets --init`), and watch in `runweld ui`.
-
-See [worktree paths](../../../references/WORKFLOW-PATHS.md).
+1. Inspect `runweld factory root`. Portable factory folders contain `factory.toml`, shared lessons and project settings. Keep local credentials and task state outside Git.
+2. Choose a factory with the human.
+   - Clone with `runweld factory clone work git@github.com:org/work-factory.git`.
+   - Register an existing clone with `runweld factory add <name> <path>`.
+   - Confirm executors via `runweld tools models <provider>`, then use `runweld factory init personal --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2`.
+3. Inside the checkout, use `runweld project link --factory <name>` for existing projects. Otherwise preview `runweld project onboard --factory <name> --check --json`, confirm settings, then onboard without `--check`.
+4. Check the factory's `AGENTS.md` link, add `knowledge.md` and lessons, and use `runweld project secrets --init` for machine-local credentials if needed. Run `runweld project validate --json`. Inspect `runweld project schema --json` and [worktree paths](../../../references/WORKFLOW-PATHS.md).

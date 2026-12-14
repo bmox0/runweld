@@ -6,7 +6,7 @@ Runweld stores its own configuration and task history outside target repositorie
 
 - **CLI program (`runweld`)**: installed executable and built-in workflow guides, roles, prompts, and the `/runweld` skill.
 - **Factory repositories (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`)**: portable folders (`<factories_root>/<name>/`) you can track in Git containing `factory.toml`, `shared/lessons.md`, and per-project `projects/<slug>/{project.toml,AGENTS.md,knowledge.md,lessons.md}`.
-- **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL database (`runweld.db`), external task worktrees (`trees/`), task working files and artifacts (`tasks/`), `0600` machine-local test credentials (`local/`), and UI daemon metadata (`daemon.json`).
+- **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL database (`runweld.db`), external task worktrees (`trees/`), task working files and artifacts (`tasks/`), `0600` machine-local test credentials (`local/`), UI daemon metadata (`daemon.json`), and execution daemon metadata and log (`run-daemon.json`, `run-daemon.log`).
 - **Target repositories**: contain only product code and product documentation (`docs/spec/`, `CONTEXT.md`, `docs/adr/`).
 
 Inside a task worktree, both project and `TASK_ID` are detected from the working directory. Outside a worktree, pass `<project>/<task_id>` or `-p/--project <slug|factory/slug>` (and `-f/--factory <name>` when two factories share a slug). Most commands accept `--json` for machine-readable output.
@@ -22,7 +22,7 @@ Uniform terminal help (`runweld help <path...>` equals `runweld <path...> --help
 - `runweld help [PATH...]` — command tree and subcommand help
 - `runweld help agents` — concise Runweld operating guide for external coding agents
 - `runweld help guide` — list available topics. Use `runweld help guide <topic>` for the full guide. For example, `judge` includes landing, `human-gate` covers feedback rounds and `sessions` describes handoffs.
-- `runweld help role <name>` — print a role card (`implementer`, `reviewer`, `judge`)
+- `runweld help role` — list available roles. Use `runweld help role <name>` to print a role card (`implementer`, `reviewer`, `judge`)
 
 ### `factory`
 
@@ -62,7 +62,7 @@ Deterministic workflow router across every stage (including Clarify and Prototyp
 Create and manage isolated tasks:
 
 - `runweld task start <TASK_ID> --goal TEXT [-p PROJECT] [--bug] [--base REF] [--workspace worktree|branch] [--profile NAME] [--auto [--detach]] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [--runner-bin NAME=PATH ...] [executor flags]` — create a task branch (`runweld/<id>`), external worktree (or in-place branch with `--workspace branch`), task directory, and editable `<task>/run.toml`
-- `runweld task list [-p PROJECT] [--all] [--all-projects]` — list tasks grouped by canonical state (project-scoped inside a repo, global outside)
+- `runweld task list [-p PROJECT] [--all] [--all-projects]` — list tasks grouped by canonical state (project-scoped inside a repo, global outside). `--all-projects` selects every project even inside a repository. `--all` adds archived tasks.
 - `runweld task status [TASK_ID] [--details]` — show canonical state, stage, approvals, phases, cycles, verdicts, attempts, live worker terminals, reports, and available failure details
 - `runweld task setup [TASK_ID] [--preview]` — preview or run `[runtime].setup` in the task worktree with allocated `RUNWELD_PORT` / `RUNWELD_DATA_DIR`
 - `runweld task path [TASK_ID] [AREA]` — print the task directory or `<task_dir>/artifacts/<AREA>` (inside a worktree, `runweld task path <AREA>` resolves the current task automatically)
@@ -93,58 +93,68 @@ Strictly **read-only** loopback-only (`127.0.0.1`) global observatory dashboard 
 
 ### `daemon`
 
-One execution daemon coordinates all authorized autonomous runs in each `RUNWELD_STATE_DIR`. Autonomous requests record run intent and start the daemon automatically. The read-only UI has its own lifecycle.
+One execution daemon holds an exclusive lock per `RUNWELD_STATE_DIR` and coordinates authorized autonomous runs across all factories there. Autonomous requests record run intent and start the daemon automatically. The read-only UI has its own lifecycle.
 
 - `runweld daemon start [--json]` — start the local coordinator. At startup and periodically, it reconciles active tasks with run intent, adopts confirmed live workers and applies eligible saved results once. It skips tasks that were never requested, were explicitly stopped, need a human decision or are complete.
 - `runweld daemon stop [--json]` — stop coordination while live `hc` workers keep running. Start the daemon again to reconcile eligible work across all tasks.
-- `runweld daemon status [--json]` — inspect the local coordinator, its log path and pending notifications, even when the UI is closed. Use `runweld task status [TASK_ID] --details` to inspect an individual task.
+- `runweld daemon status [--json]` — inspect the local coordinator, its log path and pending notifications, even when the UI or coordinator is stopped. Each entry in `pending_notifications` includes `task_uid`, `outcome`, `cause` and `next_action`. Use `runweld task status [TASK_ID] --details` to inspect an individual task.
 
 ### `run`
 
-Autonomous execution requires a running local herdr-core (`hc`). Install it, run `hc server start`, and confirm it is reachable with `runweld tools check`. Both foreground and detached requests use the same host. Runweld 11 removes `--via` and the native Herdr and direct process execution backends. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)
+Autonomous execution requires a running local herdr-core (`hc`). Install it, run `hc server start`, and confirm it is reachable with `runweld tools check`. Both foreground and detached requests use the same host. Native Herdr is optional for notifications. Autonomous execution has no fallback host. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)
 
-- `runweld run [TASK_ID] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...]` — drive drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task.
-  - `--detach` — return after a confirmed start or immediate outcome. Without it, the client waits for the outcome. Closing the client leaves supervised work running.
+- `runweld run [TASK_ID] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task.
+  - `--detach` — return after a confirmed worker start (`started`) or an immediate outcome (`finished_immediately` on success). Without it, the client waits for the outcome. A client disconnect leaves the request with the daemon.
   - `--grant-round` — with human consent, grant one additional judge round when paused at the round limit.
-  - `--clear-blocker` — explicitly clear a non-round build blocker after resolving its cause. For an interrupted run that requires inspection, review the run or attempt log and worktree before using this flag to acknowledge the uncertain outcome and resume.
+  - `--clear-blocker` — clear a resolved non-round build blocker or acknowledge an interrupted step after inspection. This can resume work immediately. Approval, live-worker and round-limit guards still apply.
 
-Use `hc ls` to find a worker terminal and `hc attach --observe <terminal>` to watch it. Press `Ctrl+\` to detach from the terminal. Runweld removes verified finished terminals after applying their successful results. A rejected result on an active task requires an applied matching repair. Failed and stopped terminals on closed tasks become eligible when no attempts are running and no results are pending.
+#### Recover an interrupted run
 
-Use `runweld next [TASK_ID] --details`, `runweld task status [TASK_ID] --details`, or the dashboard to inspect the task. Blocked runs show the failed step, cause, log location and next action. The run log is `<task>/logs/run.log`, alongside the attempt logs. Runweld records notifications durably and retries delivery through native Herdr. When native delivery is unavailable, including on `hc`-only installations, read pending notifications with `runweld daemon status`.
+1. Read `runweld next [TASK_ID] --details --json` and `runweld task status [TASK_ID] --details`. If the client reports `start_unconfirmed`, the request may already be running. Check `runweld daemon status`. If the daemon exited, `runweld daemon start` reconciles all authorized runs.
+2. Inspect the current checkpoint. A new stage or question supersedes an earlier failure or stop. Answer a pending human decision before continuing. For a failure, compare the run and attempt logs with the branch, commits, uncommitted changes and any landing backup. Worker stalls, provider inactivity or a commit without a validated result can leave the outcome uncertain.
+3. Follow the reported next action. The Engine checks saved results against the assignment and approved inputs before applying them once. A `needs_inspection` step or ambiguous legacy attempt or lease stays blocked on daemon restart and plain `run`. After checking the effects, the operator can acknowledge that blocker with `runweld run [TASK_ID] --clear-blocker`. If a worker is still live, inspect it before deciding whether to stop the task.
 
-If a launch is unconfirmed, check status and logs before submitting again. Worker or provider stalls and commits without validated results can leave uncertain effects. Inspect the evidence and follow the reported next action before dispatching more work.
+#### Observe attempts and inspect failures
+
+Use `hc ls` to find a worker terminal and `hc attach --observe <terminal>` to watch it. Press `Ctrl+\` to detach. Terminal cleanup checks committed SQLite state independently and requires an `hc` terminal in the `finished` state. The core ID, address, worker name, command arguments, working directory, PID and identity labels must match the reservation and worker records. Live or ambiguous terminals stay available for inspection.
+
+- **Successful attempt.** Cleanup requires a successful exit and committed result application (`applied_at`).
+- **Active task.** Failed and stopped terminals remain available. A validation failure with repair errors becomes eligible once a successful repair in the same task, stage, role, assignment and repair chain has been applied. An unrelated retry with the same phase name does not count.
+- **Merged, completed or cancelled task.** Failed and stopped terminals become eligible once no attempts are running and no results are pending. Unapplied results and uncertain saved worker output defer cleanup. Reconciliation retries deferred cleanup even after worktree removal. Terminal removal preserves logs and worker events.
+
+For blocked runs, the CLI and dashboard show the failed step, cause, log location and next action. The run log is `<task>/logs/run.log`, alongside the attempt logs. Runweld saves and deduplicates notifications for failures and human decisions. The daemon retries failed delivery through native Herdr. When native delivery is unavailable, including on `hc`-only installations, read pending notifications with `runweld daemon status`.
 
 ### `stop`
 
-- `runweld stop [TASK_ID] [--json]` — stop only the selected task's run and workers. A confirmed stop records an `Idle` state with the stop reason and prevents automatic recovery of that run. Resume explicitly with `runweld run [TASK_ID] --detach` when ready.
+- `runweld stop [TASK_ID] [--json]` — stop only the selected task's run and workers. A confirmed stop records an `Idle` state with the stop reason and prevents automatic recovery of that run. If `still_alive` lists processes, the stop is pending. Check status again. Resume explicitly with `runweld run [TASK_ID] --detach` when ready.
 
 ### `tools`
 
 Probe installed runners, discover real models, and verify connectivity:
 
 - `runweld tools` / `runweld tools check` — discover `git`, installed CLI runner binaries and versions, and local `hc` availability
-- `runweld tools models <provider> [--refresh] [--json]` — query and list real available models and supported reasoning efforts for a runner (`--refresh` bypasses cached results)
+- `runweld tools models <provider> [--refresh] [--json]` — query and list real available models and supported reasoning efforts for a runner (the runner may still use its local model cache with `--refresh`)
 - `runweld tools test <provider> [--model M] [--effort E]` — execute a minimal read-only connection check against a runner
 
 ### `skills`
 
 Install and manage the global thin `/runweld` skill for native AI coding terminals:
 
-- `runweld skills install [--json]` — install or update the global `/runweld` skill (`SKILL.md`) for supported native AI clients
+- `runweld skills install [--target TARGET ...] [--json]` — install or update the global `/runweld` skill (`SKILL.md`) for detected clients and `~/.agents` by default. Select `all` or repeat `--target` with `agents`, `codex`, `claude`, `agy` or `opencode`. These are skill destinations. Use `runweld tools check` to see which autonomous runners are installed.
 - `runweld skills status [--json]` — report installed skill locations and sync status
-- `runweld skills uninstall [--json]` — remove installed `/runweld` skill entries
+- `runweld skills uninstall [--target TARGET ...] [--json]` — remove installed `/runweld` skill entries (default `all`)
 
 ### `approve`
 
 Unified checkpoint approval with automatic handoff and optional detached Engine advance:
 
-- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run | --no-auto] [--detach] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`clarify`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions, automatically writes durable `<task>/handoff.md` (unless `--no-handoff`). With `--detach`, submits the next autonomous stage to the daemon. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
+- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run | --no-auto] [--detach] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`clarify`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions, automatically writes durable `<task>/handoff.md` (unless `--no-handoff`). By default this also runs the next autonomous stage in the foreground. Use `--detach` to return after launch or `--no-auto` to record approval without dispatch. If submission fails, check `runweld next` before retrying because the approval may already be recorded. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
 
 ### `skip`
 
 Skip an optional discovery stage:
 
-- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `clarify` or `prototype` with explicit human confirmation (bug tasks cannot skip `clarify bug`, and `plan` can never be skipped). Skipping `prototype` with `--detach` immediately launches the supervised Engine to draft `spec.md`.
+- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `clarify` or `prototype` with explicit human confirmation (bug tasks cannot skip `clarify bug`, and `plan` can never be skipped). Skipping `prototype` starts spec drafting by default. Use `--detach` to return after launch or `--no-auto` to skip without dispatch.
 
 ### `handoff`
 
@@ -168,13 +178,13 @@ Update the installed CLI:
 
 ## Canonical task states (6)
 
-Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and the read-only `runweld ui` observatory classify every task into exactly one of **6 canonical states** (strict priority order):
+Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and the read-only `runweld ui` observatory classify every task into exactly one of **6 canonical states** as follows. A current run failure or confirmed stop takes precedence over ordinary routing until superseded by a new checkpoint.
 
 1. **`Cancelled`** (`cancelled`) — archived cancelled task (`runweld task cancel`).
 2. **`Completed`** (`completed`) — completed early (`runweld task complete`) or cleanly merged into the target branch.
 3. **`Waiting on you`** (`waiting`) — active task paused at an explicit human decision or approval checkpoint.
 4. **`Running`** (`running`) — active task with a verified live supervisor or worker.
-5. **`Blocked`** (`blocked`) — non-running task halted by an Engine error, uncertain attempt, failed mandatory check, or pending finish cleanup.
+5. **`Blocked`** (`blocked`) — an Engine error, uncertain attempt, failed mandatory check or pending finish cleanup needs attention. An interrupted run can still have a live worker.
 6. **`Idle`** (`idle`) — active task with no live worker, no pending human decision, and no blocker (including tasks stopped via `runweld stop` and ready to resume via `runweld run --detach`).
 
 ---
@@ -268,16 +278,16 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - `runweld judge land revert [TASK_ID] [--force]` — reset branch to `backup/<branch>-N` (refuses a dirty tree unless `--force` is passed)
 - `runweld judge guide`
 
-If the human chooses manual review at the round limit, record that direction with `runweld judge verdict pass [TASK_ID] --report TEXT` and continue to landing. The checked revision and evidence guards still apply. Outstanding judge items are shown at Human Gate, where acceptance still requires the human's approval.
+The first substantive verdict requires `--engine` and `--predicted`. For a guided pass or round, give each open item a disposition using `--decide ID ACTION REASON` (`let-through` or `round`). At the automatic round limit, wait for human direction. A grant authorizes one more judge round and preserves judge authorship. For manual review, record the explicit direction with `runweld judge verdict pass [TASK_ID] --report TEXT`, then resume landing with `runweld run [TASK_ID] --detach`. This pass uses the report as the reason for any remaining undecided items, clears the matching limit and ends the judge streak. The checked revision and evidence guards still apply. Human Gate shows the deferred items and still requires separate acceptance.
 
 ### 8. `human-gate` (Acceptance page, notes, acceptance)
 
-- `runweld human-gate page write [TASK_ID] (--guide TEXT | --guide-file PATH) [--message TITLE]` — publish the review guide and compute its page revision hash
-- `runweld human-gate page show [TASK_ID]`
+- `runweld human-gate page write [TASK_ID] (--guide TEXT | --guide-file PATH) [--message TITLE]` — publish the review guide and compute its page revision hash. `--message` is required for `no-ff` and `merge-request`.
+- `runweld human-gate page show [TASK_ID] [--json]` — use JSON to read the guide, landed `head` and page `revision`
 - `runweld human-gate note add [TASK_ID] --text TEXT --cause bug|off-plan|proto-mismatch|clarify-miss|proto-miss|feel-ui|code-taste|task`
 - `runweld human-gate note edit <N> [TASK_ID] [--text TEXT] [--cause bug|off-plan|proto-mismatch|clarify-miss|proto-miss|feel-ui|code-taste|task] [--source TAG]`
 - `runweld human-gate note drop <N> [TASK_ID]`
-- `runweld human-gate accept [TASK_ID] --by WHO --words TEXT [--page-revision REV]` — bind human acceptance to the current landed commit and acceptance page revision, opening `finish`
+- `runweld human-gate accept [TASK_ID] --by WHO --words TEXT [--page-revision REV]` — bind the authorized acceptor's consent to the clean landed HEAD and published guide, opening `finish`. Supply the reviewed `--page-revision` to reject changes since inspection. The equivalent unified command uses `--revision`.
 - `runweld human-gate guide`
 
 ### 9. `finish` (Integration & cleanup)
@@ -293,7 +303,8 @@ If the human chooses manual review at the round limit, record that direction wit
 ## Start or resume a task
 
 ```sh
-# 1. Install the global /runweld skill and check installed runners & real models
+# 1. Start local herdr-core, install the skill and inspect runners and models
+hc server start
 runweld skills install
 runweld tools check
 runweld tools models codex
@@ -326,7 +337,7 @@ runweld skip report-search --by "Alex" --words "Skip the prototype" --detach
 runweld ui
 ```
 
-The Engine drafts the spec and pauses. After reviewing it, approve with `runweld approve report-search --detach` to draft the plan. Inspect `runweld plan review report-search`, then use `runweld approve report-search --revision <rev> --detach` with the reviewed revision to start Build.
+The Engine drafts the spec and pauses. After reviewing it, approve with `runweld approve report-search --by "Alex" --words "<approval>" --detach` to draft the plan. Inspect `runweld plan review report-search`, then use `runweld approve report-search --revision <rev> --by "Alex" --words "<approval>" --detach` with the reviewed revision to start Build.
 
 From a fresh client, start with `runweld next report-search --details --json`. Resume an eligible idle run with `runweld run report-search --detach`.
 
@@ -335,7 +346,7 @@ Provider session reuse is automatic and scoped to the task. A phase starts with 
 From outside the repository, address tasks by `<project>/<task_id>` or `-p <project>`:
 
 ```sh
-runweld task list --all
+runweld task list --all-projects
 runweld next reports/report-search --details --json
 runweld run report-search -p personal/reports --detach
 runweld stop report-search -p personal/reports
@@ -361,9 +372,9 @@ Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTT
 
 ## Update the CLI
 
-Before upgrading from 10.x, check for live tasks with `runweld task list --all`. Let each live run finish or explicitly stop it with `runweld stop <project>/<task_id>` and confirm the stop. Keep the existing task state, worktrees, frozen settings and evidence. Live legacy workers block new execution on the same worktree. Inspect interrupted legacy attempts with uncertain effects before resuming them.
+Before upgrading from 10.x, check for live tasks with `runweld task list --all-projects` in each state directory. Let each live run finish or explicitly stop it with `runweld stop <project>/<task_id>` and confirm the stop. Keep the existing task state, worktrees, frozen settings and evidence. Live legacy workers block new execution on the same worktree. Inspect interrupted legacy attempts with uncertain effects before resuming them.
 
-Install and start local `hc`, remove `--via` from scripts and refresh the global skill with `runweld skills install` after updating. Start with `runweld next [TASK_ID] --details` when returning to an existing task. See the [10.1 upgrade notes](releases/10.1.0.md) when upgrading from an earlier version.
+Install local `hc`, run `hc server start` and remove `--via` from scripts. After updating, refresh the global skill with `runweld skills install` and verify `runweld skills status` and `runweld tools check`. The updater restarts only the UI. When updating an existing Runweld 11 installation, use `runweld daemon stop` followed by `runweld daemon start` to load the new coordinator. Starting it reconciles authorized runs. Start with `runweld next [TASK_ID] --details` when returning to an existing task. See the [10.1 upgrade notes](releases/10.1.0.md) when upgrading from an earlier version.
 
 - Update to the latest published stable release (and restart a running `runweld ui` daemon): `runweld update`
 - Install from a local Runweld source checkout: `./scripts/install-runweld`

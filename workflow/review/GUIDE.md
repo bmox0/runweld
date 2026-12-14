@@ -7,7 +7,7 @@ description: Inspect a commit range in read-only mode against project rules, spe
 
 Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), [CRITERIA.md](references/CRITERIA.md), and [gate.md](../build/references/gate.md).
 
-Code review runs in a strictly **read-only** context: edit no files and create no commits. Fixes belong to an implementer.
+Start each review and recheck in a fresh **read-only** session. Edit no files and create no commits. Fixes belong to an implementer.
 
 - Cycle 1 initial review runs on **primary**; fix re-reviews and subsequent rounds run on **secondary** (or the `reviewer` role override).
 - Read `<task>/spec.md`, `<task>/plan.md`, relevant `docs/spec/` area files, and the exact commit range assigned (`<base>..HEAD` or `<before_fix>..HEAD`).

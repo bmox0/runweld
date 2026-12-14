@@ -18,19 +18,13 @@ Use the [project glossary](../CONTEXT.md) to distinguish a run, an attempt and a
 | [ADR 0002 · Apply results once](adr/0002-apply-attempt-results-once.md) | A saved result can outlive the process that must advance the task. |
 | [ADR 0003 · Scope agent sessions](adr/0003-scope-agent-sessions.md) | Corrections can retain context while reviewers and judges keep an independent view. |
 
-## Delivery and migration
+## Operations and migration
 
-| Priority | Scope | Evidence before moving on |
-| --- | --- | --- |
-| P0 | Require `hc`, fix round ownership, errors, overrides and landing. Save complete results and recover interrupted rounds. | Interrupt a round after the commit and after the result is saved. Confirm either a precise blocker or one new review cycle with no duplicate attempt. |
-| P1 | Supervise each attempt, reconcile all authorized tasks, detect stalls and clean applied terminals. | Restart the daemon during parallel work, interrupt a multi-finding review and stop one of two tasks. Verify the other work continues automatically, every finding appears once and successful terminals are removed after application. |
-| P2 | Resume compatible implementation sessions. | Trace session identities through parallel phases, a grant, fixes, rounds and fresh reviews. Compare actual usage and elapsed time before claiming savings. |
+Install [local herdr-core](https://herdr.dev/core/), start it with `hc server start` and verify `hc` is `OK` in `runweld tools check`. Before switching from Runweld 10, use `runweld task list --all-projects` to find live runs. Let them finish or stop them explicitly. Follow the [upgrade steps](cli.md#update-the-cli) to preserve task IDs, frozen configurations, worktrees, decisions and evidence.
 
-For the upgrade, document `hc` as a prerequisite in installation, onboarding and help. Check for live 10.x work before switching execution hosts. Let it finish or have the operator explicitly stop it. Preserve existing task IDs, frozen configurations, worktrees, decisions, evidence and history. Treat legacy attempts without enough evidence to establish their effect as requiring inspection. Never infer a fresh dispatch from an upgrade.
+One daemon supervises authorized runs per state directory. Use [daemon controls](cli.md#daemon) to check pending notifications, pause coordination or reconcile tasks. Stopping the daemon leaves live agent workers running. Use `runweld stop [TASK_ID]` to stop a single task until explicit resumption.
 
-Use fixtures for `scripts/check` and `scripts/test`. Before release, separately verify a real local `hc` launch, client disconnect, daemon restart with two active tasks, targeted stop, applied terminal cleanup and provider resume. The supported `hc` version, provider-specific resume behavior and stall thresholds remain to be measured.
-
-This change leaves the nine stages, executor selection, required checks, human approvals, integration strategies and read-only dashboard intact. Reopening a finished task and automatically rewriting a merged branch are outside its scope.
+For an interrupted step, follow the [recovery procedure](cli.md#recover-an-interrupted-run). The worker watchdog checks for a heartbeat older than 15 seconds or an attempt log inactive for more than 10 minutes. A timeout alone never authorizes another writer. Inspect the task and worktree before acknowledging a blocker. See [session reuse](../references/SESSIONS.md) and [Codex execution](../references/CODEX.md) for the distinction between resuming a conversation and applying a result.
 
 ## Spec
 

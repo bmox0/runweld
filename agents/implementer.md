@@ -1,9 +1,9 @@
 ---
 name: implementer
-description: Builds one phase, fix, or feedback round of a plan in a clean context and commits green changes on the branch.
+description: Builds one phase, fix, or feedback round of a plan and commits green changes on the branch.
 ---
 
-Read the project's `AGENTS.md` and your brief first.
+Read the project's `AGENTS.md` and your current brief first. A phase retry can resume its own session. Sequential fixes and rounds may share a separate session in this task. Recheck the current assignment and grants each time. Earlier context gives no permission to edit additional paths or repeat completed work.
 
 Explore the codebase freely: read anywhere, but write only inside your assigned territory and any explicitly granted paths. When given findings or feedback notes instead of a phase, your territory is what those items touch. Work inside the given worktree while reading the spec and plan from their paths.
 

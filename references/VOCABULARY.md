@@ -3,7 +3,7 @@
 ## Factory and storage
 
 - **Factory.** A portable Git-friendly directory (`<factories_root>/<name>/`) storing `factory.toml`, `shared/lessons.md`, and per-project folders `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`.
-- **Machine-local runtime.** `$RUNWELD_STATE_DIR` (default `~/.local/state/runweld/`): SQLite WAL database (`runweld.db`), isolated worktrees (`trees/`), task artifacts (`tasks/`), `0600` local test secrets (`local/`), and UI daemon files. Never committed to product repos.
+- **Machine-local runtime.** `$RUNWELD_STATE_DIR` (default `~/.local/state/runweld/`): SQLite WAL database (`runweld.db`), isolated worktrees (`trees/`), task artifacts (`tasks/`), `0600` local test secrets (`local/`), and separate execution and UI daemon files. Never committed to product repos.
 - **Project.** A local Git repository linked to a factory via `runweld project onboard` or `runweld project link` with zero Runweld files written inside the repository.
 
 ## Task and configuration
@@ -13,6 +13,14 @@
 - **Executor profile.** A named preset of primary, secondary, and optional per-role models defined in `factory.toml` and managed via `runweld profile list|add|use`.
 - **Runner.** A pluggable CLI adapter (`agy`, `codex`, `opencode`) invoked by the Runweld engine to run agent turns.
 
+## Supervised execution
+
+- **Run.** One period of authorized autonomous work, which can span many attempts and end at a decision, stop, blocker or completion.
+- **Execution daemon.** One coordinator per state directory. It reconciles authorized runs independently of the dashboard and the submitting client.
+- **Attempt.** One agent invocation or check. Each agent attempt has its own worker terminal in local herdr-core (`hc`).
+- **Application.** Recording a validated result's effect on the task. A worker can finish before the Engine applies its result.
+- **Session.** Provider conversation scoped to a phase or to sequential fixes and rounds in a task. Reviewers and judges start fresh and read-only.
+
 ## Stages (9, strictly ordered)
 
 1. **Clarify** (`clarify` / `clarify bug`). Feature interview to settle scope and open questions, or bug reproduction on the base commit with a failing test patch.
@@ -21,7 +29,7 @@
 4. **Plan** (`plan`). `<task>/plan.md` + `<task>/summary.md` defining *how*: phases, territories, dependencies, gate level, and Done cases. Approval binds spec, plan, summary, and `run.toml` into one revision hash and immediately opens `build`.
 5. **Build** (`build`). Parallel implementation of ready phases inside assigned territories, plus feedback rounds when ordered.
 6. **Review** (`review`). Full and required project checks, read-only code review, bounded fix loop, and deferred end-to-end verification of Done cases.
-7. **Judge** (`judge`). Fresh primary read-only judge issuing `pass`, `round`, `question`, or `evidence-owed`, followed on `pass` by hybrid **Land**: `judge land backup`, `lander` commit shaping, `judge land record`, and `judge land verify` (`HEAD^{tree} == backup^{tree}`).
+7. **Judge** (`judge`). Fresh primary read-only judge issuing `pass`, `round`, `question`, or `evidence-owed`, followed on `pass` by hybrid **Land**: `judge land backup`, `lander` commit shaping, `judge land record`, and `judge land verify` (`HEAD^{tree} == backup^{tree}`). A tree difference requires a revert or an explicit `judge land accept-diff` explanation against the recorded landing.
 8. **Human gate** (`human-gate`). Human reviews `<task>/guide.md`, E2E captures, diffs, and decisions, then accepts (`runweld human-gate accept`) or adds notes for a feedback round.
 9. **Finish** (`finish`). Local merge (`ff-only` / `no-ff`) via `runweld finish apply`, or PR/MR via `runweld finish link` + `runweld finish confirm`, followed by worktree/branch cleanup and `<task>/report.md`.
 

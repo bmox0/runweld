@@ -25,6 +25,7 @@ Usage:
 Start here:
   runweld next [TASK_ID] [-p PROJECT] [--details] [--json]   See current stage, actions, and instructions
   Autonomous execution requires running local herdr-core (hc). See `runweld help guide install`.
+  The execution daemon starts automatically. Check `runweld daemon status` for pending notifications.
 
 Base commands (17):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
@@ -36,7 +37,7 @@ Base commands (17):
   ui           Read-only multi-project observatory (`ui [start|stop|status|serve|open]`)
   daemon       Start, stop, or inspect the local execution coordinator (`start|stop|status`)
   run          Autonomously drive `spec`/`plan` drafting and `build -> review -> judge -> land` (supports `--detach`)
-  stop         Safely stop a running task execution without cancelling the task
+  stop         Stop one task's run and workers until explicitly resumed
   tools        Probe, inspect models, and test installed CLI runners (`check`, `models <provider>`, `test <provider>`)
   skills       Install, inspect, or remove the global `/runweld` agent skill (`install`, `status`, `uninstall`)
   approve      Approve the current stage checkpoint (`clarify|prototype|spec|plan|human-gate`) with durable handoff
@@ -69,6 +70,8 @@ Examples:
   runweld profile use codex --project
   runweld task start report-search --goal "Find reports by title" --profile codex
   runweld next report-search --details
+  runweld clarify start report-search
+  runweld clarify save report-search --result "Search report titles"
   runweld approve report-search --by "Alex" --words "Search titles only"
   runweld skip report-search --by "Alex" --words "Skip the prototype" --detach
   runweld stop report-search
@@ -83,7 +86,7 @@ AGENT_HELP = """# Runweld Agent Guide
 1. Always start or resume with `runweld next [TASK_ID] [--details] [--json]` — it is the single source of truth for stage, allowed actions, durable context (`handoff.md`, discovery Q&A, decisions, notes), and verbatim stage instructions.
 2. Three-layer storage model (zero target-repo footprint — no `.runweld/`, no lockfiles, and no `.gitignore` edits):
    - **CLI engine (`runweld`)**: installed program only; never stores user factory configs. Install the global `/runweld` skill into client home directories via `runweld skills install`.
-   - **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL `runweld.db`, isolated task worktrees (`trees/`), local run history (`tasks/`), `0600` test credentials (`local/`), and UI daemon metadata. Machine-specific and never committed to Git.
+   - **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL `runweld.db`, isolated task worktrees (`trees/`), local run history (`tasks/`), `0600` test credentials (`local/`), and separate execution and UI daemon metadata. Machine-specific and never committed to Git.
    - **Unified portable factories (`factories_root`, default `~/.local/state/runweld/factories` or `$RUNWELD_FACTORIES_DIR`)**: each factory lives in `<factories_root>/<name>/` with `factory.toml`, `shared/lessons.md`, and `projects/<slug>/{{project.toml,AGENTS.md,lessons.md}}` (portable across laptops and servers, zero machine-local paths).
    - Product specs (`docs/spec/`), `CONTEXT.md`, and ADRs stay inside the target repository with the code.
 3. Installing or setting up a factory & onboarding projects (`runweld help guide install` / `runweld help guide factory`):
@@ -107,12 +110,14 @@ AGENT_HELP = """# Runweld Agent Guide
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for nonmanual Done cases (on normal gate).
 6. Autonomous execution & session-switch resilience:
-   - Install hc from https://herdr.dev/core/ and run `hc server start`. Foreground and detached runs use only local hc. Remove `--via` from invocations. Before upgrading, let live 10.x runs finish or stop them explicitly.
-   - Autonomous requests start the local daemon automatically. Use `runweld daemon start|stop|status` to manage it independently of the UI. On start and while running it reconciles authorized tasks, adopts confirmed workers, and applies eligible saved results. `daemon stop` leaves live workers running. `runweld stop <TASK_ID>` stops just that task and records the stop until explicitly resumed.
-   - Observe live attempts with `hc ls` and `hc attach --observe <terminal>`. The daemon removes successful terminals after their results are applied and retains terminals with unresolved outcomes.
-   - From a fresh client, read `runweld next <TASK_ID> --details --json`. For a blocker, inspect `runweld task status <TASK_ID> --details` and its logs before retrying. `runweld daemon status` shows pending notifications when native Herdr delivery is unavailable.
-   - Compatible retries can resume their phase's session. Sequential fixes and rounds can share a separate task session. Reviews and verdicts start fresh and read-only.
-   - Landing requires a record for the judged backup and current HEAD. For guided landing, use `runweld judge land record <TASK_ID> --head <sha>` and add `--summary` for multiple commits. Then verify or explicitly accept a tree difference before Human Gate.
+   - Install hc from https://herdr.dev/core/ and run `hc server start`. Foreground and detached runs use only local hc. Remove `--via` from invocations. Before upgrading from 10.x, use `runweld task list --all-projects` to find live runs. Let them finish or stop them explicitly.
+   - Autonomous requests start one execution daemon per `RUNWELD_STATE_DIR` automatically. Use `runweld daemon start|stop|status` to manage it independently of the UI. On start and while running it reconciles authorized tasks, adopts confirmed workers, and applies eligible saved results. `daemon stop` leaves live workers running. `runweld stop <TASK_ID>` stops just that task and records the stop until explicitly resumed.
+   - Observe live attempts with `hc ls` and `hc attach --observe <terminal>`. Cleanup requires a finished terminal with verified identity. Successful results need committed application. On active tasks only a matching applied repair releases a rejected attempt. On closed tasks failed and stopped terminals wait for all running attempts and pending or uncertain results to clear.
+   - From a fresh client, read `runweld next <TASK_ID> --details --json`. For a blocker, inspect `runweld task status <TASK_ID> --details` and its logs before retrying. `runweld daemon status` shows pending notifications and next actions. The daemon deduplicates notices and retries failed native Herdr delivery.
+   - For `needs_inspection` or an ambiguous legacy attempt or lease, inspect the worktree, logs and any backup. Plain `run` and daemon restart leave this step blocked. Only after inspection and explicit operator direction, use `runweld run <TASK_ID> --clear-blocker`. Approvals, live workers and round limits still apply.
+   - At the automatic round limit, await human direction. `runweld run <TASK_ID> --grant-round` allows one more judge round. For manual review, record the human's direction with `runweld judge verdict pass <TASK_ID> --report "..."` and resume landing. Human Gate still requires acceptance.
+   - Compatible retries can resume their phase's session. Sequential fixes and rounds can share a separate task session. Reviews and verdicts start fresh and read-only. See `runweld help guide sessions` and `runweld help guide codex`.
+   - Landing requires a record for the judged backup and current HEAD. For guided landing, use `runweld judge land record <TASK_ID> --head <sha>` and add `--summary` for multiple commits. Then verify or explicitly accept a tree difference with a recorded reason before Human Gate. Inspect `runweld human-gate page show <TASK_ID> --json` and pass the reviewed revision to `runweld human-gate accept` with `--page-revision` or `runweld approve` with `--revision`.
 7. Human checkpoints: `project onboard`, `clarify` / `clarify bug` (completing via `done`/`approve` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done`/`approve` or `skip` requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
 8. Ephemeral files (`briefs/`, `logs/`) are retained after finish for UI inspection and retro, then pruned after `[cleanup].retention_days` (default 30) or manually via `runweld prune [--days N] [--dry-run]`.
 9. Available guides (`runweld help guide <topic>`): {guides}

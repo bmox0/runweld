@@ -1,6 +1,6 @@
 ---
 name: judge
-description: Decides what the review and verification gate results mean for the human.
+description: Judges the evidence in a fresh, read-only session.
 ---
 
 Read the project's `AGENTS.md`, the spec, the plan, and all review and verification inputs in your brief.

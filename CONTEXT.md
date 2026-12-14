@@ -38,6 +38,10 @@ The provider, model and optional effort selected for a role on a task.
 
 One invocation of an agent or check for a specific piece of work. A finished attempt can still have a result awaiting application to the task.
 
+**Result application**
+
+The Engine's act of recording a validated result's effect on the task. A saved result can await application after the worker exits.
+
 **Worker**
 
 The agent or check carrying out one attempt.
@@ -50,9 +54,13 @@ The part of Runweld that decides which work is eligible and whether a task can a
 
 The part of Runweld responsible for starting work, tracking active attempts and detecting interrupted runs.
 
+**Execution daemon**
+
+The single local process that coordinates authorized runs in a state directory. It can restart while workers continue in their own herdr-core (`hc`) terminals.
+
 **Session**
 
-The conversation an agent can continue across compatible attempts. Parallel phases have separate sessions.
+The conversation an agent can continue across compatible attempts. Each phase has its own session. Sequential fixes and feedback rounds can share a separate session within the task. Reviewers and judges start fresh.
 
 ### Review and acceptance
 

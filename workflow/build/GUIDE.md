@@ -17,7 +17,15 @@ Run the Runweld engine to drive `build -> review -> judge -> land` automatically
 runweld run [TASK_ID]
 ```
 
+Both foreground and detached runs require local herdr-core (`hc`). Run `hc server start` and `runweld tools check`. Add `--detach` to return after a confirmed start or immediate outcome. The daemon starts automatically and reconciles authorized runs even if the client disconnects. `runweld daemon stop` leaves live workers running. To stop only this task until explicit resumption, use `runweld stop [TASK_ID]`.
+
 Use `runweld ui` to monitor progress. Run copied commands in the terminal. The engine dispatches isolated `implementer`, `reviewer`, `verifier`, `judge`, and `lander` workers using the approved executors, runs configured checks, enforces territory boundaries, and pauses cleanly for human decisions.
+
+Each phase starts a separate session. A compatible grant or result correction can resume it. Sequential fixes and rounds can share a separate task session. Reviews and judgments start fresh and read-only.
+
+## Interruptions
+
+Inspect `runweld task status [TASK_ID] --details`, the worktree and the run and attempt logs. Check `runweld daemon status` for pending notifications. A saved result may still await application. For `needs_inspection` or an ambiguous legacy attempt or lease, plain `run` and daemon restart leave the step blocked. After inspection, the operator can use `runweld run [TASK_ID] --clear-blocker` to resume eligible work. Approvals, live workers and round limits still apply.
 
 ## Stage commands (manual / inspection)
 
@@ -39,4 +47,4 @@ Once all phases close, open Stage 6 (`review`) with `runweld review start [TASK_
 - Record feedback notes: `runweld human-gate note add [TASK_ID] --text "..." --cause <cause>`
 - Run a feedback round: `runweld build round start|brief|report|done [TASK_ID]`
 - Publish and show the acceptance guide: `runweld human-gate page write|show [TASK_ID]`
-- Record human acceptance (opens Stage 9 `finish`): `runweld human-gate accept [TASK_ID] --by "<Human>" --words "<approval>"`
+- Read the page revision from `runweld human-gate page show [TASK_ID] --json`. Record explicit acceptance with `runweld human-gate accept [TASK_ID] --page-revision <rev> --by "<Human>" --words "<approval>"` to open Stage 9 (`finish`).

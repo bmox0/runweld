@@ -4,11 +4,11 @@ Stage 8 (`human-gate`) pauses for the human to review the landed commits, E2E ca
 
 ## Reviewing and deciding
 
-Inspect the guide via `runweld ui` or `runweld human-gate page show [TASK_ID]`.
+Inspect the guide via `runweld ui` or `runweld human-gate page show [TASK_ID] --json`. Check the landed `head`, `guide` and page `revision` together.
 
 - **Accept:** record explicit consent bound to the exact landed HEAD and acceptance page revision:
-  `runweld human-gate accept [TASK_ID] --by "<Human>" --words "<approval>" [--page-revision <rev>]`
-  Acceptance opens Stage 9 (`finish`).
+  `runweld human-gate accept [TASK_ID] --by "<Human>" --words "<approval>" --page-revision <rev>`
+  Use the authorized acceptor's identity. The equivalent `runweld approve` command takes `--revision <rev>`. Acceptance opens Stage 9 (`finish`).
 - **Request changes (notes):** record concrete feedback notes with a cause (`bug`, `off-plan`, `proto-mismatch`, `clarify-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`):
   ```sh
   runweld human-gate note add [TASK_ID] --text "..." --cause <cause>
@@ -29,4 +29,4 @@ When open feedback notes exist (from the human or a `judge verdict round`), or w
    - `runweld build round done [TASK_ID]` (opens a fresh Stage 6 `review` cycle).
 3. Run checks, review, E2E verification, fresh judge verdict, and land to publish an updated `<task>/guide.md`.
 
-When `[pipeline].max_auto_rounds` blocks a round, check `runweld next [TASK_ID]`. With human approval, grant one additional round using `runweld run [TASK_ID] --grant-round`. If the human chooses manual review, record that choice using `runweld judge verdict pass [TASK_ID] --report "<human direction>"` on the checked revision, then continue through landing. The original judge notes remain in history and the guide shows the outstanding items.
+When `[pipeline].max_auto_rounds` blocks a round, check `runweld next [TASK_ID]`. With human approval, grant one additional round using `runweld run [TASK_ID] --grant-round`. If the human chooses manual review, record that choice using `runweld judge verdict pass [TASK_ID] --report "<human direction>"` on the checked revision, then continue through landing. Resume landing with `runweld run [TASK_ID] --detach`. The authorized pass ends the judge streak and clears the matching limit. The original judge notes remain in history and the guide shows the outstanding items. Unrelated human notes stay open.

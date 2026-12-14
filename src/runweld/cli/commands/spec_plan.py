@@ -636,7 +636,7 @@ def cmd_plan_review(args: Any) -> int:
             "---",
             summary_text,
             "---",
-            f"Approve & start build: runweld plan approve {tid} --revision {rev} --by \"<Human>\" --words \"<approval>\"",
+            f"Approve and open Build: runweld plan approve {tid} --revision {rev} --by \"<Human>\" --words \"<approval>\"",
         ],
     )
 
@@ -691,10 +691,10 @@ def cmd_plan_approve(args: Any) -> int:
 
     lines = [
         f"Plan & run.toml approved and frozen for `{tid}` (revision `{expected_rev}`) by {by}.",
-        f"  primary:   {prim} (coordinator, first review, judge)",
-        f"  secondary: {sec} (implementer, fixes, verify, re-review)",
+        f"  primary:   {prim} (default for planning, initial cycle-1 review and judgment)",
+        f"  secondary: {sec} (default for implementation, fixes, rechecks, later reviews, verification and landing)",
         f"Build is now open (`stage = build`).",
-        f"Next: run `runweld run {tid}` (autonomous IoC build -> review -> judge -> land) or `runweld next {tid}`.",
+        f"Next: run `runweld run {tid}` (autonomous execution requires running local hc) or `runweld next {tid}`.",
     ]
 
     return _emit(

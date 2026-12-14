@@ -7,7 +7,9 @@ description: Prepare reviewable commits after judgment, record the landing again
 
 Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 
-Landing runs at the end of Stage 7 (`judge`) after a `pass` verdict (or when the consecutive round cap stops further rounds) so the human reviews clean, logical commits at Stage 8 (`human-gate`).
+Landing runs at the end of Stage 7 (`judge`) after a `pass` verdict (or a stopped verdict under the consecutive judge-round guard) so the human reviews clean, logical commits at Stage 8 (`human-gate`).
+
+A pause at `max_auto_rounds` requires a human decision before proceeding. See [Judge](../build/references/judge.md).
 
 ## How hybrid land works
 
@@ -29,4 +31,4 @@ runweld judge land accept-diff [TASK_ID] --note "<reason>"
 runweld judge land revert [TASK_ID] [--force]
 ```
 
-The Engine records the validated lander result before verifying the tree and publishing `<task>/guide.md`. If landing is interrupted and the resulting history is uncertain, inspect the blocker and the judged backup before proceeding.
+The Engine records the validated lander result before verifying the tree and publishing `<task>/guide.md`. On a tree mismatch, autonomous landing attempts a revert only if the worktree is clean and HEAD matches the lander result. Inspect the blocker and backup before resuming interrupted landing.

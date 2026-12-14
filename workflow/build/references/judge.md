@@ -32,4 +32,4 @@ runweld judge verdict question [TASK_ID] --report "..." --question "..."
 runweld judge verdict evidence-owed [TASK_ID] --owed reviewer|verify [--case N] --report "..."
 ```
 
-For a guided pass, use `--decide ID let-through|round REASON` for each open item. If the human explicitly chooses manual review at the round limit, record that direction with `judge verdict pass --report "..."`. The matching checked revision and required evidence still apply. The Human Gate guide shows the outstanding items after landing.
+For a guided pass or round, use `--decide ID let-through|round REASON` for each open item. If the human explicitly chooses manual review at the round limit, record that direction with `runweld judge verdict pass [TASK_ID] --report "..."`, then continue landing with `runweld run [TASK_ID] --detach`. The matching checked revision and required evidence still apply. The Human Gate guide shows the outstanding items after landing.

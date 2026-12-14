@@ -35,9 +35,9 @@ Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and ev
 
 ## Quick start
 
-Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Both foreground and detached autonomous execution require running local herdr-core (`hc`). Install it and run `hc server start`. [Official herdr-core installation](https://herdr.dev/core/)
+Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Both foreground and detached autonomous execution require running local herdr-core (`hc`). [Install herdr-core](https://herdr.dev/core/), run `hc server start` and check that `runweld tools check` shows `hc` as `OK` after installing Runweld.
 
-If you are upgrading from Runweld 10, let active runs finish or stop them explicitly before switching versions. [Upgrade steps](docs/cli.md#update-the-cli)
+If you are upgrading from Runweld 10, use `runweld task list --all-projects` to find active work. Let runs finish or stop them explicitly before switching versions. [Upgrade steps](docs/cli.md#update-the-cli)
 
 ### 1. Install Runweld and the `/runweld` skill
 
@@ -86,9 +86,11 @@ From your native AI terminal, describe what you want to build (or add `--bug` fo
 ```
 
 1. **Clarify the scope.** Your agent records questions, answers and decisions. Resume in a fresh terminal with `/runweld resume report-search`.
-2. **Choose a prototype.** Approve a variant or skip it. For a bug, the agent records the reproduction command and failing test instead. With `--detach`, the Engine takes over here and drafts `spec.md`.
-3. **Review the spec and plan separately.** After spec approval, the Engine prepares `plan.md` and a summary. Inspect the plan and run settings with `runweld plan review report-search`. Approve that exact revision with `runweld approve report-search --revision <rev> --detach`.
-4. **Follow the build.** The local execution daemon starts automatically and recovers authorized runs when restarted. The Engine runs checks and independent review, then pauses for decisions, blockers and final acceptance at Human Gate. Use `hc ls` and `hc attach --observe <terminal>` to watch an attempt. Stop the task with `runweld stop report-search`. Check `runweld next report-search --details` before resuming. [Daemon controls](docs/cli.md#daemon) · [Execution and recovery](docs/cli.md#run)
+2. **Choose a prototype.** Approve a variant or skip it. For a bug, the agent records the reproduction command and failing test instead. The unified `approve` or `skip` command starts spec drafting by default. Add `--detach` to return after launch.
+3. **Review the spec and plan separately.** After spec approval, the Engine prepares `plan.md` and a summary. Inspect the plan and run settings with `runweld plan review report-search`. Approve that exact revision with `runweld approve report-search --revision <rev> --by "<name>" --words "<approval>" --detach`.
+4. **Follow the build.** The local execution daemon starts automatically and recovers authorized runs when restarted. The Engine runs checks and independent review, then pauses for decisions, blockers and final acceptance at Human Gate. Use `hc ls` and `hc attach --observe <terminal>` to watch an attempt.
+
+`runweld stop report-search` stops just this task until explicitly resumed. `runweld daemon stop` pauses coordination across tasks and leaves live workers running. Check `runweld daemon status` for pending notifications and `runweld next report-search --details` before resuming. Inspect the reported logs and worktree before acknowledging an uncertain outcome. [Daemon controls](docs/cli.md#daemon) · [Execution and recovery](docs/cli.md#run)
 
 ### 4. Watch the read-only dashboard
 
@@ -156,7 +158,7 @@ Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E s
 <details>
 <summary><strong>Clarify &amp; Prototype</strong> — Your native agent records your answers and can build a prototype. For a bug, it saves a reproduction command and failing test.</summary>
 
-After you approve or skip the prototype, the agent saves a handoff and submits spec drafting to the daemon. For a bug, confirming the recorded reproduction can start spec drafting directly. [Clarify guide](workflow/clarify/GUIDE.md) · [Prototype guide](workflow/prototype/GUIDE.md)
+The agent records the chosen variant or skip and submits spec drafting to the daemon. For a bug, confirming the recorded reproduction can start spec drafting directly. [Clarify guide](workflow/clarify/GUIDE.md) · [Prototype guide](workflow/prototype/GUIDE.md)
 
 [![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](docs/workflow-stages/clarify-and-prototype.png)](docs/workflow-stages/clarify-and-prototype.png)
 
@@ -190,7 +192,9 @@ After you approve or skip the prototype, the agent saves a handoff and submits s
 
 </details>
 
-After acceptance (`runweld approve <id> --revision <rev>`), run `runweld finish apply <id>`. The default mode merges locally without pushing. For pull requests, set `how = "merge-request"` under `[finish]` in `project.toml` before creating the task. Follow the printed instructions, open the request externally and record its URL with `runweld finish link <url> <id>`. After merging, run `runweld finish confirm <id>`.
+Inspect the landed guide and its revision with `runweld human-gate page show <id> --json`. Record the authorized acceptor's decision with `runweld approve <id> --revision <rev> --by "<name>" --words "<approval>"`. After acceptance, run `runweld finish apply <id>`.
+
+The default mode merges locally without pushing. For pull requests, set `how = "merge-request"` under `[finish]` in `project.toml` before creating the task. Follow the printed instructions, open the request externally and record its URL with `runweld finish link <url> <id>`. After merging, run `runweld finish confirm <id>`.
 
 <details>
 <summary>Agent roles and handoffs</summary>
@@ -204,6 +208,7 @@ After acceptance (`runweld approve <id> --revision <rev>`), run `runweld finish 
 - [CLI reference](docs/cli.md) · [Resume a task](docs/cli.md#start-or-resume-a-task) · [Update Runweld](docs/cli.md#update-the-cli)
 - [Factory and project setup](workflow/run-file/references/project-config.md) · [Task settings](workflow/run-file/references/example.run.toml)
 - [Example implementation plan](workflow/plan/references/example.md) · [Example review guide](workflow/build/references/example.guide.md)
+- [Supervised execution and recovery](docs/runweld-11.md) · [Sessions and executors](references/SESSIONS.md) · [Codex runner](references/CODEX.md)
 - [Add a CLI runner](docs/adding-a-runner.md) · [Runweld product specification](docs/spec/README.md)
 - [Regenerate the diagrams and screenshots](scripts/docs/README.md)
 

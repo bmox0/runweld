@@ -204,7 +204,7 @@ def cmd_skills_install(args: Any) -> int:
     lines = [
         f"Installed global `/{SKILL_NAME}` skill (v{__version__}, sha256={digest[:12]}) to {len(installed)} target(s):",
         *[f"  {item['name']:<10} {item['path']}" for item in installed],
-        "Zero files written to any Git repository.",
+        "Autonomous tasks require local herdr-core (hc). See `runweld help guide install`.",
     ]
     return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
 

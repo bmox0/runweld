@@ -27,7 +27,7 @@ This skill is the thin operating contract between your native AI terminal, the h
 Zero target-repo footprint. Stay strictly within Runweld's public CLI (never read Runweld installation source files). Execute from the target Git repository root:
 
 1. **Discover Runweld capabilities & existing setup:**
-   - Check local `hc` with `runweld tools check --json`. For autonomous execution, install herdr-core and run `hc server start`. [Official installation](https://herdr.dev/core/)
+   - Check `herdr.server_running` in `runweld tools check --json` for local `hc`. For autonomous execution, install herdr-core and run `hc server start`. [Official installation](https://herdr.dev/core/)
    - `runweld factory list --json`
    - `runweld project schema --json` (authoritative fields for `project.toml`/`run.toml`, `RUNWELD_PORT` & `RUNWELD_DATA_DIR`, `.env` copying, APFS CoW `node_modules`, and `checks.build` semantics)
    - For web or Electron UI apps: `runweld review verify browser help` (always prefer Runweld's built-in `runweld review verify browser` CDP driver — including `attach <port>` for Electron — over external `tab` binaries).
@@ -105,9 +105,12 @@ Zero target-repo footprint. Stay strictly within Runweld's public CLI (never rea
 
 #### Stages 3–7: Spec -> Plan -> Build -> Review -> Judge -> Land
 
-Runweld starts its local daemon automatically for autonomous requests. Use `runweld daemon start|stop|status` to manage it independently of the UI. Daemon stop leaves live `hc` workers running. Daemon startup and periodic reconciliation recover authorized work across tasks. Successful terminals are removed after their results are applied. Use `runweld help agents` for recovery and `runweld help guide judge` for the landing record.
+Runweld starts one local execution daemon per `RUNWELD_STATE_DIR` automatically for autonomous requests. Use `runweld daemon start|stop|status` to manage it independently of the UI. Daemon stop leaves live `hc` workers running. Daemon startup and periodic reconciliation recover authorized work across tasks. An explicit `runweld stop <id>` stops only that task until resumed. Cleanup requires a verified finished terminal and committed application for successful results. Use `runweld help agents` for recovery and `runweld help guide judge` for the landing record.
 
-> **After `--detach`:** Report the actual submission outcome and share the read-only dashboard URL (`context.dashboard_url`). For a confirmed run, yield control. The human can observe a live worker with `hc ls` and `hc attach --observe <terminal>`. For a failed or unconfirmed submission, inspect `runweld task status <id> --details` and its logs before retrying.
+> **After `--detach`:** Report the actual submission outcome and share the read-only dashboard URL (`context.dashboard_url`). For a confirmed run, yield control. The human can observe a live worker with `hc ls` and `hc attach --observe <terminal>`. For a failed or unconfirmed submission, check `runweld next <id> --details --json` and `runweld task status <id> --details` before retrying. The checkpoint may already have advanced or a worker may still be live.
+
+- **Interrupted runs.** Inspect the reported failure, run and attempt logs, worktree and any landing backup. A `needs_inspection` step or ambiguous legacy attempt or lease stays blocked after daemon restart or plain `run`. Only after inspection and explicit operator direction use `runweld run <id> --clear-blocker --detach`. This can immediately resume eligible work. Approvals, live workers and round limits still apply. Read pending notifications with `runweld daemon status --json`.
+- **Sessions.** A compatible retry can resume its phase's session. Sequential fixes and feedback rounds may share a separate task session. Every review and judgment starts fresh and read-only. Use the current brief and grants.
 
 - **Spec Approval:** summarize `<task>/spec.md` (or `--none` rationale) for the human. On confirmation:
   ```sh
@@ -135,11 +138,11 @@ Runweld starts its local daemon automatically for autonomous requests. Use `runw
   ```sh
   runweld run <id> --grant-round --detach
   ```
-  If the human chooses manual review at the round limit, record the direction with `runweld judge verdict pass <id> --report "<human direction>"` on the checked revision and continue through landing.
+  If the human chooses manual review at the round limit, record the direction with `runweld judge verdict pass <id> --report "<human direction>"` on the checked revision and resume landing with `runweld run <id> --detach`. The guide carries deferred judge items to Human Gate. A grant preserves judge authorship. Only human notes in the active round need root-cause sources.
 
 #### Stages 8–9: Human Gate & Finish
 
-- Present a concise summary of landed changes, check results, E2E verification, Judge verdict, and the **read-only dashboard link** (for inspecting diffs, acceptance guide, and screenshots).
+- Inspect `runweld human-gate page show <id> --json` for the landed `head`, `guide` and page `revision`. Confirm the authorized acceptor and use the reviewed revision below. Present a concise summary of landed changes, check results, E2E verification, Judge verdict, and the **read-only dashboard link** (for inspecting diffs, acceptance guide, and screenshots).
 - **If the human accepts:**
   ```sh
   runweld approve <id> --revision <human_gate_revision> --by "<Human>" --words "<human words>"
@@ -155,6 +158,6 @@ Runweld starts its local daemon automatically for autonomous requests. Use `runw
 
 ### 3. `/runweld status`, `/runweld resume [ID]`, `/runweld stop [ID]`
 
-- **`/runweld status`:** run `runweld task list --all --json` (or `runweld next --json`) and `runweld ui status --json`. Group tasks by state and show live `hc` terminals and the dashboard URL when available. For a blocker, include its cause, log and next action from `runweld task status <id> --details`.
-- **`/runweld resume [ID]`:** run `runweld next [ID] --details --json` to restore complete durable context (`goal`, `discovery` Q&A, `decisions`, `handoff_md`, `actions`, `dashboard_url`) and immediately continue from the exact current checkpoint. If you need to checkpoint context mid-stage before switching sessions, run `runweld handoff <id> --text "..." --summary "..."`.
+- **`/runweld status`:** run `runweld task list --all-projects --json` (or `runweld next --json`) and `runweld ui status --json`. Group tasks by state and show live `hc` terminals and the dashboard URL when available. For a blocker, include its cause, log and next action from `runweld task status <id> --details`.
+- **`/runweld resume [ID]`:** run `runweld next [ID] --details --json` to restore complete durable context (`goal`, `discovery` Q&A, `decisions`, `handoff_md`, `actions`, `dashboard_url`) and follow the current checkpoint. Avoid submitting another run while work is live or acknowledging an inspection blocker automatically. If you need to checkpoint context mid-stage before switching sessions, run `runweld handoff <id> --text "..." --summary "..."`.
 - **`/runweld stop [ID]`:** run `runweld stop <id> --json`. A confirmed targeted stop shows `Idle` with the stop reason. Use `runweld run <id> --detach` to resume explicitly.
