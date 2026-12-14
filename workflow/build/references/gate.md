@@ -10,7 +10,7 @@ Stage 6 (`review`) collects objective evidence for the judge before landing.
 
 ## Verification order
 
-In autonomous mode (`runweld run`), Runweld runs fast shell checks and the read-only code reviewer in parallel first, runs bounded fix cycles if defects or check failures appear, and defers the heavier E2E verifier until checks and review are clean (or the fix budget is reached).
+In autonomous mode (`runweld run`), Runweld runs fast shell checks and the read-only code reviewer in parallel first, runs bounded fix cycles for defects, convention violations or failed checks, and defers the heavier E2E verifier until checks and review are clean (or the fix budget is reached).
 
 - Cycle 1 initial review uses **primary**; re-reviews, fixes, and E2E verification use **secondary** (or per-role overrides in `run.toml`).
 - Every command in `[checks].full` and `[checks].required` must be recorded on the exact current HEAD (`runweld review checks record [TASK_ID] --cmd "<cmd>" --exit <code >`). Required checks require a clean tree and block `judge verdict pass` if failing.

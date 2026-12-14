@@ -138,7 +138,7 @@ Material edits require human approval of the new revision. Recompile plan edits
 with `runweld plan compile` before recording consent.
 
 `runweld plan approve` freezes `<task>/run.toml` and immediately opens Stage 5
-(`build`). Start autonomous execution with `runweld run [TASK_ID]` (or
-`runweld approve [TASK_ID] --run` / **Approve plan & run** in `runweld ui`), or
-inspect individual steps with `runweld next`. See
+(`build`). Start execution with `runweld run [TASK_ID] --detach`. To approve
+and start together, use `runweld approve [TASK_ID] --revision <revision> --by <name> --words "<approval>" --detach`
+in the terminal in place of `plan approve`. Inspect progress with `runweld next` or `runweld ui`. See
 [SESSIONS.md](../../references/SESSIONS.md).

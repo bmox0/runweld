@@ -198,7 +198,12 @@ with tempfile.TemporaryDirectory() as td:
     assert "RUNWELD_PORT" in schema["env_vars"] and "RUNWELD_DATA_DIR" in schema["env_vars"], schema
     assert "e2e" in schema["files"]["project.toml"]["sections"]["runtime"], schema
     assert "build" in schema["files"]["project.toml"]["sections"]["checks"], schema
-    assert schema["browser_driver"]["command"] == "runweld review verify browser"
+    driver = schema["browser_driver"]
+    assert driver["command"] == "runweld review verify browser"
+    for key, commands in (("web_app", ["up", "wait", "shot", "down"]), ("electron_cdp", ["attach", "pages", "wait", "shot", "down"])):
+        steps = driver[key].split(" && ")
+        assert all(step.startswith(driver["command"] + " ") for step in steps)
+        assert [step.split()[4] for step in steps] == commands
 
     (repo / ".env").write_text("SAMPLE=1\n", encoding="utf-8")
     e2e_cmd = 'runweld review verify browser attach "${RUNWELD_PORT:?}"'

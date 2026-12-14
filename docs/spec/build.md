@@ -22,15 +22,15 @@ Done: Commit one file inside a phase's territory and one outside, leave a file s
 
 ## autonomous-ioc-engine
 
-`runweld run [TASK_ID]` and Runweld UI drive approved tasks autonomously using inversion of control: the Python engine selects the next step, resolves the role executor (`agy`, `codex`, or `opencode`), invokes the CLI runner with the stage prompt and schema, parses the structured JSON result, and calls the same CLI validation commands to advance state — pausing only for a `judge` product question or at `human-gate`.
+After Prototype approval or skip, or after confirmed bug reproduction, the Engine can draft the spec and plan with a human checkpoint after each. Once the plan is approved, `runweld run [TASK_ID]` drives Build through landing. The Engine selects ready work, invokes the configured role executors, validates structured results and advances through CLI commands. It pauses for blockers, human decisions and Human Gate.
 Why: Control flow belongs in deterministic code rather than fragile prompt instructions, and every runner obeys identical transition guards.
-Done: Start an approved task via both `runweld run` and Runweld UI's `Approve plan & run` action; verify the engine immediately dispatches the first phase attempt (without self-blocking as `already_running`), completes build, review, judge, and land, and pauses at `human-gate` with a published guide.
+Done: Start a reviewed plan with `runweld approve <id> --revision <rev> --detach`. Verify the first phase starts, independent phases run in parallel, and a passing run publishes a guide and pauses at `human-gate`. Repeat with `runweld run` on an already approved plan.
 
 ## live-process-recovery
 
-Runweld coordinates active task execution across CLI and UI processes through a SQLite `task_leases` lock and persists `owner_pid`, `worker_pid`, and `worker_pgid` on each running `task_attempts` row. On startup or UI restart, recovery checks whether recorded processes are still alive before marking attempts `stopped`, and refuses to start a second concurrent runner against the same worktree while a live process holds the task. Stopping a task terminates the worker's full process group cleanly.
+The Engine uses a SQLite `task_leases` lock to prevent concurrent runs in one worktree. It tracks worker PIDs and process groups and checks live process identity before recovery or termination. `runweld stop` targets the selected task. Starting or stopping `runweld ui` leaves workers and leases alone.
 Why: Restarting the UI daemon or running `runweld run` from a second terminal must never spawn two concurrent writers in the same worktree.
-Done: Hold an active task lease with a live child worker PID, initialize a new `TaskOrchestrator` (simulating UI restart) and verify recovery keeps the live attempt `running` and refuses a second `run` against that worktree until the live worker exits or is explicitly stopped.
+Done: Hold an active task lease with a live child worker PID, initialize a new `TaskOrchestrator` and verify recovery keeps the live attempt `running` and refuses a second `run` against that worktree until the live worker exits or is explicitly stopped.
 
 ## level-from-diff
 
@@ -46,13 +46,13 @@ Done: Drive a `normal` gate task through `review`; verify full and required chec
 
 ## findings-and-bounded-fixes
 
-Reviewers record structured findings (`defect`, `convention`, `observation`, `unjudged`) and explicit range completion through `runweld review finding` and `runweld review complete`; verifiers record Done case outcomes (`passed`, `failed`, `not-reached`) through `runweld review verify result` with verified capture paths. Open defects, failed checks, and failed Done cases enter a single bounded fix list (`runweld review fix`); an item that survives its fix moves to Open for judge or human decision instead of looping indefinitely. Fix caps and round convergence limits are enforced solely in code and never stated as quotas in agent prose.
+Reviewers record structured findings (`defect`, `convention`, `observation`, `unjudged`) and explicit range completion through `runweld review finding` and `runweld review complete`; verifiers record Done case outcomes (`passed`, `failed`, `not-reached`) through `runweld review verify result` with verified capture paths. Open defects, convention violations, failed checks, and failed Done cases enter a single bounded fix list (`runweld review fix`); an item that survives its fix moves to Open for judge or human decision instead of looping indefinitely. Fix caps and round convergence limits are enforced solely in code and never stated as quotas in agent prose.
 Why: Structured records eliminate free-text parsing ambiguity and prevent infinite fix or round loops.
 Done: Record findings across all valid kinds (confirming invalid kinds are rejected), run a fix cycle where one defect recurs with `--again`, verify the surviving defect moves to Open, and verify `scripts/test test/cli/harness.test.sh` confirms no numeric fix/round quotas appear in agent prose.
 
 ## fresh-primary-judge
 
-Every judge verdict runs in a fresh, read-only `primary` executor context reading the plan, review findings, check records, E2E outcomes, and recorded decisions. The judge issues one of four verdicts: `pass` (opens `land`), `round` (opens a feedback round with judge notes in the judge's exact words, up to `[pipeline].max_auto_rounds`), `question` (pauses for explicit human input via `runweld judge answer`), or `evidence-owed` (requests missing reviewer or verifier evidence). After a human answers a `question` or owed evidence arrives, autonomous `runweld run` always invokes a fresh judge verdict on the updated evidence instead of reusing the prior verdict.
+Every judge verdict runs in a fresh, read-only `primary` executor context reading the plan, review findings, check records, E2E outcomes, and recorded decisions. The judge issues one of four verdicts: `pass` (opens `land`), `round` (opens a feedback round with judge notes in the judge's exact words, up to `[pipeline].max_auto_rounds`), `question` (pauses for explicit human input via `runweld judge answer`), or `evidence-owed` (requests missing reviewer or verifier evidence). After a human answers a `question` or owed evidence arrives, autonomous `runweld run` always invokes a fresh judge verdict on the updated evidence instead of reusing the prior verdict. At the configured auto-round limit the Engine waits for human direction. `runweld run <id> --grant-round` grants one additional round. A separate guard against consecutive Judge rounds can record a stopped verdict and escalate to landing and human review.
 Why: Independent judgment catches gaps implementers miss, and human answers or newly gathered evidence must actually be re-evaluated by the judge.
 Done: Drive an autonomous task where the judge returns `evidence-owed`, then `question`, then receives `runweld judge answer --text ...`; verify the engine gathers the owed evidence, pauses for the answer, re-invokes the judge after the answer, and proceeds to `land` and `human-gate` once the judge returns `pass`.
 
@@ -64,7 +64,7 @@ Done: Add a human note at `human-gate`, run `build round start|report|done`, com
 
 ## human-check-guide
 
-At `human-gate`, a validated review guide (`<task>/guide.md`) is published via `runweld human-gate page write` with the exact worktree/URL, manual Done cases to try, coordinator decisions recorded mid-build, any land-diff exception notes, and open items to accept or defer. Acceptance (`runweld human-gate accept` or `runweld approve`) binds to both the landed commit SHA and the published acceptance page revision hash (`--page-revision`).
+At `human-gate`, a validated review guide (`<task>/guide.md`) is published via `runweld human-gate page write` with the exact worktree/URL, manual Done cases to try, coordinator decisions recorded mid-build, any land-diff exception notes, and open items to accept or defer. Acceptance (`runweld human-gate accept` or `runweld approve`) binds to both the landed commit SHA and the published acceptance page revision hash (`--page-revision` for `human-gate accept` or `--revision` for `approve`).
 Why: The human reviewer must know exactly what to verify and what trade-offs they are accepting, and acceptance must apply strictly to the version they actually read.
 Done: Publish a human-gate page, verify `human-gate accept` succeeds with the current `--page-revision` and refuses if the page is rewritten or a new commit is added after the human loaded the page.
 

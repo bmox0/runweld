@@ -936,8 +936,16 @@ def cmd_project_schema(args: Any) -> int:
         "browser_driver": {
             "command": "runweld review verify browser",
             "help": "runweld review verify browser help",
-            "web_app": "runweld review verify browser open <url> && wait <selector> && shot <file.png> && close",
-            "electron_cdp": "runweld review verify browser attach \"${RUNWELD_PORT:?}\" && pages && wait <selector> && shot <file.png> && down",
+            "web_app": (
+                'runweld review verify browser up "http://127.0.0.1:${RUNWELD_PORT:?}" && '
+                'runweld review verify browser wait "main" && '
+                "runweld review verify browser shot web && runweld review verify browser down"
+            ),
+            "electron_cdp": (
+                'runweld review verify browser attach "${RUNWELD_PORT:?}" && '
+                'runweld review verify browser pages && runweld review verify browser wait "#app" && '
+                "runweld review verify browser shot electron && runweld review verify browser down"
+            ),
             "note": "Always prefer Runweld's built-in `runweld review verify browser` driver over external `tab` binaries.",
         },
     }
@@ -970,7 +978,7 @@ def cmd_project_schema(args: Any) -> int:
         "",
         "Injected env vars: RUNWELD_PORT, RUNWELD_DATA_DIR, RUNWELD_TASK_PATH, RUNWELD_WORKTREE,",
         "                   RUNWELD_PROJECT_KEY, RUNWELD_TASK_ID, RUNWELD_SOURCE_CHECKOUT, RUNWELD_FACTORY_PATH",
-        "Built-in browser/Electron CDP driver: `runweld review verify browser help` (attach <port>, open <url>, pages, wait, shot, down)",
+        "Built-in browser/Electron CDP driver: `runweld review verify browser help` (attach <port>, up <url>, pages, wait, shot, down)",
         "Tip: pass `--json` for full machine-readable schema.",
     ]
     return _emit(payload, as_json=args.json, lines=lines)

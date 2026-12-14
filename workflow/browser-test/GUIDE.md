@@ -5,30 +5,29 @@ description: Drive a real Chromium browser from the shell via `runweld review ve
 
 # Browser Testing (`runweld review verify browser`)
 
-Runweld bundles a zero-dependency Chromium CDP driver (`workflow/browser-test/tab.mjs`) exposed through `runweld review verify browser <command>`. Use it during Stage 6 (`review`) verification (`runweld help guide verify`) or manual debugging.
+Runweld bundles a Chromium driver using Playwright and CDP (`workflow/browser-test/tab.mjs`) exposed through `runweld review verify browser <command>`. Use it during Stage 6 (`review`) verification (`runweld help guide verify`) or manual debugging.
 
 ## Prerequisites
 
-- Node.js and Chromium/Chrome available locally (`CHROME_PATH` overrides browser discovery).
-- Browser state and captures default to `<task_dir>/artifacts/browser-test` (resolved automatically via `runweld task path browser-test` inside a task worktree).
+- Use Node.js with global WebSocket support, Playwright and a Chromium browser. Set `TAB_BROWSER` to override browser discovery. The driver also finds Playwright in the npm cache after `npx playwright@latest --version`.
+- The driver stores state in `TAB_OUT` and screenshots in its `shots/` subdirectory. It defaults to the task’s `artifacts/browser-test/` when available, otherwise the machine-local browser-test directory.
 
 ## Core commands
 
 ```sh
-runweld review verify browser open <url> [--width 1280] [--height 800]
+runweld review verify browser up <url>
 runweld review verify browser goto <url>
-runweld review verify browser viewport <width> <height>
+runweld review verify browser size 1280x800
 runweld review verify browser click <selector>
-runweld review verify browser type <selector> <text>
+runweld review verify browser fill <selector> <text>
 runweld review verify browser press <key>
 runweld review verify browser wait <selector> [--timeout 5000]
-runweld review verify browser text [selector]
-runweld review verify browser html [selector]
+runweld review verify browser text <selector>
 runweld review verify browser eval "<js expression>"
-runweld review verify browser shot <output.png> [--full]
-runweld review verify browser console
-runweld review verify browser network
-runweld review verify browser close
+runweld review verify browser shot <name> [--full]
+runweld review verify browser logs --errors
+runweld review verify browser net
+runweld review verify browser down
 ```
 
 ## Electron and CDP attachment
@@ -39,8 +38,8 @@ For desktop Electron apps or any already-running Chromium instance launched with
 runweld review verify browser attach "${RUNWELD_PORT:?}"
 runweld review verify browser pages
 runweld review verify browser wait '#app > *' --timeout 10000
-runweld review verify browser shot <output.png>
-runweld review verify browser console
+runweld review verify browser shot <name>
+runweld review verify browser logs --errors
 runweld review verify browser down
 ```
 
@@ -51,7 +50,7 @@ runweld review verify browser down
 ## Verification rules
 
 - Wait for real UI/DOM conditions (`wait <selector>`), never arbitrary sleeps.
-- Capture screenshots at each width named in the plan (for example `1280x800` and `1920x1080`) into `<task_dir>/artifacts/captures/` (`runweld task path captures`).
-- Inspect `console` and `network` after key flows to catch uncaught exceptions or failed requests.
-- Always run `runweld review verify browser close` when verification finishes so no stray browser session remains open.
+- Capture screenshots at each width named in the plan (for example `1280x800` and `1920x1080`) and record the path printed by `shot`.
+- Inspect `logs` and `net` after key flows to catch uncaught exceptions or failed requests.
+- Always run `runweld review verify browser down` when verification finishes so no stray browser session remains open.
 - For WebSocket / realtime checks, see [WEBSOCKETS.md](references/WEBSOCKETS.md).

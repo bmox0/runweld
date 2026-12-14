@@ -17,7 +17,7 @@ Run the Runweld engine to drive `build -> review -> judge -> land` automatically
 runweld run [TASK_ID]
 ```
 
-Or click **Approve plan & run** / **Run** in `runweld ui`. The engine dispatches isolated `implementer`, `reviewer`, `verifier`, `judge`, and `lander` workers using the approved executors, runs configured checks, enforces territory boundaries, and pauses cleanly for human decisions.
+Use `runweld ui` to monitor progress. Run copied commands in the terminal. The engine dispatches isolated `implementer`, `reviewer`, `verifier`, `judge`, and `lander` workers using the approved executors, runs configured checks, enforces territory boundaries, and pauses cleanly for human decisions.
 
 ## Stage commands (manual / inspection)
 
@@ -30,7 +30,7 @@ Inspect current status and next due step with `runweld next [TASK_ID] [--details
 - Record phase report (commits + phase checks): `runweld build phase report <N> [TASK_ID] --became "..." --commit <sha> --check "<cmd>" passed`
 - Verify territory/cleanliness and close phase: `runweld build phase done <N> [TASK_ID]`
 - Inspect path ownership or grant an extra path: `runweld build owner <path> [TASK_ID]` / `runweld build grant <N> <path> [TASK_ID]`
-- Record a reversible implementation decision: `runweld build decision [TASK_ID] --question "..." --answer "..." --why "..." --cost "..."`
+- Record a reversible implementation decision: `runweld build decision [TASK_ID] --from "<source>" --question "..." --answer "..." --why "..." --cost "..."`
 
 ### Review, Judge, and Human Gate
 

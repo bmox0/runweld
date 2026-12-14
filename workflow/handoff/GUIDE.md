@@ -11,7 +11,7 @@ Runweld persists `<task>/handoff.md` alongside structured SQLite state so switch
 
 When you approve a discovery or specification checkpoint from the terminal via `runweld approve [TASK_ID]`:
 
-1. Runweld synthesizes settled Q&A, recorded trade-off decisions (`runweld decisions record`), artifact paths, and open constraints into `<task>/handoff.md`.
+1. Runweld synthesizes settled Q&A, trade-offs saved with discovery answers and `runweld build decision` records from Build or Review, artifact paths, and open constraints into `<task>/handoff.md`.
 2. The next stage (whether interactive `prototype` or detached Engine execution of `spec` / `plan` / `build` in Herdr) starts in a fresh context seeded directly with `<task>/handoff.md` plus structured task state.
 
 Pass `--no-handoff` to `runweld approve [TASK_ID]` only if you intentionally want to skip handoff synthesis.

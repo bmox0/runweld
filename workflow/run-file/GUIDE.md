@@ -16,4 +16,4 @@ Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 5. **Agree the finish mode.** Set `[finish]` (`how = "ff-only" | "no-ff" | "merge-request"`, `target`, `delete_backups`, `delete_branch`).
 6. **Validate.** Run `runweld task config check [TASK_ID]` until it passes cleanly.
 
-`runweld plan review [TASK_ID]` hashes `<task>/run.toml` together with `spec.md`, `plan.md`, and `summary.md`. `runweld plan approve [TASK_ID] --revision <rev>` freezes the validated `run.toml` snapshot into task state and opens `build`. Subsequent edits to `run.toml` are flagged as drifted until re-approved.
+`runweld plan review [TASK_ID]` hashes `<task>/run.toml` together with `spec.md`, `plan.md`, and `summary.md`. `runweld plan approve [TASK_ID] --revision <rev> --by <name> --words "<approval>"` freezes the validated `run.toml` snapshot into task state and opens `build`. Subsequent edits to `run.toml` are flagged as drifted until re-approved.

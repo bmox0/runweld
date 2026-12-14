@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Render the README gallery with an isolated browser and synthetic project data."""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[2]
+driver = ["node", "workflow/browser-test/tab.mjs"]
+with tempfile.TemporaryDirectory() as folder:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = dict(os.environ, TAB_OUT=folder, TAB_PROFILE=f"{folder}/profile",
+               TAB_HEADLESS="1", TAB_PORT=str(port))
+    try:
+        subprocess.run([*driver, "run", "scripts/docs/gallery.mjs"], env=env, cwd=root, check=True)
+        # The browser driver reports scenario failures on stdout with exit code zero.
+        if not Path(folder, "complete").exists():
+            raise SystemExit("Gallery incomplete. No images replaced.")
+        for image in Path(folder, "docs").rglob("*.png"):
+            target = root / image.relative_to(folder)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(image.read_bytes())
+    finally:
+        subprocess.run([*driver, "down"], env=env, cwd=root, check=True)

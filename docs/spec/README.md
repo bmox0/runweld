@@ -7,5 +7,5 @@
 - [planning](planning.md) (3 rules) — Discovery, bug reproduction, optional prototyping, and plan approval before execution.
 - [run](run.md) (9 rules) — Configuration hierarchy (`factory.toml`, `project.toml`, `<task>/run.toml`), executor profiles, isolation, and mandatory checks.
 - [spec](spec.md) (3 rules) — Standalone product specifications authored in `<task>/spec.md` and applied to `docs/spec/`.
-- [ui](ui.md) (9 rules) — Interactive local desktop dashboard and control plane served by `runweld ui`.
+- [ui](ui.md) (9 rules) — Read-only local observatory for all registered factories, projects and tasks.
 - [validation](validation.md) (1 rule) — Portable checks and explicitly selected native-host evidence.

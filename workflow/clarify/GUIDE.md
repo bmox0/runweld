@@ -16,7 +16,7 @@ Clarify settles product behavior and scope with the human through focused questi
 - **Ask only what matters and persist immediately.** Put unsettled decisions clearly in prose (1–3 questions at a time; see [INTERVIEW.md](references/INTERVIEW.md)). Persist every question, answer, and major trade-off durably so switching terminals never loses context:
   - Open questions: `runweld clarify save [TASK_ID] --question "..."`
   - Answered Q&A in one step: `runweld clarify save [TASK_ID] --question "..." --answer "..." --result "..."` (or `--clear-questions --answer "..." --result "..."`)
-  - Trade-offs: `runweld decisions record [TASK_ID] --question "..." --answer "..." --why "..." --cost "..."`
+  - Trade-offs: `runweld clarify save [TASK_ID] --context "<options, reasons and costs>" --question "..." --answer "<choice>"`
 - **Capture lasting domain terms.** When vocabulary settles, note terms for `CONTEXT.md` or offer an ADR via `runweld help guide domain-modeling`.
 
 ## Completing or skipping Clarify

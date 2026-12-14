@@ -19,6 +19,6 @@ Done: Modify a file after `judge land backup`, confirm `judge land verify` refus
 
 ## recorded
 
-After landing, task status, Runweld UI, and the human-gate acceptance record display the landed commit SHA, the checked tree hash, and the `backup/<branch>-<n>` reference holding the pre-land commits.
+After landing, the task snapshot records the landed commit, verified tree and backup branch in `judge.land.verified`. The Human Gate page binds the commit and tree. Inspect the tree in Judge and the landed commit in Finish.
 Why: Reviewers and auditors need traceability from the clean landed commits back to the backup commits referenced by phase reports and review findings.
-Done: Inspect `runweld task status --json` and `/api/state` after `judge land verify` and confirm `land.head`, `land.tree`, and `land.backup` are all recorded accurately.
+Done: After `judge land verify`, find the task in `/api/state` and compare `judge.land.verified` fields `head`, `actual_tree_id` and `backup_branch` with Git.

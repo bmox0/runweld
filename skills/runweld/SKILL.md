@@ -28,7 +28,6 @@ Zero target-repo footprint. Stay strictly within Runweld's public CLI (never rea
 
 1. **Discover Runweld capabilities & existing setup:**
    - `runweld factory list --json`
-   - `runweld project onboard --check --json`
    - `runweld project schema --json` (authoritative fields for `project.toml`/`run.toml`, `RUNWELD_PORT` & `RUNWELD_DATA_DIR`, `.env` copying, APFS CoW `node_modules`, and `checks.build` semantics)
    - For web or Electron UI apps: `runweld review verify browser help` (always prefer Runweld's built-in `runweld review verify browser` CDP driver — including `attach <port>` for Electron — over external `tab` binaries).
 2. **Choose or create a factory:** ask the human which registered factory to use, whether to clone an existing factory repo (`runweld factory clone <name> <url>`), or whether to create a new factory (e.g., `personal` or `work`).
@@ -38,7 +37,7 @@ Zero target-repo footprint. Stay strictly within Runweld's public CLI (never rea
      --primary-provider <p> --primary-model <m> [--primary-effort <e>] \
      --secondary-provider <p2> --secondary-model <m2> [--secondary-effort <e2>]
    ```
-4. **Inspect & verify the repository:** examine build, lint/typecheck, test, isolated dev/Electron launch (using `RUNWELD_PORT` / `RUNWELD_DATA_DIR`), E2E verification, `.env*` files, and target finish branch/strategy. Run candidate check commands and isolated launch/CDP attachment locally to verify they pass before saving them.
+4. **Inspect & verify the repository:** run `runweld project onboard --factory <name> --check --json` and review `pending` and `discovered_checks`. If the factory already defines the project, use `runweld project link --factory <name>` and skip step 5. Otherwise examine build, lint/typecheck, test, isolated dev/Electron launch (using `RUNWELD_PORT` / `RUNWELD_DATA_DIR`), E2E verification, `.env*` files, and target finish branch/strategy. Run candidate check commands and isolated launch/CDP attachment locally to verify they pass before saving them.
 5. **Onboard via CLI flags (no ad-hoc TOML scripting needed):**
    ```sh
    runweld project onboard --factory <name> \

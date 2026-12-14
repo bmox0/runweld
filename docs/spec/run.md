@@ -10,9 +10,9 @@ Done: Start task A, approve its plan, change checks and executors in `project.to
 
 ## onboarding-preview
 
-`runweld project onboard --check` inspects a Git checkout read-only, detects candidate build/lint/test commands and merged factory executors, and prints the proposed project contract without writing any files. Applying `runweld project onboard` writes only inside `<factory>/projects/<slug>/project.toml` and registers the checkout in `runweld.db`.
+Choose a registered factory before onboarding. `runweld project onboard --factory <name> --check --json` reports `discovered_checks` and `pending` setup, including missing executor settings, without registering a project. Applying onboarding creates the project configuration under `<factory>/projects/<slug>/` and registers the checkout in `runweld.db`.
 Why: Operators confirm what commands and models Runweld will execute before linking a repository.
-Done: Run `runweld project onboard --check --json` in an unlinked repo, verify nothing is written to disk or SQLite, then run `runweld project onboard` and confirm zero changes in the target checkout.
+Done: Run `runweld project onboard --factory <name> --check --json` in an unlinked repo, verify the project remains unregistered, then run `runweld project onboard --factory <name>` and confirm zero changes in the target checkout.
 
 ## executor-profiles-and-roles
 
@@ -22,7 +22,7 @@ Done: Define two profiles in `factory.toml`, apply one at project scope and over
 
 ## approval-freezes-run
 
-`<task>/run.toml` remains editable through `clarify`, `prototype`, `spec`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev>`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
+`<task>/run.toml` remains editable through `clarify`, `prototype`, `spec`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev> --by <name> --words "<approval>"`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
 Why: Human approval binds both what is being built and how it will be executed, verified, and merged.
 Done: Edit `<task>/run.toml` before `plan approve` and verify `plan review` updates the revision hash; verify changing a finish target or check command invalidates a previously computed revision.
 

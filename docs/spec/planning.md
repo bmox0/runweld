@@ -16,7 +16,7 @@ Done: Record a prototype HTML artifact, inspect it in Runweld UI, and verify `pr
 
 ## summary-before-build
 
-The `plan` stage is mandatory and cannot be skipped. Before opening `build`, the planner compiles `<task>/plan.md` (`runweld plan compile`) and writes `<task>/summary.md` of at most 350 words. `runweld plan review` computes a revision hash binding the approved spec digest, `plan.md`, `summary.md`, and `<task>/run.toml`. One human approval (`runweld plan approve --revision <rev>` or `runweld approve --revision <rev>`) freezes `run.toml` and opens `build`.
+The `plan` stage is mandatory and cannot be skipped. Before opening `build`, the planner compiles `<task>/plan.md` (`runweld plan compile`) and writes `<task>/summary.md` of at most 350 words. `runweld plan review` computes a revision hash binding the approved spec digest, `plan.md`, `summary.md`, and `<task>/run.toml`. One human approval (`runweld plan approve --revision <rev> --by <name> --words "<approval>"` or `runweld approve --revision <rev>`) freezes `run.toml` and opens `build`.
 Why: One revision-bound approval covers the exact spec, implementation phases, verification checks, executors, and finish strategy presented to the human.
 Done: Compile a plan, inspect the revision hash from `runweld plan review`, edit `plan.md`, `summary.md`, or `run.toml` afterward, and verify approval with the stale revision is refused until the updated revision is reviewed and approved.
-Done: Trigger plan approval from Runweld UI and confirm the UI sends the displayed `review_revision` and rejects approval if the plan changed on disk after rendering.
+Done: Copy the plan approval command from Runweld UI and verify its `--revision` matches the displayed plan. Execute it in the terminal and verify the CLI rejects a plan changed after copying.

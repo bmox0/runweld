@@ -28,11 +28,11 @@ Start here:
 Base commands (16):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
   factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
-  project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `secrets`, `lesson`)
+  project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `schema`, `validate`, `secrets`, `lesson`)
   next         Route to what is due next (single source of truth; `--details --json` includes durable context)
   task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `config show|check`, `executors`, `complete`, `cancel`)
   profile      Manage named executor profiles in `factory.toml` (`list`, `add`, `use`)
-  ui           Global multi-project Runweld UI daemon (`ui [start|stop|status|serve|open]`)
+  ui           Read-only multi-project observatory (`ui [start|stop|status|serve|open]`)
   run          Autonomously drive `spec`/`plan` drafting and `build -> review -> judge -> land` (supports `--detach`)
   stop         Safely stop a running task execution without cancelling the task
   tools        Probe, inspect models, and test installed CLI runners (`check`, `models <provider>`, `test <provider>`)
@@ -57,7 +57,7 @@ Workflow stages (9, strictly ordered by State Machine):
 Examples:
   runweld skills install
   runweld factory root
-  runweld factory init personal
+  runweld factory init personal --primary-provider codex --primary-model gpt-5.4 --secondary-provider codex --secondary-model gpt-5.4-mini
   runweld factory clone work git@github.com:org/work-factory.git
   runweld project onboard --factory personal
   runweld project link --factory work
@@ -67,8 +67,8 @@ Examples:
   runweld profile use codex --project
   runweld task start report-search --goal "Find reports by title" --profile codex
   runweld next report-search --details
-  runweld approve report-search --by "Human" --words "Confirmed" --detach
-  runweld run report-search --detach
+  runweld approve report-search --by "Alex" --words "Search titles only"
+  runweld skip report-search --by "Alex" --words "Skip the prototype" --detach
   runweld stop report-search
   runweld ui
   runweld help guide install
@@ -92,9 +92,9 @@ AGENT_HELP = """# Runweld Agent Guide
         - Register an already-cloned folder outside `factories_root`: `runweld factory add <name> <path>`.
      c. Link or onboard repositories:
         - If the cloned factory already defines projects (`runweld factory show <name>`), run `runweld project link --factory <name>` inside each local repo checkout (auto-matches by `git remote`).
-        - For a brand-new repository, run `runweld project onboard --check` (read-only; confirm checks & executors with the human), then `runweld project onboard --factory <name>`.
+        - For a brand-new repository, run `runweld project onboard --factory <name> --check --json` and confirm checks and executors with the human, then `runweld project onboard --factory <name>`.
      d. Install the global `/runweld` skill with `runweld skills install` and start the dashboard via `runweld ui` so the human can monitor tasks visually.
-   - Knowledge & secrets: edit `<factory>/projects/<slug>/AGENTS.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
+   - Knowledge & secrets: keep project notes in `<factory>/projects/<slug>/knowledge.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
    - Executor profiles: manage named presets in `factory.toml` via `runweld profile list|add|use` and start tasks with `runweld task start <id> --goal "..." --profile <name>`.
 4. Stages are strictly enforced in order:
    {stages}

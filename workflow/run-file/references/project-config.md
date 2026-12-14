@@ -12,7 +12,7 @@ Target repos stay zero-footprint: never write Runweld files, `.runweld/`, or `.g
    runweld factory root [PATH | --reset]
    ```
 2. Ask the human whether to **clone** an existing factory or **create** a new one:
-   - Clone (reproducible laptop/server setup):
+   - Clone:
      ```sh
      runweld factory clone work git@github.com:org/work-factory.git
      ```
@@ -24,7 +24,7 @@ Target repos stay zero-footprint: never write Runweld files, `.runweld/`, or `.g
 3. Link or onboard repos:
    - Schema, env vars (`RUNWELD_PORT`, `RUNWELD_DATA_DIR`), and `checks.build`/`runtime.e2e`: `runweld project schema --json`.
    - Existing project: `runweld project link --factory <name>`.
-   - New repo: `runweld project onboard --check`, confirm, run `runweld project onboard --factory <name>`, then `runweld project validate --json`.
+   - New repo: `runweld project onboard --factory <name> --check --json`, confirm, run `runweld project onboard --factory <name>`, then `runweld project validate --json`.
 4. Symlink `AGENTS.md`, add `knowledge.md`, lessons (`runweld project lesson add`), optional `0600` secrets (`runweld project secrets --init`), and watch in `runweld ui`.
 
 See [worktree paths](../../../references/WORKFLOW-PATHS.md).

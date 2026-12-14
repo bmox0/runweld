@@ -4,10 +4,10 @@ About: Standalone product specifications authored in `<task>/spec.md` and applie
 
 ## standalone-spec-stage
 
-Every task passes through the standalone `spec` stage before `plan`. The task either authors lasting product rule changes (`+`, `~`, `-`) in `<task>/spec.md`, validates them against the base commit's `docs/spec/` with `runweld spec check`, and obtains human approval (`runweld spec approve`), or explicitly records why no product rules change (`runweld spec approve --none --reason ...`).
+Every task passes through the standalone `spec` stage before `plan`. The task either authors lasting product rule changes (`+`, `~`, `-`) in `<task>/spec.md`, validates them against the base commit's `docs/spec/` with `runweld spec check`, and obtains human approval (`runweld spec approve`), or explicitly records why no product rules change (`runweld spec approve --none --reason "<reason>" --by <name> --words "<approval>"`).
 Why: Separating *what & why* (`spec`) from *how* (`plan`) lets humans settle product contracts before designing implementation phases.
 Done: Start a task, advance to `spec`, draft `<task>/spec.md` with `+ area#rule` (including `About:`, statement, `Why:`, and `Done:`), confirm `runweld spec check` rejects missing `About:` on a new area and accepts a valid draft, and verify `runweld spec apply` refuses before the `review` stage.
-Done: Approve a spec with `runweld spec approve --digest <sha256>` and verify that editing `<task>/spec.md` after reading invalidates the digest and refuses approval.
+Done: Approve a spec with `runweld spec approve --digest <sha256> --by <name> --words "<approval>"` and verify that editing `<task>/spec.md` after reading invalidates the digest and refuses approval.
 
 ## project-language
 

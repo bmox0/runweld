@@ -10,13 +10,13 @@ Done: Install against a fixture release index containing an unpublished branch, 
 
 ## shared-resources
 
-Every installed Runweld release ships its complete Python package (`src/runweld/`), workflow guides (`workflow/`), agent role cards (`agents/`), prompt templates (`prompts/`), and shared references (`references/`) together as one immutable bundle. Target-project configuration and runtime state stay strictly outside the CLI package.
+Every installed Runweld release ships its complete Python package (`src/runweld/`), workflow guides (`workflow/`), agent role cards (`agents/`), prompt templates (`prompts/`), the global skill (`skills/runweld/`) and shared references (`references/`) together as one immutable bundle. Target-project configuration and runtime state stay strictly outside the CLI package.
 Why: Relocating or upgrading the CLI never loses guides, prompts, or role cards and never overwrites user factories or task state.
 Done: Run an installed `runweld` binary from an unrelated working directory and verify `runweld help agents`, `runweld help guide <topic>`, `runweld help role <name>`, and prompt rendering resolve from that installed release.
 
 ## factory-knowledge
 
-Factory directories (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`) hold portable configuration and institutional knowledge (`factory.toml`, `shared/lessons.md`, and `projects/<slug>/{project.toml,AGENTS.md,lessons.md}`) outside target repositories. `runweld factory init` initializes config files (with optional custom path, without running `git init`); `runweld factory clone` clones an existing remote factory repository; `runweld factory add` registers an existing local directory.
+Factory directories (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`) hold portable configuration and institutional knowledge (`factory.toml`, `shared/lessons.md`, and `projects/<slug>/{project.toml,AGENTS.md,knowledge.md,lessons.md}`) outside target repositories. `runweld factory init` initializes configuration in the default or specified directory and initializes Git only with `--git` or `--remote`; `runweld factory clone` clones an existing remote factory repository; `runweld factory add` registers an existing local directory.
 Why: Teams and multi-machine operators can version-control factory defaults, executor profiles, `AGENTS.md`, and lessons without polluting product repositories.
 Done: Initialize a factory, onboard a repository with `runweld project onboard`, and confirm zero files are created or modified inside the target repository.
 Done: Clone the factory on another path, bind a checkout with `runweld project link` (auto-matching by Git remote), and verify merged factory + project configuration resolves cleanly.
@@ -41,6 +41,6 @@ Done: Close one task as `completed` at `prototype` and another as `cancelled` at
 
 ## command-help
 
-`runweld help [PATH...]` and `runweld <PATH...> --help` produce identical help across all 24 top-level commands (15 base commands and 9 ordered stages), alongside `runweld help agents`, `runweld help guide <topic>`, and `runweld help role <name>`. Unknown command paths return a structured usage error naming the valid parent help command.
+`runweld help [PATH...]` and `runweld <PATH...> --help` produce identical help across all 25 top-level commands (16 base commands and 9 ordered stages), alongside `runweld help agents`, `runweld help guide <topic>`, and `runweld help role <name>`. Unknown command paths return a structured usage error naming the valid parent help command.
 Why: Both humans and fresh agents need authoritative, discoverable command syntax and workflow guides directly from the installed binary.
 Done: Compare `runweld help plan approve` with `runweld plan approve --help`, verify `runweld help agents` and every referenced `runweld help guide <topic>` resolve cleanly, and confirm unknown paths return exit code 2 with a recovery hint.

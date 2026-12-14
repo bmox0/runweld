@@ -2,7 +2,7 @@
 
 Runweld uses a stage-first command tree (`runweld <command> [subcommand...] [flags]`) organized into **base commands** and **9 ordered workflow stages**.
 
-Runweld keeps a strict three-layer storage boundary with **zero footprint in target repositories**:
+Runweld stores its own configuration and task history outside target repositories.
 
 - **CLI program (`runweld`)**: installed executable and built-in workflow guides, roles, prompts, and the `/runweld` skill.
 - **Factory repositories (`factories_root`, default `~/.local/state/runweld/factories`, configurable via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`)**: portable folders (`<factories_root>/<name>/`) you can track in Git containing `factory.toml`, `shared/lessons.md`, and per-project `projects/<slug>/{project.toml,AGENTS.md,knowledge.md,lessons.md}`.
@@ -21,7 +21,7 @@ Uniform terminal help (`runweld help <path...>` equals `runweld <path...> --help
 
 - `runweld help [PATH...]` — command tree and subcommand help
 - `runweld help agents` — concise Runweld operating guide for external coding agents
-- `runweld help guide <topic>` — print a workflow guide (`install`, `factory`, `run-file`, `clarify`, `clarify-bug`, `prototype`, `spec`, `plan`, `build`, `review`, `verify`, `judge`, `land`, `human-gate`, `finish`, `browser-test`, `handoff`, `tdd`, `domain-modeling`, `epic`, `retro`, `writing-guides`)
+- `runweld help guide` — list available topics. Use `runweld help guide <topic>` for the full guide. For example, `judge` includes landing, `human-gate` covers feedback rounds and `sessions` describes handoffs.
 - `runweld help role <name>` — print a role card (`implementer`, `reviewer`, `judge`)
 
 ### `factory`
@@ -38,7 +38,7 @@ Manage factory knowledge folders (each optionally its own Git repository):
 
 ### `project`
 
-Onboard, link, and manage repositories inside a factory:
+Choose or create a factory first. For an unlinked checkout, `runweld project onboard --factory <name> --check --json` previews detected checks and pending setup. Specify the factory when several are registered.
 
 - `runweld project onboard [--factory F] [--slug S] [--check] [--phase-check CMD ...] [--full-check CMD ...] [--required-check CMD ... | --no-required-checks] [--build CMD] [--port | --no-port] [--data-dir | --no-data-dir] [--workspace worktree|branch] [--env-file PATH ... | --no-env-files] [--dev CMD] [--url URL] [--e2e CMD] [--setup CMD | --no-setup] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [executor flags]` — preview (`--check`) or onboard the current Git checkout into a factory without modifying the target repository (symlinks `<factory>/projects/<slug>/AGENTS.md` to `<repo>/AGENTS.md` when present)
 - `runweld project link [--factory F] [--slug S]` — bind a local checkout to an existing `project.toml` (auto-matches by `git remote` or directory name)
@@ -123,12 +123,6 @@ Install and manage the global thin `/runweld` skill for native AI coding termina
 - `runweld skills status [--json]` — report installed skill locations and sync status
 - `runweld skills uninstall [--json]` — remove installed `/runweld` skill entries
 
-### `decisions`
-
-Record and inspect durable task trade-off decisions across any stage (including Clarify and Prototype):
-
-- `runweld decisions record [TASK_ID] --question Q --answer A --why W --cost C [--by WHO] [--json]` — persist a settled decision into task state so it survives session switches and appears in `runweld next --details --json`, `handoff.md`, and `runweld ui`
-
 ### `approve`
 
 Unified checkpoint approval with automatic handoff and optional detached Engine advance:
@@ -145,7 +139,7 @@ Skip an optional discovery stage:
 
 Persist durable stage context for session switching and Engine handoff:
 
-- `runweld handoff [TASK_ID] [--text TEXT | --file PATH] [--summary TEXT] [--runner-bin NAME=PATH ...]` — writes or refreshes `<task>/handoff.md` summarizing settled Q&A, decisions, constraints, and artifacts. Pass `--text` or `--file` (plus optional `--summary`) to record an explicit handoff directly from a native AI terminal, or omit them to synthesize from durable task state.
+- `runweld handoff [TASK_ID] [--text TEXT | --file PATH] [--summary TEXT]` — writes or refreshes `<task>/handoff.md` summarizing settled Q&A, decisions, constraints, and artifacts. Pass `--text` or `--file` (plus optional `--summary`) to record an explicit handoff directly from a native AI terminal, or omit them to synthesize from durable task state.
 
 ### `prune`
 
@@ -228,7 +222,7 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - `runweld build phase done <N> [TASK_ID]` — verify commits, territory/grants, clean paths, and configured phase checks
 - `runweld build owner <PATH> [TASK_ID]` — show which phase owns a path
 - `runweld build grant <N> <PATH> [TASK_ID]` — grant an additional path to an active phase
-- `runweld build decision [TASK_ID] --question Q --from SRC --answer A --why W --cost C [--context TEXT] [--words TEXT] [--phase N] [--by WHO]` — record a reversible decision with optional problem/evidence `--context` and verbatim human `--words` (rejects bare yes/no `--answer` lacking `--context` and substantive `--why` with `underspecified-decision`)
+- `runweld build decision [TASK_ID] --question Q --from SRC --answer A --why W --cost C [--context TEXT] [--words TEXT] [--phase N] [--by WHO]` — during Build or Review, record a reversible decision with optional problem/evidence `--context` and verbatim human `--words` (rejects bare yes/no `--answer` lacking `--context` and substantive `--why` with `underspecified-decision`)
 - `runweld build round start [TASK_ID] [--conflict TEXT] [--run [--detach] [--via auto|herdr|process] [--runner-bin NAME=PATH ...]]`
 - `runweld build round brief [TASK_ID]`
 - `runweld build round report [TASK_ID] --became TEXT [--commit SHA ...]`
@@ -244,7 +238,7 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - `runweld review complete [TASK_ID] --assignment A --range R` — attest review coverage for the exact range
 - `runweld review verify brief [TASK_ID] [--cases 1,2]`
 - `runweld review verify result [TASK_ID] --cycle N --head SHA --case N --outcome passed|failed|not-reached [--capture PATH] [--detail TEXT] [--width PX]`
-- `runweld review verify browser [ARGS...]` — run the Chromium CDP browser automation helper (`workflow/browser-test/tab.mjs`)
+- `runweld review verify browser [ARGS...]` — run the [Chromium browser driver](../workflow/browser-test/GUIDE.md). Use `runweld review verify browser help` to list commands
 - `runweld review fix start|brief|report|done [TASK_ID]` — run a bounded fix cycle for open defects, open conventions (written project rule violations), failed checks, and failed Done cases
 - `runweld review guide`
 
@@ -297,18 +291,30 @@ runweld factory init personal \
 
 # 3. Onboard a Git repository (writes nothing to the target repo)
 cd ~/src/reports
+runweld project onboard --factory personal --check --json
 runweld project onboard --factory personal
+runweld project validate --json
 
 # 4. Start a task (or run `/runweld Search reports by title` in your native AI terminal)
 runweld task start report-search --goal "Search reports by title"
 runweld next report-search --details --json
 
-# 5. Approve checkpoints and hand off autonomous execution to Herdr
-runweld approve report-search --by "Alex" --words "Approved" --detach
-runweld ui                           # open strictly read-only observatory
-runweld stop report-search           # safely stop only this task (-> Idle)
-runweld run report-search --detach   # resume cleanly later
+# 5. Save a decision after discussing it with the user
+runweld clarify start report-search
+runweld clarify save report-search --question "Which fields?" --answer "Title only" --result "Search report titles"
 ```
+
+Record each approval only when the human has given it. The following example assumes Alex confirmed the scope and declined a prototype.
+
+```sh
+runweld approve report-search --by "Alex" --words "Search titles only"
+runweld skip report-search --by "Alex" --words "Skip the prototype" --detach
+runweld ui
+```
+
+The Engine drafts the spec and pauses. After reviewing it, approve with `runweld approve report-search --detach` to draft the plan. Inspect `runweld plan review report-search`, then use `runweld approve report-search --revision <rev> --detach` with the reviewed revision to start Build.
+
+For a fresh session, start with `runweld next report-search --details --json`. To interrupt live execution, use `runweld stop report-search`. Resume an idle run with `runweld run report-search --detach`.
 
 From outside the repository, address tasks by `<project>/<task_id>` or `-p <project>`:
 
@@ -325,7 +331,8 @@ runweld ui open reports/report-search
 Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTTP observatory (`127.0.0.1:7340`) serving all factories and projects stored in `$RUNWELD_STATE_DIR/runweld.db`:
 
 - **Strictly read-only (`GET`/`HEAD` only):** zero mutation endpoints, zero browser chat panels, and zero browser onboarding or settings forms — every approval, stop, config edit, and merge happens explicitly in your terminal.
-- **Overview & live status:** canonical 6-state filters (**Waiting on you**, **Running**, **Blocked**, **Idle**, **Completed**, **Cancelled**), factory/project/task navigation, Herdr runtime status, and ETag-cached live polling.
+- **Overview & live status:** All Projects groups repositories by factory. Filter projects by Waiting, Running, Blocked or Idle. Inside a project, Completed and Cancelled also have filters and share the Archive section. The dashboard polls with ETags and shows live Herdr information.
+- **Terminal decisions.** Copy a command from the status strip. For Plan and Human Gate, confirm the revision, replace the name placeholder and supply the human’s words before executing it. Stopping the UI daemon leaves workers running.
 - **Inspection & evidence:** SVG phase dependency graph, discovery Q&A and recorded decisions, `handoff.md`, sandboxed HTML prototype previews, unified and side-by-side commit diffs with `.patch` download, review guides, E2E screenshots, and redacted local-secret key status (never secret values).
 
 ## Workflow actions
@@ -337,6 +344,8 @@ Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTT
 - `scope: "global"` — active tasks across all factories and projects when invoked outside a repository.
 
 ## Update the CLI
+
+Version 10.1 renamed Grill to Clarify without a command alias. Refresh the installed skill with `runweld skills install` after updating. See the [10.1 upgrade notes](releases/10.1.0.md) before resuming older tasks.
 
 - Update to the latest published stable release (and restart a running `runweld ui` daemon): `runweld update`
 - Install from a local Runweld source checkout: `./scripts/install-runweld`
