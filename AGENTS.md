@@ -31,3 +31,9 @@ opaque identifiers and effort is optional. Read resolved executors from
 `runweld task executors [TASK_ID]`. Apply the selected settings explicitly to
 each dispatch. [SESSIONS.md](references/SESSIONS.md) holds the shared handoff and
 acceptance rules.
+
+## Project documents
+
+See the [glossary](CONTEXT.md) and [current product rules](docs/spec/README.md).
+The [Runweld 11 specification](docs/runweld-11.md) links the accepted architecture
+decisions and describes the target behavior for the next major release.

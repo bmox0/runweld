@@ -1,0 +1,85 @@
+# Runweld
+
+Runweld coordinates work on a repository from the first question about a change through human acceptance and integration.
+
+## Language
+
+### Work and execution
+
+**Factory**
+
+A collection of projects with shared execution settings and project knowledge.
+
+**Project**
+
+A repository registered with a factory, together with the rules for working on it.
+
+**Task**
+
+One requested change in a project, including its decisions, work, evidence and outcome. A task can span many runs.
+
+**Run**
+
+One period of autonomous work on a task, ending at a decision, a stop, a failure or completion.
+
+**Phase**
+
+A unit of planned implementation with its own dependencies and territory.
+
+**Territory**
+
+The paths a phase may change, including any additional paths explicitly granted to it.
+
+**Executor**
+
+The provider, model and optional effort selected for a role on a task.
+
+**Attempt**
+
+One invocation of an agent or check for a specific piece of work. A finished attempt can still have a result awaiting application to the task.
+
+**Worker**
+
+The agent or check carrying out one attempt.
+
+**Engine**
+
+The part of Runweld that decides which work is eligible and whether a task can advance.
+
+**Supervisor**
+
+The part of Runweld responsible for starting work, tracking active attempts and detecting interrupted runs.
+
+**Session**
+
+The conversation an agent can continue across compatible attempts. Parallel phases have separate sessions.
+
+### Review and acceptance
+
+**Review cycle**
+
+The assessment of a task branch after the initial build or a feedback round, including checks, findings, fixes, verification and judgment.
+
+**Fix**
+
+A correction made within a review cycle. A fix leads to a recheck in that cycle.
+
+**Feedback round**
+
+A return to Build for judge feedback, human feedback or a merge conflict. Closing a round opens a new review cycle.
+
+**Note**
+
+A recorded item of feedback attributed to a human or the judge. The author remains the same when someone grants another round.
+
+**Landing**
+
+Preparation of the judged branch for human review, including its commit history, verified contents and review guide.
+
+**Human Gate**
+
+The checkpoint where a person reviews the landed change and accepts a specific revision or requests changes.
+
+**Finish**
+
+Integration of the accepted branch and cleanup of the task workspace.
