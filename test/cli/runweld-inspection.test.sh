@@ -124,7 +124,8 @@ with ExitStack() as cleanup:
             return RunResult(ok=False, stopped=outcome == "stopped", error="Late lander failure")
 
         with patch("runweld.engine.worker.run_worker", lander):
-            result = asyncio.run(TaskOrchestrator().drive_task(late))
+            engine = TaskOrchestrator(binary_overrides={"codex": "/usr/bin/true"})
+            result = asyncio.run(engine.drive_task(late))
         assert result["outcome"] == outcome, result
         for view in views(late):
             if question:
