@@ -93,7 +93,12 @@ with tempfile.TemporaryDirectory() as td:
         assert "oklch(15% 0 0)" in html_text
         assert 'lang="en"' in html_text, "ui#english-interface: the dashboard declares English"
         assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped copy is English"
-        assert "vue.global.prod.js" in html_text and "cdn.tailwindcss.com" in html_text
+        assert "/vendor/vue.global.prod.js" in html_text
+        assert "cdn.tailwindcss.com" not in html_text and "unpkg.com" not in html_text
+        assert not re.search(r'<script[^>]+src=["\']https?://', html_text, re.IGNORECASE)
+        st_vue, hdrs_vue, vue_js = http_get(f"{base_url}/vendor/vue.global.prod.js")
+        assert st_vue == 200 and "javascript" in (hdrs_vue.get("Content-Type") or "").lower()
+        assert "immutable" in (hdrs_vue.get("Cache-Control") or "") and b"createApp" in vue_js
         drawer_style = re.search(r"\.task-dialog\s*\{([^}]*)\}", html_text)
         assert drawer_style, "ui#stage-workspace: the dashboard defines a task drawer"
         drawer = {key.strip(): value.strip() for key, value in

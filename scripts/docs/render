@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+import time
 
 root = Path(__file__).resolve().parents[2]
 driver = ["node", "workflow/browser-test/tab.mjs"]
@@ -25,3 +26,9 @@ with tempfile.TemporaryDirectory() as folder:
             target.write_bytes(image.read_bytes())
     finally:
         subprocess.run([*driver, "down"], env=env, cwd=root, check=True)
+
+        # Chromium flushes its profile after the driver sends SIGTERM.
+        for _ in range(50):
+            if subprocess.run(["pgrep", "-f", f"user-data-dir={folder}/profile"], stdout=subprocess.DEVNULL).returncode:
+                break
+            time.sleep(0.1)

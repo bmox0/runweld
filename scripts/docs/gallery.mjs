@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { guide, patch, state } from './sample.mjs'
@@ -7,10 +6,6 @@ import { diagrams } from './diagrams.mjs'
 
 const output = (name) => join(process.env.TAB_OUT, 'docs', name + '.png')
 const html = readFileSync('src/runweld/ui/dashboard.html', 'utf8')
-const scripts = new Map()
-for (const [, url] of html.matchAll(/<script src="(https:[^"]+)"/g)) {
-  scripts.set(new URL(url).href, execFileSync('curl', ['-fsSL', '--retry', '2', '--max-time', '30', url]))
-}
 
 export default async ({ page: tab }) => {
   const browser = tab.context().browser()
@@ -22,10 +17,11 @@ export default async ({ page: tab }) => {
     await page.addInitScript((theme) => localStorage.setItem('runweld-theme', theme), theme)
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
-      if (scripts.has(url.href)) return route.fulfill({ contentType: 'text/javascript', body: scripts.get(url.href) })
       switch (url.pathname) {
         case '/':
           return route.fulfill({ contentType: 'text/html', body: html })
+        case '/vendor/vue.global.prod.js':
+          return route.fulfill({ contentType: 'application/javascript', path: 'src/runweld/ui/vendor/vue.global.prod.js' })
         case '/api/state':
           return route.fulfill({ json: state })
         case '/api/tools':

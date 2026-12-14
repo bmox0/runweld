@@ -70,6 +70,7 @@ with tempfile.TemporaryDirectory() as td:
     assert (rel_root / "prompts" / "lander.md").is_file()
     assert (rel_root / "skills" / "runweld" / "SKILL.md").is_file()
     assert (rel_root / "src" / "runweld" / "ui" / "dashboard.html").is_file()
+    assert (rel_root / "src" / "runweld" / "ui" / "vendor" / "vue.global.prod.js").is_file()
     inst_home = tmp / "inst-home"
     inst_home.mkdir()
     sk_st = json.loads(
@@ -136,6 +137,8 @@ with tempfile.TemporaryDirectory() as td:
         assert "EventSource" not in html_text
         assert not re.search(r"[\u0400-\u04ff]", html_text)
         assert html == (rel_root / "src/runweld/ui/dashboard.html").read_bytes()
+        with urlopen(base + "/vendor/vue.global.prod.js", timeout=5) as response:
+            assert response.read() == (rel_root / "src/runweld/ui/vendor/vue.global.prod.js").read_bytes()
         with urlopen(base + "/api/state", timeout=5) as response:
             snap = json.load(response)
             task, = [t for p in snap["projects"] for t in p["tasks"]]

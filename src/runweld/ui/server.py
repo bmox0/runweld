@@ -32,6 +32,7 @@ from runweld.ui.snapshot import build_global_snapshot
 
 UI_DIR = Path(__file__).resolve().parent
 DASHBOARD_HTML_PATH = UI_DIR / "dashboard.html"
+VUE_JS_PATH = UI_DIR / "vendor" / "vue.global.prod.js"
 LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
 PREVIEW_POLICY = (
     "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
@@ -112,7 +113,11 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            has_cache_control = bool(
+                extra_headers and any(k.lower() == "cache-control" for k in extra_headers)
+            )
+            if not has_cache_control:
+                self.send_header("Cache-Control", "no-store")
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -214,6 +219,21 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     html,
                     "text/html; charset=utf-8",
                     {"Content-Security-Policy": "frame-ancestors 'none'"},
+                )
+                return
+
+            if path == "/vendor/vue.global.prod.js":
+                if not VUE_JS_PATH.is_file():
+                    self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Vue runtime missing", "text/plain; charset=utf-8")
+                    return
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    VUE_JS_PATH.read_bytes(),
+                    "application/javascript; charset=utf-8",
+                    {
+                        "Cache-Control": "public, max-age=31536000, immutable",
+                        "X-Content-Type-Options": "nosniff",
+                    },
                 )
                 return
 
