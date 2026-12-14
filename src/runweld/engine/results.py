@@ -1,0 +1,204 @@
+"""Validate attempt recovery evidence and apply guarded results once."""
+
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+from io import StringIO
+import json
+from pathlib import Path
+import re
+from typing import Any, Callable
+
+from runweld.errors import RunweldError
+from runweld.factory.models import TaskRef
+from runweld.git_ops.verify import head_sha, is_ancestor, require_on_branch
+from runweld.state import db
+from runweld.state.schema import utc_now
+from runweld.state.store import load_state, task_worktree_path
+
+
+_ASSESSED_SCHEMAS = {"reviewer", "verifier", "judge", "planner_turn"}
+
+
+def _file_digest(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def planner_artifacts(task_ref: TaskRef, stage: str) -> dict[str, str | None]:
+    names = {"spec": ("spec.md",), "plan": ("plan.md", "summary.md", "run.toml")}.get(stage, ())
+    return {name: _file_digest(task_ref.task_dir / name) for name in names}
+
+
+def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey: str) -> str:
+    plan = st["plan"]
+    spec = st["spec"]
+    inputs: list[Any] = [
+        st["status"], st["stage"], st["branch"], st["base"], st["run"], st["worktree"],
+        spec["approved"], plan["approved"],
+    ]
+    if spec["approved"]:
+        from runweld.spec.engine import verify_approved_spec_digest
+
+        verify_approved_spec_digest(st, task_ref.task_dir / "spec.md")
+    if plan["approved"]:
+        from runweld.cli.commands.spec_plan import compute_live_plan_revision
+
+        if compute_live_plan_revision(task_ref.task_dir, st) != plan["approved"]["revision"]:
+            raise RunweldError("plan-drifted", "the plan, summary, or run configuration differs from the approved revision")
+
+    cycles = st["review"]["cycles"]
+    cycle = cycles[-1] if cycles else {}
+    judge = st["judge"]
+    if schema == "implementer_phase":
+        inputs.append(next((p for p in plan["phases"] if f"phase-{p['n']}" == subkey), None))
+    elif schema == "implementer_round":
+        rnd = next((r for r in st["rounds"] if f"round-{r['n']}" == subkey), {})
+        inputs.extend([rnd, [
+            {key: value for key, value in note.items() if key != "source"}
+            for note in st["notes"] if note["n"] in rnd.get("notes", [])
+        ]])
+    elif schema in {"implementer_fix", "reviewer", "verifier"}:
+        inputs.extend([cycle.get("id"), cycle.get("fixes"), judge["verdicts"]])
+        if schema == "verifier":
+            inputs.extend([plan["done_cases"], cycle.get("results")])
+    elif schema == "judge":
+        inputs.extend([cycle, judge["verdicts"], judge["pending_question"], st["decisions"]])
+    elif schema == "lander":
+        inputs.extend([cycle.get("id"), judge["verdicts"], judge["land"]["backups"], st["decisions"]])
+    elif schema == "planner_turn":
+        inputs.extend([st["discovery"], spec, plan])
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def recovery_error(attempt: dict[str, Any], detail: str) -> RunweldError:
+    return RunweldError(
+        "attempt-recovery-blocked",
+        f"attempt {attempt['id']} ({attempt['subkey']}): {detail}",
+        f"inspect the task worktree and attempt log at {attempt.get('log_path') or 'logs/'} before continuing",
+    )
+
+
+def attempt_assignment(attempt: dict[str, Any]) -> dict[str, Any]:
+    try:
+        meta = json.loads(attempt["assignment_json"])
+    except (ValueError, KeyError):
+        meta = {}
+    if not isinstance(meta, dict) or meta.get("version") != 11:
+        raise recovery_error(attempt, "the previous attempt has no recoverable assignment evidence")
+    return meta
+
+
+def check_result_revision(task_ref: TaskRef, attempt: dict[str, Any], output_head: str) -> None:
+    st = load_state(task_ref)
+    meta = attempt_assignment(attempt)
+    if assignment_scope(task_ref, st, meta["schema"], meta["subkey"]) != meta["scope"]:
+        raise recovery_error(attempt, "the assignment or its approved inputs changed")
+    _check_result_head(task_worktree_path(task_ref, st), st["branch"], attempt, meta, output_head)
+
+
+def _check_result_head(
+    tree: Path, branch: str, attempt: dict[str, Any], meta: dict[str, Any], output_head: str,
+) -> str:
+    require_on_branch(tree, branch)
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", output_head):
+        raise recovery_error(attempt, "the worker did not record its resulting revision")
+    current_head = head_sha(tree)
+    if meta["schema"] == "implementer_phase":
+        eligible = is_ancestor(tree, meta["before_head"], output_head) and is_ancestor(tree, output_head, current_head)
+    else:
+        eligible = current_head == output_head
+        if meta["schema"] in _ASSESSED_SCHEMAS:
+            eligible = eligible and meta["before_head"] == output_head
+    if not eligible:
+        raise recovery_error(attempt, f"expected revision {output_head[:12]}, found {current_head[:12]}")
+    return current_head
+
+
+def result_payload(task_ref: TaskRef, attempt: dict[str, Any]) -> dict[str, Any]:
+    check_result_revision(task_ref, attempt, attempt["result_head"])
+    try:
+        result = json.loads(attempt["result_json"])
+    except ValueError:
+        result = None
+    if not isinstance(result, dict) or not result:
+        raise recovery_error(attempt, "the previous attempt has no validated result")
+    artifacts = result.get("_draft_artifacts")
+    if artifacts is not None and (
+        planner_artifacts(task_ref, attempt["stage"]) != artifacts
+        or (result.get("artifact") and not Path(result["artifact"]).is_file())
+    ):
+        raise recovery_error(attempt, "the drafted artifacts changed after validation")
+    return result
+
+
+def run_commands(task_ref: TaskRef, commands: list[list[str]]) -> None:
+    from runweld.cli.parser import build_parser
+
+    if not commands:
+        return
+    parser = build_parser()
+    errors = StringIO()
+    with redirect_stdout(StringIO()), redirect_stderr(errors):
+        for command in commands:
+            try:
+                args = parser.parse_args(command)
+            except SystemExit as exc:
+                raise RunweldError("orchestrator-cli-failed", errors.getvalue().strip()) from exc
+            args.project = task_ref.project.key
+            if args.handler(args):
+                raise RunweldError("orchestrator-cli-failed", f"runweld {' '.join(command[:3])} failed")
+
+
+def apply_result(
+    task_ref: TaskRef,
+    attempt: dict[str, Any],
+    commands: list[list[str]],
+    *,
+    mutate: Callable[[], None] | None = None,
+) -> bool:
+    with db.transaction() as conn:
+        row = conn.execute(
+            "SELECT * FROM task_attempts WHERE task_pk = ? AND id = ?", (task_ref.pk, attempt["id"]),
+        ).fetchone()
+        if row is None:
+            raise recovery_error(attempt, "the saved result no longer exists")
+        saved = dict(row)
+        if saved["applied_at"]:
+            return False
+        if saved["status"] != "done":
+            raise recovery_error(saved, f"cannot apply a {saved['status']} attempt")
+        result = result_payload(task_ref, saved)
+        run_commands(task_ref, commands)
+        if mutate is not None:
+            mutate()
+        st = load_state(task_ref)
+        tree = task_worktree_path(task_ref, st)
+        meta = attempt_assignment(saved)
+        output_head = saved["result_head"]
+        current_head = _check_result_head(tree, st["branch"], saved, meta, output_head)
+        if meta["schema"] == "implementer_phase" and result["status"] == "done":
+            from runweld.cli.commands.build_review import unreported_phase_changes
+
+            phase = next((p for p in st["plan"]["phases"] if f"phase-{p['n']}" == meta["subkey"]), None)
+            if phase is None:
+                raise recovery_error(saved, "the phase no longer exists")
+            late = unreported_phase_changes(tree, st, phase, output_head, current_head, [])
+            if late:
+                sha, paths = next(iter(late.items()))
+                raise recovery_error(
+                    saved, f"commit {sha[:12]} touched {', '.join(paths)} after the worker recorded {output_head[:12]}",
+                )
+            # Phase close reads live HEAD before the final revision is captured.
+            for sha in (phase.get("report") or {}).get("commits", []):
+                if not is_ancestor(tree, sha, output_head):
+                    raise recovery_error(saved, f"reported commit {sha[:12]} is outside worker revision {output_head[:12]}")
+        conn.execute("UPDATE task_attempts SET applied_at = ? WHERE id = ?", (utc_now(), saved["id"]))
+    try:
+        from runweld.engine.worker import cleanup_applied_worker
+
+        cleanup_applied_worker(task_ref, saved["id"])
+    except Exception:
+        # The supervisor retries terminal cleanup after a committed application.
+        pass
+    return True

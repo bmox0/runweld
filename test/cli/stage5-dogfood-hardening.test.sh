@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path("test/cli").resolve()))
 sys.path.insert(0, str(Path("src").resolve()))
 
 from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from runweld.engine.results import apply_result
 from runweld.engine.runner import TaskOrchestrator, _sanitize_guide_markdown
 from runweld.git_ops.verify import git_common_dir
 from runweld.git_ops.worktree import cleanup_task_worktree, run_task_setup
@@ -169,23 +170,32 @@ prompt = sys.stdin.read()
 last_file = Path(sys.argv[sys.argv.index("-o") + 1])
 with open({str(recorded_args_file)!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"argv": sys.argv[1:], "prompt_head": prompt[:60]}}) + "\\n")
+reply = json.dumps({{"probe": "ok"}})
 print(json.dumps({{"type": "thread.started", "thread_id": "t-p"}}), flush=True)
-print(json.dumps({{"type": "item.completed", "item": {{"id": "m1", "type": "agent_message", "text": "ok"}}}}), flush=True)
+print(json.dumps({{"type": "item.completed", "item": {{"id": "m1", "type": "agent_message", "text": reply}}}}), flush=True)
 print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "output_tokens": 5}}}}), flush=True)
-last_file.write_text("ok", encoding="utf-8")
+last_file.write_text(reply, encoding="utf-8")
 ''',
         )
         tref1 = resolve_task_ref(cwd=tree1, task_id="hardening-1")
-        st1 = load_state(tref1)
         with mutate_state(tref1) as mst:
             mst["run"]["executors"]["primary"] = {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""}
             mst["run"]["executors"]["secondary"] = {"provider": "codex", "model": "gpt-6.2-sol", "effort": ""}
         st1 = load_state(tref1)
         orch = TaskOrchestrator(binary_overrides={"codex": str(probe_codex)})
-        await orch._run_agent_attempt(tref1, st1, stage="build", subkey="phase-1", role="implementer", prompt="impl", read_only=False)
-        await orch._run_agent_attempt(tref1, st1, stage="build", subkey="phase-1-ws", role="implementer", prompt="impl-ws", read_only=False, full_access=False)
-        await orch._run_agent_attempt(tref1, st1, stage="review", subkey="verify-c1", role="verifier", prompt="ver", read_only=False, full_access=True)
-        await orch._run_agent_attempt(tref1, st1, stage="review", subkey="rev-c1", role="reviewer", prompt="rev", read_only=True)
+        for stage, subkey, role, read_only, full_access in (
+            ("build", "phase-1", "implementer", False, None),
+            ("build", "phase-1-ws", "implementer", False, False),
+            ("review", "verify-c1", "verifier", False, True),
+            ("review", "rev-c1", "reviewer", True, None),
+        ):
+            attempt, result, parsed = await orch._run_structured_attempt(
+                tref1, st1, stage=stage, subkey=subkey, role=role, schema_kind="sandbox_probe",
+                prompt=f"Probe {subkey}", validator=lambda output, _raw: output,
+                read_only=read_only, full_access=full_access,
+            )
+            assert result.ok and parsed == {"probe": "ok"}, result
+            assert apply_result(tref1, attempt, [])
 
         invocations = [json.loads(line) for line in recorded_args_file.read_text(encoding="utf-8").splitlines()]
         assert len(invocations) == 4
@@ -235,6 +245,7 @@ last_file.write_text("ok", encoding="utf-8")
         (tdir1 / "artifacts" / "case-1.png").write_bytes(b"\x89PNG\r\n\x1a\nok")
 
         closed = json.loads(run_cli(["task", "cancel", "hardening-1", "--by", "Oleg", "--reason", "done testing", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert closed["status"] == "cancelled", closed
         assert (tdir1 / "report.md").is_file(), "report.md must be written on close"
         report_txt = (tdir1 / "report.md").read_text(encoding="utf-8")
         assert "hardening-1" in report_txt and "implementer" in report_txt and "verifier" in report_txt, report_txt

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 import ctypes
 import json
 import os
@@ -97,6 +98,9 @@ CREATE TABLE IF NOT EXISTS task_attempts (
     log_path TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
     result_json TEXT NOT NULL DEFAULT '',
+    assignment_json TEXT NOT NULL DEFAULT '',
+    result_head TEXT NOT NULL DEFAULT '',
+    applied_at TEXT,
     owner_pid INTEGER,
     owner_start_token TEXT NOT NULL DEFAULT '',
     worker_pid INTEGER,
@@ -166,6 +170,23 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE task_attempts ADD COLUMN worker_pgid INTEGER")
     if "worker_start_token" not in attempt_cols:
         conn.execute("ALTER TABLE task_attempts ADD COLUMN worker_start_token TEXT NOT NULL DEFAULT ''")
+    result_columns = {
+        "assignment_json": "TEXT NOT NULL DEFAULT ''",
+        "result_head": "TEXT NOT NULL DEFAULT ''",
+        "applied_at": "TEXT",
+    }
+    if result_columns.keys() - attempt_cols:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            attempt_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_attempts)")}
+            for column, definition in result_columns.items():
+                if column not in attempt_cols:
+                    conn.execute(f"ALTER TABLE task_attempts ADD COLUMN {column} {definition}")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        else:
+            conn.execute("COMMIT")
     lease_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_leases)").fetchall()}
     if "owner_start_token" not in lease_cols:
         conn.execute("ALTER TABLE task_leases ADD COLUMN owner_start_token TEXT NOT NULL DEFAULT ''")
@@ -187,10 +208,30 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         )
 
 
+_write_connection: ContextVar[tuple[Path, sqlite3.Connection] | None] = ContextVar(
+    "runweld_write_connection", default=None,
+)
+
+
 @contextlib.contextmanager
 def transaction(db_file: Path | None = None) -> Iterator[sqlite3.Connection]:
-    """Open an exclusive write transaction (`BEGIN IMMEDIATE`) with WAL concurrency."""
-    conn = connect(db_file)
+    """Open a write transaction or join the current synchronous command batch."""
+    target = (db_file or db_path()).resolve()
+    current = _write_connection.get()
+    if current and current[0] == target:
+        conn = current[1]
+        conn.execute("SAVEPOINT command")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK TO command")
+            raise
+        finally:
+            conn.execute("RELEASE command")
+        return
+
+    conn = connect(target)
+    token = _write_connection.set((target, conn))
     try:
         conn.execute("BEGIN IMMEDIATE")
         yield conn
@@ -200,12 +241,18 @@ def transaction(db_file: Path | None = None) -> Iterator[sqlite3.Connection]:
             conn.execute("ROLLBACK")
         raise
     finally:
+        _write_connection.reset(token)
         conn.close()
 
 
 @contextlib.contextmanager
 def readonly(db_file: Path | None = None) -> Iterator[sqlite3.Connection]:
-    conn = connect(db_file)
+    target = (db_file or db_path()).resolve()
+    current = _write_connection.get()
+    if current and current[0] == target:
+        yield current[1]
+        return
+    conn = connect(target)
     try:
         yield conn
     finally:
@@ -847,6 +894,9 @@ def _row_to_attempt(row: sqlite3.Row) -> dict[str, Any]:
         "log_path": str(row["log_path"] or ""),
         "error": str(row["error"] or ""),
         "result_json": str(row["result_json"] or ""),
+        "assignment_json": str(row["assignment_json"] or ""),
+        "result_head": str(row["result_head"] or ""),
+        "applied_at": str(row["applied_at"]) if row["applied_at"] else None,
         "owner_pid": int(row["owner_pid"]) if row["owner_pid"] is not None else None,
         "owner_start_token": str(_row_field(row, "owner_start_token", "") or ""),
         "worker_pid": int(row["worker_pid"]) if row["worker_pid"] is not None else None,
@@ -890,8 +940,11 @@ def insert_attempt(
     worker_pid: int | None = None,
     worker_pgid: int | None = None,
     worker_start_token: str | None = None,
+    assignment: dict[str, Any] | None = None,
     db_file: Path | None = None,
 ) -> dict[str, Any]:
+    if assignment is not None and status != "running":
+        raise RunweldError("invalid-reservation", "a structured attempt must be reserved before completion")
     now = started_at or utc_now()
     resolved_owner_token = (
         str(owner_start_token)
@@ -908,9 +961,9 @@ def insert_attempt(
             """
             INSERT INTO task_attempts(
                 task_pk, stage, subkey, role, provider, model, effort,
-                status, started_at, session_id, log_path,
+                status, started_at, session_id, log_path, assignment_json,
                 owner_pid, owner_start_token, worker_pid, worker_pgid, worker_start_token
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_pk,
@@ -924,6 +977,7 @@ def insert_attempt(
                 now,
                 session_id,
                 log_path,
+                json.dumps(assignment, ensure_ascii=False) if assignment is not None else "",
                 owner_pid,
                 resolved_owner_token,
                 worker_pid,
@@ -979,6 +1033,14 @@ def update_attempt_process(
         )
 
 
+def can_recover_stopped_result(attempt: dict[str, Any] | sqlite3.Row) -> bool:
+    return bool(
+        attempt["assignment_json"] and attempt["status"] == "stopped"
+        and attempt["error"] == "stopped by user"
+        and not (attempt["result_json"] or attempt["result_head"] or attempt["applied_at"])
+    )
+
+
 def finish_attempt(
     attempt_id: int,
     *,
@@ -991,6 +1053,8 @@ def finish_attempt(
     summary: str | None = None,
     error: str | None = None,
     result_json: str | dict[str, Any] | list[Any] | None = None,
+    result_head: str | None = None,
+    recover_stopped: bool = False,
     db_file: Path | None = None,
 ) -> dict[str, Any] | None:
     now = ended_at or utc_now()
@@ -1005,6 +1069,13 @@ def finish_attempt(
         cur_row = conn.execute("SELECT * FROM task_attempts WHERE id = ?", (attempt_id,)).fetchone()
         if cur_row is None:
             return None
+        if cur_row["assignment_json"]:
+            if status == "done" and (not isinstance(result_json, dict) or not result_json or not result_head):
+                raise RunweldError("unvalidated-attempt", f"attempt {attempt_id} needs a validated result and revision")
+            if cur_row["status"] != "running" and not (
+                recover_stopped and status == "done" and can_recover_stopped_result(cur_row)
+            ):
+                raise RunweldError("attempt-not-running", f"attempt {attempt_id} is already {cur_row['status']}")
         conn.execute(
             """
             UPDATE task_attempts
@@ -1016,7 +1087,8 @@ def finish_attempt(
                 session_id = ?,
                 summary = ?,
                 error = ?,
-                result_json = ?
+                result_json = ?,
+                result_head = ?
             WHERE id = ?
             """,
             (
@@ -1029,6 +1101,7 @@ def finish_attempt(
                 str(cur_row["summary"]) if summary is None else str(summary),
                 str(cur_row["error"]) if error is None else str(error),
                 str(cur_row["result_json"] or "") if encoded_result is None else encoded_result,
+                cur_row["result_head"] if result_head is None else result_head,
                 attempt_id,
             ),
         )
@@ -1043,6 +1116,12 @@ def list_attempts(task_pk: int, *, db_file: Path | None = None) -> list[dict[str
             (task_pk,),
         ).fetchall()
     return [_row_to_attempt(r) for r in rows]
+
+
+def _recoverable_reservation(row: sqlite3.Row) -> bool:
+    return bool(row["assignment_json"]) or (
+        row["provider"] == "shell" and row["subkey"].startswith("check-v11-")
+    )
 
 
 def mark_running_attempts_stopped(
@@ -1063,7 +1142,10 @@ def mark_running_attempts_stopped(
         else:
             rows = conn.execute("SELECT * FROM task_attempts WHERE status = 'running'").fetchall()
         for row in rows:
-            if check_alive and attempt_process_alive(row):
+            if check_alive and (
+                attempt_process_alive(row)
+                or (_recoverable_reservation(row) and reason != "stopped by user")
+            ):
                 continue
             conn.execute(
                 "UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = COALESCE(NULLIF(error, ''), ?) "
@@ -1100,17 +1182,6 @@ def acquire_task_lease(
     resolved_token = str(owner_start_token) if owner_start_token is not None else process_start_token(owner_pid)
     resolved_herdr = str(herdr_terminal or os.environ.get("RUNWELD_HERDR_TERMINAL") or "").strip()
     with transaction(db_file) as conn:
-        # 1. Check existing lease on this task or on the same worktree path
-        existing_rows = conn.execute(
-            "SELECT * FROM task_leases WHERE task_pk = ? OR (? != '' AND worktree_path = ?)",
-            (task_pk, norm_tree, norm_tree),
-        ).fetchall()
-        for row in existing_rows:
-            if attempt_process_alive(row):
-                return False, _row_to_lease(row)
-            conn.execute("DELETE FROM task_leases WHERE task_pk = ?", (row["task_pk"],))
-
-        # 2. Check live running attempts for this task (or same worktree) even if lease was absent
         att_rows = conn.execute(
             """
             SELECT a.*, t.worktree_path
@@ -1121,8 +1192,30 @@ def acquire_task_lease(
             """,
             (task_pk, norm_tree, norm_tree),
         ).fetchall()
+        existing_rows = conn.execute(
+            "SELECT * FROM task_leases WHERE task_pk = ? OR (? != '' AND worktree_path = ?)",
+            (task_pk, norm_tree, norm_tree),
+        ).fetchall()
+        for row in existing_rows:
+            adoptable_worker = row["task_pk"] == task_pk and not pid_matches(
+                row["owner_pid"], row["owner_start_token"]
+            ) and row["worker_pid"] is not None and any(
+                attempt["task_pk"] == task_pk
+                and _recoverable_reservation(attempt)
+                and attempt["worker_pid"] == row["worker_pid"]
+                and attempt["worker_start_token"] == row["worker_start_token"]
+                for attempt in att_rows
+            )
+            if attempt_process_alive(row) and not adoptable_worker:
+                return False, _row_to_lease(row)
+
         for arow in att_rows:
-            if attempt_process_alive(arow):
+            reserved = _recoverable_reservation(arow)
+            if reserved and arow["task_pk"] == task_pk and (
+                arow["owner_pid"] == owner_pid or not pid_matches(arow["owner_pid"], arow["owner_start_token"])
+            ):
+                continue
+            if reserved or attempt_process_alive(arow):
                 return False, {
                     "task_pk": int(arow["task_pk"]),
                     "owner_pid": int(arow["owner_pid"]) if arow["owner_pid"] is not None else 0,
@@ -1141,6 +1234,9 @@ def acquire_task_lease(
                 "error = COALESCE(NULLIF(error, ''), 'previous process exited') WHERE id = ?",
                 (now, arow["id"]),
             )
+
+        for row in existing_rows:
+            conn.execute("DELETE FROM task_leases WHERE task_pk = ?", (row["task_pk"],))
 
         conn.execute(
             """

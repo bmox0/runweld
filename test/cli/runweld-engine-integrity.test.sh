@@ -21,6 +21,7 @@ from v9_helpers import REPO_ROOT, git_run, make_repo, run_cli
 
 from runweld.cli.commands.build_review import checks_satisfied
 from runweld.engine.runner import TaskOrchestrator
+from runweld.engine.status import queue_run_notice
 from runweld.errors import RunweldError
 from runweld.guides.loader import load_topic_guide
 from runweld.spec.engine import parse_spec_draft
@@ -99,6 +100,69 @@ with tempfile.TemporaryDirectory() as td:
     # ------------------------------------------------------------------
     sdir1, _fdir1, repo1 = setup_project(tmp, name="bg")
     tref1, tree1, tdir1 = prepare_compiled_plan(repo1, sdir1, "bg-run", gate="small", done_line="1. Works — you check")
+
+    # Recover two surviving shell checks without rerunning either [build#live-process-recovery].
+    check_log, gate = tmp / "checks-ran", tmp / "checks-can-finish"
+    run_cli(["task", "start", "check-recovery", "--goal", "Recover checks"], cwd=repo1, state_dir=sdir1, check=True)
+    project = db.get_project_by_key("f", "app")
+    check_ref, _ = db.get_task(project.id, "check-recovery")
+    check_tree = check_ref.worktree
+    commands = [f"echo {letter} >> '{check_log}'; while test ! -e '{gate}'; do sleep 0.05; done" for letter in ("a", "b")]
+    with db.mutate_task_state(check_ref.pk) as state:
+        state["stage"] = "review"
+        state["review"]["cycles"] = [{"id": 1, "fixes": [], "checks": []}]
+        state["run"]["checks"]["required"] = commands
+    checker = [sys.executable, "-B", "-c", """
+import asyncio, os, sys
+from pathlib import Path
+from runweld.engine.runner import TaskOrchestrator
+from runweld.state import db
+from runweld.state.store import load_state, resolve_task_ref
+
+async def checks():
+    task = resolve_task_ref()
+    orch = TaskOrchestrator()
+    assert db.acquire_task_lease(task.pk, owner_pid=os.getpid(), worktree_path=str(Path.cwd()))[0]
+    try:
+        await asyncio.gather(*(orch._run_shell_check(
+            task, load_state(task), cycle_id=1, cmd_str=cmd, cur_head=sys.argv[1], cancel_event=asyncio.Event(),
+        ) for cmd in sys.argv[2:]))
+    finally:
+        db.release_task_lease(task.pk, owner_pid=os.getpid())
+
+asyncio.run(checks())
+""", git(check_tree, "rev-parse", "HEAD"), *commands]
+    first_checker = subprocess.Popen(checker, cwd=check_tree)
+    try:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if check_log.is_file() and len(check_log.read_text().splitlines()) == 2:
+                break
+            time.sleep(0.05)
+        assert len(check_log.read_text().splitlines()) == 2
+    except BaseException:
+        gate.touch()
+        raise
+    finally:
+        first_checker.kill()
+        first_checker.wait(timeout=5)
+    second_checker = subprocess.Popen(checker, cwd=check_tree)
+    try:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            lease = db.get_task_lease(check_ref.pk)
+            if lease and lease["owner_pid"] == second_checker.pid:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("restarted driver did not adopt the shell checks")
+    finally:
+        gate.touch()
+        assert second_checker.wait(timeout=15) == 0
+    assert sorted(check_log.read_text().splitlines()) == ["a", "b"], "recovery repeated a surviving check"
+    recovered_checks = db.list_attempts(check_ref.pk)
+    assert len({a["subkey"] for a in recovered_checks}) == 2 and all(a["applied_at"] for a in recovered_checks)
+    assert len(load_state(check_ref)["review"]["cycles"][0]["checks"]) == 2
 
     fake_bg_codex = write_fake_codex(
         tmp / "fake-codex-bg",
@@ -284,7 +348,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
         assert t_live["state"] == "running" and t_live["is_running"] is True
 
         # Detached CLI `runweld run` MUST NOT spawn a second executor!
-        cli_dup = run_cli(["run", "live-task", "--detach", "--via", "process", "--json"], cwd=tree3, state_dir=sdir3, check=False)
+        cli_dup = run_cli(["run", "live-task", "--detach", "--json"], cwd=tree3, state_dir=sdir3, check=False)
         dup_resp = json.loads(cli_dup.stdout)
         assert dup_resp["ok"] is False and dup_resp["outcome"] == "already_running", dup_resp
         assert len(db.list_attempts(tref3.pk)) == 1
@@ -546,6 +610,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     run_cli(["judge", "brief"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["judge", "verdict", "pass", "--report", "ok", "--predicted", "pass", "--engine", "codex"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["judge", "land", "backup"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["judge", "land", "record", "--head", sha9], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["judge", "land", "verify"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["human-gate", "page", "write", "--guide", "Check VALUE=9.", "--message", "feat: set VALUE=9"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "accepted"], cwd=tree9, state_dir=sdir9, check=True)
@@ -623,6 +688,77 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     rev11 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree11, state_dir=sdir11, check=True).stdout)["revision"]
     run_cli(["plan", "approve", "--revision", rev11, "--by", "Oleg", "--words", "go"], cwd=tree11, state_dir=sdir11, check=True)
 
+    # A transition failure survives client loss and remains visible [build#run-failure].
+    orch_failure = TaskOrchestrator()
+    async def fail_transition(*_args):
+        db.insert_attempt(tref11.pk, stage="build", role="implementer", subkey="fixture-result", provider="codex", status="done")
+        raise RunweldError("transition-failed", "could not record completed result: fixture-secret-value")
+
+    orch_failure._drive_build_step = fail_transition
+    os.environ["RUNWELD_TEST_API_KEY"] = "fixture-secret-value"
+    try:
+        failed = asyncio.run(orch_failure.drive_task(tref11))
+    finally:
+        os.environ.pop("RUNWELD_TEST_API_KEY")
+    assert not failed["ok"] and failed["state"] == "blocked", failed
+    assert "could not record completed result" in Path(failed["log_path"]).read_text()
+    for cmd in (["next", "indep-task"], ["task", "status", "indep-task"]):
+        view = json.loads(run_cli([*cmd, "--json"], cwd=tree11, state_dir=sdir11, check=True).stdout)
+        assert view["state"] == "blocked" and view["display_status"]["log_path"] == failed["log_path"], view
+    snap_failed, _ = build_global_snapshot()
+    failure_card = next(t for p in snap_failed["projects"] for t in p["tasks"] if t["id"] == "indep-task")
+    assert failure_card["state"] == "blocked" and "could not record completed result" in failure_card["state_reason"]
+    notes = json.loads(run_cli(["daemon", "status", "--json"], cwd=tree11, state_dir=sdir11, check=True).stdout)
+    assert any("could not record completed result" in n["cause"] and n["next_action"] for n in notes["pending_notifications"]), notes
+    assert "fixture-secret-value" not in json.dumps(notes), notes
+
+    # A failed native delivery remains pending across daemon restart [build#run-failure].
+    calls_path, deliver_flag = tmp / "notification-calls", tmp / "notifications-enabled"
+    fake_notifier = write_fake_codex(tmp / "fake-herdr-notify", f"""
+import json, sys
+from pathlib import Path
+assert sys.argv[1:3] == ['notification', 'show']
+delivered = Path({str(deliver_flag)!r}).is_file()
+with Path({str(calls_path)!r}).open('a') as calls:
+    calls.write(json.dumps({{'delivered': delivered, 'args': sys.argv[3:]}}) + '\\n')
+sys.exit(0 if delivered else 1)
+""")
+    notifier_env = {"RUNWELD_HERDR_BIN": str(fake_notifier)}
+
+    def notification_calls():
+        return [json.loads(line) for line in calls_path.read_text().splitlines()] if calls_path.is_file() else []
+
+    def wait_until(predicate):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.075)
+        raise AssertionError("notification delivery did not reach the expected state")
+
+    run_cli(["daemon", "start"], cwd=tree11, state_dir=sdir11, check=True, env=notifier_env)
+    try:
+        wait_until(lambda: len(notification_calls()) >= 1)
+        assert not any(call["delivered"] for call in notification_calls())
+        still_pending = json.loads(run_cli(["daemon", "status", "--json"], cwd=tree11, state_dir=sdir11, check=True).stdout)
+        assert len(still_pending["pending_notifications"]) == 1, still_pending
+        run_cli(["daemon", "stop"], cwd=tree11, state_dir=sdir11, check=True)
+        deliver_flag.touch()
+        run_cli(["daemon", "start"], cwd=tree11, state_dir=sdir11, check=True, env=notifier_env)
+        wait_until(lambda: not json.loads(run_cli(
+            ["daemon", "status", "--json"], cwd=tree11, state_dir=sdir11, check=True,
+        ).stdout)["pending_notifications"])
+        run_cli(["daemon", "stop"], cwd=tree11, state_dir=sdir11, check=True)
+        queue_run_notice(tref11, "blocked", "Second notification", "runweld next indep-task")
+        run_cli(["daemon", "start"], cwd=tree11, state_dir=sdir11, check=True, env=notifier_env)
+        wait_until(lambda: not json.loads(run_cli(
+            ["daemon", "status", "--json"], cwd=tree11, state_dir=sdir11, check=True,
+        ).stdout)["pending_notifications"])
+        delivered = [call["args"][2] for call in notification_calls() if call["delivered"]]
+        assert len(delivered) == 2 and sum("could not record completed result" in body for body in delivered) == 1, delivered
+    finally:
+        run_cli(["daemon", "stop"], cwd=tree11, state_dir=sdir11, check=True)
+
     fake_slow_codex = write_fake_codex(
         tmp / "fake-codex-slow",
         """
@@ -638,13 +774,13 @@ time.sleep(30)
 
     det11 = json.loads(
         run_cli(
-            ["run", "indep-task", "--detach", "--via", "process", "--runner-bin", f"codex={fake_slow_codex}", "--json"],
+            ["run", "indep-task", "--detach", "--runner-bin", f"codex={fake_slow_codex}", "--json"],
             cwd=tree11,
             state_dir=sdir11,
             check=True,
         ).stdout
     )
-    assert det11["ok"] is True and det11["detached"] is True and det11["via"] == "process", det11
+    assert det11["ok"] is True and det11["detached"] is True and det11["backend"] == "hc", det11
 
     try:
         deadline11 = time.monotonic() + 5.0
@@ -697,6 +833,7 @@ time.sleep(30)
     finally:
         if db.has_live_task_process(tref11.pk) is not None:
             run_cli(["stop", "indep-task"], cwd=tree11, state_dir=sdir11, check=False)
+        run_cli(["daemon", "stop"], cwd=tree11, state_dir=sdir11, check=False)
 
 print("ok")
 PY

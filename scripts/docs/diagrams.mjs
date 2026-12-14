@@ -262,7 +262,7 @@ flow(
     [
       ['cli', 'Start the Engine', 'Draft the spec and wait for approval'],
       null,
-      ['out', 'cli', 'Detached execution', 'Herdr or a background process'],
+      ['out', 'cli', 'Detached execution', 'Daemon starts workers in local hc'],
     ],
   ],
 )

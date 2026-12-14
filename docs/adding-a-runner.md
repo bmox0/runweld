@@ -4,6 +4,8 @@ Runweld dispatches agent roles (`planner`, `prototyper`, `implementer`, `reviewe
 
 Adding another provider (for example `claude`, `gemini`, or a custom internal CLI) requires one module and one registration line.
 
+For autonomous execution, Runweld starts each attempt in a local `hc` terminal. The runner owns the provider subprocess and its structured events and result. Advertise `supports_resume` only if the runner can pass the supplied `req.resume_session` to the provider with the current request and permissions. Runweld selects compatible sessions within each task's implementation scopes.
+
 ## 1. Implement `BaseRunner`
 
 Create `src/runweld/runners/<provider>.py`:

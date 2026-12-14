@@ -66,6 +66,11 @@ with tempfile.TemporaryDirectory() as td:
     h = run_cli(["help"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert "Base commands (" in h.stdout and "Workflow stages (9" in h.stdout
     assert "skills" in h.stdout and "\n  session " not in h.stdout
+    # [distribution#execution-host] Installed help directs operators to the required host.
+    assert "requires running local herdr-core (hc)" in h.stdout, h.stdout
+    install_help = run_cli(["help", "guide", "install"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
+    assert "https://herdr.dev/core/" in install_help.stdout, install_help.stdout
+    assert "hc server start" in install_help.stdout, install_help.stdout
     assert (rel_root / "prompts" / "implementer-phase.md").is_file()
     assert (rel_root / "prompts" / "lander.md").is_file()
     assert (rel_root / "skills" / "runweld" / "SKILL.md").is_file()

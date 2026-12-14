@@ -5567,6 +5567,7 @@
         }
         function taskBlockedCommand(t) {
           if (!t) return '';
+          if (t.display_status?.log_path) return t.display_status.next_action;
           if (t.build_blocker?.reason === 'max_auto_rounds') return `runweld run ${t.id} --grant-round`;
           return t.next_command || `runweld run ${t.id} --detach`;
         }

@@ -1,6 +1,6 @@
 ---
 name: runweld
-description: Drive the Runweld Agent Factory from your native AI terminal — onboard repos with zero repo footprint, run Clarify and Prototype with durable state, delegate Spec/Plan/Build/Review/Judge/Land to the autonomous Engine in Herdr, and monitor or stop tasks cleanly across sessions.
+description: Drive the Runweld Agent Factory from your native AI terminal. Onboard repositories, run Clarify and Prototype, delegate autonomous stages to the Runweld daemon, and monitor or stop tasks across sessions.
 ---
 
 # Runweld
@@ -15,7 +15,7 @@ This skill is the thin operating contract between your native AI terminal, the h
 2. **Zero target-repo footprint.** Never create Runweld files, configs, drafts, `.runweld/`, or `.gitignore` edits inside the target repository. Factory files live under `<factories_root>/<factory>/` and task/worktree files live under `$RUNWELD_STATE_DIR`. Only product code and product docs (`docs/spec/`, `CONTEXT.md`, `docs/adr/`) belong inside the task worktree.
 3. **Session-switch durability.** Never rely on chat history alone. Persist every clarifying question (including the `--context` proposal and `--option` choices shown to the human), human answer, settled agreement, prototype artifact, trade-off decision, and handoff into Runweld immediately (`runweld clarify save`, `runweld prototype save`, `runweld build decision`, `runweld handoff`). Never store bare `"yes"` / `"да"` as a standalone answer — always store the concrete settled decision with self-contained `--context` (and optional verbatim `--words`). Any fresh native session must be able to run `runweld next [TASK_ID] --details --json` and restore 100% of context.
 4. **Never bypass human gates.** Never fabricate approval or skip a checkpoint. Capture the human's actual name and words (`--by`, `--words`) on every approval or skip, and pass the exact live `--revision` hash when approving `plan` or `human-gate`.
-5. **Delegate autonomous stages to the Engine.** Do not manually draft `spec.md`, author `plan.md`, or run build/review/judge phases unless the human explicitly asks. Launch them via `--detach` so the Runweld Engine executes in **Herdr** (`herdr` native tabs/panes or `hc`, falling back to a detached background process).
+5. **Delegate autonomous stages to the Engine.** Do not manually draft `spec.md`, author `plan.md`, or run build/review/judge phases unless the human explicitly asks. Use `--detach` to submit through the local Runweld daemon. Foreground and detached requests require running local `hc`.
 6. **Read-only dashboard.** `runweld ui` is strictly read-only. Share its link (`context.dashboard_url` or `runweld ui status --json`) so the human can inspect status, HTML prototypes, diffs, review guides, and E2E screenshots; execute all state transitions from the terminal.
 
 ---
@@ -27,6 +27,7 @@ This skill is the thin operating contract between your native AI terminal, the h
 Zero target-repo footprint. Stay strictly within Runweld's public CLI (never read Runweld installation source files). Execute from the target Git repository root:
 
 1. **Discover Runweld capabilities & existing setup:**
+   - Check local `hc` with `runweld tools check --json`. For autonomous execution, install herdr-core and run `hc server start`. [Official installation](https://herdr.dev/core/)
    - `runweld factory list --json`
    - `runweld project schema --json` (authoritative fields for `project.toml`/`run.toml`, `RUNWELD_PORT` & `RUNWELD_DATA_DIR`, `.env` copying, APFS CoW `node_modules`, and `checks.build` semantics)
    - For web or Electron UI apps: `runweld review verify browser help` (always prefer Runweld's built-in `runweld review verify browser` CDP driver — including `attach <port>` for Electron — over external `tab` binaries).
@@ -86,12 +87,12 @@ Zero target-repo footprint. Stay strictly within Runweld's public CLI (never rea
   - (Use `runweld clarify bug save` with the same `--context`, `--option`, `--question`, `--answer`, and `--result` flags for bug tasks; reproduce on base commit and save the failing red-test patch under `<task_dir>/artifacts/`.)
 - When requirements (or root cause + reproduction command + red patch) are confirmed by the human:
   - Feature: `runweld approve <id> --by "<Human>" --words "<human words>"` (writes durable `handoff.md` and advances to `prototype`).
-  - Bug: `runweld approve <id> --command "<cmd>" --artifact <path> --by "<Human>" --words "<human words>" --detach` (writes `handoff.md`, skips `prototype`, and starts the Engine in Herdr to draft `spec.md`).
+  - Bug: `runweld approve <id> --command "<cmd>" --artifact <path> --by "<Human>" --words "<human words>" --detach` (writes `handoff.md`, skips `prototype`, and submits spec drafting).
 
 #### Stage 2: Prototype (Native Agent + Durable State)
 
 - Run `runweld next <id> --details --json` and ask the human whether to build a throwaway prototype or skip.
-- **Skip:** `runweld skip <id> --by "<Human>" --words "<human words>" --detach` -> Engine takes over in Herdr to draft and validate `spec.md`.
+- **Skip:** `runweld skip <id> --by "<Human>" --words "<human words>" --detach` submits spec drafting and validation.
 - **Build prototype:**
   1. `runweld prototype start <id>`
   2. Write a throwaway HTML or logic artifact under `<task_dir>/artifacts/` and persist via:
@@ -100,13 +101,13 @@ Zero target-repo footprint. Stay strictly within Runweld's public CLI (never rea
        [--option "<Variant A>" --option "<Variant B>"] [--question "<crisp question>"] --result "<notes>"
      ```
   3. Share the read-only dashboard preview URL (`context.dashboard_url` / `runweld ui status --json`).
-  4. Once the human selects a variant: `runweld approve <id> --artifact <path> --by "<Human>" --words "<human words>" --detach` -> Engine takes over in Herdr to draft `spec.md`.
+  4. Once the human selects a variant, submit spec drafting with `runweld approve <id> --artifact <path> --by "<Human>" --words "<human words>" --detach`.
 
-#### Stages 3–7: Spec -> Plan -> Build -> Review -> Judge -> Land (Autonomous Engine in Herdr)
+#### Stages 3–7: Spec -> Plan -> Build -> Review -> Judge -> Land
 
-Let the Engine execute these stages detached (`--detach` automatically selects native **Herdr** (`herdr`) tabs/panes or `herdr-core` (`hc`) when running, falling back to a detached background process).
+Runweld starts its local daemon automatically for autonomous requests. Use `runweld daemon start|stop|status` to manage it independently of the UI. Daemon stop leaves live `hc` workers running. Daemon startup and periodic reconciliation recover authorized work across tasks. Successful terminals are removed after their results are applied. Use `runweld help agents` for recovery and `runweld help guide judge` for the landing record.
 
-> **Yield immediately after `--detach`:** After launching `--detach` into Herdr, immediately reply to the human with the Herdr pane ID (`herdr_terminal`) and the read-only dashboard URL (`context.dashboard_url`), and **yield control immediately**. NEVER sit in a `sleep` polling loop checking `task status` while the Engine runs in Herdr — Herdr sends a native notification (`herdr notification show`) when human input is needed, and the human can resume anytime with `/runweld resume <id>`.
+> **After `--detach`:** Report the actual submission outcome and share the read-only dashboard URL (`context.dashboard_url`). For a confirmed run, yield control. The human can observe a live worker with `hc ls` and `hc attach --observe <terminal>`. For a failed or unconfirmed submission, inspect `runweld task status <id> --details` and its logs before retrying.
 
 - **Spec Approval:** summarize `<task>/spec.md` (or `--none` rationale) for the human. On confirmation:
   ```sh
@@ -119,7 +120,7 @@ Let the Engine execute these stages detached (`--detach` automatically selects n
   ```sh
   runweld approve <id> --revision <plan_revision> --by "<Human>" --words "<human words>" --detach
   ```
-  Engine autonomously runs Build (auto-granting non-conflicting `needs_grant` paths) -> Checks -> Review -> Fixes -> E2E Verify -> Judge -> Land in Herdr until `human-gate` (or a judge question / blocker).
+  The Engine drives Build through landing until `human-gate`, a judge question or a blocker. It can auto-grant non-conflicting `needs_grant` paths.
 - **Decisions (Build / Review):** record reversible coordinator or human trade-off decisions with full self-contained context — **never** put bare `"yes"` / `"да"` without `--context` (capture verbatim human confirmation separately in `--words`):
   ```sh
   runweld build decision <id> --from <src> --context "<problem/evidence/affected paths>" \
@@ -134,6 +135,7 @@ Let the Engine execute these stages detached (`--detach` automatically selects n
   ```sh
   runweld run <id> --grant-round --detach
   ```
+  If the human chooses manual review at the round limit, record the direction with `runweld judge verdict pass <id> --report "<human direction>"` on the checked revision and continue through landing.
 
 #### Stages 8–9: Human Gate & Finish
 
@@ -153,6 +155,6 @@ Let the Engine execute these stages detached (`--detach` automatically selects n
 
 ### 3. `/runweld status`, `/runweld resume [ID]`, `/runweld stop [ID]`
 
-- **`/runweld status`:** run `runweld task list --all --json` (or `runweld next --json`) and `runweld ui status --json`. Group tasks by canonical state — **Waiting on you**, **Running**, **Blocked**, **Idle**, **Completed**, **Cancelled** — and display active Herdr terminal names and the read-only dashboard URL.
+- **`/runweld status`:** run `runweld task list --all --json` (or `runweld next --json`) and `runweld ui status --json`. Group tasks by state and show live `hc` terminals and the dashboard URL when available. For a blocker, include its cause, log and next action from `runweld task status <id> --details`.
 - **`/runweld resume [ID]`:** run `runweld next [ID] --details --json` to restore complete durable context (`goal`, `discovery` Q&A, `decisions`, `handoff_md`, `actions`, `dashboard_url`) and immediately continue from the exact current checkpoint. If you need to checkpoint context mid-stage before switching sessions, run `runweld handoff <id> --text "..." --summary "..."`.
-- **`/runweld stop [ID]`:** run `runweld stop <id> --json`. This gracefully stops only that task's processes and Herdr terminal, transitions it to `Idle`, leaves all sibling tasks untouched, and allows clean resumption later via `runweld run <id> --detach`.
+- **`/runweld stop [ID]`:** run `runweld stop <id> --json`. A confirmed targeted stop shows `Idle` with the stop reason. Use `runweld run <id> --detach` to resume explicitly.

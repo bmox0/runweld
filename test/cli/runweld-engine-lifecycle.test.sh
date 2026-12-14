@@ -3,9 +3,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -15,7 +18,8 @@ import time
 from v9_helpers import git_run, init_state_env, make_repo, run_cli
 
 from runweld.cli.commands.build_review import open_defects_and_failures
-from runweld.engine.herdr import hc_status, herdr_labels, herdr_terminal_name
+from runweld.engine.herdr import herdr_terminal_name
+from runweld.engine.supervisor import launch_detached_run
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import classify_task_status
 from runweld.factory.config import write_local_secrets
@@ -32,11 +36,15 @@ def write_exec(path: Path, content: str) -> Path:
     return path
 
 
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     tmp = Path(td)
     sdir = init_state_env(tmp)
     fdir = (tmp / "factory").resolve()
     repo = make_repo(tmp, "app")
+    daemon_status = run_cli(["daemon", "status", "--json"], cwd=repo, state_dir=sdir)
+    assert daemon_status.returncode == 0, f"daemon status must be available: {daemon_status.stderr}"
+    assert json.loads(daemon_status.stdout)["running"] is False
+    cleanup.callback(run_cli, ["daemon", "stop"], cwd=repo, state_dir=sdir)
     (repo / "src").mkdir(exist_ok=True)
     (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
     git_run(["add", "src/app.py"], cwd=repo)
@@ -181,7 +189,8 @@ elif "# Land Brief" in prompt:
         if bm:
             git_run("reset", "--soft", bm.group(1))
             git_run("commit", "-m", "feat: add greet helper\\n\\nSquashed landed commit body for finish inspection.")
-    emit({"guide": "## Review Guide\\n\\nCheck [Plan](plan.md) and `src/greet.py`.\\n", "merge_message": "Add greet helper"})
+    emit({"guide": "## Review Guide\\n\\nCheck [Plan](plan.md) and `src/greet.py`.\\n", "merge_message": "Add greet helper",
+          "history_note": "Retain separate commits for the feature and its feedback tests."})
 else:
     raise RuntimeError(f"Unhandled prompt: {prompt[:200]}")
 """,
@@ -475,8 +484,7 @@ else:
     assert st_canc["state"] == "cancelled", st_canc
 
     # ------------------------------------------------------------------
-    # 3. Detached execution (`--detach --via process`), safe `runweld stop`,
-    #    sibling task isolation, PID-reuse protection, and clean resume!
+    # 3. Daemon restart recovers two independent tasks [build#live-process-recovery].
     # ------------------------------------------------------------------
     def _prep_build_task(tid: str):
         created = json.loads(run_cli(["task", "start", tid, "--goal", f"Goal {tid}", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
@@ -499,17 +507,86 @@ else:
     tref_a, tree_a = _prep_build_task("task-a")
     tref_b, tree_b = _prep_build_task("task-b")
 
+    # Autonomous runs require a running local host [distribution#execution-host].
+    for detach in ([], ["--detach"]):
+        missing_hc = run_cli(
+            ["run", "task-a", *detach, *rbins, "--json"], cwd=tree_a, state_dir=sdir,
+            env={"RUNWELD_HC_BIN": str(tmp / "missing-hc")},
+        )
+        assert missing_hc.returncode != 0 and "hc" in missing_hc.stderr, missing_hc
+        assert not db.list_attempts(tref_a.pk), "missing host must leave the task undispatched"
+
+    cleanup.callback(run_cli, ["stop", "task-a"], cwd=tree_a, state_dir=sdir)
+    cleanup.callback(run_cli, ["stop", "task-b"], cwd=tree_b, state_dir=sdir)
     old_slow = os.environ.get("FAKE_SLOW_SECONDS")
-    os.environ["FAKE_SLOW_SECONDS"] = "20"
+    os.environ["FAKE_SLOW_SECONDS"] = "40"
     try:
         det_a = json.loads(
-            run_cli(["run", "task-a", "--detach", "--via", "process", *rbins, "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout
+            run_cli(["run", "task-a", "--detach", *rbins, "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout
         )
-        det_b = json.loads(
-            run_cli(["run", "task-b", "--detach", "--via", "process", *rbins, "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout
-        )
-        assert det_a["ok"] and det_a["detached"] and det_a["via"] == "process", det_a
-        assert det_b["ok"] and det_b["detached"] and det_b["via"] == "process", det_b
+        assert det_a["ok"] and det_a["detached"] and det_a["backend"] == "hc", det_a
+        os.environ["RUNWELD_TEST_HC_DROP_ACK"] = "1"
+        try:
+            unconfirmed = launch_detached_run(
+                tref_b, wait_seconds=0.01, runner_bins={"codex": str(fake_codex)},
+            )
+        finally:
+            os.environ.pop("RUNWELD_TEST_HC_DROP_ACK", None)
+        assert not unconfirmed["ok"] and unconfirmed["outcome"] == "start_unconfirmed", unconfirmed
+        dup_b = run_cli(["run", "task-b", "--detach", *rbins, "--json"], cwd=tree_b, state_dir=sdir)
+        assert dup_b.returncode != 0 and json.loads(dup_b.stdout)["outcome"] == "already_running"
+
+        def wait_for(ready, timeout=12):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if value := ready():
+                    return value
+                time.sleep(0.075)
+            raise AssertionError("daemon did not reconcile the task before the deadline")
+
+        def worker(tref):
+            atts = db.list_attempts(tref.pk)
+            return atts[-1] if atts and atts[-1]["worker_pid"] else None
+
+        worker_a = wait_for(lambda: worker(tref_a))
+        worker_b = wait_for(lambda: worker(tref_b))
+        daemon = json.loads(run_cli(["daemon", "status", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        same_daemon = json.loads(run_cli(["daemon", "start", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
+        assert daemon["running"] and same_daemon["pid"] == daemon["pid"]
+        paused_daemon = json.loads(run_cli(["daemon", "stop", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert not paused_daemon["running"]
+        assert all(db.pid_matches(w["worker_pid"], w["worker_start_token"]) for w in (worker_a, worker_b))
+        daemon = json.loads(run_cli(["daemon", "start", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert daemon["running"] and daemon["pid"] != same_daemon["pid"]
+
+        meta = json.loads((sdir / "run-daemon.json").read_bytes())
+        for malformed in (b"[]\n", b"null\n", b'{"token":[]}\n'):
+            with socket.create_connection(("127.0.0.1", meta["port"]), timeout=3) as client:
+                client.sendall(malformed)
+        assert db.pid_matches(daemon["pid"], meta["token"])
+
+        os.kill(daemon["pid"], signal.SIGKILL)
+        wait_for(lambda: not db.pid_matches(daemon["pid"], meta["token"]))
+        os.kill(det_a["pid"], signal.SIGKILL)
+        lost = wait_for(lambda: (
+            result if (result := json.loads(run_cli(
+                ["task", "status", "task-a", "--json"], cwd=tree_a, state_dir=sdir, check=True,
+            ).stdout))["state"] == "blocked" else None
+        ))
+        assert "Supervisor exited" in lost["display_status"]["reason"], lost
+        assert db.pid_matches(worker_a["worker_pid"], worker_a["worker_start_token"]), worker_a
+        restarted = json.loads(run_cli(["daemon", "start", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        assert restarted["pid"] != daemon["pid"]
+        wait_for(lambda: (
+            lease if (lease := db.get_task_lease(tref_a.pk)) and lease["owner_pid"] != det_a["pid"] else None
+        ))
+        for tref, before in ((tref_a, worker_a), (tref_b, worker_b)):
+            atts = db.list_attempts(tref.pk)
+            assert len(atts) == 1 and atts[0]["id"] == before["id"], atts
+            assert db.pid_matches(before["worker_pid"], before["worker_start_token"]), before
+        terminals = [json.loads(p.read_text()) for p in (sdir / "fake-hc").glob("t*.json")]
+        for tref in (tref_a, tref_b):
+            assert sum(t["labels"].get("herdr.tab") == f"tab-{herdr_terminal_name(tref)}" for t in terminals) == 1
 
         # Both tasks report canonical state == "running" across task list, next, and snapshot!
         snap_run, _ = build_global_snapshot()
@@ -525,15 +602,29 @@ else:
         # Clean up task-b as well
         stop_b = json.loads(run_cli(["stop", "task-b", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)
         assert stop_b["ok"] and stop_b["stopped"] is True and stop_b["state"] == "idle", stop_b
+        run_cli(["daemon", "stop", "--json"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["daemon", "start", "--json"], cwd=repo, state_dir=sdir, check=True)
+        assert db.has_live_task_process(tref_a.pk) is None
+        assert db.has_live_task_process(tref_b.pk) is None
     finally:
         if old_slow is None:
             os.environ.pop("FAKE_SLOW_SECONDS", None)
         else:
             os.environ["FAKE_SLOW_SECONDS"] = old_slow
 
-    # Resume task-a after stop -> completes cleanly without duplicate errors!
-    res_resume = json.loads(run_cli(["run", "task-a", *rbins, "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
+    # Resume task-a only after an explicit request.
+    res_resume = json.loads(run_cli(
+        ["run", "task-a", *rbins, "--json"], cwd=tree_a, state_dir=sdir, check=True,
+        env={"RUNWELD_TEST_HC_EXIT_DELAY": "8"},
+    ).stdout)
     assert res_resume["ok"] and res_resume["stage"] == "judge", res_resume
+    # Retry removal after committed application and after hc publishes the successful exit.
+    applied_workers = [a for a in db.list_attempts(tref_a.pk) if a.get("applied_at") and a["provider"] != "shell"]
+    assert applied_workers
+    wait_for(lambda: all(
+        (tref_a.task_dir / "logs" / f"attempt-{a['id']}.worker" / "cleaned").is_file()
+        for a in applied_workers
+    ), timeout=25)
 
     # ------------------------------------------------------------------
     # 4. PID-reuse safety: mismatched start_token MUST NEVER signal an unrelated process!
@@ -556,131 +647,17 @@ else:
         bystander.wait(timeout=5)
 
     # ------------------------------------------------------------------
-    # 5. Herdr-core (`hc`) launcher integration (with fake `hc` CLI)
-    # ------------------------------------------------------------------
-    hc_log = tmp / "hc-invocations.jsonl"
-    fake_hc = write_exec(
-        tmp / "fake-hc",
-        f"""#!/usr/bin/env python3
-import json, pathlib, subprocess, sys
-args = sys.argv[1:]
-log = pathlib.Path({str(hc_log)!r})
-with log.open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps(args) + "\\n")
-if args[:2] == ["server", "status"]:
-    print("server: running\\nname: mac-local")
-    sys.exit(0)
-if args and args[0] == "run":
-    # Execute the spawn script detached just like hc server does
-    sep = args.index("--")
-    script = args[sep + 1]
-    cwd = args[args.index("--cwd") + 1]
-    subprocess.Popen([script], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
-    sys.exit(0)
-if args and args[0] in ("get", "ls"):
-    sys.exit(1)
-if args and args[0] == "kill":
-    sys.exit(0)
-""",
+    # 5. A native Herdr server is no execution fallback [distribution#execution-host].
+    fake_herdr = write_exec(tmp / "fake-herdr", "#!/bin/sh\nprintf '%s\n' called >> \"$HERDR_CALL_LOG\"\n")
+    herdr_calls = tmp / "herdr-called"
+    legacy_host = run_cli(
+        ["run", "task-b", "--detach", *rbins, "--json"], cwd=tree_b, state_dir=sdir,
+        env={"RUNWELD_HC_BIN": str(tmp / "missing-hc"), "RUNWELD_HERDR_BIN": str(fake_herdr),
+             "HERDR_CALL_LOG": str(herdr_calls)},
     )
-    old_hc = os.environ.get("RUNWELD_HC_BIN")
-    os.environ["RUNWELD_HC_BIN"] = str(fake_hc)
-    try:
-        st_hc = hc_status()
-        assert st_hc["available"] and st_hc["server_running"] and st_hc["core"] == "mac-local", st_hc
-        os.environ["FAKE_SLOW_SECONDS"] = "15"
-        det_hc = json.loads(
-            run_cli(["run", "task-b", "--detach", "--via", "herdr", *rbins, "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout
-        )
-        assert det_hc["ok"] and det_hc["via"] == "herdr", det_hc
-        assert det_hc["herdr_terminal"] == herdr_terminal_name(tref_b), det_hc
-        invocations = [json.loads(line) for line in hc_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        run_calls = [inv for inv in invocations if inv and inv[0] == "run"]
-        assert run_calls, invocations
-        call = run_calls[-1]
-        assert "--bg" in call and "--no-parent" in call and "--on" in call and "mac-local" in call, call
-        assert f"herdr.space=runweld" in call and f"herdr.tab=tab-{herdr_terminal_name(tref_b)}" in call, call
-        # Cleanly stop the Herdr-launched task-b
-        stop_hc = json.loads(run_cli(["stop", "task-b", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)
-        assert stop_hc["ok"] and stop_hc["stopped"] is True and stop_hc["state"] == "idle", stop_hc
-    finally:
-        os.environ.pop("FAKE_SLOW_SECONDS", None)
-        if old_hc is None:
-            os.environ.pop("RUNWELD_HC_BIN", None)
-        else:
-            os.environ["RUNWELD_HC_BIN"] = old_hc
+    assert legacy_host.returncode != 0 and "hc-unavailable" in legacy_host.stderr, legacy_host
+    assert not herdr_calls.exists(), "native Herdr must never be probed as an execution fallback"
 
-    # ------------------------------------------------------------------
-    # 6. Native Herdr (`herdr` 0.9.x, https://herdr.dev) tab/pane launcher integration
-    # ------------------------------------------------------------------
-    herdr_log = tmp / "herdr-invocations.jsonl"
-    fake_herdr = write_exec(
-        tmp / "fake-herdr",
-        f"""#!/usr/bin/env python3
-import json, os, pathlib, shlex, subprocess, sys
-args = sys.argv[1:]
-log = pathlib.Path({str(herdr_log)!r})
-with log.open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps(args) + "\\n")
-if args == ["status"]:
-    print("client:\\n  version: 0.9.5\\n\\nserver:\\n  status: running\\n  version: 0.9.5\\n  socket: /tmp/herdr.sock")
-    sys.exit(0)
-if args == ["workspace", "list"]:
-    print(json.dumps({{"id": "cli:workspace:list", "result": {{"type": "workspace_list", "workspaces": [{{"workspace_id": "w9", "label": "app", "focused": True}}]}}}}))
-    sys.exit(0)
-if args[:2] == ["tab", "create"]:
-    cwd = args[args.index("--cwd") + 1]
-    (log.parent / ".herdr-cwd").write_text(cwd, encoding="utf-8")
-    print(json.dumps({{"id": "cli:tab:create", "result": {{"tab": {{"tab_id": "w9:t7", "workspace_id": "w9"}}, "root_pane": {{"pane_id": "w9:p9"}}}}}}))
-    sys.exit(0)
-if args[:2] == ["pane", "run"]:
-    pane_id = args[2]
-    cmdline = " ".join(args[3:])
-    cwd = (log.parent / ".herdr-cwd").read_text(encoding="utf-8")
-    env = dict(os.environ)
-    env["HERDR_PANE_ID"] = pane_id
-    subprocess.Popen(["/bin/sh", "-c", cmdline], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
-    print(json.dumps({{"id": "cli:pane:run", "result": {{"ok": True}}}}))
-    sys.exit(0)
-if args[:2] == ["pane", "get"]:
-    print(json.dumps({{"id": "cli:pane:get", "result": {{"pane": {{"pane_id": args[2]}}}}}}))
-    sys.exit(0)
-if args[:2] == ["pane", "close"]:
-    print(json.dumps({{"id": "cli:pane:close", "result": {{"ok": True}}}}))
-    sys.exit(0)
-if args[:2] == ["notification", "show"]:
-    sys.exit(0)
-""",
-    )
-    old_herdr = os.environ.get("RUNWELD_HERDR_BIN")
-    old_hc2 = os.environ.pop("RUNWELD_HC_BIN", None)
-    os.environ["RUNWELD_HERDR_BIN"] = str(fake_herdr)
-    try:
-        st_hd = hc_status()
-        assert st_hd["available"] and st_hd["backend"] == "herdr" and st_hd["server_running"], st_hd
-        os.environ["FAKE_SLOW_SECONDS"] = "15"
-        det_hd = json.loads(
-            run_cli(["run", "task-b", "--detach", "--via", "herdr", *rbins, "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout
-        )
-        assert det_hd["ok"] and det_hd["via"] == "herdr" and det_hd["backend"] == "herdr", det_hd
-        assert det_hd["herdr_terminal"] == "w9:p9" and det_hd["herdr_tab"] == "w9:t7", det_hd
-        hd_invs = [json.loads(line) for line in herdr_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        assert any(inv[:2] == ["tab", "create"] and "--no-focus" in inv and "--workspace" in inv and "w9" in inv for inv in hd_invs), hd_invs
-        assert any(inv[:3] == ["pane", "run", "w9:p9"] for inv in hd_invs), hd_invs
-        stop_hd = json.loads(run_cli(["stop", "task-b", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)
-        assert stop_hd["ok"] and stop_hd["stopped"] is True and stop_hd["state"] == "idle", stop_hd
-        hd_invs2 = [json.loads(line) for line in herdr_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        assert any(inv[:3] == ["pane", "close", "w9:p9"] for inv in hd_invs2), hd_invs2
-    finally:
-        os.environ.pop("FAKE_SLOW_SECONDS", None)
-        if old_herdr is None:
-            os.environ.pop("RUNWELD_HERDR_BIN", None)
-        else:
-            os.environ["RUNWELD_HERDR_BIN"] = old_herdr
-        if old_hc2 is not None:
-            os.environ["RUNWELD_HC_BIN"] = old_hc2
-
-    # ------------------------------------------------------------------
     # 7. Item #6 (`build decision` validation) + Item #8 (`convention` blocks `judge verdict pass`)
     # ------------------------------------------------------------------
     tref_conv, tree_conv = _prep_build_task("feat-conv")

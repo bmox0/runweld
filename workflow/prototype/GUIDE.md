@@ -21,7 +21,7 @@ Keep prototypes throwaway: one command runs it, no unnecessary persistence, no p
 
 Prototype requires explicit human confirmation in the terminal:
 
-- **Unified CLI (recommended via `/runweld` — hands off to the Engine in Herdr to draft `spec.md`):**
+- **Unified CLI (recommended via `/runweld` — hands off to the supervised Engine to draft `spec.md`):**
   - Approve chosen variant: `runweld approve [TASK_ID] --artifact <path> --by "<Human>" --words "<confirmation>" --detach`
   - Skip: `runweld skip [TASK_ID] --by "<Human>" --words "<confirmation>" --reason "..." --detach`
 - **Direct stage CLI:**

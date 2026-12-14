@@ -24,8 +24,9 @@ Usage:
 
 Start here:
   runweld next [TASK_ID] [-p PROJECT] [--details] [--json]   See current stage, actions, and instructions
+  Autonomous execution requires running local herdr-core (hc). See `runweld help guide install`.
 
-Base commands (16):
+Base commands (17):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
   factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `schema`, `validate`, `secrets`, `lesson`)
@@ -33,6 +34,7 @@ Base commands (16):
   task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `config show|check`, `executors`, `complete`, `cancel`)
   profile      Manage named executor profiles in `factory.toml` (`list`, `add`, `use`)
   ui           Read-only multi-project observatory (`ui [start|stop|status|serve|open]`)
+  daemon       Start, stop, or inspect the local execution coordinator (`start|stop|status`)
   run          Autonomously drive `spec`/`plan` drafting and `build -> review -> judge -> land` (supports `--detach`)
   stop         Safely stop a running task execution without cancelling the task
   tools        Probe, inspect models, and test installed CLI runners (`check`, `models <provider>`, `test <provider>`)
@@ -70,6 +72,7 @@ Examples:
   runweld approve report-search --by "Alex" --words "Search titles only"
   runweld skip report-search --by "Alex" --words "Skip the prototype" --detach
   runweld stop report-search
+  runweld daemon status
   runweld ui
   runweld help guide install
   runweld help plan approve
@@ -104,9 +107,12 @@ AGENT_HELP = """# Runweld Agent Guide
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for nonmanual Done cases (on normal gate).
 6. Autonomous execution & session-switch resilience:
-   - Use `runweld approve <TASK_ID> --by "<Human>" --words "<words>" --detach` (or `runweld run <TASK_ID> --detach`) so the Runweld Engine drives `spec`, `plan`, and `build -> review -> judge -> land` autonomously in Herdr until the next human checkpoint. Stop safely at any time with `runweld stop <TASK_ID>`.
-   - Heavy implementation, review, verify, and judge work runs in isolated role contexts using the approved executors.
-   - Any task can be resumed from a fresh client or session at any stage with `runweld next <id> --details --json` (all Q&A, decisions, notes, and `handoff.md` live durably in Runweld).
+   - Install hc from https://herdr.dev/core/ and run `hc server start`. Foreground and detached runs use only local hc. Remove `--via` from invocations. Before upgrading, let live 10.x runs finish or stop them explicitly.
+   - Autonomous requests start the local daemon automatically. Use `runweld daemon start|stop|status` to manage it independently of the UI. On start and while running it reconciles authorized tasks, adopts confirmed workers, and applies eligible saved results. `daemon stop` leaves live workers running. `runweld stop <TASK_ID>` stops just that task and records the stop until explicitly resumed.
+   - Observe live attempts with `hc ls` and `hc attach --observe <terminal>`. The daemon removes successful terminals after their results are applied and retains terminals with unresolved outcomes.
+   - From a fresh client, read `runweld next <TASK_ID> --details --json`. For a blocker, inspect `runweld task status <TASK_ID> --details` and its logs before retrying. `runweld daemon status` shows pending notifications when native Herdr delivery is unavailable.
+   - Compatible retries can resume their phase's session. Sequential fixes and rounds can share a separate task session. Reviews and verdicts start fresh and read-only.
+   - Landing requires a record for the judged backup and current HEAD. For guided landing, use `runweld judge land record <TASK_ID> --head <sha>` and add `--summary` for multiple commits. Then verify or explicitly accept a tree difference before Human Gate.
 7. Human checkpoints: `project onboard`, `clarify` / `clarify bug` (completing via `done`/`approve` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done`/`approve` or `skip` requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
 8. Ephemeral files (`briefs/`, `logs/`) are retained after finish for UI inspection and retro, then pruned after `[cleanup].retention_days` (default 30) or manually via `runweld prune [--days N] [--dry-run]`.
 9. Available guides (`runweld help guide <topic>`): {guides}

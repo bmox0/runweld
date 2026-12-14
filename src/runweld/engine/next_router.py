@@ -13,7 +13,10 @@ from runweld.cli.commands.build_review import (
     _review_assignment,
     checks_satisfied,
     open_defects_and_failures,
+    open_human_notes,
+    round_human_notes,
 )
+from runweld.cli.commands.judge_finish import _current_land_backup, landing_record_matches
 from runweld.engine.machine import has_open_questions, question_text
 from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
@@ -23,6 +26,7 @@ from runweld.git_ops.verify import (
     has_head_commit,
     head_sha,
     project_root,
+    tree_id,
 )
 from runweld.guides.loader import read_guide_file
 from runweld.state import db
@@ -71,7 +75,7 @@ def _max_auto_rounds_actions(tid: str, blocker: dict[str, Any]) -> list[dict[str
         ),
         _act(
             "ask",
-            "Or override & ship current verified commit to human-gate",
+            "Or continue to manual review after landing the checked commit",
             command=f'runweld judge verdict pass {tid} --report "Human override after auto-round cap"',
             checkpoint="max-auto-rounds",
         ),
@@ -448,11 +452,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role=f"secondary: {sec_label}"))
                 actions.append(_act("work", f"Implement Round {rnd['n']} changes and report", command=f"runweld build round report {tid} --became \"...\" --commit <sha>", role=f"secondary: {sec_label}"))
             else:
-                missing_src = [
-                    n["n"]
-                    for n in st["notes"]
-                    if n["n"] in rnd["notes"] and n["author"] == "human" and not n.get("source")
-                ]
+                missing_src = [n["n"] for n in round_human_notes(st, rnd) if not n.get("source")]
                 if missing_src:
                     for num in missing_src:
                         actions.append(_act("run", f"Tag root-cause source on human note #{num}", command=f"runweld human-gate note edit {num} {tid} --source <P#|missed>"))
@@ -481,7 +481,15 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         cycle = st["review"]["cycles"][-1]
         cur_head = review_head = head_sha(tree)
         pq = st["judge"].get("pending_question")
-        if not (pq and not pq.get("answer")):
+        blocker = st.get("build_blocker")
+        if isinstance(blocker, dict) and blocker:
+            actions.append(_act(
+                "ask",
+                str(blocker.get("question") or "Review is blocked and requires human input"),
+                command=f"runweld run {tid} --clear-blocker",
+                checkpoint="build-blocker",
+            ))
+        elif not (pq and not pq.get("answer")):
             actions.append(
                 _act(
                     "run",
@@ -539,10 +547,10 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         pq = st["judge"].get("pending_question")
         verdicts = st["judge"].get("verdicts", [])
         last = verdicts[-1] if verdicts else None
-        if isinstance(blocker, dict) and blocker.get("reason") == "max_auto_rounds":
-            actions.extend(_max_auto_rounds_actions(tid, blocker))
-        elif pq and not pq.get("answer"):
+        if pq and not pq.get("answer"):
             actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
+        elif isinstance(blocker, dict) and blocker.get("reason") == "max_auto_rounds":
+            actions.extend(_max_auto_rounds_actions(tid, blocker))
         else:
             actions.append(
                 _act(
@@ -554,16 +562,17 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             if last and last["kind"] == "round" and not last.get("stopped"):
                 actions.append(_act("run", "Judge ordered a round — start round", command=f"runweld build round start {tid}"))
             elif last and (last["kind"] == "pass" or last.get("stopped")):
-                backups = st["judge"]["land"]["backups"]
-                has_current_backup = any(
-                    (b.get("verdict_head") or b.get("head")) == last["head"]
-                    and (b.get("cycle") in (None, last["cycle"]))
-                    for b in backups
-                )
-                if not has_current_backup:
+                backup = _current_land_backup(st, last)
+                if not backup:
                     actions.append(_act("run", "Create land backup branch & record checked tree_id", command=f"runweld judge land backup {tid}"))
                 else:
-                    actions.append(_act("work", "Shape/squash commits cleanly per the land guide (`runweld judge guide`), then verify tree_id", command=f"runweld judge land verify {tid}", role="coordinator"))
+                    landed_head = head_sha(tree)
+                    if not landing_record_matches(st, backup, landed_head):
+                        actions.append(_act("work", "Prepare reviewable history and record the resulting commit", command=f"runweld judge land record {tid} --head <sha>", role="coordinator"))
+                    elif tree_id(tree) == backup["tree_id"]:
+                        actions.append(_act("run", "Verify the landed tree against the judged backup", command=f"runweld judge land verify {tid}"))
+                    else:
+                        actions.append(_act("ask", "The landed tree differs from the checked tree. Revert or explicitly accept the difference.", command=f'runweld judge land accept-diff {tid} --note "<reason>"'))
             else:
                 actions.append(_act("run", "Generate fresh Judge brief", command=f"runweld judge brief {tid}", role="primary"))
 
@@ -571,7 +580,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
     elif stage == "human-gate":
         guide_ref = "workflow/build/references/rounds.md"
         page = st["human_gate"].get("page")
-        open_notes = [n for n in st["notes"] if n["status"] == "open" and n["cause"] != "task"]
+        open_notes = open_human_notes(st)
         if not page:
             actions.append(_act("run", "Publish human-gate review guide", command=f"runweld human-gate page write {tid} --guide-file <path>"))
         elif open_notes:

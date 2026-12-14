@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""Run one reserved provider attempt in a local hc terminal."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, suppress
+from dataclasses import asdict, fields
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import sqlite3
+import stat
+import sys
+import time
+from typing import Any
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from runweld.engine.herdr import HERDR_SPACE, _run_bin, hc_get_terminal, hc_status, herdr_labels, herdr_terminal_name
+from runweld.errors import RunweldError
+from runweld.factory.config import read_local_secrets
+from runweld.factory.models import TaskRef, db_path
+from runweld.git_ops.verify import head_sha
+from runweld.runners import DEFAULT_REGISTRY, EventCallback, RunEvent, RunRequest, RunResult, RunUsage
+from runweld.runners.base import clean_subprocess_env
+from runweld.state.db import pid_matches, process_start_token
+from runweld.state.store import atomic_write_text, read_direct_bytes
+
+_START_SECONDS = 8.0
+_STALL_SECONDS = 15.0
+_INACTIVITY_SECONDS = 600.0
+_CLEANUP_SECONDS = 2.0
+_POLL_SECONDS = 0.2
+_CLOSED_TASKS = {"merged", "completed", "cancelled"}
+_LABEL = "runweld.worker"
+_TERMINAL_ADDRESS = re.compile(r"t[a-z0-9]+")
+_LOCAL_REQUEST_FIELDS = {"cwd", "env", "cancel_event", "on_spawn"}
+_HC_TERMINAL_ENV = ("HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_STARTED_MS")
+_SECRET_KEY = re.compile(r"(?:SECRET|TOKEN|PASSWORD|PASS|PASSWD|PIN|CREDENTIALS?|API_KEY|PRIVATE_KEY|AUTHORIZATION)$", re.I)
+_NUMERIC_SETTING = re.compile(r"(?:^|_)(?:COUNT|INDEX|PORT|LIMIT|SIZE|TIMEOUT|RETRIES|INTERVAL|PARALLELISM|WORKERS|THREADS)$", re.I)
+_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_ENV_SWITCH_VALUES = {"0", "1", "true", "false", "yes", "no", "on", "off"}
+_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+
+def _worker_dir(task_ref: TaskRef, attempt_id: int) -> Path:
+    return task_ref.task_dir.resolve() / "logs" / f"attempt-{int(attempt_id)}.worker"
+
+
+def worker_result_path(task_ref: TaskRef, attempt_id: int) -> Path:
+    return _worker_dir(task_ref, attempt_id) / "result.json"
+
+
+def worker_name(task_ref: TaskRef, attempt_id: int) -> str:
+    digest = sha256(os.fsencode(_worker_dir(task_ref, attempt_id))).hexdigest()[:22]
+    return f"rw-worker-{digest}"
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    atomic_write_text(path, json.dumps(data) + "\n", mode=0o600)
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = read_direct_bytes(path)
+    except FileNotFoundError:
+        return None
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"invalid worker record {path.name}")
+    return data
+
+
+def _result_identity(reservation: dict[str, Any]) -> dict[str, Any]:
+    return {key: reservation[key] for key in ("nonce", "task_uid", "attempt_id")}
+
+
+def _read_result(path: Path, reservation: dict[str, Any]) -> dict[str, Any] | None:
+    result = _read_json(path)
+    if result is not None and result.get("identity") != _result_identity(reservation):
+        raise _worker_error(path.parent, "saved result identity does not match the reservation")
+    return result
+
+
+def _worker_error(directory: Path, detail: str, *, code: str = "worker-uncertain") -> RunweldError:
+    heartbeat = directory / "heartbeat"
+    evidence = f"last heartbeat {time.ctime(heartbeat.stat().st_mtime)}" if heartbeat.is_file() else "no heartbeat"
+    events = directory / "events.jsonl"
+    if events.is_file() and events.stat().st_size:
+        evidence += f", last provider event {time.ctime(events.stat().st_mtime)}"
+    return RunweldError(
+        code,
+        f"{directory.stem}: {detail} ({evidence})",
+        f"inspect {directory / 'events.jsonl'} and the reserved hc terminal before resuming",
+    )
+
+
+def _private_directory_stat(info: os.stat_result) -> bool:
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+
+
+def _private_directory(directory: Path) -> bool:
+    return _private_directory_stat(directory.lstat())
+
+
+@contextmanager
+def _open_private_worker_directory(directory: Path) -> Iterator[int]:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    logs = os.open(directory.parent, flags)
+    try:
+        worker = os.open(directory.name, flags, dir_fd=logs)
+        try:
+            if not _private_directory_stat(os.fstat(worker)):
+                raise PermissionError("worker directory is not private")
+            yield worker
+        finally:
+            os.close(worker)
+    finally:
+        os.close(logs)
+
+
+def _private_request_stat(info: os.stat_result) -> bool:
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+
+
+def _reserve(
+    directory: Path, name: str, task_ref: TaskRef, attempt: dict[str, Any], req: RunRequest, host: dict[str, Any],
+) -> bool:
+    if (
+        attempt.get("recovered") or attempt.get("owner_pid") != os.getpid() or not attempt.get("owner_start_token")
+        or not pid_matches(os.getpid(), attempt["owner_start_token"])
+        or attempt.get("worker_pid") or attempt.get("status") != "running"
+    ):
+        raise _worker_error(directory, "the existing attempt has no worker reservation")
+
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    if directory.parent.is_symlink():
+        raise _worker_error(directory, "the task logs path is a symlink")
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        return False
+
+    request = {f.name: getattr(req, f.name) for f in fields(req) if f.name not in _LOCAL_REQUEST_FIELDS}
+    env = clean_subprocess_env(req.env)
+    for key in _HC_TERMINAL_ENV:
+        env.pop(key, None)
+    local_env = read_local_secrets(task_ref.project).get("env") or {}
+    secret_values = {
+        value for key, value in env.items()
+        if value and (
+            _SECRET_KEY.search(key) or key in local_env
+            and not (key == "CI" and value.casefold() in _ENV_SWITCH_VALUES)
+            and not (_NUMERIC_SETTING.search(key) and _NUMBER.fullmatch(value))
+        )
+    }
+    _write_json(directory / "reservation.json", {
+        "nonce": secrets.token_hex(16),
+        "name": name,
+        "cwd": str(req.cwd.resolve()),
+        "argv": [sys.executable, "-I", "-B", str(Path(__file__).resolve()), str(directory)],
+        "hc_bin": host["path"],
+        "core_id": host["core_id"],
+        "tab": f"tab-{herdr_terminal_name(task_ref)}",
+        "provider": attempt["provider"],
+        "task_uid": task_ref.full_id,
+        "attempt_id": attempt["id"],
+    })
+    _write_json(directory / ".request.json", {"request": request, "env": env, "secrets": sorted(secret_values, key=len, reverse=True)})
+    return True
+
+
+def _matching_terminal(
+    hc_bin: str, address: str, reservation: dict[str, Any], directory: Path,
+) -> dict[str, Any] | None:
+    terminal = hc_get_terminal(hc_bin, address)
+    if terminal is None:
+        return None
+    labels = terminal.get("labels")
+    if (
+        terminal.get("name") != reservation["name"]
+        or terminal.get("argv") != reservation["argv"]
+        or terminal.get("cwd") != reservation["cwd"]
+        or not isinstance(labels, dict)
+        or labels.get(_LABEL) != reservation["nonce"]
+        or labels.get("herdr.space") != HERDR_SPACE
+        or labels.get("herdr.tab") != reservation["tab"]
+        or not _TERMINAL_ADDRESS.fullmatch(terminal["address"])
+    ):
+        raise _worker_error(directory, f"terminal {address} does not match the reservation")
+    return terminal
+
+
+def _follow_events(path: Path, offset: int, on_event: EventCallback | None) -> int:
+    if on_event is None:
+        return offset
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return offset
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("worker event log is not a regular file")
+        handle.seek(offset)
+        for line in handle:
+            if not line.endswith(b"\n"):
+                break
+            on_event(RunEvent(**json.loads(line)))
+            offset += len(line)
+    return offset
+
+
+def _launch_worker(task_ref: TaskRef, hc_bin: str, args: list[str]) -> None:
+    if not os.environ.get("RUNWELD_SUPERVISOR_REQUEST"):
+        _run_bin(hc_bin, args, timeout=_START_SECONDS)
+        return
+    from runweld.engine.supervisor import dispatch_permit
+
+    # Daemon stop drains the bounded launch RPC before reporting stopped.
+    with dispatch_permit(task_ref):
+        _run_bin(hc_bin, args, timeout=_START_SECONDS)
+
+
+async def run_worker(
+    task_ref: TaskRef, attempt: dict[str, Any], req: RunRequest, on_event: EventCallback | None,
+) -> RunResult:
+    """Launch or reattach to the worker reserved for this attempt ID."""
+    attempt_id = int(attempt["id"])
+    directory = _worker_dir(task_ref, attempt_id)
+    name = worker_name(task_ref, attempt_id)
+    if attempt.get("task_pk") != task_ref.pk or attempt_id < 1:
+        raise _worker_error(directory, "attempt does not belong to the task")
+
+    launch = False
+    hc_bin = None
+    result_path = worker_result_path(task_ref, attempt_id)
+    try:
+        if not result_path.is_file():
+            status = await asyncio.to_thread(hc_status)
+            if not status["server_running"] and not result_path.is_file():
+                raise _worker_error(directory, status["error"], code="hc-unavailable")
+            hc_bin = status["path"]
+            if not (directory.exists() or directory.is_symlink()):
+                if await asyncio.to_thread(hc_get_terminal, hc_bin, name) is not None:
+                    if not directory.is_dir():
+                        raise _worker_error(directory, f"terminal {name} has no matching reservation")
+                elif not (directory.exists() or directory.is_symlink()):
+                    if req.cancel_event is not None and req.cancel_event.is_set():
+                        return RunResult(ok=False, stopped=True, error="Stopped")
+                    launch = _reserve(directory, name, task_ref, attempt, req, status)
+        reservation = await _load_reservation(directory, task_ref, attempt, req)
+        if launch:
+            args = [
+                "run", "--json", "--bg", "--no-parent", "--name", name, "--cwd", reservation["cwd"],
+                *herdr_labels(task_ref, herdr_terminal_name(task_ref), machine=status["core"]),
+                "--label", f"{_LABEL}={reservation['nonce']}", "--", *reservation["argv"],
+            ]
+            # A lost launch reply leaves the same reservation discoverable by name.
+            await asyncio.to_thread(_launch_worker, task_ref, hc_bin, args)
+        return await _watch_worker(directory, reservation, result_path, hc_bin, attempt, req, on_event)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise _worker_error(directory, f"could not read or write worker evidence ({type(exc).__name__})") from exc
+    finally:
+        if launch:
+            try:
+                (directory / ".request.json").unlink(missing_ok=True)
+            except OSError as exc:
+                raise _worker_error(directory, "could not remove the private launch request") from exc
+        else:
+            _expire_abandoned_request(directory, attempt)
+
+
+def expire_abandoned_worker_requests(task_ref: TaskRef, attempts: list[dict[str, Any]]) -> None:
+    """Expire abandoned launch requests for known attempts without consulting hc."""
+    with suppress(OSError, RuntimeError):
+        logs = task_ref.task_dir.resolve() / "logs"
+        if logs.is_symlink():
+            return
+        pending = {path.parent.name: path.parent for path in logs.glob("attempt-*.worker/.request.json")}
+        if not pending:
+            return
+        for attempt in attempts:
+            directory = pending.get(f"attempt-{attempt['id']}.worker")
+            if directory is not None and attempt["provider"] != "shell":
+                _expire_abandoned_request(directory, attempt)
+
+
+def _expire_abandoned_request(directory: Path, attempt: dict[str, Any], *, min_age: float | None = None) -> None:
+    age_limit = 2 * _START_SECONDS if min_age is None else min_age
+    with suppress(OSError), _open_private_worker_directory(directory) as worker:
+        name = ".request.json"
+        info = os.stat(name, dir_fd=worker, follow_symlinks=False)
+        if (
+            not _private_request_stat(info)
+            or time.time() - info.st_mtime < age_limit
+            or pid_matches(attempt.get("owner_pid"), attempt.get("owner_start_token"))
+        ):
+            return
+        os.unlink(name, dir_fd=worker)
+
+
+async def _load_reservation(directory: Path, task_ref: TaskRef, attempt: dict[str, Any], req: RunRequest) -> dict[str, Any]:
+    if not _private_directory(directory):
+        raise _worker_error(directory, "worker reservation directory is not private")
+
+    deadline = time.monotonic() + _START_SECONDS
+    reservation = _read_json(directory / "reservation.json")
+    while reservation is None and time.monotonic() < deadline:
+        await asyncio.sleep(_POLL_SECONDS)
+        reservation = _read_json(directory / "reservation.json")
+    if reservation is None or any(
+        reservation[key] != expected for key, expected in (
+            ("name", worker_name(task_ref, attempt["id"])), ("task_uid", task_ref.full_id), ("attempt_id", attempt["id"]),
+            ("provider", attempt["provider"]), ("cwd", str(req.cwd.resolve())),
+        )
+    ):
+        raise _worker_error(directory, "worker reservation does not match the attempt")
+    return reservation
+
+
+async def _watch_worker(
+    directory: Path, reservation: dict[str, Any], result_path: Path, hc_bin: str | None,
+    attempt: dict[str, Any], req: RunRequest, on_event: EventCallback | None,
+) -> RunResult:
+    address = reservation["name"]
+    deadline = time.monotonic() + _START_SECONDS
+    offset = 0
+    launched = False
+    reported_spawn = False
+    next_probe = 0.0
+    heartbeat = directory / "heartbeat"
+    log_path = directory / "events.jsonl"
+    cancel_path = directory / "stop"
+    while True:
+        raw_result = _read_result(result_path, reservation)
+        if raw_result is not None:
+            ready = _read_json(directory / "ready.json")
+            if ready is None or ready.get("nonce") != reservation["nonce"] or not ready.get("address"):
+                raise _worker_error(directory, "saved result has no matching worker identity")
+            _follow_events(log_path, offset, on_event)
+            raw_result.pop("identity")
+            raw_result.pop("output_head")
+            raw_result["usage"] = RunUsage(**raw_result["usage"])
+            return RunResult(**raw_result)
+        if hc_bin is None:
+            raise _worker_error(directory, "the saved worker result disappeared")
+
+        if req.cancel_event is not None and req.cancel_event.is_set() and not cancel_path.exists():
+            cancel_path.touch(mode=0o600)
+        now = time.monotonic()
+        if now >= next_probe:
+            try:
+                terminal = await asyncio.to_thread(_matching_terminal, hc_bin, address, reservation, directory)
+            except RunweldError as exc:
+                if exc.code != "hc-unavailable":
+                    raise
+                if result_path.is_file():
+                    continue
+                raise _worker_error(directory, str(exc), code=exc.code) from exc
+            next_probe = now + (1.0 if launched else _POLL_SECONDS)
+            ready = _read_json(directory / "ready.json")
+            if terminal and terminal["state"] == "live" and ready is not None:
+                if (
+                    ready.get("nonce") != reservation["nonce"] or ready.get("address") != terminal["address"]
+                    or ready.get("pid") != terminal.get("pid")
+                    or not ready.get("token") or not pid_matches(ready["pid"], ready["token"])
+                ):
+                    if result_path.is_file():
+                        continue
+                    raise _worker_error(directory, "terminal process identity changed")
+                address = terminal["address"]
+                launched = True
+            elif launched or (terminal and terminal["state"] == "finished"):
+                if result_path.is_file():
+                    continue
+                _expire_abandoned_request(directory, attempt, min_age=0)
+                raise _worker_error(directory, f"terminal {address} ended without a saved result")
+            if not launched and now >= deadline:
+                _expire_abandoned_request(directory, attempt, min_age=0)
+                raise _worker_error(directory, f"start of terminal {address} could not be confirmed")
+
+        if launched:
+            offset = _follow_events(log_path, offset, on_event)
+            wall_time = time.time()
+            if wall_time - heartbeat.stat().st_mtime > _STALL_SECONDS:
+                raise _worker_error(directory, f"terminal {address} is stalled", code="worker-stalled")
+            if wall_time - log_path.stat().st_mtime > _INACTIVITY_SECONDS:
+                raise _worker_error(directory, f"provider in terminal {address} is inactive", code="worker-inactive")
+            if req.on_spawn is not None and not reported_spawn:
+                provider = _read_json(directory / "provider.json")
+                if provider and provider["token"] and pid_matches(provider["pid"], provider["token"]):
+                    req.on_spawn(provider["pid"], provider["pgid"])
+                    reported_spawn = True
+        await asyncio.sleep(_POLL_SECONDS)
+
+
+def request_worker_stop(task_ref: TaskRef, attempt_id: int) -> bool:
+    """Leave a cooperative stop request for a reserved worker, even during startup."""
+    directory = _worker_dir(task_ref, attempt_id)
+    try:
+        if not _private_directory(directory) or worker_result_path(task_ref, attempt_id).exists():
+            return False
+        reservation = _read_json(directory / "reservation.json")
+        if reservation is None or reservation["name"] != worker_name(task_ref, attempt_id):
+            return False
+        if reservation["task_uid"] != task_ref.full_id or reservation["attempt_id"] != attempt_id:
+            return False
+        (directory / "stop").touch(mode=0o600)
+    except (OSError, ValueError, KeyError):
+        return False
+    return True
+
+
+def _rejected(attempt: sqlite3.Row) -> bool:
+    if attempt["status"] != "failed":
+        return False
+    result = json.loads(attempt["result_json"] or "{}")
+    errors = result.get("repair_errors") if isinstance(result, dict) else None
+    return isinstance(errors, list) and bool(errors) and all(isinstance(error, str) and error for error in errors)
+
+
+def _applied(attempt: sqlite3.Row) -> bool:
+    return bool((attempt["applied_at"] or "").strip())
+
+
+def _repair_applied(rejected: sqlite3.Row, attempts: list[sqlite3.Row]) -> bool:
+    assignment = json.loads(rejected["assignment_json"] or "{}")
+    if not isinstance(assignment, dict) or assignment.get("version") != 11 or any(
+        not isinstance(assignment.get(key), str) or not assignment[key] for key in ("schema", "scope", "subkey", "before_head")
+    ):
+        return False
+    assignment.pop("repair_of", None)
+    subkey = re.compile(rf"{re.escape(assignment['subkey'])}(?:-repair-([1-9][0-9]*))?")
+    lineage: dict[int, int] = {}
+    legacy_turn, legacy_parent = 0, None
+    for attempt in attempts:
+        if (attempt["stage"], attempt["role"]) != (rejected["stage"], rejected["role"]):
+            continue
+        match = subkey.fullmatch(attempt["subkey"])
+        if match is None:
+            continue
+        turn = int(match[1] or 0)
+        meta = json.loads(attempt["assignment_json"] or "{}")
+        explicit = isinstance(meta, dict) and "repair_of" in meta
+        parent = meta.pop("repair_of", None) if explicit else None
+        same = meta == assignment
+        # A legacy link is unambiguous only in a consecutive chain from the first reservation.
+        if not explicit and same and turn == legacy_turn:
+            parent = legacy_parent
+            legacy_turn = turn + 1 if _rejected(attempt) else -1
+            legacy_parent = attempt["id"]
+        else:
+            legacy_turn = -1
+        if attempt["id"] == rejected["id"]:
+            lineage[attempt["id"]] = turn
+        elif same and turn and type(parent) is int and lineage.get(parent) == turn - 1:
+            if attempt["status"] == "done" and _applied(attempt):
+                return True
+            if _rejected(attempt):
+                lineage[attempt["id"]] = turn
+    return False
+
+
+def _pending_result(task_ref: TaskRef, attempt: sqlite3.Row) -> bool:
+    if attempt["status"] == "running":
+        return True
+    if attempt["status"] == "done":
+        return not _applied(attempt)
+    path = worker_result_path(task_ref, attempt["id"])
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    reservation = _read_json(path.with_name("reservation.json"))
+    if not reservation or reservation.get("task_uid") != task_ref.full_id or reservation.get("attempt_id") != attempt["id"]:
+        return True
+    result = _read_result(path, reservation)
+    if result is None:
+        return True
+    ok = result.get("ok")
+    return ok is not False and (ok is not True or not _rejected(attempt))
+
+
+def _eligible_cleanup(task_ref: TaskRef, attempt_id: int) -> sqlite3.Row | None:
+    # The state helpers may join a writer. Cleanup needs its own committed snapshot.
+    with closing(sqlite3.connect(db_path().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        attempt = conn.execute(
+            "SELECT a.*, t.status AS task_status FROM task_attempts a JOIN tasks t ON t.pk = a.task_pk "
+            "WHERE a.task_pk = ? AND a.id = ?", (task_ref.pk, attempt_id),
+        ).fetchone()
+        if attempt is None or attempt["provider"] == "shell":
+            return None
+        if attempt["status"] == "done":
+            return attempt if _applied(attempt) else None
+        if attempt["status"] not in ("failed", "stopped"):
+            return None
+        closed = attempt["task_status"] in _CLOSED_TASKS
+        if not closed and (attempt["task_status"] != "active" or not _rejected(attempt)):
+            return None
+        attempts = conn.execute(
+            "SELECT id, status, stage, role, subkey, applied_at, assignment_json, result_json "
+            "FROM task_attempts WHERE task_pk = ? ORDER BY id",
+            (task_ref.pk,),
+        ).fetchall()
+    if closed:
+        return None if any(_pending_result(task_ref, row) for row in attempts) else attempt
+    return attempt if _repair_applied(attempt, attempts) else None
+
+
+def cleanup_applied_worker(task_ref: TaskRef, attempt_id: int) -> bool:
+    """Remove a verified finished terminal once its committed evidence permits cleanup."""
+    directory = _worker_dir(task_ref, attempt_id)
+    try:
+        if not _private_directory(directory):
+            return False
+        marker = directory / "cleaned"
+        if marker.is_file():
+            return True
+        attempt = _eligible_cleanup(task_ref, attempt_id)
+        if attempt is None:
+            return False
+        reservation = _read_json(directory / "reservation.json")
+        ready = _read_json(directory / "ready.json")
+        if not reservation or not ready:
+            return False
+        success = attempt["status"] == "done"
+        if success:
+            result = _read_result(worker_result_path(task_ref, attempt_id), reservation)
+            if not result or result.get("ok") is not True:
+                return False
+        if (
+            reservation["name"] != worker_name(task_ref, attempt_id) or reservation["task_uid"] != task_ref.full_id
+            or reservation["attempt_id"] != attempt_id or reservation["tab"] != f"tab-{herdr_terminal_name(task_ref)}"
+            or reservation["provider"] != attempt["provider"]
+            or any(not isinstance(reservation[key], str) or not reservation[key] for key in ("core_id", "nonce", "cwd"))
+            or not isinstance(reservation["argv"], list) or not reservation["argv"]
+            or not all(isinstance(arg, str) for arg in reservation["argv"])
+            or ready["nonce"] != reservation["nonce"] or not _TERMINAL_ADDRESS.fullmatch(ready["address"])
+            or type(ready["pid"]) is not int or ready["pid"] <= 0
+        ):
+            return False
+        host = hc_status()
+        if not host["server_running"] or host["core_id"] != reservation["core_id"]:
+            return False
+        address = ready["address"]
+        deadline = time.monotonic() + _CLEANUP_SECONDS
+        while True:
+            terminal = _matching_terminal(host["path"], address, reservation, directory)
+            if terminal is None:
+                break
+            if terminal["address"] != address or type(terminal.get("pid")) is not int or terminal["pid"] != ready["pid"]:
+                return False
+            if terminal["state"] == "finished":
+                if success and terminal.get("exit_code") != 0:
+                    return False
+                if hc_status(host["path"])["core_id"] != reservation["core_id"]:
+                    return False
+                current = _eligible_cleanup(task_ref, attempt_id)
+                if current is None or current["status"] != attempt["status"]:
+                    return False
+                if _run_bin(host["path"], ["rm", address, "--json"], timeout=3).returncode == 0:
+                    break
+            elif terminal["state"] != "live":
+                return False
+            if not success or time.monotonic() >= deadline:
+                return False
+            time.sleep(_POLL_SECONDS)
+        marker.touch(mode=0o600)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error, RunweldError):
+        return False
+    return True
+
+
+def _contains_secret(text: str, secret_values: list[str]) -> bool:
+    if any(secret in text for secret in secret_values):
+        return True
+    if secret_values and "\\" in text:
+        for match in _JSON_STRING.finditer(text):
+            with suppress(json.JSONDecodeError):
+                decoded = json.loads(match[0])
+                if any(secret in decoded for secret in secret_values):
+                    return True
+    return False
+
+
+def _redact(value: Any, secret_values: list[str]) -> Any:
+    if isinstance(value, str):
+        return "[redacted]" if _contains_secret(value, secret_values) else value
+    elif isinstance(value, dict):
+        return {_redact(k, secret_values): _redact(v, secret_values) for k, v in value.items()}
+    elif isinstance(value, list):
+        return [_redact(item, secret_values) for item in value]
+    return value
+
+
+async def _run_provider(directory: Path) -> None:
+    if not _private_directory(directory):
+        raise ValueError("worker directory is not private")
+    reservation = _read_json(directory / "reservation.json")
+    if reservation is None or reservation["cwd"] != str(Path.cwd().resolve()):
+        raise ValueError("worker does not match the reservation")
+    with _open_private_worker_directory(directory) as worker:
+        os.mkdir("claim", mode=0o700, dir_fd=worker)
+        name = ".request.json"
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=worker)
+        with os.fdopen(fd, "rb") as request:
+            if not _private_request_stat(os.fstat(fd)):
+                raise ValueError("worker request is not private")
+            # Maintenance can expire the request before the worker reaches this unlink.
+            os.unlink(name, dir_fd=worker)
+            payload = json.load(request)
+    if not isinstance(payload, dict):
+        raise ValueError("invalid worker request")
+
+    terminal_env = {key: os.environ[key] for key in _HC_TERMINAL_ENV if key in os.environ}
+    address = terminal_env.get("HC_TERMINAL_ID")
+    if not address:
+        raise ValueError("worker must run in an hc terminal")
+    os.environ.clear()
+    os.environ.update(payload["env"])
+    os.environ.update(terminal_env)
+    runner = DEFAULT_REGISTRY.get(reservation["provider"])
+    if runner is None:
+        raise ValueError("provider runner unavailable")
+
+    heartbeat = directory / "heartbeat"
+    cancel_path = directory / "stop"
+    cancel = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, cancel.set)
+
+    pid = os.getpid()
+    deadline = time.monotonic() + _START_SECONDS
+    terminal = None
+    while terminal is None and time.monotonic() < deadline:
+        terminal = await asyncio.to_thread(_matching_terminal, reservation["hc_bin"], address, reservation, directory)
+        if terminal is None:
+            await asyncio.sleep(_POLL_SECONDS)
+    if terminal is None or terminal["state"] != "live" or terminal["pid"] != pid:
+        raise ValueError("worker process does not match the terminal")
+    print("Runweld worker started.", flush=True)
+
+    async def watch() -> None:
+        while True:
+            heartbeat.touch(mode=0o600)
+            if cancel_path.exists():
+                cancel.set()
+            await asyncio.sleep(1.0)
+
+    def on_spawn(pid: int, pgid: int) -> None:
+        _write_json(directory / "provider.json", {"pid": pid, "pgid": pgid, "token": process_start_token(pid)})
+        print("Provider process started.", flush=True)
+
+    req = RunRequest(
+        cwd=Path(reservation["cwd"]), cancel_event=cancel, on_spawn=on_spawn, **payload["request"],
+    )
+    milestones = {"session": "Provider session ready.", "tool": "Provider is using tools.", "text": "Provider output received."}
+    secret_values = payload["secrets"]
+    watcher = asyncio.create_task(watch())
+    try:
+        with (directory / "events.jsonl").open("x", encoding="utf-8", buffering=1) as log:
+            heartbeat.touch(mode=0o600)
+            _write_json(directory / "ready.json", {
+                "nonce": reservation["nonce"], "address": terminal["address"], "pid": pid, "token": process_start_token(pid),
+            })
+
+            def on_event(ev: RunEvent) -> None:
+                data = asdict(ev)
+                for key in ("text", "detail", "tool_id", "data"):
+                    data[key] = _redact(data[key], secret_values)
+                log.write(json.dumps(data) + "\n")
+                message = milestones.pop(ev.kind, None)
+                if message:
+                    print(message, flush=True)
+
+            result = (
+                RunResult(ok=False, stopped=True, error="Stopped") if cancel_path.exists() or cancel.is_set()
+                else await runner.run(req, on_event=on_event)
+            )
+        output_head = ""
+        with suppress(RunweldError, OSError):
+            output_head = head_sha(req.cwd)
+        raw = asdict(result)
+        if _contains_secret(result.error, secret_values):
+            raw["error"] = "Provider error contained a configured credential"
+        if _contains_secret(result.text, secret_values):
+            raw.update(ok=False, text="", error="Provider result contained a configured credential")
+        if _contains_secret(result.session_id, secret_values):
+            raw["session_id"] = ""
+        _write_json(directory / "result.json", {**raw, "output_head": output_head, "identity": _result_identity(reservation)})
+        outcome = "completed" if raw["ok"] else ("stopped" if result.stopped else "failed")
+        print(f"Runweld worker {outcome}. Result saved.", flush=True)
+    finally:
+        watcher.cancel()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(_run_provider(Path(sys.argv[1])))
+    except Exception as exc:
+        sys.exit(f"Runweld worker failed ({type(exc).__name__}). Inspect the reserved attempt.")

@@ -39,6 +39,10 @@ def create_land_backup(project: Path, tree: Path, branch: str) -> dict[str, Any]
     return {"branch": backup, "head": head, "tree_id": tid, "at": utc_now()}
 
 
+def land_history_requires_summary(tree: Path, base: str, head: str) -> bool:
+    return int(git("rev-list", "--count", f"{base}..{head}", cwd=tree).stdout) > 1
+
+
 def verify_land_tree(tree: Path, branch: str, backup: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
     """Verify HEAD tree matches backup tree after agent rewrites commits."""
     require_on_branch(tree, branch)

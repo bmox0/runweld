@@ -10,11 +10,14 @@ from typing import Any
 from runweld.cli.commands.build_review import (
     _current_cycle,
     _open_fix,
+    _open_round,
     checks_satisfied,
     open_defects_and_failures,
     project_knowledge_lines,
     project_knowledge_summary,
     require_cycle_evidence_ready,
+    require_round_limit_verdict,
+    round_human_notes,
 )
 from runweld.engine.machine import (
     record_history,
@@ -29,12 +32,14 @@ from runweld.git_ops.land_finish import (
     create_land_backup,
     delete_merged_branch,
     delete_task_backups,
+    land_history_requires_summary,
     local_merge,
     revert_land_backup,
     verify_land_tree,
 )
 from runweld.git_ops.verify import (
     current_branch,
+    git,
     head_sha,
     require_clean_tree,
     require_on_branch,
@@ -183,28 +188,20 @@ def cmd_judge_answer(args: Any) -> int:
                 raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
             k, v = item.split("=", 1)
             runner_bins[k.strip().lower()] = v.strip()
-        if getattr(args, "detach", False):
-            from runweld.engine.herdr import launch_detached_run
+        from runweld.engine.supervisor import run_supervised
 
-            run_res = launch_detached_run(
-                task_ref,
-                via=getattr(args, "via", "auto") or "auto",
-                runner_bins=runner_bins,
-            )
-        else:
-            import asyncio
-            from runweld.engine.runner import TaskOrchestrator
-
-            run_res = asyncio.run(TaskOrchestrator(binary_overrides=runner_bins).drive_task(task_ref))
+        run_res = run_supervised(task_ref, detach=getattr(args, "detach", False), runner_bins=runner_bins)
     payload = {**pq, "run": run_res} if run_res is not None else pq
-    return _emit(
+    _emit(
         payload,
         as_json=args.json,
         lines=[
             f"Recorded human answer for `{tid}`."
             + (f" Run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')}" if isinstance(run_res, dict) else f" Next: `runweld run {tid}`."),
+            *([str(run_res["error"])] if run_res and run_res.get("error") else []),
         ],
     )
+    return int(run_res is not None and not run_res.get("ok"))
 
 
 def cmd_judge_verdict(args: Any, *, kind: str) -> int:
@@ -225,6 +222,13 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
         require_on_branch(tree, st["branch"])
         cycle = _current_cycle(st)
         cur_head = head_sha(tree)
+
+        round_override = None
+        blocker = st.get("build_blocker") or {}
+        if blocker.get("reason") == "max_auto_rounds":
+            if kind != "pass":
+                raise RunweldError("round-limit", "the judge round is awaiting a human decision", f"see `runweld next {tid}`")
+            round_override = require_round_limit_verdict(st, blocker, cur_head)
 
         if kind == "evidence-owed":
             if _open_fix(cycle):
@@ -285,6 +289,9 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
         if kind in ("pass", "round"):
             open_items = open_defects_and_failures(st, cycle, cur_head)
             undecided = [i["id"] for i in open_items if i["id"] not in decided_ids]
+            if round_override:
+                decisions.extend({"id": item_id, "action": "let-through", "reason": report} for item_id in undecided)
+                undecided = []
             if undecided:
                 raise RunweldError(
                     "undecided-items",
@@ -348,12 +355,24 @@ def cmd_judge_verdict(args: Any, *, kind: str) -> int:
             "stop_reason": stop_reason,
             "at": utc_now(),
         }
+        if kind == "pass":
+            st["judge"]["judge_rounds_streak"] = 0
+        if round_override:
+            deferred_notes = []
+            for note in st["notes"]:
+                if note["n"] in round_override.get("notes", []) and note["author"] == "judge" and note["status"] == "open":
+                    note["status"] = "superseded"
+                    deferred_notes.append(note["n"])
+            verdict["round_override"] = {"notes": deferred_notes, "items": open_items}
+            st["build_blocker"] = None
+            _write_notes_md(tdir, st)
         st["judge"]["verdicts"].append(verdict)
         transition(st, "judge", action=f"judge.verdict.{kind}", detail=stop_reason or kind)
 
     lines = [f"Recorded judge verdict `{kind}` for `{tid}`."]
     if stopped:
-        lines.append(f"Round cap reached ({stop_reason}) — escalate to land / human-gate.")
+        next_step = "fix the mandatory checks and obtain a fresh verdict" if failed_req else "escalate to land / human-gate"
+        lines.append(f"Round cap reached ({stop_reason}) — {next_step}.")
     elif kind == "pass":
         lines.append(f"Next: `runweld judge land backup {tid}`.")
     elif kind == "round":
@@ -377,6 +396,18 @@ def _require_judge_passed(st: dict[str, Any]) -> dict[str, Any]:
     pq = st["judge"].get("pending_question")
     if pq and not pq.get("answer"):
         raise RunweldError("question-unanswered", "cannot land while a judge question is unanswered")
+    cycle = _current_cycle(st)
+    if last["cycle"] != cycle["id"]:
+        raise RunweldError("verdict-cycle-mismatch", "the verdict applies to a different review cycle")
+    _, missing, failed = checks_satisfied(st, cycle, last["head"])
+    required = set((st["run"].get("checks") or {}).get("required") or [])
+    unpassed = failed + [cmd for cmd in missing if cmd in required]
+    if unpassed:
+        raise RunweldError(
+            "mandatory-check-failed",
+            f"cannot land without passing mandatory check(s): {', '.join(unpassed)}",
+            "fix the mandatory checks and obtain a fresh verdict",
+        )
     return last
 
 
@@ -410,6 +441,7 @@ def cmd_judge_land_backup(args: Any) -> int:
         backup["verdict_head"] = last["head"]
         backup["cycle"] = last["cycle"]
         st["judge"]["land"]["backups"].append(backup)
+        st["judge"]["land"]["recorded"] = None
         st["judge"]["land"]["verified"] = None
         record_history(st, "judge.land.backup", f"{backup['branch']} tree={backup['tree_id'][:12]}")
     return _emit(
@@ -417,9 +449,64 @@ def cmd_judge_land_backup(args: Any) -> int:
         as_json=args.json,
         lines=[
             f"Created backup `{backup['branch']}` (tree `{backup['tree_id'][:12]}`).",
-            f"Agent may now shape/squash commits per the land guide (`runweld judge guide`), then run `runweld judge land verify {tid}`.",
+            f"Prepare reviewable commits per `runweld judge guide`, then use `runweld judge land record {tid} --head <sha>`.",
         ],
     )
+
+
+def cmd_judge_land_record(args: Any) -> int:
+    task_ref = _resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
+        require_stage(st, "judge")
+        verdict = _require_judge_passed(st)
+        backup = _current_land_backup(st, verdict)
+        if not backup:
+            raise RunweldError("no-backup", "create a backup for the current verdict first", f"run `runweld judge land backup {tid}`")
+        if args.backup and backup["branch"] != args.backup:
+            raise RunweldError("land-backup-stale", "the judged backup changed while landing")
+        tree = task_worktree_path(task_ref, st)
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+        cur_head = head_sha(tree)
+        if resolve_commit(tree, args.head) != cur_head:
+            raise RunweldError("land-stale", "the reported landing commit does not match current HEAD")
+        summary = require_nonempty(args.summary, "--summary") if args.summary is not None else None
+        if summary is None:
+            if land_history_requires_summary(tree, st["base"], cur_head):
+                raise RunweldError("land-history-unexplained", "explain the split or retained commit history with --summary")
+            summary = "Retained the reviewed history." if cur_head == backup["head"] else "Prepared reviewable history."
+        record = {
+            "backup_branch": backup["branch"],
+            "backup_head": backup["head"],
+            "head": cur_head,
+            "summary": summary,
+            "at": utc_now(),
+        }
+        st["judge"]["land"]["recorded"] = record
+        record_history(st, "judge.land.record", f"{backup['branch']} -> {cur_head[:12]}")
+    return _emit(record, as_json=args.json, lines=[f"Recorded landing at {cur_head[:12]}. Next: `runweld judge land verify {tid}`."])
+
+
+def landing_record_matches(st: dict[str, Any], backup: dict[str, Any], head: str) -> bool:
+    record = st["judge"]["land"].get("recorded") or {}
+    return (
+        record.get("backup_branch") == backup["branch"]
+        and record.get("backup_head") == backup["head"]
+        and record.get("head") == head
+    )
+
+
+def _check_landed_tree(st: dict[str, Any], tree: Path, backup: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    matches, info = verify_land_tree(tree, st["branch"], backup)
+    if not landing_record_matches(st, backup, info["head"]):
+        raise RunweldError(
+            "land-not-recorded",
+            "landing has no record for the current backup and HEAD",
+            f"review the history and run `runweld judge land record {st['id']} --head {info['head']}`",
+        )
+    return matches, info
 
 
 def cmd_judge_land_verify(args: Any) -> int:
@@ -437,12 +524,12 @@ def cmd_judge_land_verify(args: Any) -> int:
                 f"run `runweld judge land backup {tid}`",
             )
         tree = task_worktree_path(task_ref, st)
-        matches, info = verify_land_tree(tree, st["branch"], backup)
+        matches, info = _check_landed_tree(st, tree, backup)
         if not matches:
-            st["judge"]["land"]["stops"].append({"kind": "tree-diff", **info})
+            diff = git("diff", "--stat", backup["head"], info["head"], "--", cwd=tree).stdout.rstrip()
             raise RunweldError(
                 "land-tree-mismatch",
-                f"HEAD tree `{info['actual_tree_id'][:12]}` differs from checked backup `{info['expected_tree_id'][:12]}`",
+                f"HEAD tree `{info['actual_tree_id'][:12]}` differs from checked backup `{info['expected_tree_id'][:12]}`\n{diff}",
                 f"run `runweld judge land revert {tid}` or explicitly accept hook diff via `runweld judge land accept-diff {tid} --note \"...\"`",
             )
         st["judge"]["land"]["verified"] = {**info, "diff_accepted_note": None}
@@ -473,7 +560,9 @@ def cmd_judge_land_accept_diff(args: Any) -> int:
                 f"run `runweld judge land backup {tid}`",
             )
         tree = task_worktree_path(task_ref, st)
-        _matches, info = verify_land_tree(tree, st["branch"], backup)
+        matches, info = _check_landed_tree(st, tree, backup)
+        if matches:
+            raise RunweldError("land-no-diff", "the tree matches the checked backup", f"run `runweld judge land verify {tid}`")
         st["judge"]["land"]["verified"] = {**info, "diff_accepted_note": note}
         transition(st, "human-gate", action="judge.land.accept-diff", detail=note)
     return _emit(
@@ -502,6 +591,7 @@ def cmd_judge_land_revert(args: Any) -> int:
             target_backup = backups[-1]
         tree = task_worktree_path(task_ref, st)
         restored = revert_land_backup(tree, st["branch"], target_backup, force=bool(getattr(args, "force", False)))
+        st["judge"]["land"]["recorded"] = None
         st["judge"]["land"]["verified"] = None
         st["human_gate"]["page"] = None
         st["judge"]["land"]["stops"].append({"kind": "revert", "backup": target_backup["branch"], "at": utc_now()})
@@ -608,6 +698,28 @@ def cmd_human_gate_page_write(args: Any) -> int:
         if fin_how in ("no-ff", "merge-request") and not (args.message and args.message.strip()):
             raise RunweldError("no-message", f"finish mode `{fin_how}` requires `--message TEXT` on the human-gate page")
 
+        verdict = (st["judge"]["verdicts"] or [{}])[-1]
+        review_details = []
+        if override := verdict.get("round_override"):
+            review_details.extend(
+                f"- Judge note #{n['n']} [{n['cause']}]: {n['text']}"
+                for n in st["notes"]
+                if n["n"] in override["notes"]
+            )
+            decision_reasons = {d["id"]: d["reason"] for d in verdict["decisions"]}
+            review_details.extend(
+                f"- {item['id']}: {item['summary']} ({decision_reasons[item['id']]})"
+                for item in override["items"]
+            )
+        if review_details:
+            deferred = "\n".join(["## Deferred judge feedback", "", *review_details])
+            if deferred not in guide_text:
+                guide_text += "\n\n" + deferred
+        if diff_note := land_v.get("diff_accepted_note"):
+            exception = f"## Accepted landing difference\n\n{diff_note}"
+            if exception not in guide_text:
+                guide_text += "\n\n" + exception
+
         page_at = utc_now()
         page_msg = args.message.strip() if args.message else None
         guide_disk = guide_text + "\n"
@@ -687,6 +799,9 @@ def cmd_human_gate_note_edit(args: Any) -> int:
         if args.source is not None:
             if note["author"] != "human":
                 raise RunweldError("not-human-note", "only human notes take --source")
+            rnd = _open_round(st)
+            if not rnd or note not in round_human_notes(st, rnd):
+                raise RunweldError("note-outside-round", f"note #{args.n} is outside the active feedback round")
             note["source"] = require_single_line(args.source, "--source")
         _write_notes_md(tdir, st)
         record_history(st, "human-gate.note.edit", f"#{args.n}")
@@ -715,6 +830,9 @@ def _write_notes_md(tdir: Path, st: dict[str, Any]) -> None:
     task_l = [f"- #{n['n']}: {n['text']}" for n in st["notes"] if n["status"] == "task"]
     done_l = [f"- #{n['n']} [{n['cause']}] (source: {n.get('source') or '-'}): {n['text']}" for n in st["notes"] if n["status"] == "resolved"]
     text = "\n".join(["# Notes", "", "## Open", *(open_l or ["- None"]), "", "## Tasks", *(task_l or ["- None"]), "", "## Resolved", *(done_l or ["- None"]), ""])
+    superseded = [f"- #{n['n']} [{n['cause']}] ({n['author']}): {n['text']}" for n in st["notes"] if n["status"] == "superseded"]
+    if superseded:
+        text += "\n## Superseded\n" + "\n".join(superseded) + "\n"
     atomic_write_text(tdir / "notes.md", text)
 
 

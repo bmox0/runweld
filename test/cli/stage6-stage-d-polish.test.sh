@@ -216,8 +216,15 @@ if "--version" in sys.argv:
     sys.exit(0)
 
 prompt = sys.stdin.read()
-last_file = Path(sys.argv[sys.argv.index("-o") + 1])
-sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
+args = sys.argv[1:]
+last_file = Path(args[args.index("-o") + 1])
+resuming = args[:4] == ["-a", "never", "exec", "resume"]
+if resuming:
+    settings = [value for flag, value in zip(args, args[1:]) if flag == "-c" and value.startswith("sandbox_mode=")]
+    assert len(settings) == 1 and "-s" not in args, args
+    sandbox = json.loads(settings[0].split("=", 1)[1])
+else:
+    sandbox = args[args.index("-s") + 1]
 tdir = Path(os.environ["RUNWELD_TASK_PATH"])
 
 def commit_file(rel, content, msg):
@@ -239,10 +246,14 @@ elif "Round " in prompt and "Brief" in prompt:
     assert sandbox == "danger-full-access", f"round implementer must run with danger-full-access, got {sandbox!r}"
     n_file = tdir / ".round-counter"
     n = int(n_file.read_text()) + 1 if n_file.is_file() else 1
+    assert resuming == (n == 2), args
+    if resuming:
+        assert args[args.index("--") + 1:] == ["t-cap", "-"], args
     n_file.write_text(str(n))
     sha = commit_file("src/cap.py", f"V = {n + 1}\n", f"fix: round {n}")
-    payload = {"status": "done", "became": f"Applied round {n}", "commits": [sha], "note_sources": {}}
+    payload = {"status": "done", "became": f"Applied round {n}", "commits": [sha], "note_sources": {str(n): "P1"}}
 elif "Reviewer Brief" in prompt:
+    assert not resuming, args
     assert sandbox == "read-only", f"reviewer must be read-only, got {sandbox!r}"
     payload = {"summary": "Clean review", "findings": []}
 elif "Verify Brief" in prompt:
@@ -252,6 +263,7 @@ elif "Verify Brief" in prompt:
     shot.write_bytes(b"\x89PNG\r\n\x1a\nok")
     payload = {"summary": "Verified", "results": [{"case": 1, "outcome": "passed", "capture": str(shot), "detail": None, "width": "1200"}]}
 elif "Judge Brief" in prompt:
+    assert not resuming, args
     assert sandbox == "read-only", f"judge must be read-only, got {sandbox!r}"
     j_file = tdir / ".judge-counter"
     j = int(j_file.read_text()) + 1 if j_file.is_file() else 1
@@ -269,7 +281,8 @@ elif "Judge Brief" in prompt:
         payload = {"verdict": "pass", "report": "All clean after round 2.", "predicted": "pass", "decisions": []}
 elif "Land Brief" in prompt:
     assert sandbox == "danger-full-access", f"lander must be danger-full-access, got {sandbox!r}"
-    payload = {"guide": "# Guide\n\nLooks good.\n", "merge_message": None, "commits_shaped": True}
+    payload = {"guide": "# Guide\n\nLooks good.\n", "merge_message": None,
+               "commits_shaped": False, "history_note": "Retained the feature and separate round fixes."}
 else:
     raise RuntimeError(f"Unexpected prompt: {prompt[:120]}")
 
@@ -288,6 +301,10 @@ last_file.write_text(reply, encoding="utf-8")
         assert r1["ok"] and r1["outcome"] == "waiting_human" and r1["stage"] == "judge", r1
         st_paused = load_state(tref_k)
         assert st_paused["build_blocker"] and st_paused["build_blocker"]["reason"] == "max_auto_rounds", st_paused["build_blocker"]
+        assert st_paused["rounds"][0]["kind"] == "judge", "build#round-authorship"
+        assert st_paused["rounds"][0]["report"]["became"] == "Applied round 1"
+        assert st_paused["notes"][0]["author"] == "judge" and st_paused["notes"][0]["source"] is None
+        assert st_paused["judge"]["judge_rounds_streak"] == 2
 
         # `runweld next --json` surfaces checkpoint `max-auto-rounds` with explicit `--grant-round` + judge override!
         nxt_cap = json.loads(run_cli(["next", "cap-demo", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)
@@ -302,6 +319,10 @@ last_file.write_text(reply, encoding="utf-8")
         st_still = load_state(tref_k)
         assert st_still["judge"]["auto_rounds_extra"] == 0
         assert st_still["build_blocker"] and st_still["build_blocker"]["reason"] == "max_auto_rounds"
+        human_note = json.loads(run_cli(
+            ["human-gate", "note", "add", "--text", "Separate human feedback", "--cause", "bug", "--json"],
+            cwd=tree_k, state_dir=sdir, check=True,
+        ).stdout)
 
         # Explicit human grant (`grant_round=True`): grants +1 round -> executes round-2 -> cycle 3 -> judge passes -> lands at human-gate!
         r2 = await orch_cap.drive_task(tref_k, grant_round=True)
@@ -309,6 +330,11 @@ last_file.write_text(reply, encoding="utf-8")
         st_hg = load_state(tref_k)
         assert st_hg["judge"]["auto_rounds_extra"] == 1
         assert len(st_hg["rounds"]) == 2
+        assert st_hg["rounds"][1]["kind"] == "judge" and st_hg["rounds"][1]["notes"] == [2]
+        assert next(n for n in st_hg["notes"] if n["n"] == human_note["n"]) == human_note
+        land = st_hg["judge"]["land"]
+        assert land["recorded"]["head"] == land["verified"]["head"] == land["backups"][-1]["head"]
+        assert land["recorded"]["summary"] == "Retained the feature and separate round fixes."
 
         # ------------------------------------------------------------------
         # 4. report.md formatting polish (no raw approval dicts, compact artifacts/ summary)

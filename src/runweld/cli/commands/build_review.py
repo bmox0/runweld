@@ -15,7 +15,7 @@ from runweld.engine.machine import (
     transition,
 )
 from runweld.errors import RunweldError
-from runweld.factory.config import load_project_knowledge
+from runweld.factory.config import factory_max_auto_rounds, load_project_knowledge
 from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import (
     changed_files_in_commit,
@@ -116,6 +116,30 @@ def _phase_by_n(st: dict[str, Any], n: int) -> dict[str, Any]:
     raise RunweldError("no-phase", f"phase {n} does not exist in plan", "check `runweld task status --details`")
 
 
+def unreported_phase_changes(
+    tree: Path, st: dict[str, Any], phase: dict[str, Any], before_head: str, output_head: str, reported: list[str],
+) -> dict[str, list[str]]:
+    allowed = phase["territory"] + (phase.get("grants") or [])
+    siblings = [
+        (p["status"], (p.get("report") or {}).get("commits") or [], p["territory"] + (p.get("grants") or []))
+        for p in st["plan"]["phases"] if p["n"] != phase["n"]
+    ]
+    changes = {}
+    for sha in git("rev-list", "--reverse", f"{before_head}..{output_head}", cwd=tree).stdout.splitlines():
+        if sha in reported:
+            continue
+        paths = changed_files_in_commit(tree, sha)
+        if not paths:
+            continue
+        if not any(path_inside_roots(path, allowed) for path in paths) and any(
+            (status == "in progress" or sha in commits) and all(path_inside_roots(path, roots) for path in paths)
+            for status, commits, roots in siblings
+        ):
+            continue
+        changes[sha] = paths
+    return changes
+
+
 def _all_phases_done(st: dict[str, Any]) -> bool:
     return bool(st["plan"]["phases"]) and all(ph["status"] == "done" for ph in st["plan"]["phases"])
 
@@ -132,6 +156,14 @@ def _open_round(st: dict[str, Any]) -> dict[str, Any] | None:
     if rounds and rounds[-1]["status"] == "open":
         return rounds[-1]
     return None
+
+
+def open_human_notes(st: dict[str, Any]) -> list[dict[str, Any]]:
+    return [n for n in st["notes"] if n["status"] == "open" and n["author"] == "human" and n["cause"] != "task"]
+
+
+def round_human_notes(st: dict[str, Any], rnd: dict[str, Any]) -> list[dict[str, Any]]:
+    return [n for n in st["notes"] if n["n"] in rnd["notes"] and n["author"] == "human" and n["status"] == "in-round"]
 
 
 def _open_fix(cycle: dict[str, Any]) -> dict[str, Any] | None:
@@ -402,6 +434,7 @@ def cmd_build_phase_start(args: Any) -> int:
         if setup_alloc is not None and not (st.get("alloc") or {}).get("setup_done"):
             st["alloc"] = setup_alloc
         ph["status"] = "in progress"
+        ph["before_head"] = head_sha(tree)
         record_history(st, "build.phase.start", f"P{args.n}" + (f" ({args.note})" if args.note else ""))
         sec = _fmt_exec(st["run"]["executors"]["secondary"])
     return _emit(
@@ -527,6 +560,7 @@ def cmd_build_phase_done(args: Any) -> int:
             )
 
         allowed_roots = list(ph["territory"]) + list(ph.get("grants", []))
+        reported = []
         for sha in report["commits"]:
             if not commit_is_after_base(tree, st["base"], sha):
                 raise RunweldError(
@@ -534,7 +568,11 @@ def cmd_build_phase_done(args: Any) -> int:
                     f"commit {sha} is not on branch `{st['branch']}` after base {st['base'][:12]}",
                     "report only commits made for this phase on the task branch",
                 )
-            for changed in changed_files_in_commit(tree, sha):
+            reported.append(resolve_commit(tree, sha))
+        unreported = unreported_phase_changes(tree, st, ph, ph.get("before_head") or st["base"], "HEAD", reported)
+        for sha in [*reported, *unreported]:
+            paths = unreported[sha] if sha in unreported else changed_files_in_commit(tree, sha)
+            for changed in paths:
                 if not path_inside_roots(changed, allowed_roots):
                     raise RunweldError(
                         "outside-territory",
@@ -550,6 +588,7 @@ def cmd_build_phase_done(args: Any) -> int:
                 "commit or discard changes inside the phase territory before marking done",
             )
 
+        report["commits"].extend(unreported)
         ph["status"] = "done"
         record_history(st, "build.phase.done", f"P{args.n}")
         all_done = _all_phases_done(st)
@@ -658,8 +697,47 @@ def cmd_build_decision(args: Any) -> int:
 # Stage 5b: build round {start|brief|report|done}
 # ---------------------------------------------------------------------------
 
-def cmd_build_round_start(args: Any) -> int:
-    task_ref = _resolve_task(args)
+def judge_round_count(st: dict[str, Any]) -> int:
+    return sum(rnd["kind"] == "judge" for rnd in st["rounds"])
+
+
+def require_round_limit_verdict(st: dict[str, Any], blocker: dict[str, Any], head: str) -> dict[str, Any]:
+    verdicts = st["judge"]["verdicts"]
+    index = len(verdicts) - 1
+    last = verdicts[index] if verdicts else None
+    if "verdict_index" in blocker:
+        matches_verdict = blocker["verdict_index"] == index
+    else:
+        # An older blocker binds to the verdict immediately preceding it in history.
+        detail = f"{blocker.get('subkey')}: max_auto_rounds"
+        latest = next((
+            ev["action"] for ev in reversed(st["history"])
+            if ev["action"].startswith("judge.verdict.")
+            or (ev["action"] == "judge.blocked" and ev["detail"].startswith(detail))
+        ), None)
+        matches_verdict = latest == "judge.blocked"
+    if (
+        st["stage"] != "judge"
+        or blocker.get("stage") != "judge"
+        or blocker.get("reason") != "max_auto_rounds"
+        or not last
+        or last["kind"] != "round"
+        or last.get("stopped")
+        or not matches_verdict
+        or last["cycle"] != _current_cycle(st)["id"]
+        or blocker.get("subkey") != f"judge-c{last['cycle']}"
+        or last["head"] != head
+    ):
+        raise RunweldError(
+            "round-limit-stale", "the round limit applies to a different judged revision, cycle, or verdict",
+            "restore the checked revision before deciding on the round",
+        )
+    return last
+
+
+def start_feedback_round(
+    task_ref: TaskRef, *, conflict: str | None = None, grant: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     require_registered(task_ref.project)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
@@ -667,23 +745,42 @@ def cmd_build_round_start(args: Any) -> int:
         require_stage(st, "judge", "human-gate", "finish")
         if _open_round(st):
             raise RunweldError("round-open", "a feedback round is already open")
+        blocker = st.get("build_blocker") or {}
+        if grant is None and blocker.get("reason") == "max_auto_rounds":
+            raise RunweldError("round-limit", "the automatic round limit requires a decision", f"see `runweld next {tid}`")
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
+        before_head = head_sha(tree)
 
-        open_human_notes = [n for n in st["notes"] if n["status"] == "open" and n["cause"] != "task"]
-        last_verdict = st["judge"]["verdicts"][-1] if st["judge"]["verdicts"] else None
-        judge_wants_round = last_verdict is not None and last_verdict["kind"] == "round" and not last_verdict.get("stopped")
+        human_notes = open_human_notes(st)
+        judge = st["judge"]
+        last_verdict = judge["verdicts"][-1] if judge["verdicts"] else None
+        if grant is not None:
+            if blocker != grant:
+                raise RunweldError("round-limit-stale", "the round-limit decision changed before the grant")
+            last_verdict = require_round_limit_verdict(st, blocker, before_head)
+            pq = judge.get("pending_question")
+            if pq and not pq.get("answer"):
+                raise RunweldError("question-unanswered", "answer the pending judge question before granting a round")
+        judge_wants_round = st["stage"] == "judge" and last_verdict is not None and last_verdict["kind"] == "round" and not last_verdict.get("stopped")
 
-        if args.conflict:
+        if conflict:
             kind = "conflict"
             taken_notes: list[int] = []
-        elif open_human_notes:
-            kind = "human"
-            taken_notes = [n["n"] for n in open_human_notes]
-            st["judge"]["judge_rounds_streak"] = 0
         elif judge_wants_round:
+            if last_verdict["head"] != before_head or last_verdict["cycle"] != _current_cycle(st)["id"]:
+                raise RunweldError("verdict-head-mismatch", "the judge requested a round on a different revision or cycle")
+            if grant is None and judge_round_count(st) >= factory_max_auto_rounds(task_ref.project.factory):
+                raise RunweldError("round-limit", "the automatic round limit requires a decision", f"run `runweld run {tid}` to present the decision")
             kind = "judge"
-            taken_notes = [n["n"] for n in st["notes"] if n["status"] == "open" and n["author"] == "judge"]
+            taken_notes = [
+                n["n"] for n in st["notes"]
+                if n["n"] in last_verdict["notes"] and n["status"] == "open" and n["author"] == "judge"
+            ]
+        elif human_notes:
+            kind = "human"
+            taken_notes = [n["n"] for n in human_notes]
+            judge["judge_rounds_streak"] = 0
         else:
             raise RunweldError(
                 "nothing-for-round",
@@ -700,20 +797,31 @@ def cmd_build_round_start(args: Any) -> int:
         rnd = {
             "n": rnd_n,
             "kind": kind,
-            "conflict": args.conflict,
+            "conflict": conflict,
             "notes": taken_notes,
             "status": "open",
-            "before_head": head_sha(tree),
+            "before_head": before_head,
             "report": None,
             "at": utc_now(),
         }
         st["rounds"].append(rnd)
         # Invalidate previous land/page/acceptance because branch will change
+        st["judge"]["land"]["recorded"] = None
         st["judge"]["land"]["verified"] = None
         st["human_gate"]["page"] = None
         st["human_gate"]["acceptance"] = None
+        if grant is not None:
+            judge["auto_rounds_extra"] = int(judge.get("auto_rounds_extra") or 0) + 1
+            st["build_blocker"] = None
+            record_history(st, "build.unblocked", f"human authorized judge round {rnd_n} on {before_head[:12]}")
         transition(st, "build", action="build.round.start", detail=f"R{rnd_n} ({kind})")
+    return rnd
 
+
+def cmd_build_round_start(args: Any) -> int:
+    task_ref = _resolve_task(args)
+    tid = task_ref.task_id
+    rnd = start_feedback_round(task_ref, conflict=args.conflict)
     run_res: dict[str, Any] | None = None
     if getattr(args, "run", False):
         runner_bins: dict[str, str] = {}
@@ -722,28 +830,20 @@ def cmd_build_round_start(args: Any) -> int:
                 raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
             k, v = item.split("=", 1)
             runner_bins[k.strip().lower()] = v.strip()
-        if getattr(args, "detach", False):
-            from runweld.engine.herdr import launch_detached_run
+        from runweld.engine.supervisor import run_supervised
 
-            run_res = launch_detached_run(
-                task_ref,
-                via=getattr(args, "via", "auto") or "auto",
-                runner_bins=runner_bins,
-            )
-        else:
-            import asyncio
-            from runweld.engine.runner import TaskOrchestrator
-
-            run_res = asyncio.run(TaskOrchestrator(binary_overrides=runner_bins).drive_task(task_ref))
+        run_res = run_supervised(task_ref, detach=getattr(args, "detach", False), runner_bins=runner_bins)
     payload = {**rnd, "run": run_res} if run_res is not None else rnd
-    return _emit(
+    _emit(
         payload,
         as_json=args.json,
         lines=[
-            f"Started Round {rnd_n} ({kind}) for `{tid}` (`stage = build`)."
+            f"Started Round {rnd['n']} ({rnd['kind']}) for `{tid}` (`stage = build`)."
             + (f" Run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')}" if isinstance(run_res, dict) else ""),
+            *([str(run_res["error"])] if run_res and run_res.get("error") else []),
         ],
     )
+    return int(run_res is not None and not run_res.get("ok"))
 
 
 def cmd_build_round_brief(args: Any) -> int:
@@ -823,19 +923,13 @@ def cmd_build_round_done(args: Any) -> int:
             raise RunweldError("no-open-round", "no open round to finish")
         if not rnd.get("report"):
             raise RunweldError("no-report", f"Round {rnd['n']} has no report", f"run `runweld build round report {tid} --became ...`")
-        # Human rounds require --source on every human note in the round
-        if rnd["kind"] == "human":
-            missing_src = [
-                n["n"]
-                for n in st["notes"]
-                if n["n"] in rnd["notes"] and n["author"] == "human" and not n.get("source")
-            ]
-            if missing_src:
-                raise RunweldError(
-                    "missing-note-source",
-                    f"human note(s) {missing_src} need `--source <P#|missed>` before closing round",
-                    f"run `runweld human-gate note edit {missing_src[0]} {tid} --source P1`",
-                )
+        missing_src = [n["n"] for n in round_human_notes(st, rnd) if not n.get("source")]
+        if missing_src:
+            raise RunweldError(
+                "missing-note-source",
+                f"human note(s) {missing_src} need `--source <P#|missed>` before closing round",
+                f"run `runweld human-gate note edit {missing_src[0]} {tid} --source P1`",
+            )
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         require_clean_tree(tree)
@@ -1357,6 +1451,9 @@ def cmd_review_fix_done(args: Any) -> int:
             if f["id"] in taken_ids:
                 f["status"] = "fixed"
         cycle["head"] = head_sha(tree)
+        blocker = st.get("build_blocker") or {}
+        if blocker.get("stage") == "review" and blocker.get("subkey") == f"fix-c{cycle['id']}-{fix['n']}":
+            st["build_blocker"] = None
         record_history(st, "review.fix.done", f"fix {fix['n']} at {cycle['head'][:12]}")
     return _emit(
         {"id": tid, "fix": fix["n"], "head": cycle["head"]},

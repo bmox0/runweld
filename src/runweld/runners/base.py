@@ -63,6 +63,7 @@ class RunRequest:
     binary_override: str | None = None
     cancel_event: asyncio.Event | None = None
     on_spawn: Callable[[int, int], None] | None = None
+    persist_session: bool = False
 
 
 @dataclass

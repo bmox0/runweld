@@ -703,6 +703,7 @@ def validate_lander(
     errors: list[str] = []
     guide = _check_nonempty_str(data.get("guide"), "guide", errors)
     merge_message = _check_optional_str(data.get("merge_message"), "merge_message", errors)
+    history_note = _check_optional_str(data.get("history_note"), "history_note", errors)
     if require_merge_message and not merge_message:
         errors.append("'merge_message' is required and must be a non-empty string")
 
@@ -719,6 +720,7 @@ def validate_lander(
     return {
         "guide": guide,
         "merge_message": merge_message,
+        "history_note": history_note,
         "commits_shaped": commits_shaped,
     }
 
@@ -875,12 +877,12 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
         sources_example = (
             json.dumps({str(nid): "P1" for nid in human_note_ids})
             if human_note_ids
-            else '{"1": "P1 | missed"}'
+            else "{}"
         )
         notes_req = (
             f"You MUST include a non-empty single-line root-cause source in `note_sources` for every human note ID: {', '.join(f'#{n}' for n in human_note_ids)}."
             if human_note_ids
-            else "Include `note_sources` mapping any human note number to its single-line root-cause source (e.g. `P1` or `missed`)."
+            else "Use an empty `note_sources` object when no human notes need a root-cause source."
         )
         return (
             "If the feedback round succeeded:\n"
@@ -1008,11 +1010,13 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "{\n"
             '  "guide": "<complete Markdown human-gate review guide>",\n'
             '  "merge_message": "<optional final merge or PR message, or null>",\n'
+            '  "history_note": "<reason for splitting or retaining multiple commits, or null>",\n'
             '  "commits_shaped": true\n'
             "}\n"
             "```\n"
             "- `guide` is REQUIRED and must be non-empty Markdown.\n"
             f"{merge_req}\n"
+            "- `history_note` is REQUIRED when the final branch contains more than one commit after the base. Explain why those commits are separate. Otherwise it is optional (string or null).\n"
             "- `commits_shaped` is an optional boolean (default `true`)."
         )
 

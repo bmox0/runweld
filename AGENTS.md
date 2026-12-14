@@ -12,12 +12,13 @@
 **Worktree setup.** none
 **Single test file.** `scripts/test <path>`
 **Dev server.** none
-**E2E.** explicitly selected native host checks; default tests use fixtures
-**Dependencies.** Bash, Python 3.11+, Node, Git and standard shell tools; AI clients are optional
+**E2E.** explicitly selected real-host checks. Default tests use fixtures.
+**Dependencies.** Bash, Python 3.11+, Node, Git and standard shell tools. Autonomous runs require local herdr-core (`hc`) and a supported AI CLI.
 **Language.** English
 **Runtime.** a CLI invocation — `bin/runweld`, `scripts/check`, `scripts/test`,
-and `workflow/browser-test/tab.mjs` are run directly from a shell; `runweld ui` starts a
-local loopback-only (`127.0.0.1`) strictly read-only observatory dashboard server
+and `workflow/browser-test/tab.mjs` run directly from a shell. The Runweld daemon
+coordinates execution for the state directory. `runweld ui` starts
+a loopback-only (`127.0.0.1`) read-only observatory dashboard server.
 
 ## Executors
 

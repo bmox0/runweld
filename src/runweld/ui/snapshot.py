@@ -465,7 +465,8 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         "checkpoint": first_ask.get("checkpoint") if first_ask else None,
         "checkpoint_label": (first_ask.get("checkpoint") or st.get("stage")) if first_ask else None,
         "human_prompt": first_ask.get("summary") if first_ask else None,
-        "next_command": (first_ask or {}).get("command")
+        "next_command": (display.get("next_action") if display.get("log_path") else None)
+        or (first_ask or {}).get("command")
         or next((action["command"] for action in next_actions if action.get("command")), None),
         "next_actions": next_actions,
         "skipped_stages": _skipped_stages(st),

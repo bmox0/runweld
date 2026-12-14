@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
 from typing import Any
 
 from runweld.errors import RunweldError
 from runweld.factory.models import TaskRef
 from runweld.state import db
-from runweld.state.store import task_worktree_path
+from runweld.state.store import atomic_write_text, load_state, read_direct_bytes, sha256_text, task_worktree_path
 
 TASK_DISPLAY_STATUSES = ("waiting", "running", "blocked", "idle", "completed", "cancelled")
 
@@ -19,6 +24,261 @@ STATUS_LABELS: dict[str, str] = {
     "blocked": "Blocked",
     "idle": "Idle",
 }
+
+_STEP_PROGRESS = {
+    "spec": {"spec.start", "spec.check"},
+    "plan": {"plan.start", "plan.compile"},
+    "build": {"build.start", "build.phase.start", "build.phase.report", "build.phase.done",
+              "build.grant", "build.decision", "build.blocked", "build.round.report"},
+    "review": {"review.checks.record", "review.finding", "review.complete", "review.verify.result",
+               "review.fix.start", "review.fix.report", "review.fix.done"},
+    "judge": {"judge.verdict.pass", "judge.land.backup", "judge.land.record", "judge.land.revert"},
+}
+
+
+def run_log_path(task_ref: TaskRef) -> Path:
+    return task_ref.task_dir / "logs" / "run.log"
+
+
+def read_run_status_record(task_ref: TaskRef) -> dict[str, Any]:
+    try:
+        data = json.loads(read_direct_bytes(task_ref.task_dir / ".run-status.json"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _run_revision(st: dict[str, Any]) -> dict[str, Any]:
+    return {"stage": st["stage"], "history_revision": len(st.get("history") or [])}
+
+
+def _is_note_update(event: dict[str, Any]) -> bool:
+    return str(event.get("action", "")).startswith("human-gate.note.")
+
+
+def run_step_checkpoint(
+    started: dict[str, Any], current: dict[str, Any], *, attempt_stage: str | None = None,
+) -> dict[str, Any]:
+    # Internal step progress can commit before the callback returns, including a sibling's blocker.
+    stages = {started["stage"], attempt_stage}
+    updates = (current.get("history") or [])[len(started.get("history") or []):]
+    if current["stage"] in stages and all(
+        event.get("stage") in stages
+        and (_is_note_update(event) or event.get("action") in _STEP_PROGRESS.get(event["stage"], ()))
+        for event in updates
+    ):
+        return current
+    return started
+
+
+def _inspection_scope(st: dict[str, Any]) -> dict[str, Any]:
+    stage = st["stage"]
+    history = st.get("history") or []
+    prior_stage = next((i for i in range(len(history), 0, -1) if history[i - 1].get("stage") != stage), 0)
+    return {"stage": stage, "stage_start": prior_stage}
+
+
+def run_inspection(
+    task_ref: TaskRef, st: dict[str, Any], record: dict[str, Any], *,
+    attempts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    # History can advance within a stage without resolving an interrupted step.
+    scope = _inspection_scope(st)
+    saved = record.get("inspection")
+    if isinstance(saved, dict) and all(saved.get(k) == v for k, v in scope.items()):
+        return saved
+    if record.get("stage") != scope["stage"] or record.get("stage_start", scope["stage_start"]) != scope["stage_start"]:
+        return {}
+    if record.get("needs_inspection"):
+        return {
+            **scope, "step": record.get("step"),
+            "error": record.get("error") or "The interrupted step has no recorded outcome. Inspect the run log and worktree.",
+        }
+    if record.get("outcome") != "running" or db.pid_matches(record.get("pid"), record.get("token")):
+        return {}
+    if attempts is None:
+        attempts = db.list_attempts(task_ref.pk)
+    stages = ("review", "judge") if scope["stage"] == "review" else (scope["stage"],)
+    if any(a["stage"] in stages and (
+        a["id"] > record.get("prior_attempt_id", -1)
+        or (not a.get("applied_at") and a["status"] in ("running", "done")
+            and (a.get("assignment_json") or a["subkey"].startswith("check-v11-")))
+    ) for a in attempts):
+        return {}
+    return {
+        **scope, "step": record.get("step"),
+        "error": "The supervisor exited mid-step without a recoverable attempt. Inspect the run log and worktree.",
+    }
+
+
+def inspection_command(task_ref: TaskRef) -> str:
+    return f"runweld run {task_ref.task_id} --clear-blocker"
+
+
+def acknowledged_legacy_attempt_ids(record: dict[str, Any]) -> set[int]:
+    ack = record.get("inspection_ack")
+    ids = ack.get("legacy_attempt_ids") if isinstance(ack, dict) else None
+    return {i for i in ids if type(i) is int} if isinstance(ids, list) else set()
+
+
+def pending_run_inspection(
+    task_ref: TaskRef, st: dict[str, Any], record: dict[str, Any],
+    attempts: list[dict[str, Any]], previous_lease: dict[str, Any] | None,
+) -> dict[str, Any]:
+    scope = _inspection_scope(st)
+    inspection = run_inspection(task_ref, st, record, attempts=attempts)
+    messages = [inspection["error"]] if inspection else []
+    attempt_ids = set(inspection.get("legacy_attempt_ids") or [])
+    seen = attempt_ids | acknowledged_legacy_attempt_ids(record)
+    stages = ("review", "judge") if scope["stage"] == "review" else (scope["stage"],)
+    for attempt in attempts:
+        if attempt["stage"] not in stages or attempt["id"] in seen:
+            continue
+        if attempt.get("assignment_json") or attempt["subkey"].startswith("check-v11-"):
+            continue
+        if attempt["role"] not in ("planner", "implementer", "reviewer", "verifier", "judge", "lander", "checks"):
+            continue
+        dead_running = attempt["status"] == "running" and not db.attempt_process_alive(attempt)
+        interrupted = attempt["status"] == "stopped" and attempt.get("error") in ("previous run exited", "previous process exited")
+        if dead_running or interrupted:
+            attempt_ids.add(attempt["id"])
+            messages.append(f"Legacy attempt #{attempt['id']} ({attempt['subkey']}) has an uncertain outcome. Inspect its log and worktree.")
+    if previous_lease and previous_lease["owner_kind"] != "supervisor" and (
+        record.get("pid"), record.get("token")
+    ) != (previous_lease["owner_pid"], previous_lease["owner_start_token"]):
+        messages.append("The previous Runweld version left an execution lease without a recorded outcome. Inspect the worktree.")
+    if not messages:
+        return {}
+    return {
+        **scope, "step": inspection.get("step") or scope["stage"], "error": _redact(task_ref, " ".join(messages)),
+        "legacy_attempt_ids": sorted(attempt_ids),
+    }
+
+
+def read_run_status(task_ref: TaskRef, *, state: dict[str, Any] | None = None) -> dict[str, Any]:
+    record = read_run_status_record(task_ref)
+    if not record:
+        return {}
+    st = state or load_state(task_ref)
+    revision = record.get("history_revision")
+    history = st.get("history") or []
+    if record.get("stage") != st["stage"] or type(revision) is not int or not 0 <= revision <= len(history):
+        return {}
+    # A driver stamps the running step before it starts waiting phases.
+    running = record.get("outcome") == "running"
+    if all(
+        event.get("stage") == st["stage"]
+        and (_is_note_update(event) or (running and event.get("action") == "build.phase.start"))
+        for event in history[revision:]
+    ):
+        return record
+    return {}
+
+
+def write_run_status(task_ref: TaskRef, status: dict[str, Any], *, state: dict[str, Any] | None = None) -> None:
+    st = state or load_state(task_ref)
+    previous = read_run_status_record(task_ref)
+    inspection = status["inspection"] if "inspection" in status else run_inspection(task_ref, st, previous)
+    record = {
+        "inspection_ack": previous.get("inspection_ack"),
+        **status, "inspection": inspection, **_inspection_scope(st), **_run_revision(st),
+        "request_id": os.environ.get("RUNWELD_SUPERVISOR_REQUEST"),
+    }
+    atomic_write_text(task_ref.task_dir / ".run-status.json", json.dumps(record) + "\n", mode=0o600)
+
+
+def queue_run_notice(
+    task_ref: TaskRef, outcome: str, cause: str, next_action: str, *, request_id: str | None = None, notice_id: str = "",
+) -> None:
+    cause = _redact(task_ref, cause)
+    notice = {
+        "task_uid": task_ref.full_id, "outcome": outcome, "cause": cause, "next_action": next_action,
+        "title": f"Runweld · {task_ref.task_id} {outcome}", "body": f"{cause}\n{next_action}",
+        "delivered": False,
+    }
+    digest = notice_id or sha256_text(json.dumps([request_id or os.environ.get("RUNWELD_SUPERVISOR_REQUEST"), outcome, cause, next_action]))
+    directory = task_ref.task_dir / ".run-notifications"
+    path = directory / f"{digest}.json"
+    if path.exists():
+        return
+    directory.mkdir(exist_ok=True)
+    with (directory / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not path.exists():
+            atomic_write_text(path, json.dumps(notice) + "\n", mode=0o600)
+
+
+def _waiting_notice(task_ref: TaskRef, st: dict[str, Any], request_id: str | None) -> dict[str, str] | None:
+    from runweld.engine.next_router import _route_task
+
+    try:
+        actions = _route_task(task_ref, st).get("actions", [])
+    except (RunweldError, OSError, KeyError, UnicodeError):
+        return None
+    ask = next((a for a in actions if a.get("kind") == "ask"), None)
+    if ask is None:
+        return None
+    cause = _redact(task_ref, str(ask.get("summary") or "Waiting on human decision"))
+    action = str(ask.get("command") or "")
+    return {"cause": cause, "next_action": action,
+            "id": sha256_text(json.dumps([request_id, "waiting", cause, action]))}
+
+
+def record_run_waiting(task_ref: TaskRef, step: str) -> None:
+    st = load_state(task_ref)
+    request_id = os.environ.get("RUNWELD_SUPERVISOR_REQUEST")
+    runtime = {"outcome": "waiting_human", "step": step, "stage": st["stage"], "request_id": request_id,
+               "notice": _waiting_notice(task_ref, st, request_id)}
+    write_run_status(task_ref, runtime, state=st)
+    recover_waiting_notice(task_ref, runtime)
+
+
+def recover_waiting_notice(task_ref: TaskRef, runtime: dict[str, Any]) -> None:
+    if runtime.get("outcome") != "waiting_human":
+        return
+    notice = runtime.get("notice")
+    if "notice" not in runtime:
+        st = load_state(task_ref)
+        if st["status"] == "active" and all(runtime.get(k, v) == v for k, v in _run_revision(st).items()):
+            notice = _waiting_notice(task_ref, st, runtime.get("request_id"))
+    if notice:
+        queue_run_notice(task_ref, "waiting", notice["cause"], notice["next_action"],
+                         request_id=runtime.get("request_id"), notice_id=notice["id"])
+
+
+def _redact(task_ref: TaskRef, detail: str) -> str:
+    from runweld.factory.config import read_local_secrets
+
+    secret_keys = re.compile(r"(?:SECRET|TOKEN|PASSWORD|PASS|CREDENTIALS?|API_KEY|PRIVATE_KEY|AUTHORIZATION)$", re.I)
+    values = [value for key, value in os.environ.items() if secret_keys.search(key)]
+    try:
+        values.extend((read_local_secrets(task_ref.project).get("env") or {}).values())
+    except (OSError, RunweldError, ValueError):
+        pass
+    for value in sorted({v for v in values if isinstance(v, str) and len(v) >= 4}, key=len, reverse=True):
+        detail = detail.replace(value, "[redacted]")
+    return detail
+
+
+def record_run_failure(
+    task_ref: TaskRef, step: str, error: str, *, next_action: str = "",
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+
+    st = state or load_state(task_ref)
+    inspection = run_inspection(task_ref, st, read_run_status_record(task_ref))
+    log_path = run_log_path(task_ref)
+    failure = {
+        "step": step, "error": _redact(task_ref, error) or "Engine failed without an error message",
+        "log_path": str(log_path),
+        "next_action": next_action or (inspection_command(task_ref) if inspection else f"runweld run {task_ref.task_id}"),
+    }
+    write_run_status(task_ref, {"outcome": "failed", **failure}, state=st)
+    log_path.parent.mkdir(exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as log:
+        log.write(f"{step} failed: {failure['error']}\nNext: {failure['next_action']}\n")
+    queue_run_notice(task_ref, "blocked", failure["error"], failure["next_action"])
+    return failure
 
 
 def _latest_stage_attempt(attempts: list[dict[str, Any]], stage: str) -> dict[str, Any] | None:
@@ -100,6 +360,24 @@ def classify_task_status(
                 next_action=f"runweld finish cleanup {tid}",
             )
         return _result("completed", f"Merged into {(st.get('run') or {}).get('finish', {}).get('target', 'main')}", outcome="merged")
+
+    runtime = read_run_status(task_ref, state=st)
+    run_outcome = runtime.get("outcome")
+    lost_owner = run_outcome == "running" and not db.pid_matches(runtime.get("pid"), runtime.get("token"))
+    inspection = run_inspection(task_ref, st, runtime, attempts=attempts)
+    if run_outcome == "failed" or lost_owner or inspection:
+        step = str(runtime.get("step") or inspection.get("step") or stage)
+        error = str(runtime.get("error") or inspection.get("error") or "Supervisor exited before recording the outcome")
+        log_path = str(runtime.get("log_path") or run_log_path(task_ref))
+        next_action = str(runtime.get("next_action") or (inspection_command(task_ref) if inspection else f"runweld run {tid}"))
+        return {
+            **_result("blocked", f"{step} failed: {error.rstrip('.')}. Log: {log_path}. Next: {next_action}",
+                      outcome="failed", next_action=next_action),
+            "step": step, "error": error, "log_path": log_path,
+        }
+    if run_outcome == "stopped":
+        return _result("idle", f"Stopped by user during {runtime.get('step') or stage}",
+                       outcome="stopped", next_action=f"runweld run {tid}")
 
     # Resolve routed actions lazily if caller did not supply them
     if routed is None:
@@ -183,6 +461,9 @@ def classify_task_status(
         return _result("blocked", reason, outcome="failed", next_action=f"runweld run {tid}")
 
     # 6. Idle (active, no live worker, no required human decision, no blocker)
+    if run_outcome == "paused":
+        return _result("idle", "Coordination paused", outcome="paused", next_action="runweld daemon start")
+
     if latest_att is not None and latest_att.get("status") == "stopped":
         return _result(
             "idle",

@@ -8,6 +8,8 @@ import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BIN_RUNWELD = REPO_ROOT / "bin" / "runweld"
+os.environ["RUNWELD_HC_BIN"] = str(Path(__file__).with_name("fake_hc.py").resolve())
+os.environ["RUNWELD_HERDR_BIN"] = str(Path(__file__).with_name("disabled-herdr").resolve())
 
 
 def clean_env(extra: dict[str, str] | None = None, *, state_dir: Path | None = None) -> dict[str, str]:

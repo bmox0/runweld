@@ -139,13 +139,25 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["reset", "--hard", h3], cwd=tree_a)
 
     run_cli(["judge", "land", "backup"], cwd=tree_a, state_dir=sdir, check=True)
+    for action in (["verify"], ["accept-diff", "--note", "retained history"]):
+        missing_land = run_cli(["judge", "land", *action], cwd=tree_a, state_dir=sdir)
+        assert "land-not-recorded" in missing_land.stderr, ("land#checked-tree", missing_land)
     (tree_a / "src" / "search.py").write_text("# accidental edit\n", encoding="utf-8")
     git_run(["add", "src/search.py"], cwd=tree_a)
     git_run(["commit", "-m", "oops"], cwd=tree_a)
-    assert "land-tree-mismatch" in run_cli(["judge", "land", "verify"], cwd=tree_a, state_dir=sdir).stderr
+    changed_head = git_run(["rev-parse", "HEAD"], cwd=tree_a)
+    run_cli(["judge", "land", "record", "--head", changed_head, "--summary", "Retained working history for inspection"], cwd=tree_a, state_dir=sdir, check=True)
+    mismatch = run_cli(["judge", "land", "verify"], cwd=tree_a, state_dir=sdir)
+    assert "land-tree-mismatch" in mismatch.stderr and "src/search.py" in mismatch.stderr, mismatch
+    run_cli(["judge", "land", "accept-diff", "--note", "The generated search stub is intentional."], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["human-gate", "page", "write", "--guide", "Inspect search"], cwd=tree_a, state_dir=sdir, check=True)
+    exception_guide = run_cli(["human-gate", "page", "show"], cwd=tree_a, state_dir=sdir, check=True)
+    assert "The generated search stub is intentional." in exception_guide.stdout
     run_cli(["judge", "land", "revert"], cwd=tree_a, state_dir=sdir, check=True)
     git_run(["reset", "--soft", a["base"]], cwd=tree_a)
     git_run(["commit", "-m", "feat: add search with spec"], cwd=tree_a)
+    landed_a = git_run(["rev-parse", "HEAD"], cwd=tree_a)
+    run_cli(["judge", "land", "record", "--head", landed_a], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["judge", "land", "verify"], cwd=tree_a, state_dir=sdir, check=True)
 
     hg_note = json.loads(run_cli(["human-gate", "note", "add", "--text", "Trim query whitespace", "--cause", "bug", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
@@ -155,8 +167,18 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["commit", "-m", "fix: trim whitespace"], cwd=tree_a)
     h4 = git_run(["rev-parse", "HEAD"], cwd=tree_a)
     run_cli(["build", "round", "report", "--became", "Trimmed query whitespace", "--commit", h4], cwd=tree_a, state_dir=sdir, check=True)
+    missing_source = run_cli(["build", "round", "done"], cwd=tree_a, state_dir=sdir)
+    assert "missing-note-source" in missing_source.stderr, ("build#round-authorship", missing_source)
+    unrelated = json.loads(run_cli(["human-gate", "note", "add", "--cause", "bug", "--text", "Later question", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
+    other_source = run_cli(["human-gate", "note", "edit", str(unrelated["n"]), "--source", "P1"], cwd=tree_a, state_dir=sdir)
+    assert "note-outside-round" in other_source.stderr, other_source
     run_cli(["human-gate", "note", "edit", str(hg_note["n"]), "--source", "P1"], cwd=tree_a, state_dir=sdir, check=True)
     c3 = json.loads(run_cli(["build", "round", "done", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
+    state_a = load_state(resolve_task_ref(cwd=tree_a, task_id=a["id"]))
+    assert [(n["status"], n["source"]) for n in state_a["notes"] if n["n"] in (hg_note["n"], unrelated["n"])] == [
+        ("resolved", "P1"), ("open", None),
+    ]
+    run_cli(["human-gate", "note", "drop", str(unrelated["n"])], cwd=tree_a, state_dir=sdir, check=True)
 
     run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0", "--head", h4], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h4], cwd=tree_a, state_dir=sdir, check=True)
@@ -174,6 +196,7 @@ with tempfile.TemporaryDirectory() as td:
     stale_ver = run_cli(["judge", "land", "verify"], cwd=tree_a, state_dir=sdir)
     assert stale_ver.returncode != 0 and "no-backup" in stale_ver.stderr, stale_ver.stderr
     run_cli(["judge", "land", "backup"], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["judge", "land", "record", "--head", h4, "--summary", "Retained separate feature and whitespace fix commits"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["judge", "land", "verify"], cwd=tree_a, state_dir=sdir, check=True)
 
     # Human gate + finish with disposable __pycache__ + managed AGENTS.md symlink + unknown ignored file
@@ -235,6 +258,12 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["judge", "brief"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["judge", "verdict", "pass", "--report", "Clean bugfix", "--predicted", "pass", "--engine", "gpt-5"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["judge", "land", "backup"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["judge", "land", "record", "--head", hb], cwd=tree_b, state_dir=sdir, check=True)
+    git_run(["commit", "--allow-empty", "-m", "Unrecorded commit with identical tree"], cwd=tree_b)
+    for action in (["verify"], ["accept-diff", "--note", "Unrecorded commit"]):
+        stale_landing = run_cli(["judge", "land", *action], cwd=tree_b, state_dir=sdir)
+        assert "land-not-recorded" in stale_landing.stderr, stale_landing
+    git_run(["reset", "--hard", hb], cwd=tree_b)
     run_cli(["judge", "land", "verify"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["human-gate", "page", "write", "--guide", "Check greet", "--message", "fix: greet returns hello"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["human-gate", "accept", "--by", "Oleg", "--words", "ok"], cwd=tree_b, state_dir=sdir, check=True)

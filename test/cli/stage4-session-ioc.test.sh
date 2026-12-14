@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -218,8 +219,11 @@ elif "Land Brief" in prompt:
     payload = {
         "guide": "# Review Guide — full-ioc\n\n- Check `src/greet.py`: `greet('World') == 'Hello, World!'`.\n",
         "merge_message": None,
-        "commits_shaped": True,
+        "commits_shaped": False,
     }
+    if "failed validation" in prompt:
+        assert "history_note" in prompt, prompt
+        payload["history_note"] = "Keep the greeting implementation and published spec in separate commits."
     reply = "```json\n" + json.dumps(payload) + "\n```"
 else:
     reply = "ok"
@@ -229,7 +233,7 @@ print(json.dumps({"type": "step_finish", "sessionID": "oc-1", "part": {"tokens":
 '''
 
 
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     tmp = Path(td)
     sdir = tmp / "state"
     os.environ["RUNWELD_STATE_DIR"] = str(sdir)
@@ -253,6 +257,7 @@ with tempfile.TemporaryDirectory() as td:
 
     factory_dir = tmp / "factory"
     repo = make_repo(tmp, "app")
+    cleanup.callback(run_cli, ["daemon", "stop"], cwd=repo, state_dir=sdir, check=True)
     run_cli(
         [
             "factory", "init", "work", str(factory_dir),
@@ -362,6 +367,12 @@ with tempfile.TemporaryDirectory() as td:
     assert ap_plan["run"] and ap_plan["run"]["outcome"] == "waiting_human", ap_plan
     assert (tree / "src" / "greet.py").is_file()
     assert (tdir / "guide.md").is_file()
+    task, state = db.get_task(pref.id, "full-ioc")
+    landing = [a for a in db.list_attempts(task.pk) if a["role"] == "lander"]
+    assert [a["status"] for a in landing] == ["failed", "done"], landing
+    assert "history_note" in landing[0]["error"] and not landing[0]["applied_at"], landing
+    assert landing[1]["applied_at"], landing
+    assert state["judge"]["land"]["recorded"]["summary"] == "Keep the greeting implementation and published spec in separate commits."
 
     # 9. `runweld next full-ioc --details --json` on human-gate exposes complete durable resume context!
     nxt_hg = json.loads(

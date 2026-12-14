@@ -44,6 +44,7 @@ if "--version" in sys.argv:
 
 session_id = "agy-sess-1"
 selected_model = ""
+resuming = False
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -69,6 +70,7 @@ for raw in sys.stdin:
             },
         })
     elif method == "session/resume":
+        resuming = True
         session_id = params.get("sessionId") or session_id
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session_id, "models": {"availableModels": []}}})
     elif method == "session/set_model":
@@ -77,6 +79,9 @@ for raw in sys.stdin:
     elif method == "session/prompt":
         blocks = params.get("prompt") or []
         prompt = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+        if "TEST_RESUME_AGY" in prompt:
+            assert resuming and session_id == "agy-sess-1"
+            assert "current brief" in prompt
 
         # Test read-only permission enforcement if requested
         if "TEST_READONLY_WRITE" in prompt:
@@ -193,7 +198,26 @@ if "-o" in sys.argv:
     last_file = Path(sys.argv[sys.argv.index("-o") + 1])
 
 sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
-print(json.dumps({"type": "thread.started", "thread_id": "codex-t-1"}), flush=True)
+session_id = "01abcdef-0000-7000-8000-000000000000"
+if "TEST_INVALID_SESSION" in prompt and "resume" in sys.argv:
+    print(json.dumps({"type": "error", "message": "session missing"}), flush=True)
+    sys.exit(1)
+if "TEST_PERSIST" in prompt or "TEST_RESUME" in prompt:
+    assert sys.argv[1:4] == ["-a", "never", "exec"]
+    assert "--ephemeral" not in sys.argv
+    assert sys.argv[sys.argv.index("-m") + 1] == "gpt-5.4"
+    assert 'model_reasoning_effort="high"' in sys.argv
+    assert "sandbox_workspace_write.network_access=true" in sys.argv
+    assert f"sandbox_workspace_write.writable_roots={json.dumps([os.getcwd()])}" in sys.argv
+    if "TEST_RESUME" in prompt:
+        assert sys.argv[4] == "resume" and sys.argv[-2:] == [session_id, "-"], sys.argv
+        assert 'sandbox_mode="workspace-write"' in sys.argv
+        assert "Current explicit brief" in prompt
+    else:
+        assert sandbox == "workspace-write"
+else:
+    assert "--ephemeral" in sys.argv
+print(json.dumps({"type": "thread.started", "thread_id": session_id}), flush=True)
 
 if "Reviewer Brief" in prompt:
     # Strictly assert true read-only sandbox and worker blindness!
@@ -241,7 +265,9 @@ if len(sys.argv) > 1 and sys.argv[1] == "models":
     sys.exit(0)
 
 prompt = sys.stdin.read()
-print(json.dumps({"type": "step_start", "sessionID": "oc-sess-42"}), flush=True)
+resume_session = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else None
+session_id = resume_session or f"oc-sess-{os.getpid()}"
+print(json.dumps({"type": "step_start", "sessionID": session_id}), flush=True)
 
 def git_commit_paths(msg, paths):
     for _ in range(25):
@@ -254,6 +280,7 @@ def git_commit_paths(msg, paths):
     raise RuntimeError(f"git commit failed for {paths}")
 
 if "failed validation" in prompt and "implementer_phase" in prompt:
+    assert resume_session and "Implementer Brief" in prompt
     # Auto-repair turn for Phase 2!
     payload = {
         "status": "done",
@@ -348,14 +375,17 @@ elif "Land Brief" in prompt:
         ),
         "merge_message": None,
         "commits_shaped": True,
+        "history_note": "Retain the independently scoped phase commits and the review fix.",
     }
     reply = "Land complete.\n```json\n" + json.dumps(payload) + "\n```"
 else:
     ro = "OPENCODE_CONFIG_CONTENT" in os.environ
+    if "TEST_RESUME_OPENCODE" in prompt:
+        assert resume_session and "--standalone" in sys.argv and "current brief" in prompt
     reply = f"opencode-ok readonly={ro}"
 
-print(json.dumps({"type": "text", "sessionID": "oc-sess-42", "part": {"text": reply}}), flush=True)
-print(json.dumps({"type": "step_finish", "sessionID": "oc-sess-42", "part": {"tokens": {"input": 60, "output": 15, "cache": {"read": 5}}}}), flush=True)
+print(json.dumps({"type": "text", "sessionID": session_id, "part": {"text": reply}}), flush=True)
+print(json.dumps({"type": "step_finish", "sessionID": session_id, "part": {"tokens": {"input": 60, "output": 15, "cache": {"read": 5}}}}), flush=True)
 '''
 
 
@@ -392,6 +422,11 @@ async def main() -> None:
         assert "perm=reject" in agy_res.text and "model=gemini-3.8-pro-high" in agy_res.text, agy_res.text
         assert agy_res.session_id == "agy-sess-1"
         assert agy_res.usage.input_tokens == 40 and agy_res.usage.output_tokens == 12
+        agy_resume = await AgyRunner().run(RunRequest(
+            prompt="TEST_RESUME_AGY current brief", cwd=tmp, model="gemini-3.8-pro", effort="high",
+            resume_session=agy_res.session_id, binary_override=str(agy_bin), read_only=True,
+        ))
+        assert agy_resume.ok and agy_resume.session_id == agy_res.session_id, agy_resume
 
         codex_res = await CodexRunner().run(
             RunRequest(
@@ -405,6 +440,28 @@ async def main() -> None:
         )
         assert codex_res.ok and "sandbox=read-only" in codex_res.text, codex_res
         assert codex_res.usage.input_tokens == 80 and codex_res.usage.output_tokens == 20
+        codex_options = dict(
+            cwd=tmp.resolve(),
+            model="gpt-5.4",
+            effort="high",
+            persist_session=True,
+            add_dirs=[str(tmp.resolve())],
+            binary_override=str(codex_bin),
+        )
+        persisted = await CodexRunner().run(RunRequest(prompt="TEST_PERSIST", **codex_options))
+        assert persisted.ok and persisted.session_id, persisted
+        resumed = await CodexRunner().run(RunRequest(
+            prompt="TEST_RESUME Current explicit brief",
+            resume_session=persisted.session_id,
+            **codex_options,
+        ))
+        assert resumed.ok and resumed.session_id == persisted.session_id, resumed
+        invalid = await CodexRunner().run(RunRequest(
+            prompt="TEST_INVALID_SESSION",
+            resume_session="01abcdef-0000-7000-8000-000000000001",
+            **codex_options,
+        ))
+        assert not invalid.ok and invalid.error == "session missing", invalid
 
         oc_res = await OpencodeRunner().run(
             RunRequest(
@@ -415,8 +472,13 @@ async def main() -> None:
                 binary_override=str(oc_bin),
             )
         )
-        assert oc_res.ok and "readonly=True" in oc_res.text and oc_res.session_id == "oc-sess-42", oc_res
+        assert oc_res.ok and "readonly=True" in oc_res.text and oc_res.session_id, oc_res
         assert oc_res.usage.input_tokens == 60 and oc_res.usage.output_tokens == 15
+        oc_resume = await OpencodeRunner().run(RunRequest(
+            prompt="TEST_RESUME_OPENCODE current brief", cwd=tmp, model="deepseek/v3",
+            resume_session=oc_res.session_id, binary_override=str(oc_bin), read_only=True,
+        ))
+        assert oc_resume.ok and oc_resume.session_id == oc_res.session_id, oc_resume
 
         # 2. `runweld tools check --json` works cleanly
         tools_out = json.loads(run_cli(["tools", "check", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
@@ -529,6 +591,9 @@ async def main() -> None:
 
         # Verify SQLite telemetry recorded every autonomous engine role including lander + structured result_json!
         attempts = db.list_attempts(tref.pk)
+        phase_sessions = {a["subkey"]: a["session_id"] for a in attempts if a["subkey"].startswith("phase-")}
+        assert phase_sessions["phase-1"] != phase_sessions["phase-2"], phase_sessions
+        assert phase_sessions["phase-2"] == phase_sessions["phase-2-repair-1"], phase_sessions
         roles_seen = {a["role"] for a in attempts}
         assert {"implementer", "checks", "reviewer", "verifier", "judge", "lander"} <= roles_seen, roles_seen
         # Deferred verifier: must run ONLY ONCE (after defect fix + clean re-review), never wasted on dirty initial review!
@@ -578,6 +643,8 @@ async def main() -> None:
         assert (b_tree / "src" / "c.py").is_file() and (b_tree / "shared.py").is_file()
         _, b_st_after = db.get_task(pref.id, "blocked-demo")
         assert "shared.py" in (b_st_after["plan"]["phases"][0].get("grants") or []), b_st_after["plan"]["phases"][0]
+        granted_attempts = [a for a in db.list_attempts(b_tref.pk) if a["subkey"] == "phase-1"]
+        assert len(granted_attempts) == 2 and granted_attempts[0]["session_id"] == granted_attempts[1]["session_id"], granted_attempts
 
         # Genuine product `question` blocker MUST pause and emit task.blocked!
         q_started = json.loads(

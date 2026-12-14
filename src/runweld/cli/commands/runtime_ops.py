@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-import signal
 from typing import Any
 
-from runweld.engine.herdr import hc_status, hc_stop_terminal, launch_detached_run, notify_herdr
+from runweld.engine.herdr import hc_status
 from runweld.engine.machine import record_history, require_active_task, require_registered
 from runweld.engine.runner import TaskOrchestrator, synthesize_deterministic_handoff
 from runweld.engine.status import classify_task_status
+from runweld.engine.supervisor import daemon_status, pending_notifications, run_supervised, start_daemon, stop_daemon, stop_supervised
 from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
 from runweld.factory.config import DEFAULT_RETENTION_DAYS, factory_retention_days
@@ -58,22 +58,11 @@ def _parse_runner_bins(args: Any) -> dict[str, str]:
     return overrides
 
 
-def _make_orchestrator(args: Any, *, quiet: bool = False) -> TaskOrchestrator:
-    orch = TaskOrchestrator(
+def _make_orchestrator(args: Any) -> TaskOrchestrator:
+    return TaskOrchestrator(
         binary_overrides=_parse_runner_bins(args),
         max_parallel_phases=getattr(args, "max_parallel", 3) or 3,
     )
-    if not getattr(args, "json", False) and not quiet:
-        def _log(ev: dict[str, Any]) -> None:
-            et = ev.get("type")
-            if et == "attempt.started":
-                a = ev["attempt"]
-                print(f"▶ {a['stage']}/{a['subkey'] or '-'} ({a['role']}: {a['provider']}/{a['model']})", flush=True)
-            elif et == "attempt.finished":
-                a = ev["attempt"]
-                print(f"■ {a['stage']}/{a['subkey'] or '-'} [{a['status']}] {a.get('summary') or a.get('error') or ''}", flush=True)
-        orch.subscribe(_log)
-    return orch
 
 
 def cmd_tools_check(args: Any) -> int:
@@ -94,7 +83,7 @@ def cmd_tools_check(args: Any) -> int:
     h_detail = herdr["path"] if herdr["available"] else herdr["error"]
     if herdr["available"] and not herdr["server_running"] and herdr["error"]:
         h_detail = f"{herdr['path']} ({herdr['error']})"
-    lines.append(f"  {'herdr':<10} [{h_status:<7}] {h_detail}")
+    lines.append(f"  {'hc':<10} [{h_status:<7}] {h_detail}")
     return _emit(payload, as_json=args.json, lines=lines)
 
 
@@ -158,85 +147,51 @@ def cmd_tools_test(args: Any) -> int:
     return code if res.get("ok") else 1
 
 
-async def _drive_with_signals(
-    orch: TaskOrchestrator,
-    tref: TaskRef,
-    *,
-    grant_round: bool = False,
-    clear_blocker: bool = False,
-) -> dict[str, Any]:
-    loop = asyncio.get_running_loop()
-    cancel = asyncio.Event()
-    installed: list[int] = []
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(sig, cancel.set)
-            installed.append(sig)
-        except (NotImplementedError, RuntimeError, ValueError):
-            pass
-    try:
-        return await orch.drive_task(
-            tref,
-            cancel_event=cancel,
-            grant_round=grant_round,
-            clear_blocker=clear_blocker,
-        )
-    finally:
-        for sig in installed:
-            try:
-                loop.remove_signal_handler(sig)
-            except (NotImplementedError, RuntimeError, ValueError):
-                pass
+def _run_options(args: Any) -> dict[str, Any]:
+    return {
+        "detach": bool(getattr(args, "detach", False)),
+        "max_parallel": getattr(args, "max_parallel", 3) or 3,
+        "runner_bins": _parse_runner_bins(args),
+    }
 
 
 def cmd_run(args: Any) -> int:
     tref = _resolve_task(args)
-    grant_round = bool(getattr(args, "grant_round", False))
-    clear_blocker = bool(getattr(args, "clear_blocker", False))
-    if getattr(args, "detach", False):
-        res = launch_detached_run(
-            tref,
-            via=getattr(args, "via", "auto") or "auto",
-            max_parallel=getattr(args, "max_parallel", 3) or 3,
-            runner_bins=_parse_runner_bins(args),
-            grant_round=grant_round,
-        )
-        loc = f"herdr `{res['herdr_terminal']}`" if res.get("herdr_terminal") else f"pid {res.get('pid')}"
-        lines = [
-            f"Detached run for `{tref.task_id}`: outcome={res['outcome']} · via={res.get('via', '-')} ({loc})",
-            *(["  log: " + res["log_path"]] if res.get("log_path") else []),
-            *(["  error: " + res["error"]] if res.get("error") else []),
-        ]
-        _emit(res, as_json=args.json, lines=lines)
-        return 0 if res.get("ok") else 1
-
-    orch = _make_orchestrator(args)
-    res = asyncio.run(
-        _drive_with_signals(
-            orch,
-            tref,
-            grant_round=grant_round,
-            clear_blocker=clear_blocker,
-        )
+    res = run_supervised(
+        tref, **_run_options(args),
+        grant_round=bool(getattr(args, "grant_round", False)),
+        clear_blocker=bool(getattr(args, "clear_blocker", False)),
     )
-    if res.get("outcome") in ("waiting_human", "failed"):
-        sound = "request" if res.get("outcome") == "waiting_human" else "done"
-        body = res.get("reason") or res.get("error") or f"Stage: {res.get('stage')}"
-        notify_herdr(f"Runweld · {tref.task_id}", str(body), sound=sound)
     lines = [
-        f"Run finished for `{tref.task_id}`: outcome={res['outcome']} · state={res.get('state') or res['status']} · stage={res['stage']}",
-        *(["  reason: " + res["reason"]] if res.get("reason") else []),
+        *(["Error: " + res["error"]] if res.get("error") else []),
+        f"Run for `{tref.task_id}`: outcome={res['outcome']} · state={res.get('state') or res['status']} · stage={res['stage']}",
+        *(["  reason: " + res["reason"]] if res.get("reason") and not res.get("error") else []),
+        *(["  log: " + res["log_path"]] if res.get("log_path") else []),
         *(["  revision: " + res["revision"]] if res.get("revision") else []),
         *(["  next: " + res["next_action"]] if res.get("next_action") else []),
-        *(["  error: " + res["error"]] if res.get("error") else []),
     ]
     _emit(res, as_json=args.json, lines=lines)
-    return 0 if res["ok"] else 1
+    return (130 if res["outcome"] == "client_disconnected" else 1) if not res["ok"] else 0
+
+
+def cmd_daemon(args: Any) -> int:
+    result = {"start": start_daemon, "stop": stop_daemon, "status": daemon_status}[args.l2]()
+    result["pending_notifications"] = pending_notifications()
+    lines = [
+        f"Run daemon running (pid {result['pid']})" if result["running"] else "Run daemon stopped",
+        f"Log: {result['log_path']}",
+    ]
+    for notice in result["pending_notifications"]:
+        lines.append(f"  {notice['task_uid']} [{notice['outcome']}] {notice['cause']}")
+        if notice["next_action"]:
+            lines.append(f"    Next: {notice['next_action']}")
+    _emit(result, as_json=args.json, lines=lines)
+    return 1 if args.l2 == "stop" and result["running"] else 0
 
 
 def cmd_stop(args: Any) -> int:
     tref = _resolve_task(args)
-    stop_res = db.stop_task_processes(tref.pk, on_herdr_stop=hc_stop_terminal)
+    stop_res = stop_supervised(tref)
     st = load_state(tref)
     disp = classify_task_status(tref, st)
     payload = {
@@ -272,14 +227,13 @@ def cmd_approve(args: Any) -> int:
     tref = _resolve_task(args)
     orch = _make_orchestrator(args)
     no_auto = bool(getattr(args, "no_auto", False))
-    detach = bool(getattr(args, "detach", False))
     auto_advance = (not no_auto) or bool(getattr(args, "run", False))
     res = asyncio.run(
         orch.approve_stage(
             tref,
             by=args.by,
             words=args.words,
-            auto_run=auto_advance and not detach,
+            auto_run=False,
             none=bool(args.none),
             reason=args.reason,
             artifact=args.artifact,
@@ -288,16 +242,10 @@ def cmd_approve(args: Any) -> int:
             do_handoff=not bool(args.no_handoff),
         )
     )
-    if res.get("ok") and auto_advance and detach and res.get("stage") in ("spec", "plan", "build", "review", "judge"):
-        det = launch_detached_run(
-            tref,
-            via=getattr(args, "via", "auto") or "auto",
-            max_parallel=getattr(args, "max_parallel", 3) or 3,
-            runner_bins=_parse_runner_bins(args),
-        )
-        res["run"] = det
-        if not det.get("ok"):
-            res["ok"] = False
+    if res.get("ok") and auto_advance and res.get("stage") in ("spec", "plan", "build", "review", "judge"):
+        res["run"] = run_supervised(tref, **_run_options(args))
+        res["stage"] = res["run"]["stage"]
+        res["ok"] = bool(res["run"]["ok"])
     lines = [
         f"Approved `{res.get('approved_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}",
     ]
@@ -322,12 +270,11 @@ def cmd_approve(args: Any) -> int:
 
 def cmd_skip(args: Any) -> int:
     tref = _resolve_task(args)
-    orch = _make_orchestrator(args, quiet=True)
+    orch = _make_orchestrator(args)
     by = getattr(args, "by", None) or "Human"
     reason = args.reason
     words = getattr(args, "words", None) or reason
     no_auto = bool(getattr(args, "no_auto", False))
-    detach = bool(getattr(args, "detach", False))
     auto_advance = not no_auto
     res = asyncio.run(
         orch.skip_stage(
@@ -335,19 +282,13 @@ def cmd_skip(args: Any) -> int:
             reason=reason,
             by=by,
             words=words,
-            auto_run=auto_advance and not detach,
+            auto_run=False,
         )
     )
-    if res.get("ok") and auto_advance and detach and res.get("stage") in ("spec", "plan", "build", "review", "judge"):
-        det = launch_detached_run(
-            tref,
-            via=getattr(args, "via", "auto") or "auto",
-            max_parallel=getattr(args, "max_parallel", 3) or 3,
-            runner_bins=_parse_runner_bins(args),
-        )
-        res["run"] = det
-        if not det.get("ok"):
-            res["ok"] = False
+    if res.get("ok") and auto_advance and res.get("stage") in ("spec", "plan", "build", "review", "judge"):
+        res["run"] = run_supervised(tref, **_run_options(args))
+        res["stage"] = res["run"]["stage"]
+        res["ok"] = bool(res["run"]["ok"])
     lines = [f"Skipped `{res.get('skipped_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}"]
     run_res = res.get("run")
     if isinstance(run_res, dict):

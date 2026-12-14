@@ -22,7 +22,7 @@ Persist findings, open questions, and human answers immediately via `runweld cla
 
 Present the reproduction command, red-test artifact path, and evidenced root cause to the human. Bug tasks cannot skip Stage 1 (they skip Stage 2 `prototype` automatically and advance straight to Stage 3 `spec`).
 
-- **Unified CLI (recommended via `/runweld` — writes `handoff.md` and launches the Engine in Herdr to draft `spec.md`):**
+- **Unified CLI (recommended via `/runweld` — writes `handoff.md` and launches the supervised Engine to draft `spec.md`):**
   `runweld approve [TASK_ID] --command "<cmd>" --artifact <path> --by "<Human>" --words "<confirmation>" --detach`
 - **Direct stage CLI:**
   `runweld clarify bug done [TASK_ID] --result "<root cause>" --command "<cmd>" --artifact <path> --by "<Human>" --words "<confirmation>"`

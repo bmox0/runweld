@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
+from functools import partial
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
-from typing import Any
+import time
+from typing import Any, Callable
 
 from runweld.errors import RunweldError
 from runweld.factory.config import read_local_secrets
@@ -176,7 +181,9 @@ def _lockfiles_match(src_root: Path, dst_root: Path) -> bool:
     return found_any
 
 
-def clone_worktree_deps(checkout: Path, tree: Path) -> dict[str, Any]:
+def clone_worktree_deps(
+    checkout: Path, tree: Path, *, run_clone: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+) -> dict[str, Any]:
     """Copy-on-write clone `node_modules` from `checkout` into `tree` (APFS `cp -cR` on macOS, reflink on Linux)."""
     src_root = checkout.resolve()
     dst_root = tree.resolve()
@@ -203,7 +210,12 @@ def clone_worktree_deps(checkout: Path, tree: Path) -> dict[str, Any]:
             continue
         cmd = ["cp", "-cR", str(src), str(dst)] if sys.platform == "darwin" else ["cp", "-R", "--reflink=auto", str(src), str(dst)]
         try:
-            proc = subprocess.run(cmd, cwd=str(dst_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+            proc = run_clone(cmd) if run_clone is not None else subprocess.run(
+                cmd, cwd=str(dst_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300,
+            )
+        except asyncio.CancelledError:
+            shutil.rmtree(dst, ignore_errors=True)
+            raise
         except (OSError, subprocess.TimeoutExpired):
             shutil.rmtree(dst, ignore_errors=True)
             continue
@@ -221,8 +233,75 @@ def clone_worktree_deps(checkout: Path, tree: Path) -> dict[str, Any]:
     }
 
 
-def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+async def run_supervised_task_setup(task_ref: TaskRef, state: dict[str, Any], cancel: asyncio.Event) -> None:
+    setup = asyncio.create_task(asyncio.to_thread(run_task_setup, task_ref, state, cancelled=cancel.is_set))
+    try:
+        await asyncio.shield(setup)
+    except asyncio.CancelledError:
+        cancel.set()
+        await asyncio.gather(setup, return_exceptions=True)
+        raise
+    if cancel.is_set():
+        raise asyncio.CancelledError
+
+
+def _run_setup_process(
+    task_ref: TaskRef, argv: list[str], *, env: dict[str, str] | None = None,
+    cancelled: Callable[[], bool], timeout: float | None = None,
+) -> subprocess.CompletedProcess[str]:
+    if cancelled():
+        raise asyncio.CancelledError
+    lease = db.get_task_lease(task_ref.pk)
+    if lease is None or lease["owner_pid"] != os.getpid():
+        raise RunweldError("setup-lease-missing", "the supervisor no longer owns the setup lease")
+    # Wait for the lease to hold the process group before setup can write.
+    gate = 'IFS= read -r start || exit 1; exec "$@" </dev/null'
+    with subprocess.Popen(
+        ["/bin/sh", "-c", gate, "runweld-setup", *argv],
+        cwd=task_ref.worktree, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True,
+    ) as proc:
+        token = db.process_start_token(proc.pid)
+        if not token:
+            assert proc.stdin is not None
+            proc.stdin.close()
+            raise RunweldError("setup-process-unconfirmed", "could not identify the setup process")
+        registered = False
+        completed = False
+        try:
+            db.update_task_lease_worker(task_ref.pk, worker_pid=proc.pid, worker_pgid=proc.pid, worker_start_token=token)
+            registered = True
+            start: str | None = "start\n"
+            deadline = time.monotonic() + timeout if timeout is not None else None
+            while not cancelled():
+                try:
+                    out, _ = proc.communicate(start, timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    start = None
+                else:
+                    completed = True
+                    return subprocess.CompletedProcess(argv, proc.returncode, out)
+            raise asyncio.CancelledError
+        finally:
+            if not completed or cancelled():
+                proc.poll()
+                if db.pgid_matches(proc.pid, proc.pid, token):
+                    with suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            if registered:
+                db.update_task_lease_worker(task_ref.pk, worker_pid=None, worker_pgid=None)
+
+
+def run_task_setup(
+    task_ref: TaskRef, state: dict[str, Any], *, preview: bool = False,
+    cancelled: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
     """Run or preview the configured runtime setup command inside the external task worktree."""
+    if cancelled is not None and cancelled():
+        raise asyncio.CancelledError
     runtime = (state.get("run") or {}).get("runtime") or {}
     setup_cmd = (runtime.get("setup") or "").strip()
     need_port = bool(runtime.get("port", False))
@@ -270,11 +349,14 @@ def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = 
     }
     if preview or alloc.get("setup_done"):
         return info
+    if cancelled is not None and cancelled():
+        raise asyncio.CancelledError
 
     before_ignored = _ignored_files(tree)
     dep_clone: dict[str, Any] = {"cloned": [], "expected": 0, "all_cloned": False, "lockfiles_match": False}
     if workspace_mode == "worktree" and task_ref.project.checkout.resolve() != tree.resolve():
-        dep_clone = clone_worktree_deps(task_ref.project.checkout, tree)
+        run_clone = partial(_run_setup_process, task_ref, cancelled=cancelled, timeout=300) if cancelled is not None else None
+        dep_clone = clone_worktree_deps(task_ref.project.checkout, tree, run_clone=run_clone)
         if dep_clone["cloned"]:
             alloc["cloned_deps"] = list(dep_clone["cloned"])
             info["cloned_deps"] = list(dep_clone["cloned"])
@@ -290,15 +372,15 @@ def run_task_setup(task_ref: TaskRef, state: dict[str, Any], *, preview: bool = 
     elif setup_cmd:
         non_empty_local_env = {str(k): str(v) for k, v in local_env.items() if str(v) != ""}
         full_env = {**os.environ, **non_empty_local_env, **env_vars}
-        proc = subprocess.run(
-            setup_cmd,
-            shell=True,
-            cwd=str(tree),
-            env=full_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        if cancelled is None:
+            proc = subprocess.run(
+                setup_cmd, shell=True, cwd=str(tree), env=full_env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+        else:
+            proc = _run_setup_process(task_ref, ["/bin/sh", "-c", setup_cmd], env=full_env, cancelled=cancelled)
+            if cancelled():
+                raise asyncio.CancelledError
         if proc.returncode != 0:
             raise RunweldError(
                 "setup-failed",

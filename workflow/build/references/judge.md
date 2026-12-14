@@ -14,7 +14,7 @@ Stage 7 (`judge`) evaluates complete verification evidence from a fresh, strictl
 
 The judge issues exactly one verdict on the current cycle and HEAD:
 
-- **`pass`**: evidence is complete, every mandatory check passed, and every open item has an explicit `--decide ID let-through|round REASON`. Opens hybrid landing (`judge land backup` → `lander` → `judge land verify`).
+- **`pass`**: evidence is complete, every mandatory check passed, and every open item has a recorded disposition. Opens [landing](../../land/GUIDE.md).
 - **`round`**: requires another implementation round (`--note TEXT CAUSE`, repeatable), optionally combined with `--question "..."` (stored independently so it is preserved across the round).
 - **`question`**: pauses for a human product/design decision (`--question "..."`). After `runweld judge answer`, a fresh judge re-evaluates with the human's answer.
 - **`evidence-owed`**: sends the cycle back to Stage 6 (`review`) for fresh `reviewer` or `verify` evidence (`--owed reviewer|verify [--case N]`).
@@ -32,4 +32,4 @@ runweld judge verdict question [TASK_ID] --report "..." --question "..."
 runweld judge verdict evidence-owed [TASK_ID] --owed reviewer|verify [--case N] --report "..."
 ```
 
-After `pass`, the Runweld engine runs `runweld judge land backup`, dispatches the `lander` role to shape commits and draft `<task>/guide.md`, and verifies `HEAD^{tree} == backup^{tree}` via `runweld judge land verify`. See [land/GUIDE.md](../../land/GUIDE.md).
+For a guided pass, use `--decide ID let-through|round REASON` for each open item. If the human explicitly chooses manual review at the round limit, record that direction with `judge verdict pass --report "..."`. The matching checked revision and required evidence still apply. The Human Gate guide shows the outstanding items after landing.

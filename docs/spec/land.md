@@ -12,10 +12,11 @@ Done: During autonomous `runweld run`, if `judge land verify` fails while uncomm
 
 ## checked-tree
 
-`runweld judge land verify` compares `HEAD^{tree}` against the recorded backup tree hash (`backup/<branch>-<n>^{tree}`). If the trees match, it opens `human-gate`. If a commit hook or edit altered the tree, verification fails and prints the diff; the operator or coordinator must either revert to backup or explicitly accept the difference with `runweld judge land accept-diff --note "<reason>"`, which remains visible on the human-gate page.
-Why: Review checks and the judge vouched for one exact source tree; any post-judgment tree change must be reverted or explicitly explained to the human reviewer.
-Done: Rewrite a judged branch into clean commits with identical file contents and verify `judge land verify` passes and opens `human-gate`.
-Done: Modify a file after `judge land backup`, confirm `judge land verify` refuses with the tree difference, and verify `judge land accept-diff --note "..."` records the exception visibly for `human-gate`.
+Landing requires a recorded lander result bound to the judged backup and resulting commit. The lander prepares reviewable history, normally one commit, and accounts for any deliberate split or retained history. Verification checks the resulting tree against the backup. A mismatch requires a revert or an explicit, recorded `accept-diff` explanation before Human Gate. Both paths to Human Gate require the landing record.
+Why: Equal trees establish content identity but cannot show whether anyone reviewed the history.
+Done: Back up a branch with 14 working commits and go straight to verification. Neither verification nor a tree exception can skip the lander.
+Done: Record landing for a clean single commit without rewriting it. Verify the same tree and open Human Gate. A subsequent unrecorded commit invalidates the landing record.
+Done: Change the tree during landing. Verification reports the difference and an explicitly accepted exception remains visible in the guide.
 
 ## recorded
 

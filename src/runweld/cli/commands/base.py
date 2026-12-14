@@ -9,13 +9,13 @@ import subprocess
 from typing import Any
 
 from runweld import __version__
-from runweld.engine.herdr import hc_stop_terminal, launch_detached_run
 from runweld.engine.machine import (
     record_history,
     require_active_task,
     require_registered,
 )
 from runweld.engine.status import classify_task_status
+from runweld.engine.supervisor import run_supervised, stop_supervised
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     factory_retention_days,
@@ -181,19 +181,8 @@ def cmd_task_start(args: Any) -> int:
                 raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
             k, v = item.split("=", 1)
             runner_bins[k.strip().lower()] = v.strip()
-        if getattr(args, "detach", False) and state["stage"] not in ("clarify", "prototype"):
-            run_res = launch_detached_run(
-                tref,
-                via=getattr(args, "via", "auto") or "auto",
-                runner_bins=runner_bins,
-            )
-        else:
-            import asyncio
-            from runweld.engine.runner import TaskOrchestrator
-
-            orch = TaskOrchestrator(binary_overrides=runner_bins)
-            run_res = asyncio.run(orch.drive_task(tref))
-            state = load_state(tref)
+        run_res = run_supervised(tref, detach=bool(getattr(args, "detach", False)), runner_bins=runner_bins)
+        state = load_state(tref)
 
     payload = {
         "project": pref.key,
@@ -297,6 +286,8 @@ def cmd_task_status(args: Any) -> int:
         f"Worktree: {tree}",
         f"Task dir: {tref.task_dir}",
     ]
+    if disp.get("log_path"):
+        lines.append(f"Run log: {disp['log_path']}")
     if disp.get("next_action"):
         lines.append(f"Next: {disp['next_action']}")
     if st.get("outcome"):
@@ -376,7 +367,9 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
     )
     by = require_single_line(args.by, "--by")
     reason = require_nonempty(args.reason, "--reason")
-    db.stop_task_processes(tref.pk, on_herdr_stop=hc_stop_terminal)
+    stopped = stop_supervised(tref)
+    if stopped["still_alive"]:
+        raise RunweldError("stop-unconfirmed", "could not confirm that the task's execution stopped")
 
     final_state: dict[str, Any] = {}
     with mutate_state(tref) as st:

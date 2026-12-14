@@ -21,7 +21,7 @@
 4. **Plan** (`plan`). `<task>/plan.md` + `<task>/summary.md` defining *how*: phases, territories, dependencies, gate level, and Done cases. Approval binds spec, plan, summary, and `run.toml` into one revision hash and immediately opens `build`.
 5. **Build** (`build`). Parallel implementation of ready phases inside assigned territories, plus feedback rounds when ordered.
 6. **Review** (`review`). Full and required project checks, read-only code review, bounded fix loop, and deferred end-to-end verification of Done cases.
-7. **Judge** (`judge`). Fresh primary read-only judge issuing `pass`, `round`, `question`, or `evidence-owed`, followed on `pass` by hybrid **Land**: `judge land backup`, `lander` commit shaping, and `judge land verify` (`HEAD^{tree} == backup^{tree}`).
+7. **Judge** (`judge`). Fresh primary read-only judge issuing `pass`, `round`, `question`, or `evidence-owed`, followed on `pass` by hybrid **Land**: `judge land backup`, `lander` commit shaping, `judge land record`, and `judge land verify` (`HEAD^{tree} == backup^{tree}`).
 8. **Human gate** (`human-gate`). Human reviews `<task>/guide.md`, E2E captures, diffs, and decisions, then accepts (`runweld human-gate accept`) or adds notes for a feedback round.
 9. **Finish** (`finish`). Local merge (`ff-only` / `no-ff`) via `runweld finish apply`, or PR/MR via `runweld finish link` + `runweld finish confirm`, followed by worktree/branch cleanup and `<task>/report.md`.
 

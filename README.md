@@ -35,7 +35,9 @@ Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and ev
 
 ## Quick start
 
-Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Install [Herdr](https://herdr.dev) for persistent terminal tabs. Detached runs use a background process if neither `herdr` nor `hc` is available.
+Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Both foreground and detached autonomous execution require running local herdr-core (`hc`). Install it and run `hc server start`. [Official herdr-core installation](https://herdr.dev/core/)
+
+If you are upgrading from Runweld 10, let active runs finish or stop them explicitly before switching versions. [Upgrade steps](docs/cli.md#update-the-cli)
 
 ### 1. Install Runweld and the `/runweld` skill
 
@@ -55,7 +57,7 @@ Open your native AI terminal inside a local Git repository and run:
 /runweld onboard
 ```
 
-Your agent probes installed runners and real models (`runweld tools models <provider>`), asks which factory to create or reuse, verifies your build and test commands locally, links the repository’s `AGENTS.md` into the factory when available, and saves `project.toml` outside the repository.
+Your agent checks the local `hc` server, probes installed runners and real models (`runweld tools models <provider>`), asks which factory to create or reuse, verifies your build and test commands locally, links the repository’s `AGENTS.md` into the factory when available, and saves `project.toml` outside the repository.
 
 <details>
 <summary>Direct CLI factory and project setup</summary>
@@ -86,7 +88,7 @@ From your native AI terminal, describe what you want to build (or add `--bug` fo
 1. **Clarify the scope.** Your agent records questions, answers and decisions. Resume in a fresh terminal with `/runweld resume report-search`.
 2. **Choose a prototype.** Approve a variant or skip it. For a bug, the agent records the reproduction command and failing test instead. With `--detach`, the Engine takes over here and drafts `spec.md`.
 3. **Review the spec and plan separately.** After spec approval, the Engine prepares `plan.md` and a summary. Inspect the plan and run settings with `runweld plan review report-search`. Approve that exact revision with `runweld approve report-search --revision <rev> --detach`.
-4. **Follow the build.** The Engine runs checks and independent review, verifies automated cases and asks a fresh Judge to assess the evidence. It pauses for decisions, blockers and final acceptance at Human Gate. Stop an active run with `runweld stop report-search`. Check `runweld next report-search --details` before resuming with `runweld run report-search --detach`.
+4. **Follow the build.** The local execution daemon starts automatically and recovers authorized runs when restarted. The Engine runs checks and independent review, then pauses for decisions, blockers and final acceptance at Human Gate. Use `hc ls` and `hc attach --observe <terminal>` to watch an attempt. Stop the task with `runweld stop report-search`. Check `runweld next report-search --details` before resuming. [Daemon controls](docs/cli.md#daemon) · [Execution and recovery](docs/cli.md#run)
 
 ### 4. Watch the read-only dashboard
 
@@ -154,7 +156,9 @@ Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E s
 <details>
 <summary><strong>Clarify &amp; Prototype</strong> — Your native agent records your answers and can build a prototype. For a bug, it saves a reproduction command and failing test.</summary>
 
-[![From code research and questions to an optional prototype](docs/workflow-stages/clarify-and-prototype.png)](docs/workflow-stages/clarify-and-prototype.png)
+After you approve or skip the prototype, the agent saves a handoff and submits spec drafting to the daemon. For a bug, confirming the recorded reproduction can start spec drafting directly. [Clarify guide](workflow/clarify/GUIDE.md) · [Prototype guide](workflow/prototype/GUIDE.md)
+
+[![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](docs/workflow-stages/clarify-and-prototype.png)](docs/workflow-stages/clarify-and-prototype.png)
 
 </details>
 

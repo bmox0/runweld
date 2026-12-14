@@ -1,0 +1,962 @@
+"""Run task coordinators independently of their clients and the dashboard."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, suppress
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from typing import Any
+
+from runweld.engine.herdr import find_hc, find_herdr, hc_status, hc_stop_terminal, notify_herdr
+from runweld.engine.status import (
+    pending_run_inspection, queue_run_notice, read_run_status, read_run_status_record, record_run_failure,
+    recover_waiting_notice, run_inspection, run_log_path, write_run_status,
+)
+from runweld.errors import RunweldError
+from runweld.factory.models import TaskRef, state_dir
+from runweld.git_ops.verify import head_sha, require_clean_tree, require_on_branch
+from runweld.runners import DEFAULT_REGISTRY
+from runweld.runners.base import resolve_binary, terminate_process_group
+from runweld.state import db
+from runweld.state.schema import utc_now
+from runweld.state.store import atomic_write_text, load_state, read_direct_bytes, resolve_task_ref, sha256_text, task_worktree_path
+
+
+def require_hc(hc_bin: str | None = None) -> str:
+    info = hc_status(hc_bin)
+    if info.get("backend") != "hc" or not info.get("server_running") or not info.get("path"):
+        detail = info.get("error") or "local hc server is unavailable"
+        raise RunweldError(
+            "hc-unavailable", f"Autonomous execution requires running local herdr-core (hc): {detail}",
+            "install hc and start its local server, then rerun the command",
+        )
+    return str(info["path"])
+
+
+@contextmanager
+def _control(task_ref: TaskRef, *, blocking: bool = True) -> Iterator[None]:
+    with (task_ref.task_dir / ".supervisor.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        yield
+
+
+def _read(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(read_direct_bytes(path))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(path: Path, data: dict[str, Any]) -> None:
+    atomic_write_text(path, json.dumps(data) + "\n", mode=0o600)
+
+
+def _intent_path(task_ref: TaskRef) -> Path:
+    return task_ref.task_dir / ".supervisor-intent.json"
+
+
+def _result_path(task_ref: TaskRef, request_id: str) -> Path:
+    return run_log_path(task_ref).with_name(f"run-{request_id}.json")
+
+
+def _live_pid(meta: dict[str, Any]) -> int | None:
+    pid, token = meta.get("pid"), meta.get("token")
+    return pid if isinstance(pid, int) and token and db.pid_matches(pid, token) else None
+
+
+def _live_supervisor(task_ref: TaskRef) -> int | None:
+    return _live_pid(_read(task_ref.task_dir / ".supervisor.json"))
+
+
+def _base_result(task_ref: TaskRef, *, detach: bool, pid: int | None = None) -> dict[str, Any]:
+    st = load_state(task_ref)
+    return {
+        "task_uid": task_ref.full_id,
+        "task_id": task_ref.task_id,
+        "stage": st["stage"],
+        "status": st["status"],
+        "pid": pid,
+        "log_path": str(run_log_path(task_ref)),
+        "detached": detach,
+        "backend": "hc",
+    }
+
+
+# Load the same checkout or installed release even when the caller is in another worktree.
+_PYTHON_ENTRY = [
+    sys.executable, "-B", "-c",
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+    "from runweld.engine.supervisor import _main; _main()",
+    str(Path(__file__).resolve().parents[2]),
+]
+
+
+def _daemon_record() -> Path:
+    return state_dir() / "run-daemon.json"
+
+
+_DISPATCH_DRAIN_SECONDS = 10.0
+_UNSTARTED_DISPATCH = "daemon paused before launch"
+_DAEMON_BINARIES = {"RUNWELD_HC_BIN": find_hc, "RUNWELD_HERDR_BIN": find_herdr}
+
+
+@contextmanager
+def _dispatch_control(*, shared: bool) -> Iterator[None]:
+    with (state_dir() / "run-daemon-dispatch.lock").open("a") as lock:
+        if shared:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+        else:
+            deadline = time.monotonic() + _DISPATCH_DRAIN_SECONDS
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise RunweldError("daemon-stop-timeout", "A dispatch did not release the daemon launch lock",
+                                           "inspect the active run and retry runweld daemon stop") from None
+                    time.sleep(0.05)
+        yield
+
+
+class DaemonPaused(asyncio.CancelledError):
+    """A driver reached a new dispatch boundary while coordination was paused."""
+
+
+def defer_unstarted_dispatch(attempt_id: int) -> None:
+    with db.transaction() as conn:
+        conn.execute(
+            """UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = ?,
+                   worker_pid = NULL, worker_pgid = NULL, worker_start_token = ''
+               WHERE id = ? AND status = 'running' AND (worker_pid IS NULL OR worker_pid = ?)""",
+            (utc_now(), _UNSTARTED_DISPATCH, attempt_id, os.getpid()),
+        )
+
+
+def is_unstarted_dispatch(attempt: dict[str, Any]) -> bool:
+    return attempt["status"] == "stopped" and attempt.get("error") == _UNSTARTED_DISPATCH
+
+
+def _owns_intent(task_ref: TaskRef, intent: dict[str, Any]) -> bool:
+    return (intent.get("task_pk", task_ref.pk) == task_ref.pk
+            and intent.get("project") == task_ref.project.key and intent.get("task_id") == task_ref.task_id)
+
+
+@contextmanager
+def dispatch_permit(task_ref: TaskRef) -> Iterator[None]:
+    with _dispatch_control(shared=True):
+        daemon = _read(_daemon_record())
+        intent = _read(_intent_path(task_ref))
+        if (not daemon.get("accepting", True) or _live_pid(daemon) is None or intent.get("phase") != "running"
+                or not _owns_intent(task_ref, intent) or intent.get("id") != os.environ.get("RUNWELD_SUPERVISOR_REQUEST")):
+            raise DaemonPaused
+        yield
+
+
+def daemon_status() -> dict[str, Any]:
+    pid = _live_pid(_read(_daemon_record()))
+    return {"running": pid is not None, "pid": pid, "log_path": str(state_dir() / "run-daemon.log")}
+
+
+def pending_notifications() -> list[dict[str, Any]]:
+    pending = []
+    for task_ref, _st in db.list_tasks():
+        for path in (task_ref.task_dir / ".run-notifications").glob("*.json"):
+            notice = _read(path)
+            if notice and not notice.get("delivered"):
+                pending.append({k: notice[k] for k in ("task_uid", "outcome", "cause", "next_action")})
+    return pending
+
+
+def _runtime_env() -> dict[str, str]:
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    paths = (str(home / ".local/bin"), str(home / ".cargo/bin"), "/opt/homebrew/bin", "/usr/local/bin", os.defpath)
+    return {"HOME": str(home), "PATH": os.pathsep.join(paths), "RUNWELD_STATE_DIR": str(state_dir())}
+
+
+def _is_executable_path(path: object) -> bool:
+    return isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _save_daemon_binaries() -> None:
+    path = state_dir() / "run-daemon-binaries.json"
+    saved = _read(path)
+    pins = {}
+    for key in _DAEMON_BINARIES:
+        for binary in (os.environ.get(key), saved.get(key)):
+            if _is_executable_path(binary):
+                pins[key] = binary
+                break
+    if pins:
+        _write(path, pins)
+
+
+def start_daemon() -> dict[str, Any]:
+    status = daemon_status()
+    if status["running"]:
+        return status
+    root = state_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    env = _runtime_env()
+    pinned = _read(root / "run-daemon-binaries.json")
+    for key, resolve in _DAEMON_BINARIES.items():
+        explicit = os.environ.get(key)
+        binary = (resolve(explicit) or explicit) if explicit else (
+            (resolve(pinned[key]) if pinned.get(key) else None) or resolve()
+        )
+        if binary:
+            env[key] = str(Path(binary).expanduser().absolute())
+    with Path(status["log_path"]).open("ab") as log:
+        proc = subprocess.Popen(
+            [*_PYTHON_ENTRY, "daemon"], cwd=root, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=log, start_new_session=True, env=env,
+        )
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        proc.poll()
+        status = daemon_status()
+        if status["running"]:
+            return status
+        time.sleep(0.05)
+    raise RunweldError("daemon-start-failed", "The Runweld daemon did not start", f"inspect {status['log_path']}")
+
+
+def stop_daemon() -> dict[str, Any]:
+    if not state_dir().is_dir():
+        return daemon_status()
+    with _dispatch_control(shared=False):
+        meta = _read(_daemon_record())
+        pid = _live_pid(meta)
+        if pid is not None:
+            _write(_daemon_record(), {**meta, "accepting": False})
+            if db.pid_matches(pid, meta["token"]):
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGTERM)
+    if pid is not None:
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline and daemon_status()["pid"] == pid:
+            time.sleep(0.05)
+    return daemon_status()
+
+
+def _send(sock: socket.socket, data: dict[str, Any]) -> None:
+    sock.sendall(json.dumps(data).encode() + b"\n")
+
+
+def _receive(sock: socket.socket) -> dict[str, Any]:
+    with sock.makefile("rb") as handle:
+        raw = handle.readline(1024 * 1024)
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not raw.endswith(b"\n"):
+        raise ValueError("Invalid supervisor message")
+    return data
+
+
+def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[int, str], dict[str, str]]) -> dict[str, Any]:
+    with _control(task_ref, blocking=False):
+        current = _read(_intent_path(task_ref))
+        pid = _live_supervisor(task_ref)
+        response = _read(_result_path(task_ref, current["id"])).get("response") if current else None
+        result_received = response and response.get("outcome") != "paused"
+        if current.get("phase") == "stopping" or (not result_received and (
+            pid is not None or current.get("phase") in ("queued", "running")
+        )):
+            return {
+                **_base_result(task_ref, detach=False, pid=pid),
+                "ok": False, "outcome": "already_running", "state": "running",
+                "error": f"task `{task_ref.task_id}` already has a pending or active run",
+            }
+        env = request.pop("env")
+        if len(request["id"]) != 32 or not all(c in "0123456789abcdef" for c in request["id"]):
+            raise ValueError("Invalid supervisor request identity")
+        recover_waiting_notice(task_ref, read_run_status_record(task_ref))
+        binaries = {
+            key: binary for key, field in (("RUNWELD_HC_BIN", "hc_bin"), ("RUNWELD_HERDR_BIN", "herdr_bin"))
+            if (binary := request.get(field)) != os.environ.get(key) and _is_executable_path(binary)
+        }
+        if binaries:
+            os.environ.update(binaries)
+            _save_daemon_binaries()
+        options = {k: request[k] for k in ("id", "runner_bins", "max_parallel", "hc_bin", "grant_round", "clear_blocker")}
+        _write(_intent_path(task_ref), {**options, "project": task_ref.project.key, "task_id": task_ref.task_id,
+                                      "task_pk": task_ref.pk, "phase": "queued", "starts": 0})
+        forwarded[task_ref.pk, request["id"]] = env
+        return {"ok": True}
+
+
+def _confirmed_worker(task_ref: TaskRef, pid: int) -> bool:
+    lease = db.get_task_lease(task_ref.pk)
+    if not lease or lease["owner_pid"] != pid or not db.attempt_process_alive(lease):
+        return False
+    return any(
+        a["status"] == "running" and a.get("worker_start_token") and db.pid_matches(a["worker_pid"], a["worker_start_token"])
+        for a in db.list_attempts(task_ref.pk)
+    )
+
+
+def run_supervised(
+    task_ref: TaskRef,
+    *,
+    detach: bool = False,
+    max_parallel: int = 3,
+    runner_bins: dict[str, str] | None = None,
+    grant_round: bool = False,
+    clear_blocker: bool = False,
+    wait_seconds: float = 12.0,
+    hc_bin: str | None = None,
+) -> dict[str, Any]:
+    from runweld.engine.status import classify_task_status
+
+    st = load_state(task_ref)
+    if st["status"] != "active":
+        return {
+            **_base_result(task_ref, detach=False),
+            "ok": False, "outcome": st["status"], "error": f"task is `{st['status']}`",
+        }
+    host = require_hc(hc_bin) if st["stage"] in ("spec", "plan", "build", "review", "judge") else find_hc(hc_bin)
+    notifier = find_herdr()
+    binaries = dict(runner_bins or {})
+    for name in DEFAULT_REGISTRY.list_names():
+        runner = DEFAULT_REGISTRY.get(name)
+        if name not in binaries and runner and (binary := resolve_binary(runner.binary)):
+            binaries[name] = str(Path(binary).absolute())
+    start_daemon()
+    control = _read(_daemon_record())
+    request_id = secrets.token_hex(16)
+    request = {
+        "id": request_id, "project": task_ref.project.key, "task_id": task_ref.task_id,
+        "runner_bins": binaries, "max_parallel": max_parallel,
+        "hc_bin": str(Path(host).absolute()) if host else None,
+        "herdr_bin": str(Path(notifier).absolute()) if notifier else None,
+        "grant_round": grant_round, "clear_blocker": clear_blocker, "env": dict(os.environ),
+    }
+    outcome = "start_unconfirmed"
+    error = "Run acknowledgement timed out. Check task status before resubmitting."
+    pid = None
+    try:
+        with socket.create_connection(("127.0.0.1", control["port"]), timeout=5) as sock:
+            _send(sock, {"token": control["auth"], "request": request})
+            ack = _receive(sock)
+        if not ack["ok"]:
+            return ack
+    except (OSError, ValueError, KeyError):
+        if _read(_intent_path(task_ref)).get("id") != request_id:
+            display = classify_task_status(task_ref, load_state(task_ref))
+            return {**_base_result(task_ref, detach=False), "ok": False, "outcome": outcome,
+                    "state": display["state"], "error": "Run submission could not be confirmed. Check task status."}
+
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    try:
+        while True:
+            current = _read(_intent_path(task_ref))
+            result = _read(_result_path(task_ref, request_id))
+            pid = result.get("pid") or _live_supervisor(task_ref)
+            if result.get("id") == request_id and current.get("phase") != "stopping":
+                response = dict(result["response"])
+                ok = response["ok"]
+                if detach and ok:
+                    response["outcome"] = "finished_immediately"
+                return {**_base_result(task_ref, detach=detach and ok, pid=pid), **response}
+            if current.get("id") != request_id:
+                break
+            if detach and pid is not None and _confirmed_worker(task_ref, pid):
+                return {**_base_result(task_ref, detach=True, pid=pid), "ok": True, "outcome": "started", "state": "running"}
+            if detach and time.monotonic() >= deadline:
+                break
+            if not daemon_status()["running"]:
+                error = "The run daemon exited. Restart it to reconcile the task."
+                break
+            time.sleep(0.075)
+    except KeyboardInterrupt:
+        outcome, error = "client_disconnected", "Client disconnected. The run daemon still owns the request."
+
+    display = classify_task_status(task_ref, load_state(task_ref))
+    return {
+        **_base_result(task_ref, detach=False, pid=pid), "ok": False, "outcome": outcome,
+        "state": display["state"], "error": error, "next_action": display["next_action"],
+    }
+
+
+def launch_detached_run(
+    task_ref: TaskRef,
+    *,
+    via: str = "auto",
+    max_parallel: int = 3,
+    runner_bins: dict[str, str] | None = None,
+    grant_round: bool = False,
+    clear_blocker: bool = False,
+    wait_seconds: float = 8.0,
+    hc_bin: str | None = None,
+    herdr_bin: str | None = None,
+) -> dict[str, Any]:
+    if via not in ("auto", "hc", None):
+        raise RunweldError("bad-via", f"execution backend {via!r} is obsolete", "run without --via using local hc")
+    return run_supervised(
+        task_ref, detach=True, max_parallel=max_parallel, runner_bins=runner_bins,
+        grant_round=grant_round, clear_blocker=clear_blocker, wait_seconds=wait_seconds, hc_bin=hc_bin,
+    )
+
+
+def stop_supervised(task_ref: TaskRef) -> dict[str, Any]:
+    with _control(task_ref):
+        return _stop_locked(task_ref)
+
+
+def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
+    intent = _read(_intent_path(task_ref))
+    requested = intent.get("phase") in ("queued", "running", "stopping")
+    if requested:
+        _write(_intent_path(task_ref), {**intent, "phase": "stopping"})
+    pid = _live_supervisor(task_ref)
+    st = load_state(task_ref)
+    previous = read_run_status(task_ref, state=st)
+    previous_record = read_run_status_record(task_ref)
+    lease = db.get_task_lease(task_ref.pk)
+    dead_lease = lease if lease and not db.attempt_process_alive(lease) else None
+    inspection = pending_run_inspection(task_ref, st, previous_record, db.list_attempts(task_ref.pk), dead_lease)
+    if inspection and inspection != previous_record.get("inspection") and (dead_lease or inspection["legacy_attempt_ids"]):
+        write_run_status(task_ref, {**previous, "inspection": inspection}, state=st)
+    terminals = _request_worker_stops(task_ref)
+    if pid is not None and (lease is None or lease["owner_pid"] != pid) and _live_supervisor(task_ref) == pid:
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
+    result = db.stop_task_processes(task_ref.pk, on_herdr_stop=hc_stop_terminal)
+    terminals.update(_request_worker_stops(task_ref))
+    deadline = time.monotonic() + 2
+    while True:
+        pending = {p for path in terminals if (p := _live_pid(_read(path))) is not None}
+        if (driver := _live_supervisor(task_ref)) is not None:
+            pending.add(driver)
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    result["still_alive"] = sorted(set(result["still_alive"]) | pending)
+    if result["still_alive"]:
+        record_run_failure(task_ref, previous.get("step") or st["stage"],
+                           f"Stop is pending for process(es) {result['still_alive']}",
+                           next_action=f"runweld stop {task_ref.task_id}", state=st)
+    elif requested or terminals or pid is not None or result["stopped"] or previous.get("outcome") == "running":
+        final_st = load_state(task_ref)
+        stop_state = final_st if final_st["stage"] == st["stage"] else st
+        inspection = run_inspection(task_ref, stop_state, {**previous_record, "inspection": inspection})
+        write_run_status(task_ref, {
+            "outcome": "stopped", "step": previous.get("step") or st["stage"], "inspection": inspection,
+        }, state=stop_state)
+        result["stopped"] = True
+        if requested:
+            _write(_result_path(task_ref, intent["id"]), {"id": intent["id"], "response": {
+                "ok": False, "outcome": "stopped", "state": "idle", "reason": "Stopped by user",
+            }})
+            _write(_intent_path(task_ref), {**intent, "phase": "done"})
+    return result
+
+
+def _request_worker_stops(task_ref: TaskRef) -> set[Path]:
+    attempts = [a for a in db.list_attempts(task_ref.pk) if a["status"] == "running" and a.get("assignment_json")]
+    if not attempts:
+        return set()
+    from runweld.engine.worker import request_worker_stop, worker_result_path
+
+    return {worker_result_path(task_ref, a["id"]).with_name("ready.json") for a in attempts
+            if request_worker_stop(task_ref, a["id"])}
+
+
+def _launch_driver(task_ref: TaskRef, st: dict[str, Any], intent: dict[str, Any], env: dict[str, str]) -> subprocess.Popen[bytes]:
+    env = {**env, "RUNWELD_STATE_DIR": str(state_dir()), "RUNWELD_SUPERVISOR_REQUEST": intent["id"]}
+    env.pop("RUNWELD_HERDR_TERMINAL", None)
+    if intent.get("hc_bin"):
+        env["RUNWELD_HC_BIN"] = intent["hc_bin"]
+    log_path = run_log_path(task_ref)
+    log_path.parent.mkdir(exist_ok=True)
+    tree = task_worktree_path(task_ref, st)
+    parent, child = socket.socketpair()
+    with parent, child, log_path.open("ab") as log:
+        proc = subprocess.Popen(
+            [*_PYTHON_ENTRY, "run", str(child.fileno())], cwd=tree if tree.is_dir() else task_ref.project.checkout,
+            env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=(child.fileno(),), start_new_session=True,
+        )
+        token = db.process_start_token(proc.pid)
+        if not token:
+            raise RunweldError("supervisor-start-failed", "The Engine driver could not be identified")
+        _write(task_ref.task_dir / ".supervisor.json", {"pid": proc.pid, "token": token})
+        _send(parent, intent)
+    return proc
+
+
+def _recovery_progress(task_ref: TaskRef, st: dict[str, Any]) -> str:
+    from runweld.engine.worker import worker_result_path
+
+    attempts = [
+        [a["id"], a["status"], a.get("applied_at"), a.get("worker_pid"),
+         bool(a.get("assignment_json")) and worker_result_path(task_ref, a["id"]).is_file()]
+        for a in db.list_attempts(task_ref.pk)
+    ]
+    return sha256_text(json.dumps([st["stage"], (st.get("alloc") or {}).get("setup_done"), attempts]))
+
+
+def _reconcile(
+    task_ref: TaskRef, st: dict[str, Any], forwarded: dict[tuple[int, str], dict[str, str]],
+    children: dict[int, subprocess.Popen[bytes]],
+) -> None:
+    intent_path = _intent_path(task_ref)
+    if not intent_path.is_file():
+        return
+    with _control(task_ref, blocking=False):
+        intent = _read(intent_path)
+        phase = intent.get("phase")
+        if phase not in ("queued", "running") or not _owns_intent(task_ref, intent):
+            return
+        result_path = _result_path(task_ref, intent["id"])
+        saved = _read(result_path)
+        paused = saved.get("id") == intent["id"] and (saved.get("response") or {}).get("outcome") == "paused"
+        # The receipt ends this request even when later task history supersedes its display status.
+        runtime = read_run_status_record(task_ref)
+        outcome = runtime.get("outcome") if runtime.get("request_id") == intent["id"] else None
+        if outcome == "waiting_human":
+            recover_waiting_notice(task_ref, runtime)
+        if saved.get("id") == intent["id"] and not paused:
+            forwarded.pop((task_ref.pk, intent["id"]), None)
+            _write(intent_path, {**intent, "phase": "done"})
+            return
+        if _live_supervisor(task_ref) is not None:
+            return
+        paused_driver = paused or (outcome == "paused" and runtime.get("pid") == _read(task_ref.task_dir / ".supervisor.json").get("pid"))
+        progress = _recovery_progress(task_ref, st)
+        faults = intent.get("faults", 0) + 1 if intent.get("progress") == progress and not paused_driver else 0
+        if st["status"] != "active" or outcome in ("failed", "waiting_human", "stopped"):
+            from runweld.engine.status import classify_task_status
+
+            view = classify_task_status(task_ref, st)
+            result = {"ok": outcome == "waiting_human" or st["status"] in ("merged", "completed"),
+                      "outcome": outcome or st["status"], "state": view["state"], "reason": view["reason"],
+                      "error": view.get("error"), "next_action": view["next_action"]}
+        elif faults <= 1:
+            restarting = intent["starts"] > 0
+            if restarting and not paused_driver:
+                queue_run_notice(task_ref, "recovering", "The Engine driver exited. Reconciling saved and live work.",
+                                 f"runweld task status {task_ref.task_id}", request_id=intent["id"])
+            updated = {**intent, "phase": "running", "starts": intent["starts"] + 1, "progress": progress, "faults": faults}
+            try:
+                with _dispatch_control(shared=True):
+                    if not _read(_daemon_record()).get("accepting", True):
+                        return
+                    if paused:
+                        result_path.unlink(missing_ok=True)
+                    _write(intent_path, updated)
+                    if restarting:
+                        updated = {**updated, "grant_round": False, "clear_blocker": False}
+                    env = forwarded.pop((task_ref.pk, intent["id"]), None) or _runtime_env()
+                    child = _launch_driver(task_ref, st, updated, env)
+            except (OSError, RunweldError) as exc:
+                failure = record_run_failure(task_ref, st["stage"], str(exc), state=st)
+                result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
+            else:
+                children[child.pid] = child
+                return
+        else:
+            failure = record_run_failure(
+                task_ref, st["stage"], "The Engine driver repeatedly exited without recovery progress", state=st,
+            )
+            result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
+        _write(result_path, {"id": intent["id"], "response": result})
+        _write(intent_path, {**intent, "phase": "done"})
+
+
+def _deliver_notices(task_ref: TaskRef) -> None:
+    runtime = read_run_status_record(task_ref)
+    if runtime.get("outcome") == "failed":
+        queue_run_notice(task_ref, "blocked", runtime["error"], runtime["next_action"], request_id=runtime.get("request_id"))
+    recover_waiting_notice(task_ref, runtime)
+    for path in (task_ref.task_dir / ".run-notifications").glob("*.json"):
+        notice = _read(path)
+        if not notice or notice.get("delivered") or notice.get("next_at", 0) > time.time():
+            continue
+        delivered = notify_herdr(notice["title"], notice["body"], sound="request")
+        tries = notice.get("tries", 0) + 1
+        _write(path, {**notice, "delivered": delivered, "tries": tries, "next_at": time.time() + min(300, 2 ** min(tries, 9))})
+
+
+def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
+    from runweld.engine.worker import cleanup_applied_worker, expire_abandoned_worker_requests
+
+    candidates = []
+    for tref, _st in db.list_tasks():
+        attempts = db.list_attempts(tref.pk)
+        expire_abandoned_worker_requests(tref, attempts)
+        candidates.extend(
+            (attempt["id"], tref) for attempt in attempts
+            if (attempt["status"] in ("failed", "stopped") or attempt["status"] == "done" and attempt.get("applied_at"))
+            and attempt["provider"] != "shell"
+            and attempt["id"] not in cleaned
+        )
+    if not candidates:
+        return
+
+    candidates.sort()
+    # Cap each sweep so new attempt IDs cannot delay a retry.
+    ceiling = cursor[1] if len(cursor) > 1 else 0
+    remaining = [item for item in candidates if cursor[0] < item[0] <= ceiling]
+    if not remaining:
+        cursor[:] = [0, candidates[-1][0]]
+        remaining = candidates
+    for attempt_id, tref in remaining[:2]:
+        cursor[0] = attempt_id
+        try:
+            if cleanup_applied_worker(tref, attempt_id):
+                cleaned.add(attempt_id)
+        except (OSError, RunweldError, ValueError):
+            continue
+
+
+def _notice_pass() -> None:
+    for tref, _st in db.list_tasks():
+        try:
+            _deliver_notices(tref)
+        except (OSError, RunweldError, ValueError):
+            continue
+
+
+def _stop_pass() -> None:
+    for tref, _st in db.list_tasks():
+        if _read(_intent_path(tref)).get("phase") != "stopping":
+            continue
+        try:
+            with _control(tref, blocking=False):
+                if _read(_intent_path(tref)).get("phase") == "stopping":
+                    _stop_locked(tref)
+        except (OSError, RunweldError, ValueError):
+            continue
+
+
+def _serve_daemon() -> None:
+    root = state_dir()
+    with (root / "run-daemon.lock").open("a") as lock, socket.socket(socket.AF_INET) as server:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        stopping = False
+
+        def stop(_signal: int, _frame: Any) -> None:
+            nonlocal stopping
+            stopping = True
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        server.bind(("127.0.0.1", 0))
+        server.listen(16)
+        server.settimeout(0.25)
+        token = secrets.token_hex(32)
+        meta = _daemon_record()
+        _save_daemon_binaries()
+        _write(meta, {"pid": os.getpid(), "token": db.process_start_token(os.getpid()),
+                      "port": server.getsockname()[1], "auth": token})
+        forwarded: dict[tuple[int, str], dict[str, str]] = {}
+        children: dict[int, subprocess.Popen[bytes]] = {}
+        cleaned: set[int] = set()
+        cursor = [0]
+        notices = cleanup = stops = None
+        next_maintenance = 0.0
+        try:
+            while not stopping and meta.is_file():
+                try:
+                    client, _addr = server.accept()
+                except TimeoutError:
+                    pass
+                else:
+                    with client:
+                        client.settimeout(2)
+                        try:
+                            message = _receive(client)
+                            if not stopping and secrets.compare_digest(message.get("token", ""), token):
+                                request = message["request"]
+                                tref = resolve_task_ref(project_slug=request["project"], task_id=request["task_id"])
+                                _send(client, _submit(tref, request, forwarded))
+                        except (OSError, ValueError, KeyError, TypeError, RecursionError, RunweldError):
+                            pass
+                if stopping:
+                    break
+                children = {pid: child for pid, child in children.items() if child.poll() is None}
+                maintain = time.monotonic() >= next_maintenance
+                if maintain:
+                    next_maintenance = time.monotonic() + 3
+                    if notices is None or not notices.is_alive():
+                        notices = threading.Thread(target=_notice_pass, daemon=True)
+                        notices.start()
+                    if cleanup is None or not cleanup.is_alive():
+                        cleanup = threading.Thread(target=_cleanup_pass, args=(cleaned, cursor), daemon=True)
+                        cleanup.start()
+                    if stops is None or not stops.is_alive():
+                        stops = threading.Thread(target=_stop_pass, daemon=True)
+                        stops.start()
+                for tref, st in db.list_tasks():
+                    if not tref.task_dir.is_dir():
+                        continue
+                    if stopping or not _read(meta).get("accepting", True):
+                        break
+                    try:
+                        _reconcile(tref, st, forwarded, children)
+                    except BlockingIOError:
+                        continue
+                    except Exception:
+                        traceback.print_exc()
+        finally:
+            meta.unlink(missing_ok=True)
+
+
+def shell_check_result(attempt: dict[str, Any], *, cmd: str, head: str) -> dict[str, Any]:
+    try:
+        result = json.loads(attempt["result_json"] or "{}")
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) and result.get("head") == head and result.get("cmd") == cmd else {}
+
+
+def require_shell_check_head(cwd: Path, head: str, *, required: bool) -> None:
+    if head_sha(cwd) != head:
+        raise RunweldError("check-head-changed", f"Worktree HEAD no longer matches check revision {head[:12]}")
+    if required:
+        require_clean_tree(cwd)
+
+
+def _check_input_stamp(cwd: Path) -> dict[Path, tuple[int, int, int, int]]:
+    def index_paths(*flags: str) -> list[str]:
+        result = subprocess.run(["git", "ls-files", "-z", *flags], cwd=cwd, capture_output=True)
+        if result.returncode:
+            raise RunweldError("git-error", os.fsdecode(result.stderr).strip())
+        return os.fsdecode(result.stdout).split("\0")
+
+    tracked = index_paths("--cached")
+    ignored = set(index_paths("--others", "--ignored", "--exclude-standard", "--directory"))
+    paths = {cwd / path for path in tracked if path}
+    # Directory timestamps also catch transient untracked inputs removed before the end.
+    for root, dirs, _ in os.walk(cwd):
+        directory = Path(root)
+        paths.add(directory)
+        dirs[:] = [
+            name for name in dirs
+            if name != ".git" and f"{(directory / name).relative_to(cwd).as_posix()}/" not in ignored
+        ]
+    stamp = {}
+    for path in paths:
+        try:
+            stat = path.lstat()
+        except FileNotFoundError:
+            continue
+        stamp[path] = (stat.st_ino, stat.st_mode, stat.st_mtime_ns, stat.st_ctime_ns)
+    return stamp
+
+
+def apply_shell_check(
+    task_ref: TaskRef, attempt: dict[str, Any], *, cwd: Path, cycle_id: int,
+    cmd: str, head: str, log_path: Path,
+) -> None:
+    from runweld.engine.results import recovery_error, run_commands
+
+    with db.transaction() as conn:
+        row = conn.execute(
+            "SELECT * FROM task_attempts WHERE task_pk = ? AND id = ? AND provider = 'shell'",
+            (task_ref.pk, attempt["id"]),
+        ).fetchone()
+        if row is None:
+            raise recovery_error(attempt, "the saved check no longer exists")
+        saved = dict(row)
+        state = load_state(task_ref)
+        cycles = state["review"]["cycles"]
+        if state["stage"] != "review" or not cycles or cycles[-1]["id"] != cycle_id:
+            raise recovery_error(saved, "the review cycle changed")
+        if task_worktree_path(task_ref, state).resolve() != cwd.resolve():
+            raise recovery_error(saved, "the check worktree changed")
+        require_on_branch(cwd, state["branch"])
+        required = cmd in (state["run"]["checks"].get("required") or [])
+        result = shell_check_result(saved, cmd=cmd, head=head)
+        if saved["status"] not in ("done", "failed") or type(result.get("exit_code")) is not int:
+            raise recovery_error(saved, "the check has no confirmed exit result")
+        if required and result.get("clean") is not True:
+            raise recovery_error(saved, "the check has no evidence it ran on clean inputs")
+        require_shell_check_head(cwd, head, required=required)
+        if saved["applied_at"]:
+            return
+        run_commands(task_ref, [[
+            "review", "checks", "record", task_ref.task_id, "--cmd", cmd,
+            "--exit", str(result["exit_code"]), "--head", head, "--log", str(log_path),
+        ]])
+        require_shell_check_head(cwd, head, required=required)
+        conn.execute("UPDATE task_attempts SET applied_at = ? WHERE id = ?", (utc_now(), saved["id"]))
+
+
+async def run_shell_check(
+    task_ref: TaskRef, attempt: dict[str, Any], *, cwd: Path, env: dict[str, str], log_path: Path,
+    cmd: str, head: str, launch: bool, cancel: asyncio.Event, supervised: bool,
+) -> dict[str, Any]:
+    attempt_id = attempt["id"]
+    process = None
+    deadline = time.monotonic() + 5
+    if launch and not cancel.is_set():
+        try:
+            with dispatch_permit(task_ref) if supervised else nullcontext(), log_path.open("ab") as log:
+                target = []
+                if supervised:
+                    target = [task_ref.project.key, task_ref.task_id]
+                    env = {**env, "RUNWELD_SUPERVISOR_REQUEST": os.environ["RUNWELD_SUPERVISOR_REQUEST"]}
+                process = await asyncio.create_subprocess_exec(
+                    *_PYTHON_ENTRY, "check", str(attempt_id), cmd, head, *target,
+                    cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                )
+        except DaemonPaused:
+            defer_unstarted_dispatch(attempt_id)
+            raise
+    while not cancel.is_set():
+        current = next((a for a in db.list_attempts(task_ref.pk) if a["id"] == attempt_id), None)
+        if current is None:
+            break
+        attempt = current
+        if is_unstarted_dispatch(current):
+            raise DaemonPaused
+        if current["status"] != "running":
+            result = shell_check_result(current, cmd=cmd, head=head)
+            if current["status"] in ("done", "failed") and type(result.get("exit_code")) is int:
+                return current
+            break
+        if not current["worker_start_token"] or not db.pgid_matches(
+            current["worker_pgid"], current["worker_pid"], current["worker_start_token"],
+        ):
+            if time.monotonic() >= deadline or (process is not None and process.returncode is not None):
+                break
+        await asyncio.sleep(0.1)
+    if cancel.is_set():
+        if process is not None:
+            await terminate_process_group(process)
+        elif attempt["worker_start_token"] and db.pgid_matches(
+            attempt["worker_pgid"], attempt["worker_pid"], attempt["worker_start_token"],
+        ):
+            with suppress(ProcessLookupError):
+                os.killpg(attempt["worker_pgid"], signal.SIGTERM)
+        raise asyncio.CancelledError
+    detail = attempt.get("error") or "no confirmed exit result"
+    raise RunweldError("check-outcome-unknown", f"Check #{attempt_id} ({cmd} at {head[:12]}): {detail}", f"inspect {log_path}")
+
+
+def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | None) -> None:
+    pid = os.getpid()
+    token = db.process_start_token(pid)
+    with db.transaction() as conn:
+        reserved = conn.execute(
+            """SELECT a.task_pk FROM task_attempts a JOIN task_leases l ON l.task_pk = a.task_pk
+               WHERE a.id = ? AND a.status = 'running' AND a.provider = 'shell'
+               AND a.worker_pid IS NULL AND a.owner_pid = l.owner_pid AND a.owner_start_token = l.owner_start_token""",
+            (attempt_id,),
+        ).fetchone()
+        if not token or reserved is None or (task_ref is not None and reserved["task_pk"] != task_ref.pk):
+            return
+        conn.execute(
+            "UPDATE task_attempts SET worker_pid = ?, worker_pgid = ?, worker_start_token = ? WHERE id = ?",
+            (pid, os.getpgrp(), token, attempt_id),
+        )
+    timed_out = False
+    try:
+        cwd = Path.cwd()
+        state = db.load_task_state(reserved["task_pk"])
+        required = cmd in (state["run"]["checks"].get("required") or [])
+        require_on_branch(cwd, state["branch"])
+        require_shell_check_head(cwd, head, required=required)
+        before = _check_input_stamp(cwd) if required else None
+        with dispatch_permit(task_ref) if task_ref is not None else nullcontext():
+            process = subprocess.Popen(cmd, shell=True)
+        with process:
+            try:
+                code = process.wait(timeout=600)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                code, timed_out = 124, True
+                print("Check timed out", flush=True)
+        require_on_branch(cwd, state["branch"])
+        require_shell_check_head(cwd, head, required=required)
+        if required and _check_input_stamp(cwd) != before:
+            raise RunweldError("check-input-changed", "Worktree inputs changed while the required check was running")
+        db.finish_attempt(
+            attempt_id, status="done" if code == 0 else "failed", summary=f"exit {code}: {cmd}",
+            result_json={"cmd": cmd, "head": head, "exit_code": code, "clean": required},
+        )
+    except DaemonPaused:
+        defer_unstarted_dispatch(attempt_id)
+    except (OSError, RunweldError) as exc:
+        print(str(exc), flush=True)
+        invalidated = isinstance(exc, RunweldError) and exc.code in {
+            "dirty-tree", "wrong-branch", "check-input-changed", "check-head-changed",
+        }
+        db.finish_attempt(
+            attempt_id, status="failed", error=str(exc),
+            result_json={"cmd": cmd, "head": head, "invalidated": True} if invalidated else None,
+        )
+    finally:
+        if timed_out:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+
+
+async def _drive(task_ref: TaskRef, request: dict[str, Any]) -> dict[str, Any]:
+    from runweld.engine.runner import TaskOrchestrator
+
+    orch = TaskOrchestrator(
+        owner_kind="supervisor", binary_overrides=request["runner_bins"], max_parallel_phases=request["max_parallel"],
+    )
+    cancel = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, cancel.set)
+
+    def log_event(event: dict[str, Any]) -> None:
+        att = event.get("attempt")
+        if att and event["type"] in ("attempt.started", "attempt.finished"):
+            print(f"{event['at']} {event['type']} #{att['id']} {att['stage']}/{att['subkey']} "
+                  f"[{att['status']}] {att.get('error') or att.get('summary') or ''}", flush=True)
+
+    orch.subscribe(log_event)
+    return await orch.drive_task(
+        task_ref, cancel_event=cancel, grant_round=request["grant_round"], clear_blocker=request["clear_blocker"],
+    )
+
+
+def _main() -> None:
+    mode = sys.argv[1]
+    if mode == "daemon":
+        _serve_daemon()
+        return
+    if mode == "check":
+        task_ref = resolve_task_ref(project_slug=sys.argv[5], task_id=sys.argv[6]) if len(sys.argv) > 5 else None
+        _shell_check_main(int(sys.argv[2]), sys.argv[3], sys.argv[4], task_ref)
+        return
+    with socket.socket(fileno=int(sys.argv[2])) as client:
+        with client.makefile("rb") as handle:
+            line = handle.readline()
+        if not line:
+            return
+        request = json.loads(line)
+
+    task_ref = resolve_task_ref(project_slug=request["project"], task_id=request["task_id"])
+    if not _owns_intent(task_ref, request) or request["id"] != os.environ.get("RUNWELD_SUPERVISOR_REQUEST"):
+        return
+    try:
+        result = asyncio.run(_drive(task_ref, request))
+        if result["outcome"] == "already_running":
+            result.update(state="running", error="A live Engine or worker owns this task/worktree. Inspect it before starting another run.")
+    except Exception as exc:
+        traceback.print_exc()
+        step = read_run_status(task_ref).get("step") or load_state(task_ref)["stage"]
+        failure = record_run_failure(task_ref, step, str(exc))
+        result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
+    _write(_result_path(task_ref, request["id"]), {"id": request["id"], "pid": os.getpid(), "response": result})

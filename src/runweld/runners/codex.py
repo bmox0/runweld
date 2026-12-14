@@ -35,9 +35,11 @@ def codex_args(req: RunRequest, *, last_file: Path, effort: str | None) -> list[
     else:
         sandbox = "workspace-write"
     if req.resume_session:
-        args = ["exec", "resume", "--json", "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
+        args = ["-a", "never", "exec", "resume", "--json", "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
     else:
-        args = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--color", "never", "-C", str(req.cwd), "-s", sandbox]
+        args = ["-a", "never", "exec", "--json", "--skip-git-repo-check", "--color", "never", "-C", str(req.cwd), "-s", sandbox]
+        if not req.persist_session:
+            args.append("--ephemeral")
     if sandbox == "workspace-write":
         args.extend(["-c", "sandbox_workspace_write.network_access=true"])
         if req.add_dirs:
@@ -48,7 +50,7 @@ def codex_args(req: RunRequest, *, last_file: Path, effort: str | None) -> list[
         args.extend(["-c", f'model_reasoning_effort="{effort}"'])
     args.extend(["-o", str(last_file)])
     if req.resume_session:
-        args.append(req.resume_session)
+        args.extend(["--", req.resume_session])
     args.append("-")
     return args
 
@@ -117,7 +119,7 @@ class CodexRunner(BaseRunner):
     binary = "codex"
     capabilities = RunnerCapabilities(
         efforts=("low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
-        supports_resume=False,
+        supports_resume=True,
         supports_readonly=True,
     )
 

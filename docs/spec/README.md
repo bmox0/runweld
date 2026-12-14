@@ -1,7 +1,7 @@
 # Product Specification
 
-- [build](build.md) (12 rules) — Autonomous and guided execution of an approved plan through phases, review, judge, rounds, and human gate.
-- [distribution](distribution.md) (7 rules) — CLI installation, updates, factory repositories, project onboarding, and built-in help.
+- [build](build.md) (18 rules) — Autonomous and guided execution of an approved plan through phases, review, judge, rounds, and human gate.
+- [distribution](distribution.md) (8 rules) — CLI installation, updates, factory repositories, project onboarding, and built-in help.
 - [finish](finish.md) (4 rules) — Integrating an accepted task branch into the target branch and cleaning up task resources.
 - [land](land.md) (3 rules) — Rewriting a judged task branch into clean, reviewable commits before the human gate.
 - [planning](planning.md) (3 rules) — Discovery, bug reproduction, optional prototyping, and plan approval before execution.

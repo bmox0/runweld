@@ -44,3 +44,13 @@ Done: Close one task as `completed` at `prototype` and another as `cancelled` at
 `runweld help [PATH...]` and `runweld <PATH...> --help` produce identical help across all 25 top-level commands (16 base commands and 9 ordered stages), alongside `runweld help agents`, `runweld help guide <topic>`, and `runweld help role <name>`. Unknown command paths return a structured usage error naming the valid parent help command.
 Why: Both humans and fresh agents need authoritative, discoverable command syntax and workflow guides directly from the installed binary.
 Done: Compare `runweld help plan approve` with `runweld plan approve --help`, verify `runweld help agents` and every referenced `runweld help guide <topic>` resolve cleanly, and confirm unknown paths return exit code 2 with a recovery hint.
+
+## execution-host
+
+Runweld requires a running local herdr-core (`hc`) for autonomous execution. Both foreground and detached requests use it. A missing or unreachable host produces an actionable error before dispatch. There is no fallback to native Herdr panes or direct execution.
+
+One persistent local Runweld daemon per `RUNWELD_STATE_DIR` holds an exclusive `flock` independently of the UI. `runweld daemon start|stop|status` manages its lifecycle. Any autonomous request starts it when needed and records authorized run intent before dispatch. Stopping or restarting the daemon leaves live `hc` agents running.
+Why: Operators need the same supervision and recovery guarantees for every launch.
+Done: With only `herdr` available, request a run. Verify the CLI explains the missing dependency, starts no provider and leaves the task resumable.
+Done: Upgrade with a live 10.x worker. Verify no second worker starts and the original task and its evidence survive.
+Done: Submit concurrent autonomous requests with the daemon stopped. Verify one daemon starts for the state directory, reports through `daemon status --json`, and dispatches each task only after recording its intent. Stop the UI and then the daemon. Confirm the live `hc` agents survive both stops.

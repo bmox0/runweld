@@ -19,4 +19,4 @@ runweld human-gate page write [TASK_ID] --guide-file <path> [--message "<merge/P
 runweld human-gate page show [TASK_ID]
 ```
 
-In autonomous runs (`runweld run`), the `lander` role produces the guide Markdown and merge message automatically, and the engine publishes `<task>/guide.md` once `judge land verify` passes.
+In autonomous runs (`runweld run`), the `lander` drafts the guide and merge message. The Engine records the landing and publishes `<task>/guide.md` after tree verification passes.
