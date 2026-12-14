@@ -1,13 +1,13 @@
 ---
 name: prototype
-description: Build a throwaway prototype to answer a design question before spec and plan — how something looks, behaves, or models state. Offered after grill; the human decides.
+description: Build a throwaway prototype to answer a design question before spec and plan — how something looks, behaves, or models state. Offered after clarify; the human decides.
 ---
 
 # Prototype
 
 Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
 
-After grill, offer a throwaway prototype in one line: an HTML file, an in-app variant with real data, or a small logic script. The human chooses a shape or skips prototyping.
+After clarify, offer a throwaway prototype in one line: an HTML file, an in-app variant with real data, or a small logic script. The human chooses a shape or skips prototyping.
 
 ## Shapes
 

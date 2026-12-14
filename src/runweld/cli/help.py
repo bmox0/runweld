@@ -37,14 +37,14 @@ Base commands (16):
   stop         Safely stop a running task execution without cancelling the task
   tools        Probe, inspect models, and test installed CLI runners (`check`, `models <provider>`, `test <provider>`)
   skills       Install, inspect, or remove the global `/runweld` agent skill (`install`, `status`, `uninstall`)
-  approve      Approve the current stage checkpoint (`grill|prototype|spec|plan|human-gate`) with durable handoff
-  skip         Skip an optional discovery stage (`grill` feature or `prototype`)
+  approve      Approve the current stage checkpoint (`clarify|prototype|spec|plan|human-gate`) with durable handoff
+  skip         Skip an optional discovery stage (`clarify` feature or `prototype`)
   handoff      Write durable `<task>/handoff.md` from task state (or custom `--text`/`--file`)
   prune        Prune expired ephemeral task files (`briefs/` and `logs/`)
   update       Update the installed Runweld CLI to the latest stable release (restarts running UI daemon)
 
 Workflow stages (9, strictly ordered by State Machine):
-  grill        Stage 1: feature interview (`start|save|done --by --words|skip --by --words|guide`) or bug repro (`bug start|save|done --by --words|guide`)
+  clarify      Stage 1: feature interview (`start|save|done --by --words|skip --by --words|guide`) or bug repro (`bug start|save|done --by --words|guide`)
   prototype    Stage 2: optional prototype (`start|save|done --by --words|skip --by --words|guide`)
   spec         Stage 3: OpenSpec *what & why* (`list|show|start|check|approve|apply|guide`)
   plan         Stage 4: implementation plan *how* (`start|compile|review|approve|base|guide`)
@@ -99,7 +99,7 @@ AGENT_HELP = """# Runweld Agent Guide
 4. Stages are strictly enforced in order:
    {stages}
 5. Separation of concerns:
-   - `grill` & `prototype` are led directly in your native AI client via `/runweld`, persisting every settled Q&A, result, artifact, and decision into Runweld (`grill save --question "..." --answer "..." --result "..."`, `prototype save ...`, `runweld handoff`).
+   - `clarify` & `prototype` are led directly in your native AI client via `/runweld`, persisting every settled Q&A, result, artifact, and decision into Runweld (`clarify save --question "..." --answer "..." --result "..."`, `prototype save ...`, `runweld handoff`).
    - `spec` defines **what & why** (`spec.md` -> `docs/spec/`).
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for nonmanual Done cases (on normal gate).
@@ -107,7 +107,7 @@ AGENT_HELP = """# Runweld Agent Guide
    - Use `runweld approve <TASK_ID> --by "<Human>" --words "<words>" --detach` (or `runweld run <TASK_ID> --detach`) so the Runweld Engine drives `spec`, `plan`, and `build -> review -> judge -> land` autonomously in Herdr until the next human checkpoint. Stop safely at any time with `runweld stop <TASK_ID>`.
    - Heavy implementation, review, verify, and judge work runs in isolated role contexts using the approved executors.
    - Any task can be resumed from a fresh client or session at any stage with `runweld next <id> --details --json` (all Q&A, decisions, notes, and `handoff.md` live durably in Runweld).
-7. Human checkpoints: `project onboard`, `grill` / `grill bug` (completing via `done`/`approve` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done`/`approve` or `skip` requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
+7. Human checkpoints: `project onboard`, `clarify` / `clarify bug` (completing via `done`/`approve` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done`/`approve` or `skip` requires `--by` and `--words`), `spec approve`, `plan approve`, `judge answer` (if asked), `human-gate accept`.
 8. Ephemeral files (`briefs/`, `logs/`) are retained after finish for UI inspection and retro, then pruned after `[cleanup].retention_days` (default 30) or manually via `runweld prune [--days N] [--dry-run]`.
 9. Available guides (`runweld help guide <topic>`): {guides}
 10. Available roles (`runweld help role <name>`): {roles}

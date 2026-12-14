@@ -137,7 +137,7 @@ with tempfile.TemporaryDirectory() as td:
             ).stdout
         )
         tdir_a = Path(a["task_dir"])
-        run_cli(["grill", "skip", "feat-spec", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "feat-spec", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "feat-spec", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["spec", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "spec.md").write_text("# Spec\n\n## Why\nИсходный текст.\n\n## Spec\nnone\n", encoding="utf-8")
@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory() as td:
             ).stdout
         )
         tdir_b = Path(b["task_dir"])
-        run_cli(["grill", "skip", "feat-build", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "feat-build", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "feat-build", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["spec", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "spec.md").write_bytes((tdir_a / "spec.md").read_bytes())
@@ -1041,11 +1041,11 @@ assert.deepEqual(failures, []);
         assert review_task["next_actions"][0]["summary"] == "The task's workflow records are incomplete."
         manifest.write_bytes(manifest_bytes)
 
-        for stage in ("grill", "prototype"):
+        for stage in ("clarify", "prototype"):
             tid = f"ask-{stage}"
             run_cli(["task", "start", tid, "--goal", "Open question"], cwd=repo, state_dir=sdir, check=True)
             if stage == "prototype":
-                run_cli(["grill", "skip", tid, "--by", "Oleg", "--words", "skip grill"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["clarify", "skip", tid, "--by", "Oleg", "--words", "skip clarify"], cwd=repo, state_dir=sdir, check=True)
             run_cli([stage, "start", tid], cwd=repo, state_dir=sdir, check=True)
             run_cli([stage, "save", tid, "--question", "Keep this exact question?"], cwd=repo, state_dir=sdir, check=True)
         _, _, questions_body = http_get(f"{base_url}/api/state")
@@ -1053,6 +1053,12 @@ assert.deepEqual(failures, []);
             if t["id"].startswith("ask-"):
                 assert "Keep this exact question?" in t["human_prompt"]
                 assert t["next_command"].startswith(f"runweld {t['stage']} save ")
+                if t["id"] == "ask-clarify":
+                    assert t["stage"] == "clarify" and t["checkpoint"] == "clarify-questions", t
+        _, _, dash_body = http_get(f"{base_url}/")
+        dash_text = dash_body.decode("utf-8")
+        assert "{ id: 'clarify', label: 'Clarify' }" in dash_text
+        assert "grill" not in dash_text.lower()
     finally:
         proc.send_signal(signal.SIGINT)
         rc = proc.wait(timeout=5)

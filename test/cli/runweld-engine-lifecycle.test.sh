@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "src/app.py"], cwd=repo)
     git_run(["commit", "-m", "feat: seed app"], cwd=repo)
 
-    # Fake Codex CLI driving the ENTIRE lifecycle (grill -> spec -> plan -> build -> review(defect) -> fix -> judge(question -> pass) -> land)
+    # Fake Codex CLI driving the ENTIRE lifecycle (clarify -> spec -> plan -> build -> review(defect) -> fix -> judge(question -> pass) -> land)
     fake_codex = write_exec(
         tmp / "fake-codex",
         """#!/usr/bin/env python3
@@ -78,14 +78,14 @@ if slow_marker and "# Implementer Brief" in prompt:
     if not flag.exists():
         time.sleep(float(slow_marker))
 
-if "# Handoff Synthesis" in prompt or "**Current stage:** `grill`" in prompt or "**Current stage:** `prototype`" in prompt:
+if "# Handoff Synthesis" in prompt or "**Current stage:** `clarify`" in prompt or "**Current stage:** `prototype`" in prompt:
     raise RuntimeError(f"Removed/non-LLM prompt must not be invoked: {prompt[:200]}")
 elif "**Current stage:** `spec`" in prompt and tdir is not None:
-    assert "Use Hello <name>" in prompt and "Return empty string" in prompt, f"missing grill Q&A in spec prompt: {prompt[:400]}"
+    assert "Use Hello <name>" in prompt and "Return empty string" in prompt, f"missing clarify Q&A in spec prompt: {prompt[:400]}"
     (tdir / "spec.md").write_text("# Add greet helper\\n\\n## Why\\nGreet users.\\n\\n## Spec\\nnone\\n", encoding="utf-8")
     emit({"reply": "No lasting product rules change.", "stage_action": "ready", "questions": [], "no_spec_changes": True, "settled": "Small utility helper"})
 elif "**Current stage:** `plan`" in prompt and tdir is not None:
-    assert "Use Hello <name>" in prompt and "Return empty string" in prompt, f"missing grill Q&A in plan prompt: {prompt[:400]}"
+    assert "Use Hello <name>" in prompt and "Return empty string" in prompt, f"missing clarify Q&A in plan prompt: {prompt[:400]}"
     (tdir / "plan.md").write_text(
         "# Add greet helper\\n\\nGate: small\\n\\n## Phases\\n\\n"
         "### Phase 1: Greet helper\\nTerritory: src/greet.py\\nWaits: none\\n\\n"
@@ -230,33 +230,33 @@ else:
     rbins = ["--runner-bin", f"codex={fake_codex}"]
 
     # ------------------------------------------------------------------
-    # 1. Pure Human-Decisions-Only Full Lifecycle (Native-Agent Grill + Autonomous Engine)
+    # 1. Pure Human-Decisions-Only Full Lifecycle (Native-Agent Clarify + Autonomous Engine)
     # ------------------------------------------------------------------
-    # Start task cleanly (NO nested LLM on grill!)
+    # Start task cleanly (NO nested LLM on clarify!)
     started = json.loads(
         run_cli(["task", "start", "feat-auto", "--goal", "Add greet helper", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
     )
     tree = Path(started["worktree"])
     tdir = Path(started["task_dir"])
-    assert started["stage"] == "grill", started
+    assert started["stage"] == "clarify", started
 
-    # Engine `drive_task` on grill MUST NOT spawn a nested LLM — returns waiting_human immediately
-    run_grill = json.loads(
+    # Engine `drive_task` on clarify MUST NOT spawn a nested LLM — returns waiting_human immediately
+    run_clarify = json.loads(
         run_cli(["run", "feat-auto", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert run_grill["ok"] and run_grill["outcome"] == "waiting_human" and run_grill["stage"] == "grill", run_grill
-    assert run_grill.get("state") and run_grill.get("reason") and isinstance(run_grill.get("actions"), list), run_grill
+    assert run_clarify["ok"] and run_clarify["outcome"] == "waiting_human" and run_clarify["stage"] == "clarify", run_clarify
+    assert run_clarify.get("state") and run_clarify.get("reason") and isinstance(run_clarify.get("actions"), list), run_clarify
     tref_auto = resolve_task_ref(task_id="feat-auto", cwd=tree)
-    assert db.list_attempts(tref_auto.pk) == [], "grill must NOT spawn a nested LLM"
+    assert db.list_attempts(tref_auto.pk) == [], "clarify must NOT spawn a nested LLM"
 
-    # Simulate native-agent Grill using durable CLI
+    # Simulate native-agent Clarify using durable CLI
     nxt_pending = json.loads(run_cli(["next", "feat-auto", "--details", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
-    assert nxt_pending["stage"] == "grill" and nxt_pending["goal"] == "Add greet helper", nxt_pending
-    assert nxt_pending["context"]["discovery"]["grill"]["status"] == "pending", nxt_pending["context"]
-    assert any("runweld grill start" in (a.get("command") or "") for a in nxt_pending["actions"]), nxt_pending["actions"]
+    assert nxt_pending["stage"] == "clarify" and nxt_pending["goal"] == "Add greet helper", nxt_pending
+    assert nxt_pending["context"]["discovery"]["clarify"]["status"] == "pending", nxt_pending["context"]
+    assert any("runweld clarify start" in (a.get("command") or "") for a in nxt_pending["actions"]), nxt_pending["actions"]
 
-    run_cli(["grill", "start", "feat-auto", "--json"], cwd=tree, state_dir=sdir, check=True)
-    run_cli(["grill", "save", "feat-auto", "--question", "Confirm greeting format?", "--json"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["clarify", "start", "feat-auto", "--json"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["clarify", "save", "feat-auto", "--question", "Confirm greeting format?", "--json"], cwd=tree, state_dir=sdir, check=True)
 
     # Verify canonical status consistency across `task list`, `next`, and `snapshot`
     tlist = json.loads(run_cli(["task", "list", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
@@ -265,10 +265,10 @@ else:
     t_snap = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "feat-auto")
     assert tlist[0]["state"] == nxt["state"] == t_snap["state"] == "waiting", (tlist[0], nxt["state"], t_snap["state"])
 
-    # Session-Switch Resilience: fresh `runweld next --details --json` restores goal + open grill question
+    # Session-Switch Resilience: fresh `runweld next --details --json` restores goal + open clarify question
     nxt_resume = json.loads(run_cli(["next", "feat-auto", "--details", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
     assert nxt_resume["goal"] == "Add greet helper", nxt_resume
-    assert "Confirm greeting format?" in nxt_resume["context"]["discovery"]["grill"]["questions"], nxt_resume["context"]
+    assert "Confirm greeting format?" in nxt_resume["context"]["discovery"]["clarify"]["questions"], nxt_resume["context"]
     for key in ("discovery", "decisions", "notes", "handoff_path", "handoff_summary", "herdr_terminal", "dashboard_url"):
         assert key in nxt_resume["context"], (key, nxt_resume["context"])
 
@@ -276,7 +276,7 @@ else:
     saved_clear = json.loads(
         run_cli(
             [
-                "grill", "save", "feat-auto",
+                "clarify", "save", "feat-auto",
                 "--clear-questions",
                 "--answer", "Use Hello <name>",
                 "--result", "greet(name) returns Hello <name>",
@@ -290,7 +290,7 @@ else:
     saved_oneshot = json.loads(
         run_cli(
             [
-                "grill", "save", "feat-auto",
+                "clarify", "save", "feat-auto",
                 "--question", "Support empty name?",
                 "--answer", "Return empty string",
                 "--json",
@@ -304,11 +304,11 @@ else:
         {"question": "Support empty name?", "answer": "Return empty string"},
     ], saved_oneshot
 
-    # Item #6: structured grill save (--context + --option) -> next --details --json -> --clear-questions preserves context/options in qa & handoff.md
+    # Item #6: structured clarify save (--context + --option) -> next --details --json -> --clear-questions preserves context/options in qa & handoff.md
     saved_struct = json.loads(
         run_cli(
             [
-                "grill", "save", "feat-auto",
+                "clarify", "save", "feat-auto",
                 "--context", "Structured proposal",
                 "--option", "Option A",
                 "--option", "Option B",
@@ -324,12 +324,12 @@ else:
     assert saved_struct["questions"][0]["options"] == ["Option A", "Option B"], saved_struct["questions"][0]
 
     nxt_struct = json.loads(run_cli(["next", "feat-auto", "--details", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
-    assert nxt_struct["stage"] == "grill" and nxt_struct["state"] == "waiting", nxt_struct
+    assert nxt_struct["stage"] == "clarify" and nxt_struct["state"] == "waiting", nxt_struct
 
     saved_clear_struct = json.loads(
         run_cli(
             [
-                "grill", "save", "feat-auto",
+                "clarify", "save", "feat-auto",
                 "--clear-questions",
                 "--answer", "Option A",
                 "--json",
@@ -348,7 +348,7 @@ else:
 
     # Deterministic handoff (ZERO nested LLM call!) and durable resume verification
     ho = json.loads(
-        run_cli(["handoff", "feat-auto", "--summary", "Grill settled", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+        run_cli(["handoff", "feat-auto", "--summary", "Clarify settled", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
     assert ho["ok"] and (tdir / "handoff.md").is_file(), ho
     assert db.list_attempts(tref_auto.pk) == [], "deterministic handoff must NOT spawn an LLM"
@@ -358,17 +358,17 @@ else:
     assert "Confirm greeting format?" in handoff_md and "Use Hello <name>" in handoff_md, handoff_md
     assert "Support empty name?" in handoff_md and "Return empty string" in handoff_md, handoff_md
     assert "Structured proposal" in handoff_md and "Option A" in handoff_md and "Option B" in handoff_md, handoff_md
-    assert "Grill settled" in (nxt_ho["context"].get("handoff_summary") or ""), nxt_ho["context"]
+    assert "Clarify settled" in (nxt_ho["context"].get("handoff_summary") or ""), nxt_ho["context"]
     nxt_brief = json.loads(run_cli(["next", "feat-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
     assert "handoff_md" not in (nxt_brief.get("context") or {}), nxt_brief.get("context")
     assert (nxt_brief.get("context") or {}).get("handoff_path"), nxt_brief.get("context")
 
     # Human confirms discovery -> pauses at prototype choice (deterministic handoff, zero LLM calls)
-    ap_grill = json.loads(
+    ap_clarify = json.loads(
         run_cli(["approve", "feat-auto", "--by", "Oleg", "--words", "confirmed", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert ap_grill["ok"] and ap_grill["stage"] == "prototype", ap_grill
-    assert db.list_attempts(tref_auto.pk) == [], "grill approval must remain deterministic (zero LLM calls)"
+    assert ap_clarify["ok"] and ap_clarify["stage"] == "prototype", ap_clarify
+    assert db.list_attempts(tref_auto.pk) == [], "clarify approval must remain deterministic (zero LLM calls)"
 
     # Engine `drive_task` on prototype MUST NOT spawn a nested LLM either
     run_proto = json.loads(
@@ -482,7 +482,7 @@ else:
         created = json.loads(run_cli(["task", "start", tid, "--goal", f"Goal {tid}", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         tw = Path(created["worktree"])
         td_path = Path(created["task_dir"])
-        run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip"], cwd=tw, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tw, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tw, state_dir=sdir, check=True)
         run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tw, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=tw, state_dir=sdir, check=True)
@@ -774,7 +774,7 @@ if args[:2] == ["notification", "show"]:
     tree_c2 = Path(c2_created["worktree"])
     tdir_c2 = Path(c2_created["task_dir"])
     tref_c2 = resolve_task_ref(task_id="feat-cycle2", cwd=tree_c2)
-    run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_c2, state_dir=sdir, check=True)
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_c2, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_c2, state_dir=sdir, check=True)
     run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree_c2, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_c2, state_dir=sdir, check=True)

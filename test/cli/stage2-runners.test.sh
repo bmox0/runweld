@@ -466,10 +466,10 @@ async def main() -> None:
         orch.subscribe(events.append)
 
         tref, _ = db.get_task(pref.id, "parallel-demo")
-        # drive_task on grill returns waiting_human without spawning any nested LLM
-        grill_drive = await orch.drive_task(tref)
-        assert grill_drive["ok"] and grill_drive["outcome"] == "waiting_human" and grill_drive["stage"] == "grill", grill_drive
-        assert db.list_attempts(tref.pk) == [], "grill drive_task must NOT spawn an LLM"
+        # drive_task on clarify returns waiting_human without spawning any nested LLM
+        clarify_drive = await orch.drive_task(tref)
+        assert clarify_drive["ok"] and clarify_drive["outcome"] == "waiting_human" and clarify_drive["stage"] == "clarify", clarify_drive
+        assert db.list_attempts(tref.pk) == [], "clarify drive_task must NOT spawn an LLM"
 
         # Deterministic handoff via CLI writes handoff.md with zero LLM attempts
         ho_res = json.loads(
@@ -487,7 +487,7 @@ async def main() -> None:
         assert "Build A and B in parallel." in (tdir / "handoff.md").read_text(encoding="utf-8")
         assert db.list_attempts(tref.pk) == [], "deterministic handoff must NOT spawn an LLM"
 
-        run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=tree, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=tree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=tree, state_dir=sdir, check=True)
         run_cli(["spec", "start"], cwd=tree, state_dir=sdir, check=True)
         (tdir / "spec.md").write_text(
@@ -556,7 +556,7 @@ async def main() -> None:
             run_cli(["task", "start", "blocked-demo", "--goal", "Test needs_grant auto-grant", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
         b_tree, b_tdir = Path(b_started["worktree"]), Path(b_started["task_dir"])
-        run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=b_tree, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["spec", "start"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "ok"], cwd=b_tree, state_dir=sdir, check=True)
@@ -584,7 +584,7 @@ async def main() -> None:
             run_cli(["task", "start", "question-demo", "--goal", "Test product question pause", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
         q_tree, q_tdir = Path(q_started["worktree"]), Path(q_started["task_dir"])
-        run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear"], cwd=q_tree, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=q_tree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=q_tree, state_dir=sdir, check=True)
         run_cli(["spec", "start"], cwd=q_tree, state_dir=sdir, check=True)
         run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "ok"], cwd=q_tree, state_dir=sdir, check=True)

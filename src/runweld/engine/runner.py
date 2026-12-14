@@ -239,9 +239,9 @@ def _format_durable_discovery_context(st: dict[str, Any]) -> str:
         if bug.get("status") != "pending" or bug.get("result") or bug.get("qa") or bug.get("questions") or bug.get("command") or bug.get("artifact"):
             sections.append("\n".join(_format_bucket_lines("Bug Reproduction", bug, include_bug_fields=True)))
     else:
-        grill = discovery.get("grill") or {}
-        if grill.get("status") != "pending" or grill.get("result") or grill.get("qa") or grill.get("questions") or grill.get("reason"):
-            sections.append("\n".join(_format_bucket_lines("Grill", grill)))
+        clarify = discovery.get("clarify") or {}
+        if clarify.get("status") != "pending" or clarify.get("result") or clarify.get("qa") or clarify.get("questions") or clarify.get("reason"):
+            sections.append("\n".join(_format_bucket_lines("Clarify", clarify)))
 
     proto = discovery.get("prototype") or {}
     if proto.get("status") not in ("pending", "not-applicable") or proto.get("result") or proto.get("qa") or proto.get("questions") or proto.get("artifact") or proto.get("reason"):
@@ -290,11 +290,11 @@ def render_durable_handoff_markdown(
     extra_summary: str | None = None,
 ) -> tuple[str, str]:
     """Deterministically build `<task>/handoff.md` and a concise summary directly from durable `state.json`."""
-    stage = str(st.get("stage") or "grill")
+    stage = str(st.get("stage") or "clarify")
     goal = str(st.get("goal") or "").strip()
     tdir = task_ref.task_dir
     discovery = st.get("discovery") or {}
-    grill = discovery.get("grill") or {}
+    clarify = discovery.get("clarify") or {}
     bug = discovery.get("bug") or {}
     proto = discovery.get("prototype") or {}
     sp = st.get("spec") or {}
@@ -320,7 +320,7 @@ def render_durable_handoff_markdown(
     if st.get("bug"):
         blocks.append("\n".join(_format_bucket_lines("Bug Reproduction", bug, include_bug_fields=True)))
     else:
-        blocks.append("\n".join(_format_bucket_lines("Grill", grill)))
+        blocks.append("\n".join(_format_bucket_lines("Clarify", clarify)))
 
     if (
         proto.get("status") not in ("pending", "not-applicable")
@@ -393,8 +393,8 @@ def render_durable_handoff_markdown(
 
     summary = clean_extra
     if not summary:
-        if stage == "grill":
-            summary = ((bug.get("result") if st.get("bug") else grill.get("result")) or "").strip()
+        if stage == "clarify":
+            summary = ((bug.get("result") if st.get("bug") else clarify.get("result")) or "").strip()
         elif stage == "prototype":
             summary = (proto.get("result") or "").strip()
         elif stage == "spec" and sp.get("none"):
@@ -402,7 +402,7 @@ def render_durable_handoff_markdown(
     if not summary:
         settled = (
             (proto.get("result") or "").strip()
-            or ((bug.get("result") if st.get("bug") else grill.get("result")) or "").strip()
+            or ((bug.get("result") if st.get("bug") else clarify.get("result")) or "").strip()
         )
         if settled:
             summary = settled[:180]
@@ -423,7 +423,7 @@ def write_durable_handoff(
 ) -> dict[str, Any]:
     """Atomically write `<task>/handoff.md` and record durable handoff metadata in SQLite state."""
     st = load_state(task_ref)
-    stage = str(st.get("stage") or "grill")
+    stage = str(st.get("stage") or "clarify")
     target_stage = to_stage or stage
 
     if custom_markdown is not None:
@@ -1019,7 +1019,7 @@ class TaskOrchestrator:
             raise RunweldError(
                 "invalid-draft-stage",
                 f"engine stage drafting only supports `spec` and `plan`, got `{cur_stage}`",
-                "run discovery (`grill` / `prototype`) via `/runweld` in your native agent",
+                "run discovery (`clarify` / `prototype`) via `/runweld` in your native agent",
             )
 
         tree = task_worktree_path(task_ref, st)
@@ -1234,18 +1234,18 @@ class TaskOrchestrator:
         handoff_res: dict[str, Any] | None = None
         run_res: dict[str, Any] | None = None
 
-        if stage == "grill":
+        if stage == "clarify":
             next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
             if st["bug"]:
                 if st["discovery"]["bug"]["status"] == "pending":
-                    await self._run_cli(["grill", "bug", "start", tid], cwd=tree, env_extra=env)
+                    await self._run_cli(["clarify", "bug", "start", tid], cwd=tree, env_extra=env)
                     st = load_state(task_ref)
                 cmd = repro_command or st["discovery"]["bug"].get("command")
                 art = artifact or st["discovery"]["bug"].get("artifact")
                 if not cmd or not art:
                     raise RunweldError(
                         "missing-bug-evidence",
-                        "bug grill approval requires both reproduction command (`--command`) and red-test artifact (`--artifact`)",
+                        "bug clarify approval requires both reproduction command (`--command`) and red-test artifact (`--artifact`)",
                     )
                 if do_handoff:
                     handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
@@ -1254,7 +1254,7 @@ class TaskOrchestrator:
                 res_txt = reason or st["discovery"]["bug"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
                 _c, out, _e = await self._run_cli(
                     [
-                        "grill",
+                        "clarify",
                         "bug",
                         "done",
                         tid,
@@ -1275,16 +1275,16 @@ class TaskOrchestrator:
                 )
                 cli_res = json.loads(out) if out.strip() else {}
             else:
-                if st["discovery"]["grill"]["status"] == "pending":
-                    await self._run_cli(["grill", "start", tid], cwd=tree, env_extra=env)
+                if st["discovery"]["clarify"]["status"] == "pending":
+                    await self._run_cli(["clarify", "start", tid], cwd=tree, env_extra=env)
                     st = load_state(task_ref)
                 if do_handoff:
                     handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
                     if not handoff_res["ok"]:
                         raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
-                res_txt = reason or st["discovery"]["grill"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
+                res_txt = reason or st["discovery"]["clarify"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
                 _c, out, _e = await self._run_cli(
-                    ["grill", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"],
+                    ["clarify", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"],
                     cwd=tree,
                     env_extra=env,
                 )
@@ -1373,7 +1373,7 @@ class TaskOrchestrator:
         words: str | None = None,
         auto_run: bool = False,
     ) -> dict[str, Any]:
-        """Skip an optional discovery stage (`grill` feature or `prototype`) with explicit human attribution."""
+        """Skip an optional discovery stage (`clarify` feature or `prototype`) with explicit human attribution."""
         st = load_state(task_ref)
         if st["status"] != "active":
             raise RunweldError("task-closed", f"task `{task_ref.task_id}` is `{st['status']}`")
@@ -1385,11 +1385,11 @@ class TaskOrchestrator:
         clean_words = (words or "").strip() or (reason or "").strip() or "Skipped"
         clean_reason = (reason or "").strip() or clean_words
 
-        if stage == "grill":
+        if stage == "clarify":
             if st["bug"]:
-                raise RunweldError("cannot-skip-bug", "bug tasks cannot skip `grill bug`")
+                raise RunweldError("cannot-skip-bug", "bug tasks cannot skip `clarify bug`")
             _c, out, _e = await self._run_cli(
-                ["grill", "skip", tid, "--by", clean_by, "--words", clean_words, "--reason", clean_reason, "--json"],
+                ["clarify", "skip", tid, "--by", clean_by, "--words", clean_words, "--reason", clean_reason, "--json"],
                 cwd=tree,
                 env_extra=env,
             )
@@ -1403,7 +1403,7 @@ class TaskOrchestrator:
             raise RunweldError(
                 "not-skippable",
                 f"stage `{stage}` cannot be skipped",
-                "only optional feature `grill` and `prototype` stages can be skipped",
+                "only optional feature `clarify` and `prototype` stages can be skipped",
             )
 
         cli_res = json.loads(out) if out.strip() else {}
@@ -2602,7 +2602,7 @@ class TaskOrchestrator:
         """Drive a task autonomously across the full lifecycle until the next human gate, stop, or completion.
 
         Handles:
-        - `grill` / `prototype` -> native-agent discovery (never spawns an LLM; immediately returns routed waiting_human)
+        - `clarify` / `prototype` -> native-agent discovery (never spawns an LLM; immediately returns routed waiting_human)
         - `spec` (pending/unchecked) -> draft & check spec.md -> pause for human approval
         - `plan` (pending/uncompiled) -> draft & compile plan.md + summary.md -> pause for human approval
         - `build` -> `review` -> `judge` -> `land` -> pause at `human-gate` (or judge question / blocker)
@@ -2650,7 +2650,7 @@ class TaskOrchestrator:
                         break
                     stage = st["stage"]
 
-                    if stage in ("grill", "prototype"):
+                    if stage in ("clarify", "prototype"):
                         outcome = "waiting_human"
                         break
 

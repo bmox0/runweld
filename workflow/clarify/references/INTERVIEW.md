@@ -48,7 +48,7 @@ instead of skipping it.
 ## Around the interview
 
 - **Look at the project first.** Files, docs, recent commits. Checking a
-  premise is part of grilling.
+  premise is part of clarifying.
 - **Check the scope early.** If the request is several independent pieces, say
   so before spending questions on the details of one.
 - **Offer two or three approaches** with their trade-offs, the recommended one

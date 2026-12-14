@@ -11,7 +11,7 @@ from runweld.errors import RunweldError
 SCHEMA_VERSION = 9
 
 STAGES = (
-    "grill",
+    "clarify",
     "prototype",
     "spec",
     "plan",
@@ -29,7 +29,7 @@ NOTE_CAUSES = (
     "bug",
     "off-plan",
     "proto-mismatch",
-    "grill-miss",
+    "clarify-miss",
     "proto-miss",
     "feel-ui",
     "code-taste",
@@ -204,8 +204,8 @@ def initial_task_state(
 ) -> dict[str, Any]:
     """Create the initial task state document stored in SQLite for a brand-new task."""
     now = utc_now()
-    stage = "grill"
-    grill_status = "pending"
+    stage = "clarify"
+    clarify_status = "pending"
     proto_status = "skipped" if bug else "pending"
 
     return {
@@ -239,8 +239,8 @@ def initial_task_state(
             "managed_files": [],
         },
         "discovery": {
-            "grill": {
-                "status": grill_status,
+            "clarify": {
+                "status": clarify_status,
                 "result": None,
                 "questions": [],
                 "reason": None,

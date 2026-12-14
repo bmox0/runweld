@@ -38,7 +38,7 @@ for expected in (
 ):
     assert expected in templates, f"missing template {expected}"
 
-rendered = render_prompt("planner", task_id="demo", project="work/app", goal="Ship it", stage="grill")
+rendered = render_prompt("planner", task_id="demo", project="work/app", goal="Ship it", stage="clarify")
 assert "demo" in rendered and "Ship it" in rendered and "{{task_id}}" not in rendered
 
 # 2. Named role executor resolution & fallback
@@ -155,7 +155,7 @@ with tempfile.TemporaryDirectory() as td:
     attempts = db.list_attempts(tref.pk)
     assert len(attempts) == 2 and attempts[1]["status"] == "stopped" and attempts[1]["error"] == "daemon restart"
 
-    db.insert_message(tref.pk, channel="chat", role="user", stage="grill", text="Start grill")
+    db.insert_message(tref.pk, channel="chat", role="user", stage="clarify", text="Start clarify")
     db.insert_message(tref.pk, channel="manager", role="assistant", stage="build", text="Phase 1 green")
     assert len(db.list_messages(tref.pk, channel="chat")) == 1
     assert len(db.list_messages(tref.pk)) == 2

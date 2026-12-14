@@ -15,7 +15,7 @@
 
 ## Stages (9, strictly ordered)
 
-1. **Grill** (`grill` / `grill bug`). Feature interview to settle scope and open questions, or bug reproduction on the base commit with a failing test patch.
+1. **Clarify** (`clarify` / `clarify bug`). Feature interview to settle scope and open questions, or bug reproduction on the base commit with a failing test patch.
 2. **Prototype** (`prototype`). Optional throwaway HTML, in-app, or logic prototype to settle a design question before spec.
 3. **Spec** (`spec`). Standalone `<task>/spec.md` defining *what & why* (`+`, `~`, `-` product rule deltas or `none`). Applied to `docs/spec/` when `review` opens.
 4. **Plan** (`plan`). `<task>/plan.md` + `<task>/summary.md` defining *how*: phases, territories, dependencies, gate level, and Done cases. Approval binds spec, plan, summary, and `run.toml` into one revision hash and immediately opens `build`.
@@ -29,5 +29,5 @@
 
 - **Handoff.** `<task>/handoff.md`, generated automatically on `runweld approve` or manually via `runweld handoff`, resetting planner session context cleanly between stages.
 - **Finding.** A review item classified as `defect`, `convention`, `observation`, or `unjudged`.
-- **Note.** Human or judge feedback with a cause (`bug`, `off-plan`, `proto-mismatch`, `grill-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`) addressed in a feedback round.
+- **Note.** Human or judge feedback with a cause (`bug`, `off-plan`, `proto-mismatch`, `clarify-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`) addressed in a feedback round.
 - **Report.** `<task>/report.md`, durable summary written on task completion/merge before ephemeral `briefs/` and `logs/` age out via retention pruning.

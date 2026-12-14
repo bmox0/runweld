@@ -22,7 +22,7 @@ Done: Define two profiles in `factory.toml`, apply one at project scope and over
 
 ## approval-freezes-run
 
-`<task>/run.toml` remains editable through `grill`, `prototype`, `spec`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev>`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
+`<task>/run.toml` remains editable through `clarify`, `prototype`, `spec`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev>`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
 Why: Human approval binds both what is being built and how it will be executed, verified, and merged.
 Done: Edit `<task>/run.toml` before `plan approve` and verify `plan review` updates the revision hash; verify changing a finish target or check command invalidates a previously computed revision.
 

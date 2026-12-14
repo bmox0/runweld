@@ -22,6 +22,8 @@ workflow/build/references/gate.md 345
 workflow/build/references/human-guide.md 290
 workflow/build/references/judge.md 590
 workflow/build/references/rounds.md 580
+workflow/clarify/GUIDE.md 350
+workflow/clarify/references/INTERVIEW.md 601
 workflow/commit-work/GUIDE.md 300
 workflow/commit-work/references/commit-message-template.md 700
 workflow/domain-modeling/GUIDE.md 650
@@ -29,8 +31,6 @@ workflow/domain-modeling/references/ADR-FORMAT.md 450
 workflow/domain-modeling/references/CONTEXT-FORMAT.md 350
 workflow/epic/GUIDE.md 300
 workflow/finish/GUIDE.md 280
-workflow/grill/GUIDE.md 350
-workflow/grill/references/INTERVIEW.md 601
 workflow/handoff/GUIDE.md 450
 workflow/land/GUIDE.md 390
 workflow/plan/GUIDE.md 1095

@@ -21,7 +21,7 @@ Uniform terminal help (`runweld help <path...>` equals `runweld <path...> --help
 
 - `runweld help [PATH...]` — command tree and subcommand help
 - `runweld help agents` — concise Runweld operating guide for external coding agents
-- `runweld help guide <topic>` — print a workflow guide (`install`, `factory`, `run-file`, `grill`, `bug`, `prototype`, `spec`, `plan`, `build`, `review`, `verify`, `judge`, `land`, `human-gate`, `finish`, `browser-test`, `handoff`, `tdd`, `domain-modeling`, `epic`, `retro`, `writing-guides`)
+- `runweld help guide <topic>` — print a workflow guide (`install`, `factory`, `run-file`, `clarify`, `clarify-bug`, `prototype`, `spec`, `plan`, `build`, `review`, `verify`, `judge`, `land`, `human-gate`, `finish`, `browser-test`, `handoff`, `tdd`, `domain-modeling`, `epic`, `retro`, `writing-guides`)
 - `runweld help role <name>` — print a role card (`implementer`, `reviewer`, `judge`)
 
 ### `factory`
@@ -53,7 +53,7 @@ Onboard, link, and manage repositories inside a factory:
 
 ### `next`
 
-Deterministic workflow router across every stage (including Grill and Prototype):
+Deterministic workflow router across every stage (including Clarify and Prototype):
 
 - `runweld next [TASK_ID] [-p PROJECT] [-f FACTORY] [--details] [--json]` — inside a worktree or with a task reference, shows canonical state, current stage, resolved executors, permitted next actions, and (with `--details`) full durable context (`goal`, `discovery` Q&A, recorded `decisions`, `handoff_md`, `dashboard_url`), factory knowledge, and the current stage guide. Outside a repo, summarizes active tasks across all factories.
 
@@ -125,7 +125,7 @@ Install and manage the global thin `/runweld` skill for native AI coding termina
 
 ### `decisions`
 
-Record and inspect durable task trade-off decisions across any stage (including Grill and Prototype):
+Record and inspect durable task trade-off decisions across any stage (including Clarify and Prototype):
 
 - `runweld decisions record [TASK_ID] --question Q --answer A --why W --cost C [--by WHO] [--json]` — persist a settled decision into task state so it survives session switches and appears in `runweld next --details --json`, `handoff.md`, and `runweld ui`
 
@@ -133,13 +133,13 @@ Record and inspect durable task trade-off decisions across any stage (including 
 
 Unified checkpoint approval with automatic handoff and optional detached Engine advance:
 
-- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run | --no-auto] [--detach] [--via auto|herdr|process] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`grill`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions, automatically writes durable `<task>/handoff.md` (unless `--no-handoff`). With `--detach`, hands off the next autonomous stage (`spec`, `plan`, or `build -> review -> judge -> land`) directly to the Engine in Herdr. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
+- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run | --no-auto] [--detach] [--via auto|herdr|process] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`clarify`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions, automatically writes durable `<task>/handoff.md` (unless `--no-handoff`). With `--detach`, hands off the next autonomous stage (`spec`, `plan`, or `build -> review -> judge -> land`) directly to the Engine in Herdr. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
 
 ### `skip`
 
 Skip an optional discovery stage:
 
-- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--via auto|herdr|process] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `grill` or `prototype` with explicit human confirmation (bug tasks cannot skip `grill bug`, and `plan` can never be skipped). Skipping `prototype` with `--detach` immediately launches the Engine in Herdr to draft `spec.md`.
+- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--via auto|herdr|process] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `clarify` or `prototype` with explicit human confirmation (bug tasks cannot skip `clarify bug`, and `plan` can never be skipped). Skipping `prototype` with `--detach` immediately launches the Engine in Herdr to draft `spec.md`.
 
 ### `handoff`
 
@@ -176,21 +176,21 @@ Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and th
 
 ## Ordered workflow stages (9)
 
-The state machine enforces strict ordering: `grill` → `prototype` → `spec` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`.
+The state machine enforces strict ordering: `clarify` → `prototype` → `spec` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`.
 
-### 1. `grill` (Feature interview or bug reproduction)
+### 1. `clarify` (Feature interview or bug reproduction)
 
 - Feature tasks:
-  - `runweld grill start [TASK_ID]`
-  - `runweld grill save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]` — record open questions with optional Markdown `--context` and repeatable `--option` choices, persist answered Q&A in one step (`--question "..." --answer "..."`), or archive cleared questions (`--clear-questions --answer "..."`, preserving stored `context` and `options`)
-  - `runweld grill done [TASK_ID] --result TEXT --by WHO --words TEXT`
-  - `runweld grill skip [TASK_ID] --by WHO --words TEXT [--reason TEXT]`
-  - `runweld grill guide`
+  - `runweld clarify start [TASK_ID]`
+  - `runweld clarify save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]` — record open questions with optional Markdown `--context` and repeatable `--option` choices, persist answered Q&A in one step (`--question "..." --answer "..."`), or archive cleared questions (`--clear-questions --answer "..."`, preserving stored `context` and `options`)
+  - `runweld clarify done [TASK_ID] --result TEXT --by WHO --words TEXT`
+  - `runweld clarify skip [TASK_ID] --by WHO --words TEXT [--reason TEXT]`
+  - `runweld clarify guide`
 - Bug tasks (`task start --bug`, cannot skip):
-  - `runweld grill bug start [TASK_ID]`
-  - `runweld grill bug save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]`
-  - `runweld grill bug done [TASK_ID] --result TEXT --command CMD --artifact PATH --by WHO --words TEXT`
-  - `runweld grill bug guide`
+  - `runweld clarify bug start [TASK_ID]`
+  - `runweld clarify bug save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]`
+  - `runweld clarify bug done [TASK_ID] --result TEXT --command CMD --artifact PATH --by WHO --words TEXT`
+  - `runweld clarify bug guide`
 
 ### 2. `prototype` (Optional throwaway variant)
 
@@ -266,8 +266,8 @@ The state machine enforces strict ordering: `grill` → `prototype` → `spec` �
 
 - `runweld human-gate page write [TASK_ID] (--guide TEXT | --guide-file PATH) [--message TITLE]` — publish the review guide and compute its page revision hash
 - `runweld human-gate page show [TASK_ID]`
-- `runweld human-gate note add [TASK_ID] --text TEXT --cause bug|off-plan|proto-mismatch|grill-miss|proto-miss|feel-ui|code-taste|task`
-- `runweld human-gate note edit <N> [TASK_ID] [--text TEXT] [--cause bug|off-plan|proto-mismatch|grill-miss|proto-miss|feel-ui|code-taste|task] [--source TAG]`
+- `runweld human-gate note add [TASK_ID] --text TEXT --cause bug|off-plan|proto-mismatch|clarify-miss|proto-miss|feel-ui|code-taste|task`
+- `runweld human-gate note edit <N> [TASK_ID] [--text TEXT] [--cause bug|off-plan|proto-mismatch|clarify-miss|proto-miss|feel-ui|code-taste|task] [--source TAG]`
 - `runweld human-gate note drop <N> [TASK_ID]`
 - `runweld human-gate accept [TASK_ID] --by WHO --words TEXT [--page-revision REV]` — bind human acceptance to the current landed commit and acceptance page revision, opening `finish`
 - `runweld human-gate guide`

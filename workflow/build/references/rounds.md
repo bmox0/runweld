@@ -9,7 +9,7 @@ Inspect the guide via `runweld ui` or `runweld human-gate page show [TASK_ID]`.
 - **Accept:** record explicit consent bound to the exact landed HEAD and acceptance page revision:
   `runweld human-gate accept [TASK_ID] --by "<Human>" --words "<approval>" [--page-revision <rev>]`
   Acceptance opens Stage 9 (`finish`).
-- **Request changes (notes):** record concrete feedback notes with a cause (`bug`, `off-plan`, `proto-mismatch`, `grill-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`):
+- **Request changes (notes):** record concrete feedback notes with a cause (`bug`, `off-plan`, `proto-mismatch`, `clarify-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`):
   ```sh
   runweld human-gate note add [TASK_ID] --text "..." --cause <cause>
   runweld human-gate note edit <N> [TASK_ID] [--text "..."] [--cause <cause>] [--source <P#|missed>]

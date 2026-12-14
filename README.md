@@ -29,7 +29,7 @@
 
 Runweld is a terminal-first **Agent Factory Management System (AFMS)** with a strictly **read-only observatory dashboard** (`runweld ui`). A **factory** groups Git repositories that share agent settings, profiles, and institutional knowledge — with **zero files written inside your target repositories**. Runweld supports **Codex**, **OpenCode**, and **Antigravity**.
 
-You work in your native AI terminal through the global `/runweld` skill. Your agent explores the repo and settles requirements with durable state during **Grill** and optional **Prototype**; once confirmed, the **Runweld Engine** takes over detached in **Herdr** (`hc`) to draft the spec, compile the plan, run parallel build phases, verify checks and E2E cases, run independent code review and a fresh Judge verdict, and land clean commits. You make every approval decision in your terminal and inspect diffs, prototypes, and screenshots in `runweld ui`.
+You work in your native AI terminal through the global `/runweld` skill. Your agent explores the repo and settles requirements with durable state during **Clarify** and optional **Prototype**; once confirmed, the **Runweld Engine** takes over detached in **Herdr** (`hc`) to draft the spec, compile the plan, run parallel build phases, verify checks and E2E cases, run independent code review and a fresh Judge verdict, and land clean commits. You make every approval decision in your terminal and inspect diffs, prototypes, and screenshots in `runweld ui`.
 
 ## Quick start
 
@@ -79,7 +79,7 @@ From your native AI terminal, describe what you want to build (or add `--bug` fo
 /runweld Let users search reports by title, owner, or tag.
 ```
 
-1. **Clarify with durable state:** your agent runs Grill (and an optional Prototype), persisting every question, answer, decision, and `handoff.md` into Runweld so you can resume seamlessly in any fresh terminal (`/runweld resume <id>`).
+1. **Clarify with durable state:** your agent runs Clarify (and an optional Prototype), persisting every question, answer, decision, and `handoff.md` into Runweld so you can resume seamlessly in any fresh terminal (`/runweld resume <id>`).
 2. **Hand off to the Engine in Herdr:** approving or skipping Prototype with `--detach` launches the Runweld Engine in Herdr (`hc`) to draft `spec.md` and, after your approval, compile `plan.md`.
 3. **Approve the plan and run:** approving the plan (`runweld approve report-search --revision <rev> --detach`) drives parallel build phases, checks, review, E2E verification, fresh Judge verdict, and commit landing autonomously until `human-gate`.
 4. **Pause or resume cleanly:** stop a single task's live execution at any time with `runweld stop report-search` (leaves sibling tasks untouched and moves the task to `Idle`) and resume later with `runweld run report-search --detach`.
@@ -139,7 +139,7 @@ Open a task to inspect its live stage, phase dependency graph, checks, sandboxed
 
 | Stage | Diagram | What happens |
 | --- | :---: | --- |
-| **Grill & Prototype** | [<img src="docs/workflow-stages/grill-and-prototype.png" width="540" alt="From code research and questions to an optional prototype">](docs/workflow-stages/grill-and-prototype.png) | Your native agent clarifies the goal with durable Q&A and an optional throwaway prototype, or reproduces a bug. |
+| **Clarify & Prototype** | [<img src="docs/workflow-stages/clarify-and-prototype.png" width="540" alt="From code research and questions to an optional prototype">](docs/workflow-stages/clarify-and-prototype.png) | Your native agent clarifies the goal with durable Q&A and an optional throwaway prototype, or reproduces a bug. |
 | **Spec & Plan** | [<img src="docs/workflow-stages/spec-and-plan.png" width="540" alt="Specification and plan approval before the build">](docs/workflow-stages/spec-and-plan.png) | The Engine drafts expected behavior and an execution plan; you review and approve in your terminal (`runweld approve <id> --detach`). |
 | **Build** | [<img src="docs/workflow-stages/build.png" width="540" alt="Independent phases run in parallel before dependent work starts">](docs/workflow-stages/build.png) | Detached Herdr workers execute independent phases in parallel; dependent phases start once earlier checks pass. |
 | **Review & Judge** | [<img src="docs/workflow-stages/review-and-judge.png" width="540" alt="Code review, fixes and verification lead to a verdict">](docs/workflow-stages/review-and-judge.png) | Agents run checks, review code, fix defects, and verify E2E cases. A fresh primary Judge checks the results. |

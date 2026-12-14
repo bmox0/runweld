@@ -1,4 +1,4 @@
-"""Stage 1 (grill & grill bug) and Stage 2 (prototype) handlers."""
+"""Stage 1 (clarify & clarify bug) and Stage 2 (prototype) handlers."""
 
 from __future__ import annotations
 
@@ -59,32 +59,32 @@ def _resolve_artifact(task_ref: TaskRef, raw_path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Stage 1a: grill {start|save|done|skip|guide} (feature branch)
+# Stage 1a: clarify {start|save|done|skip|guide} (feature branch)
 # ---------------------------------------------------------------------------
 
-def cmd_grill_guide(_args: Any) -> int:
-    print(load_stage_guide("grill"), end="")
+def cmd_clarify_guide(_args: Any) -> int:
+    print(load_stage_guide("clarify"), end="")
     return 0
 
 
-def cmd_grill_start(args: Any) -> int:
+def cmd_clarify_start(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
-        require_stage(st, "grill")
+        require_stage(st, "clarify")
         if st["bug"]:
             raise RunweldError(
                 "bug-task",
-                f"task `{tid}` is a bug task — use `runweld grill bug start {tid}`",
-                f"run `runweld grill bug start {tid}`",
+                f"task `{tid}` is a bug task — use `runweld clarify bug start {tid}`",
+                f"run `runweld clarify bug start {tid}`",
             )
-        bucket = st["discovery"]["grill"]
+        bucket = st["discovery"]["clarify"]
         if bucket["status"] == "active":
-            return _emit(bucket, as_json=args.json, msg=f"Grill already active for `{tid}`.")
+            return _emit(bucket, as_json=args.json, msg=f"Clarify already active for `{tid}`.")
         bucket["status"] = "active"
-        record_history(st, "grill.start", "interview started")
-    return _emit(bucket, as_json=args.json, msg=f"Started grill for `{tid}`.")
+        record_history(st, "clarify.start", "interview started")
+    return _emit(bucket, as_json=args.json, msg=f"Started clarify for `{tid}`.")
 
 
 def _normalize_options(raw_options: list[str] | None) -> list[str]:
@@ -189,17 +189,17 @@ def _apply_questions_and_answers(
                     bucket["questions"][existing_idx] = new_item
 
 
-def cmd_grill_save(args: Any) -> int:
+def cmd_clarify_save(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
-        require_stage(st, "grill")
+        require_stage(st, "clarify")
         if st["bug"]:
-            raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld grill bug save {tid}`")
-        bucket = st["discovery"]["grill"]
+            raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld clarify bug save {tid}`")
+        bucket = st["discovery"]["clarify"]
         if bucket["status"] != "active":
-            raise RunweldError("not-started", "grill has not been started yet", f"run `runweld grill start {tid}` first")
+            raise RunweldError("not-started", "clarify has not been started yet", f"run `runweld clarify start {tid}` first")
         if args.result is not None:
             bucket["result"] = require_nonempty(args.result, "--result")
         answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
@@ -213,11 +213,11 @@ def cmd_grill_save(args: Any) -> int:
             context=context,
             options=options,
         )
-        record_history(st, "grill.save", f"questions={len(bucket['questions'])}")
-    return _emit(bucket, as_json=args.json, msg=f"Saved grill progress for `{tid}` (open questions: {len(bucket['questions'])}).")
+        record_history(st, "clarify.save", f"questions={len(bucket['questions'])}")
+    return _emit(bucket, as_json=args.json, msg=f"Saved clarify progress for `{tid}` (open questions: {len(bucket['questions'])}).")
 
 
-def cmd_grill_done(args: Any) -> int:
+def cmd_clarify_done(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -225,34 +225,34 @@ def cmd_grill_done(args: Any) -> int:
     by = require_nonempty(args.by, "--by")
     words = require_nonempty(args.words, "--words")
     with mutate_state(task_ref) as st:
-        require_stage(st, "grill")
+        require_stage(st, "clarify")
         if st["bug"]:
-            raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld grill bug done {tid}`")
-        bucket = st["discovery"]["grill"]
+            raise RunweldError("bug-task", f"task `{tid}` is a bug task", f"use `runweld clarify bug done {tid}`")
+        bucket = st["discovery"]["clarify"]
         if bucket["status"] != "active":
-            raise RunweldError("not-started", "grill has not been started yet", f"run `runweld grill start {tid}` first")
+            raise RunweldError("not-started", "clarify has not been started yet", f"run `runweld clarify start {tid}` first")
         # Never wipe open questions on `done`
         open_qs = has_open_questions(bucket)
         if open_qs:
             raise RunweldError(
                 "open-questions",
-                f"cannot complete grill while {len(open_qs)} question(s) remain open: {open_qs[0]!r}",
-                f"answer them with the human, then run `runweld grill save {tid} --clear-questions --result \"...\"` before `grill done`",
+                f"cannot complete clarify while {len(open_qs)} question(s) remain open: {open_qs[0]!r}",
+                f"answer them with the human, then run `runweld clarify save {tid} --clear-questions --result \"...\"` before `clarify done`",
             )
         bucket["result"] = result
         bucket["approved_by"] = by
         bucket["approved_words"] = words
         bucket["status"] = "done"
         next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
-        transition(st, next_stage, action="grill.done", detail=f"by {by}: {result}")
+        transition(st, next_stage, action="clarify.done", detail=f"by {by}: {result}")
     return _emit(
-        {"id": tid, "stage": next_stage, "grill": bucket},
+        {"id": tid, "stage": next_stage, "clarify": bucket},
         as_json=args.json,
-        msg=f"Grill completed for `{tid}` by {by}. Next stage: `{next_stage}`.",
+        msg=f"Clarify completed for `{tid}` by {by}. Next stage: `{next_stage}`.",
     )
 
 
-def cmd_grill_skip(args: Any) -> int:
+def cmd_clarify_skip(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -260,32 +260,32 @@ def cmd_grill_skip(args: Any) -> int:
     words = require_nonempty(args.words, "--words")
     reason = require_nonempty(args.reason, "--reason") if getattr(args, "reason", None) else words
     with mutate_state(task_ref) as st:
-        require_stage(st, "grill")
+        require_stage(st, "clarify")
         if st["bug"]:
-            raise RunweldError("cannot-skip-bug", "bug reproduction cannot be skipped", f"use `runweld grill bug start {tid}`")
-        bucket = st["discovery"]["grill"]
+            raise RunweldError("cannot-skip-bug", "bug reproduction cannot be skipped", f"use `runweld clarify bug start {tid}`")
+        bucket = st["discovery"]["clarify"]
         open_qs = has_open_questions(bucket)
         if open_qs:
-            raise RunweldError("open-questions", "cannot skip grill while open questions remain", "clear answered questions first")
+            raise RunweldError("open-questions", "cannot skip clarify while open questions remain", "clear answered questions first")
         bucket["status"] = "skipped"
         bucket["reason"] = reason
         bucket["skipped_by"] = by
         bucket["skipped_words"] = words
         next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
-        transition(st, next_stage, action="grill.skip", detail=f"by {by}: {reason}")
+        transition(st, next_stage, action="clarify.skip", detail=f"by {by}: {reason}")
     return _emit(
-        {"id": tid, "stage": next_stage, "grill": bucket},
+        {"id": tid, "stage": next_stage, "clarify": bucket},
         as_json=args.json,
-        msg=f"Grill skipped for `{tid}` by {by}. Next stage: `{next_stage}`.",
+        msg=f"Clarify skipped for `{tid}` by {by}. Next stage: `{next_stage}`.",
     )
 
 
 # ---------------------------------------------------------------------------
-# Stage 1b: grill bug {start|save|done|guide} (bug branch — NO skip!)
+# Stage 1b: clarify bug {start|save|done|guide} (bug branch — NO skip!)
 # ---------------------------------------------------------------------------
 
-def cmd_grill_bug_guide(_args: Any) -> int:
-    print(load_stage_guide("grill-bug"), end="")
+def cmd_clarify_bug_guide(_args: Any) -> int:
+    print(load_stage_guide("clarify-bug"), end="")
     return 0
 
 
@@ -300,35 +300,35 @@ def _require_bug_base(task_ref: TaskRef, st: dict[str, Any]) -> None:
         )
 
 
-def cmd_grill_bug_start(args: Any) -> int:
+def cmd_clarify_bug_start(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
-        require_stage(st, "grill")
+        require_stage(st, "clarify")
         if not st["bug"]:
-            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill start {tid}`")
+            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld clarify start {tid}`")
         _require_bug_base(task_ref, st)
         bucket = st["discovery"]["bug"]
         if bucket["status"] == "active":
             return _emit(bucket, as_json=args.json, msg=f"Bug reproduction already active for `{tid}`.")
         bucket["status"] = "active"
-        record_history(st, "grill.bug.start", "reproduction started")
+        record_history(st, "clarify.bug.start", "reproduction started")
     return _emit(bucket, as_json=args.json, msg=f"Started bug reproduction for `{tid}`.")
 
 
-def cmd_grill_bug_save(args: Any) -> int:
+def cmd_clarify_bug_save(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
-        require_stage(st, "grill")
+        require_stage(st, "clarify")
         if not st["bug"]:
-            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill save {tid}`")
+            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld clarify save {tid}`")
         _require_bug_base(task_ref, st)
         bucket = st["discovery"]["bug"]
         if bucket["status"] != "active":
-            raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld grill bug start {tid}` first")
+            raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld clarify bug start {tid}` first")
         if args.result is not None:
             bucket["result"] = require_nonempty(args.result, "--result")
         answer = require_nonempty(args.answer, "--answer") if getattr(args, "answer", None) else None
@@ -342,11 +342,11 @@ def cmd_grill_bug_save(args: Any) -> int:
             context=context,
             options=options,
         )
-        record_history(st, "grill.bug.save", f"questions={len(bucket['questions'])}")
+        record_history(st, "clarify.bug.save", f"questions={len(bucket['questions'])}")
     return _emit(bucket, as_json=args.json, msg=f"Saved bug investigation for `{tid}`.")
 
 
-def cmd_grill_bug_done(args: Any) -> int:
+def cmd_clarify_bug_done(args: Any) -> int:
     task_ref = _resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -356,13 +356,13 @@ def cmd_grill_bug_done(args: Any) -> int:
     by = require_nonempty(args.by, "--by")
     words = require_nonempty(args.words, "--words")
     with mutate_state(task_ref) as st:
-        require_stage(st, "grill")
+        require_stage(st, "clarify")
         if not st["bug"]:
-            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld grill done {tid}`")
+            raise RunweldError("not-bug-task", f"task `{tid}` is not a bug task", f"use `runweld clarify done {tid}`")
         _require_bug_base(task_ref, st)
         bucket = st["discovery"]["bug"]
         if bucket["status"] != "active":
-            raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld grill bug start {tid}` first")
+            raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld clarify bug start {tid}` first")
         open_qs = has_open_questions(bucket)
         if open_qs:
             raise RunweldError("open-questions", f"{len(open_qs)} open question(s) remain", "resolve and clear questions before completing")
@@ -373,7 +373,7 @@ def cmd_grill_bug_done(args: Any) -> int:
         bucket["approved_words"] = words
         bucket["status"] = "done"
         # Converges into `spec` (which can be confirmed with rules or `--none`) -> `plan`
-        transition(st, "spec", action="grill.bug.done", detail=f"by {by}: {result}")
+        transition(st, "spec", action="clarify.bug.done", detail=f"by {by}: {result}")
     return _emit(
         {"id": tid, "stage": "spec", "bug": bucket},
         as_json=args.json,

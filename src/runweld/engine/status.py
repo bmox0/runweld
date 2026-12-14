@@ -55,7 +55,7 @@ def classify_task_status(
     6. idle      — active task with no live worker, no required human decision, and no blocker
     """
     raw_status = str(st.get("status") or "active")
-    stage = str(st.get("stage") or "grill")
+    stage = str(st.get("stage") or "clarify")
     tid = str(st.get("id") or task_ref.task_id)
     outcome_obj = st.get("outcome") if isinstance(st.get("outcome"), dict) else None
 

@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as td:
     assert {t["id"] for t in rn["tasks"]} == {"feat-search", "fix-greet"}
 
     # --- TAB A: full rails including review finding + fix + combined judge round+question + hybrid land + ff-only merge + cleanup_pending ---
-    run_cli(["grill", "skip", "--by", "Oleg", "--words", "Clear"], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "Clear"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "Backend only"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree_a, state_dir=sdir, check=True)
     spec_draft = tdir_a / "spec-draft.md"
@@ -209,10 +209,10 @@ with tempfile.TemporaryDirectory() as td:
     assert nxt_done_json["status"] == "merged" and nxt_done_json["actions"] == []
 
     # --- TAB B: bug branch + merge-request finish (`link` + `confirm`) ---
-    run_cli(["grill", "bug", "start"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["clarify", "bug", "start"], cwd=tree_b, state_dir=sdir, check=True)
     red = tdir_b / "artifacts" / "red.patch"
     red.write_text("diff\n", encoding="utf-8")
-    run_cli(["grill", "bug", "done", "--result", "wrong greeting", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "confirmed bug"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["clarify", "bug", "done", "--result", "wrong greeting", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "confirmed bug"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["spec", "approve", "--none", "--reason", "bugfix", "--by", "Oleg", "--words", "ok"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_b, state_dir=sdir, check=True)
     (tdir_b / "plan.md").write_text("# Fix greet\n\nGate: small\n\n## Phases\n\n### Phase 1: Fix\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greet returns hello — you check\n", encoding="utf-8")

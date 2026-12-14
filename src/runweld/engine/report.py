@@ -287,7 +287,7 @@ def render_task_report(
 
     # Discovery, Spec & Plan summary
     discovery = state.get("discovery") if isinstance(state.get("discovery"), dict) else {}
-    grill = discovery.get("grill") if isinstance(discovery.get("grill"), dict) else {}
+    clarify = discovery.get("clarify") if isinstance(discovery.get("clarify"), dict) else {}
     bug_disc = discovery.get("bug") if isinstance(discovery.get("bug"), dict) else {}
     proto = discovery.get("prototype") if isinstance(discovery.get("prototype"), dict) else {}
     spec = state.get("spec") if isinstance(state.get("spec"), dict) else {}
@@ -297,9 +297,9 @@ def render_task_report(
 
     lines.extend(["## Discovery, Spec & Plan", ""])
 
-    grill_detail = grill.get("result") or grill.get("reason")
+    clarify_detail = clarify.get("result") or clarify.get("reason")
     lines.append(
-        f"- **Grill:** `{grill.get('status') or 'pending'}`" + (f" — {grill_detail}" if grill_detail else "")
+        f"- **Clarify:** `{clarify.get('status') or 'pending'}`" + (f" — {clarify_detail}" if clarify_detail else "")
     )
     if state.get("bug") or (bug_disc.get("status") not in (None, "not-applicable")):
         bug_parts = [p for p in (bug_disc.get("result"), f"cmd=`{bug_disc['command']}`" if bug_disc.get("command") else "", f"artifact=`{bug_disc['artifact']}`" if bug_disc.get("artifact") else "") if p]

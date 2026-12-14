@@ -14,7 +14,7 @@ Lasting product rules live in `docs/spec/` (one area file per domain), each rule
 
 ## Authoring and approving Stage 3 (`spec`)
 
-By default, the **Runweld Engine** drafts and validates `<task>/spec.md` autonomously in Herdr as soon as Stage 2 (`prototype`) is approved or skipped with `--detach` (or when `grill bug` is approved with `--detach`, or via `runweld run [TASK_ID] --detach`).
+By default, the **Runweld Engine** drafts and validates `<task>/spec.md` autonomously in Herdr as soon as Stage 2 (`prototype`) is approved or skipped with `--detach` (or when `clarify bug` is approved with `--detach`, or via `runweld run [TASK_ID] --detach`).
 
 1. **Inspect current rules:** check `docs/spec/` with `runweld spec list` and `runweld spec show <area#rule>` to identify rules kept, added (`+`), changed (`~`), or removed (`-`).
 2. **Draft `<task>/spec.md`:** the Engine runs `runweld spec start [TASK_ID]` and writes `<task>/spec.md` in the project's language ([environment-contract.md](../plan/references/environment-contract.md)).

@@ -1017,21 +1017,21 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
         )
 
     if kind == "planner_turn":
-        stage = str(context.get("stage") or "grill")
+        stage = str(context.get("stage") or "clarify")
         is_bug = bool(context.get("is_bug", False))
-        effective_stage = "grill-bug" if (stage == "grill-bug" or (stage == "grill" and is_bug)) else stage
+        effective_stage = "clarify-bug" if (stage == "clarify-bug" or (stage == "clarify" and is_bug)) else stage
         actions_str = " | ".join(PLANNER_STAGE_ACTIONS)
 
-        if effective_stage == "grill-bug":
+        if effective_stage == "clarify-bug":
             stage_notes = (
-                "- **Current stage (`grill-bug`):** reproduce the bug cleanly and clarify scope.\n"
+                "- **Current stage (`clarify-bug`):** reproduce the bug cleanly and clarify scope.\n"
                 "- Set `artifact` to the relative or absolute path of the failing red-test or reproduction artifact once created.\n"
                 "- Set `repro_command` to the exact command that reproduces the bug.\n"
                 "- Set `stage_action` to `\"ready\"` only once the bug is reproduced, `questions` is `[]`, and you are ready to move on."
             )
-        elif effective_stage == "grill":
+        elif effective_stage == "clarify":
             stage_notes = (
-                "- **Current stage (`grill`):** surface ambiguities in `questions` and summarize agreements in `settled`.\n"
+                "- **Current stage (`clarify`):** surface ambiguities in `questions` and summarize agreements in `settled`.\n"
                 "- Set `stage_action` to `\"ready\"` only once discovery is settled and `questions` is `[]`."
             )
         elif effective_stage == "prototype":

@@ -27,7 +27,7 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
 
 ## Before writing
 
-- Discovery (`grill` or `grill bug`, and `prototype` if needed) is complete, and
+- Discovery (`clarify` or `clarify bug`, and `prototype` if needed) is complete, and
   `<task>/spec.md` is approved in Stage 3 (`spec`). If a prototype was skipped
   or not yet offered during Stage 2, flag it before committing to a risky design
   (`runweld prototype guide`).
@@ -50,7 +50,7 @@ A worked example: [example.md](references/example.md).
 # Plan: <what the human gets, in a few words>
 
 Gate: <small | normal>
-Grill: <done | skipped>
+Clarify: <done | skipped>
 Prototype: <path, the chosen variant> | none
 
 ## Result
@@ -89,7 +89,7 @@ Waits: <phases> | none
 2. <do this> → <see that> — you check
 ```
 
-Record `Grill: done` after a grill or `Grill: skipped` when omitted.
+Record `Clarify: done` after clarify or `Clarify: skipped` when omitted.
 Leave the field out when its history is unavailable.
 Do not duplicate `## Spec` inside `plan.md` — product rules live in `<task>/spec.md`
 (checked via `runweld spec check`, formatted per [FORMAT.md](../spec/references/FORMAT.md))

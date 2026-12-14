@@ -3,7 +3,7 @@
 A worked example: the territories and commands are made up. It compiles cleanly with `runweld plan compile`.
 
 Gate: normal
-Grill: done
+Clarify: done
 Prototype: `$RUNWELD_STATE_DIR/tasks/personal/app/2026-12-07-shortcut-rebinding/artifacts/settings-shortcuts.html`, variant B
 
 ## Result

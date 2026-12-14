@@ -105,15 +105,15 @@ async def main() -> None:
         assert task_snap.get("profile") == "agy" and "prototyper" in (task_snap.get("roles") or {}), task_snap
 
         # ------------------------------------------------------------------
-        # 2. Mandatory --by / --words on grill done, grill bug done, prototype done
+        # 2. Mandatory --by / --words on clarify done, clarify bug done, prototype done
         # ------------------------------------------------------------------
-        run_cli(["grill", "start", "prof-task"], cwd=tree_c, state_dir=sdir, check=True)
-        bad_gd = run_cli(["grill", "done", "prof-task", "--result", "clear"], cwd=tree_c, state_dir=sdir)
+        run_cli(["clarify", "start", "prof-task"], cwd=tree_c, state_dir=sdir, check=True)
+        bad_gd = run_cli(["clarify", "done", "prof-task", "--result", "clear"], cwd=tree_c, state_dir=sdir)
         assert bad_gd.returncode != 0 and "--by" in bad_gd.stderr and "--words" in bad_gd.stderr, bad_gd.stderr
         ok_gd = json.loads(
-            run_cli(["grill", "done", "prof-task", "--result", "clear", "--by", "Oleg", "--words", "grill ok", "--json"], cwd=tree_c, state_dir=sdir, check=True).stdout
+            run_cli(["clarify", "done", "prof-task", "--result", "clear", "--by", "Oleg", "--words", "clarify ok", "--json"], cwd=tree_c, state_dir=sdir, check=True).stdout
         )
-        assert ok_gd["grill"]["approved_by"] == "Oleg" and ok_gd["grill"]["approved_words"] == "grill ok"
+        assert ok_gd["clarify"]["approved_by"] == "Oleg" and ok_gd["clarify"]["approved_words"] == "clarify ok"
 
         # Native-agent prototype flow: prototype start + prototype save (one-shot Q&A + artifact + result),
         # and prototype done enforces existing --artifact AND mandatory --by/--words
@@ -164,17 +164,17 @@ async def main() -> None:
         )
         assert ok_pd["prototype"]["approved_by"] == "Oleg" and ok_pd["prototype"]["approved_words"] == "proto ok"
 
-        # Bug task: grill bug done MUST require --by and --words
+        # Bug task: clarify bug done MUST require --by and --words
         t_bug = json.loads(run_cli(["task", "start", "bug-gate", "--goal", "Fix crash", "--bug", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         tree_b, tdir_b = Path(t_bug["worktree"]), Path(t_bug["task_dir"])
-        run_cli(["grill", "bug", "start", "bug-gate"], cwd=tree_b, state_dir=sdir, check=True)
+        run_cli(["clarify", "bug", "start", "bug-gate"], cwd=tree_b, state_dir=sdir, check=True)
         red = tdir_b / "artifacts" / "repro.log"
         red.parent.mkdir(parents=True, exist_ok=True)
         red.write_text("FAIL\n", encoding="utf-8")
-        bad_bd = run_cli(["grill", "bug", "done", "bug-gate", "--result", "repro", "--command", "scripts/test", "--artifact", str(red)], cwd=tree_b, state_dir=sdir)
+        bad_bd = run_cli(["clarify", "bug", "done", "bug-gate", "--result", "repro", "--command", "scripts/test", "--artifact", str(red)], cwd=tree_b, state_dir=sdir)
         assert bad_bd.returncode != 0 and "--by" in bad_bd.stderr and "--words" in bad_bd.stderr, bad_bd.stderr
         ok_bd = json.loads(
-            run_cli(["grill", "bug", "done", "bug-gate", "--result", "repro", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "bug ok", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout
+            run_cli(["clarify", "bug", "done", "bug-gate", "--result", "repro", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "bug ok", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout
         )
         assert ok_bd["bug"]["approved_by"] == "Oleg" and ok_bd["bug"]["approved_words"] == "bug ok"
 
@@ -191,7 +191,7 @@ async def main() -> None:
 
         t_cap = json.loads(run_cli(["task", "start", "cap-demo", "--goal", "Test auto round cap", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         tree_k, tdir_k = Path(t_cap["worktree"]), Path(t_cap["task_dir"])
-        run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
         run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "spec ok"], cwd=tree_k, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=tree_k, state_dir=sdir, check=True)

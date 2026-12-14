@@ -4,9 +4,9 @@ About: Discovery, bug reproduction, optional prototyping, and plan approval befo
 
 ## early-progress
 
-Explicit stage entry, saved progress, open questions, and human-confirmed completion or skips (`--by` and `--words`) persist across sessions in SQLite. Feature tasks may skip `grill` or `prototype` with human confirmation; bug tasks (`task start --bug`) require `grill bug done` with a reproduction command and red-test artifact and cannot skip `grill`.
+Explicit stage entry, saved progress, open questions, and human-confirmed completion or skips (`--by` and `--words`) persist across sessions in SQLite. Feature tasks may skip `clarify` or `prototype` with human confirmation; bug tasks (`task start --bug`) require `clarify bug done` with a reproduction command and red-test artifact and cannot skip `clarify`.
 Why: A human or fresh session must be able to resume discovery at any turn without losing settled decisions or bypassing bug reproduction.
-Done: Save open questions in `grill`, clear them with an answer, complete or skip optional stages with `--by` and `--words`, and verify a bug task refuses `grill skip` and requires `--command` and `--artifact` on `grill bug done`.
+Done: Save open questions in `clarify`, clear them with an answer, complete or skip optional stages with `--by` and `--words`, and verify a bug task refuses `clarify skip` and requires `--command` and `--artifact` on `clarify bug done`.
 
 ## prototype-confirmation
 

@@ -130,27 +130,27 @@ for raw in sys.stdin:
         # ------------------------------------------------------------------
         # 3. [route] removed + legacy [route] ignored + mandatory --by/--words on skip
         # ------------------------------------------------------------------
-        bad_start = run_cli(["task", "start", "bad-route", "--goal", "No route", "--grill-route", "skip"], cwd=repo, state_dir=sdir)
+        bad_start = run_cli(["task", "start", "bad-route", "--goal", "No route", "--clarify-route", "skip"], cwd=repo, state_dir=sdir)
         assert bad_start.returncode != 0 and "unrecognized arguments" in bad_start.stderr, bad_start.stderr
 
         # Legacy [route] in factory.toml and project.toml is silently ignored
         assert "[route]" not in (fdir / "factory.toml").read_text(encoding="utf-8")
         assert "[cleanup]" in (fdir / "factory.toml").read_text(encoding="utf-8")
-        (fdir / "factory.toml").write_text((fdir / "factory.toml").read_text(encoding="utf-8") + '\n[route]\ngrill = "take"\nprototype = "ask"\n', encoding="utf-8")
+        (fdir / "factory.toml").write_text((fdir / "factory.toml").read_text(encoding="utf-8") + '\n[route]\nclarify = "take"\nprototype = "ask"\n', encoding="utf-8")
 
         t1 = json.loads(run_cli(["task", "start", "hardening-1", "--goal", "Stage C checks", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         tree1, tdir1 = Path(t1["worktree"]), Path(t1["task_dir"])
-        assert t1["stage"] == "grill"
+        assert t1["stage"] == "clarify"
         assert "[route]" not in (tdir1 / "run.toml").read_text(encoding="utf-8")
         # Legacy [route] in run.toml must still parse cleanly without error
-        (tdir1 / "run.toml").write_text((tdir1 / "run.toml").read_text(encoding="utf-8") + '\n[route]\ngrill = "take"\n', encoding="utf-8")
+        (tdir1 / "run.toml").write_text((tdir1 / "run.toml").read_text(encoding="utf-8") + '\n[route]\nclarify = "take"\n', encoding="utf-8")
         parsed_run = read_task_run_toml(tdir1)
         assert "route" not in parsed_run
 
-        # grill skip & prototype skip MUST require --by and --words
-        bad_gs = run_cli(["grill", "skip", "--reason", "no human"], cwd=tree1, state_dir=sdir)
+        # clarify skip & prototype skip MUST require --by and --words
+        bad_gs = run_cli(["clarify", "skip", "--reason", "no human"], cwd=tree1, state_dir=sdir)
         assert bad_gs.returncode != 0 and "--by" in bad_gs.stderr and "--words" in bad_gs.stderr, bad_gs.stderr
-        run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip grill"], cwd=tree1, state_dir=sdir, check=True)
+        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip clarify"], cwd=tree1, state_dir=sdir, check=True)
 
         bad_ps = run_cli(["prototype", "skip", "--reason", "no human"], cwd=tree1, state_dir=sdir)
         assert bad_ps.returncode != 0 and "--by" in bad_ps.stderr and "--words" in bad_ps.stderr, bad_ps.stderr

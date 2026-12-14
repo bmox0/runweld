@@ -8,8 +8,8 @@ from runweld.errors import RunweldError
 
 # Map stage/guide/role names to Runweld's native workflow/, agents/, and references/ files
 STAGE_GUIDES: dict[str, tuple[str, ...]] = {
-    "grill": ("workflow/grill/GUIDE.md", "workflow/grill/references/INTERVIEW.md"),
-    "grill-bug": ("workflow/bug/GUIDE.md",),
+    "clarify": ("workflow/clarify/GUIDE.md", "workflow/clarify/references/INTERVIEW.md"),
+    "clarify-bug": ("workflow/bug/GUIDE.md",),
     "prototype": ("workflow/prototype/GUIDE.md",),
     "spec": ("workflow/spec/GUIDE.md", "workflow/spec/references/FORMAT.md"),
     "plan": ("workflow/plan/GUIDE.md", "workflow/plan/references/environment-contract.md"),

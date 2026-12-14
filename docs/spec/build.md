@@ -4,7 +4,7 @@ About: Autonomous and guided execution of an approved plan through phases, revie
 
 ## state-through-commands
 
-Every stage transition (`grill` → `prototype` → `spec` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`) is enforced by the CLI state machine in SQLite. Commands validate required files, approvals, commit ranges, check records, verdicts, and revision hashes before advancing state and refuse shortcuts or stale prerequisites without mutating state.
+Every stage transition (`clarify` → `prototype` → `spec` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`) is enforced by the CLI state machine in SQLite. Commands validate required files, approvals, commit ranges, check records, verdicts, and revision hashes before advancing state and refuse shortcuts or stale prerequisites without mutating state.
 Why: Deterministic engine rules guarantee no prompt drift or status shortcut can skip human approval, code review, mandatory checks, or landing verification.
 Done: Attempt out-of-order transitions (`review start` before phases done without `--note`, `judge verdict pass` with missing checks or unreviewed range, `finish apply` before `human-gate accept`) and verify each is refused cleanly with a recovery hint.
 
@@ -70,6 +70,6 @@ Done: Publish a human-gate page, verify `human-gate accept` succeeds with the cu
 
 ## context-handoffs-and-reports
 
-At discovery and spec checkpoint approvals (`grill`, `prototype`, `spec` via `runweld approve`) or on demand (`runweld handoff`), Runweld generates `<task>/handoff.md` capturing settled decisions and artifacts and resets the planner session ID so the next stage begins with clean context; approving `plan` clears planner session state before entering `build`. When a task finishes or closes, Runweld generates `<task>/report.md` summarizing outcomes, attempts, token usage, and timing.
+At discovery and spec checkpoint approvals (`clarify`, `prototype`, `spec` via `runweld approve`) or on demand (`runweld handoff`), Runweld generates `<task>/handoff.md` capturing settled decisions and artifacts and resets the planner session ID so the next stage begins with clean context; approving `plan` clears planner session state before entering `build`. When a task finishes or closes, Runweld generates `<task>/report.md` summarizing outcomes, attempts, token usage, and timing.
 Why: Clean stage handoffs prevent context bloat across discovery and planning, and structured reports give teams an audit trail and retrospective data.
 Done: Run `runweld approve` on discovery/spec stages and `runweld handoff`, confirm `<task>/handoff.md` is written and planner session ID resets; finish a task and confirm `<task>/report.md` is written.

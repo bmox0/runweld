@@ -194,7 +194,7 @@ with tempfile.TemporaryDirectory() as td:
     )
     tree_u = Path(created["worktree"])
     tdir_u = Path(created["task_dir"])
-    run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree_u, state_dir=sdir, check=True)
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree_u, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree_u, state_dir=sdir, check=True)
     run_cli(["spec", "approve", "--none", "--reason", "ui test", "--by", "Oleg", "--words", "ok"], cwd=tree_u, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_u, state_dir=sdir, check=True)

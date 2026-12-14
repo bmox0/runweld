@@ -181,7 +181,7 @@ def cmd_task_start(args: Any) -> int:
                 raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
             k, v = item.split("=", 1)
             runner_bins[k.strip().lower()] = v.strip()
-        if getattr(args, "detach", False) and state["stage"] not in ("grill", "prototype"):
+        if getattr(args, "detach", False) and state["stage"] not in ("clarify", "prototype"):
             run_res = launch_detached_run(
                 tref,
                 via=getattr(args, "via", "auto") or "auto",

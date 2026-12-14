@@ -198,7 +198,7 @@ def check_r2(path, lineno, line, findings):
             "handoff",
             "prune",
             "update",
-            "grill",
+            "clarify",
             "prototype",
             "spec",
             "plan",

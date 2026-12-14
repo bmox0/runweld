@@ -9,6 +9,7 @@ import tempfile
 sys.path.insert(0, str(Path("src").resolve()))
 sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
+from runweld.state.schema import NOTE_CAUSES, STAGES
 from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
 
 # 1. Exact 25-branch tree (16 base + 9 stages) and zero removed/legacy commands
@@ -16,16 +17,19 @@ parser = build_parser()
 expected_l1 = {
     "help", "factory", "project", "next", "task", "profile", "ui", "run", "stop", "tools",
     "skills", "approve", "skip", "handoff", "prune", "update",
-    "grill", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
+    "clarify", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }
 assert set(parser.subcommand_map.keys()) == expected_l1, set(parser.subcommand_map.keys())
+assert "grill" not in parser.subcommand_map
+assert STAGES[0] == "clarify" and "grill" not in STAGES
+assert "clarify-miss" in NOTE_CAUSES and "grill-miss" not in NOTE_CAUSES
 assert "session" not in parser.subcommand_map
 assert "admin" not in parser.subcommand_map
 assert "onboard" not in parser.subcommand_map
 assert "models" in parser.subcommand_map["tools"].subcommand_map
 assert {"install", "status", "uninstall"} <= set(parser.subcommand_map["skills"].subcommand_map.keys())
 assert "skip" not in parser.subcommand_map["plan"].subcommand_map
-assert "skip" not in parser.subcommand_map["grill"].subcommand_map["bug"].subcommand_map
+assert "skip" not in parser.subcommand_map["clarify"].subcommand_map["bug"].subcommand_map
 assert "new" not in parser.subcommand_map["task"].subcommand_map["config"].subcommand_map
 
 # 2. 100% help parity across every single node in the tree
@@ -88,14 +92,14 @@ with tempfile.TemporaryDirectory() as td:
         res = run_cli(cmd, cwd=tree, state_dir=sdir)
         assert res.returncode != 0 and "wrong-stage" in res.stderr, f"expected wrong-stage for {cmd}: {res.stderr}"
 
-    # Regression #1: grill done cannot wipe open questions; clearing preserves Q&A history
-    run_cli(["grill", "start"], cwd=tree, state_dir=sdir, check=True)
-    run_cli(["grill", "save", "--question", "Whose orders are visible?"], cwd=tree, state_dir=sdir, check=True)
-    res = run_cli(["grill", "done", "--result", "Discussed", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir)
+    # Regression #1: clarify done cannot wipe open questions; clearing preserves Q&A history
+    run_cli(["clarify", "start"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["clarify", "save", "--question", "Whose orders are visible?"], cwd=tree, state_dir=sdir, check=True)
+    res = run_cli(["clarify", "done", "--result", "Discussed", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir)
     assert res.returncode != 0 and "open-questions" in res.stderr
-    saved_g = json.loads(run_cli(["grill", "save", "--clear-questions", "--result", "Own orders only", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
+    saved_g = json.loads(run_cli(["clarify", "save", "--clear-questions", "--result", "Own orders only", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
     assert saved_g["questions"] == [] and saved_g["qa"] == [{"question": "Whose orders are visible?", "answer": "Own orders only"}], saved_g
-    run_cli(["grill", "done", "--result", "Own orders only", "--by", "Oleg", "--words", "approved grill"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["clarify", "done", "--result", "Own orders only", "--by", "Oleg", "--words", "approved clarify"], cwd=tree, state_dir=sdir, check=True)
 
     # Regression #2: prototype done requires existing artifact
     run_cli(["prototype", "start"], cwd=tree, state_dir=sdir, check=True)
@@ -197,7 +201,7 @@ with tempfile.TemporaryDirectory() as td:
     # Spec drift detection & recovery
     beta = json.loads(run_cli(["task", "start", "beta", "--goal", "Spec drift tests", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree_b, tdir_b = Path(beta["worktree"]), Path(beta["task_dir"])
-    run_cli(["grill", "skip", "--by", "Oleg", "--words", "Testing spec drift"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "Testing spec drift"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "Backend only"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree_b, state_dir=sdir, check=True)
     spec_v1 = (
@@ -259,6 +263,49 @@ with tempfile.TemporaryDirectory() as td:
     (tdir_b / "spec.md").write_text(spec_v2 + "\n<!-- drifted in review -->\n", encoding="utf-8")
     sa_drift = run_cli(["spec", "apply"], cwd=tree_b, state_dir=sdir)
     assert sa_drift.returncode != 0 and "spec-drifted" in sa_drift.stderr, sa_drift.stderr
+
+    # Bug clarify flow: refuses skip (`clarify skip` and `skip`), preserves Q&A, advances straight to `spec`
+    bug_t = json.loads(run_cli(["task", "start", "bug-clarify", "--bug", "--goal", "Fix null crash", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    tree_bug, tdir_bug = Path(bug_t["worktree"]), Path(bug_t["task_dir"])
+    assert bug_t["stage"] == "clarify"
+    res = run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_bug, state_dir=sdir)
+    assert res.returncode != 0 and "cannot-skip-bug" in res.stderr, res.stderr
+    res = run_cli(["skip", "--by", "Oleg", "--words", "skip"], cwd=tree_bug, state_dir=sdir)
+    assert res.returncode != 0 and "cannot-skip-bug" in res.stderr, res.stderr
+    run_cli(["clarify", "bug", "start"], cwd=tree_bug, state_dir=sdir, check=True)
+    run_cli(
+        [
+            "clarify", "bug", "save",
+            "--context", "Observed on empty input",
+            "--option", "Return empty string",
+            "--option", "Raise ValueError",
+            "--question", "Expected behavior on empty input?",
+            "--result", "Reproduced crash on empty string",
+        ],
+        cwd=tree_bug, state_dir=sdir, check=True,
+    )
+    nxt_bug = json.loads(run_cli(["next", "--details", "--json"], cwd=tree_bug, state_dir=sdir, check=True).stdout)
+    assert nxt_bug["stage"] == "clarify" and nxt_bug["display_status"]["checkpoint"] == "clarify-bug", nxt_bug
+    assert any("runweld clarify bug save" in (a.get("command") or "") for a in nxt_bug["actions"]), nxt_bug["actions"]
+    red_patch = tdir_bug / "artifacts" / "bug-clarify.red.patch"
+    red_patch.parent.mkdir(parents=True, exist_ok=True)
+    red_patch.write_text("diff --git a/app.py b/app.py\n", encoding="utf-8")
+    res = run_cli(
+        ["clarify", "bug", "done", "--result", "Null guard missing", "--command", "scripts/test", "--artifact", str(red_patch), "--by", "Oleg", "--words", "ok"],
+        cwd=tree_bug, state_dir=sdir,
+    )
+    assert res.returncode != 0 and "open-questions" in res.stderr, res.stderr
+    bug_cleared = json.loads(
+        run_cli(["clarify", "bug", "save", "--clear-questions", "--answer", "Return empty string", "--json"], cwd=tree_bug, state_dir=sdir, check=True).stdout
+    )
+    assert bug_cleared["questions"] == [] and bug_cleared["qa"][0]["answer"] == "Return empty string", bug_cleared
+    bug_done = json.loads(
+        run_cli(
+            ["clarify", "bug", "done", "--result", "Null guard missing", "--command", "scripts/test", "--artifact", str(red_patch), "--by", "Oleg", "--words", "confirmed", "--json"],
+            cwd=tree_bug, state_dir=sdir, check=True,
+        ).stdout
+    )
+    assert bug_done["stage"] == "spec", bug_done
 
     # Global `runweld next` & `runweld task list` work from outside any git repo
     g_next = json.loads(run_cli(["next", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)

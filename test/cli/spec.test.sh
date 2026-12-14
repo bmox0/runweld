@@ -18,8 +18,8 @@ with tempfile.TemporaryDirectory() as td:
     # Task 1: add rule `+ auth#login`
     t1 = json.loads(run_cli(["task", "start", "add-auth", "--goal", "Add auth", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree1, tdir1 = Path(t1["worktree"]), Path(t1["task_dir"])
-    assert t1["stage"] == "grill"
-    run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip grill"], cwd=tree1, state_dir=sdir, check=True)
+    assert t1["stage"] == "clarify"
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip clarify"], cwd=tree1, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip prototype"], cwd=tree1, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree1, state_dir=sdir, check=True)
     # Missing About: on new area -> must fail

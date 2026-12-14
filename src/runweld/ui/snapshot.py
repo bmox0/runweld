@@ -269,8 +269,8 @@ def _read_optional_text(path: Path) -> str | None:
 def _skipped_stages(st: dict[str, Any]) -> list[str]:
     skipped: list[str] = []
     disc = st.get("discovery") or {}
-    if not st.get("bug") and (disc.get("grill") or {}).get("status") == "skipped":
-        skipped.append("grill")
+    if not st.get("bug") and (disc.get("clarify") or {}).get("status") == "skipped":
+        skipped.append("clarify")
     if (disc.get("prototype") or {}).get("status") == "skipped":
         skipped.append("prototype")
     return skipped
@@ -441,7 +441,7 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         "is_running": bool(display["is_running"]),
         "is_blocked": bool(display["is_blocked"]),
         "herdr_terminal": (live_proc.get("herdr_terminal") or None) if isinstance(live_proc, dict) else None,
-        "stage": st.get("stage", "grill"),
+        "stage": st.get("stage", "clarify"),
         "workspace": st.get("workspace", "worktree"),
         "created_at": st.get("created_at"),
         "branch": st.get("branch", ""),

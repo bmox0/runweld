@@ -261,7 +261,7 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
                 stage = folders[0] if folders and folders[0] in EVIDENCE_STAGES else "prototype"
             add(stage, path)
 
-    for stage, path in (("prototype", prototype), ("grill", bug)):
+    for stage, path in (("prototype", prototype), ("clarify", bug)):
         if path is not None:
             add(stage, path, primary=True)
     capture_ids = {path: add("review", path) for path in sorted(capture_paths)}

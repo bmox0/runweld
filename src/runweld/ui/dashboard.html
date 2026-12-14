@@ -3087,44 +3087,44 @@
               <button v-if="task.stage !== viewedStage" type="button" class="btn btn-sm" @click="onStageClick(task.stage)">Go to active stage ({{ stageLabel(task.stage) }}) →</button>
             </section>
 
-            <!-- STAGE: Grill -->
-            <section v-else-if="viewedStage === 'grill'" class="stage-card stage-plain">
+            <!-- STAGE: Clarify -->
+            <section v-else-if="viewedStage === 'clarify'" class="stage-card stage-plain">
               <div class="stage-card-body">
-                <div v-if="grill.command" class="qa-item">
+                <div v-if="clarify.command" class="qa-item">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                     <div class="kv-label">Reproduction command</div>
-                    <button type="button" class="btn btn-xs" @click="copyCommand(grill.command, 'Command')">{{ copyLabel(grill.command) }}</button>
+                    <button type="button" class="btn btn-xs" @click="copyCommand(clarify.command, 'Command')">{{ copyLabel(clarify.command) }}</button>
                   </div>
-                  <code style="font-size:12.5px;color:var(--ac);">{{ grill.command }}</code>
+                  <code style="font-size:12.5px;color:var(--ac);">{{ clarify.command }}</code>
                 </div>
-                <div v-if="grill.result" class="qa-item">
-                  <div class="kv-label">{{ (grill.questions || []).length ? 'Current understanding' : 'Settled decisions' }}</div>
-                  <div class="md-text" v-html="renderMarkdown(grill.result)"></div>
+                <div v-if="clarify.result" class="qa-item">
+                  <div class="kv-label">{{ (clarify.questions || []).length ? 'Current understanding' : 'Settled decisions' }}</div>
+                  <div class="md-text" v-html="renderMarkdown(clarify.result)"></div>
                 </div>
-                <div v-for="(q, index) in grillItems" :key="index" class="qa-item">
+                <div v-for="(q, index) in clarifyItems" :key="index" class="qa-item">
                   <div class="qa-q">
                     <span class="qa-badge">Q{{ index + 1 }}</span>
-                    <div class="md-text" style="flex:1;min-width:0;" v-html="renderMarkdown(grillQuestionText(q))"></div>
+                    <div class="md-text" style="flex:1;min-width:0;" v-html="renderMarkdown(clarifyQuestionText(q))"></div>
                   </div>
-                  <div v-if="grillContextText(q)" class="qa-context">
+                  <div v-if="clarifyContextText(q)" class="qa-context">
                     <div class="kv-label" style="font-size:10px;margin-bottom:3px;">Context</div>
-                    <div class="md-text" style="font-size:12.5px;" v-html="renderMarkdown(grillContextText(q))"></div>
+                    <div class="md-text" style="font-size:12.5px;" v-html="renderMarkdown(clarifyContextText(q))"></div>
                   </div>
-                  <div v-if="grillOptions(q).length" class="qa-options">
+                  <div v-if="clarifyOptions(q).length" class="qa-options">
                     <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Options</div>
                     <div class="qa-option-list">
-                      <span v-for="(opt, oIdx) in grillOptions(q)" :key="oIdx" class="qa-option-pill">{{ opt }}</span>
+                      <span v-for="(opt, oIdx) in clarifyOptions(q)" :key="oIdx" class="qa-option-pill">{{ opt }}</span>
                     </div>
                   </div>
-                  <div v-if="grillAnswerText(q)" class="qa-a">
+                  <div v-if="clarifyAnswerText(q)" class="qa-a">
                     <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Answer</div>
-                    <div class="md-text" v-html="renderMarkdown(grillAnswerText(q))"></div>
+                    <div class="md-text" v-html="renderMarkdown(clarifyAnswerText(q))"></div>
                   </div>
                   <div v-else class="qa-a ink-faint">Awaiting answer in terminal.</div>
                 </div>
-                <div v-if="!grillItems.length && !grill.result" class="empty-state-card" style="min-height:200px;">
+                <div v-if="!clarifyItems.length && !clarify.result" class="empty-state-card" style="min-height:200px;">
                   <p class="ink-muted">No discovery questions recorded yet.</p>
-                  <span v-if="task.status === 'active' && task.stage === 'grill'" class="cmd-pill" style="margin-top:6px;">
+                  <span v-if="task.status === 'active' && task.stage === 'clarify'" class="cmd-pill" style="margin-top:6px;">
                     <code>{{ taskApprovalCommand(task) }}</code>
                     <button type="button" class="btn btn-xs" @click="copyCommand(taskApprovalCommand(task), 'Command')">Copy</button>
                   </span>
@@ -4169,7 +4169,7 @@
     };
 
     const STAGES = [
-      { id: 'grill', label: 'Grill' },
+      { id: 'clarify', label: 'Clarify' },
       { id: 'prototype', label: 'Prototype' },
       { id: 'spec', label: 'Spec' },
       { id: 'plan', label: 'Plan' },
@@ -4186,10 +4186,10 @@
     };
     const stageSymbol = { done: '✓', prior: '↺', human: '●', current: '◉', upcoming: '○', skipped: '–', closed: '○' };
     const checkpointLabels = {
-      'grill-bug': 'Bug questions',
-      'grill-bug-confirm': 'Confirm reproduction',
-      'grill-questions': 'Discovery questions',
-      'grill-confirm': 'Confirm discovery',
+      'clarify-bug': 'Bug questions',
+      'clarify-bug-confirm': 'Confirm reproduction',
+      'clarify-questions': 'Discovery questions',
+      'clarify-confirm': 'Confirm discovery',
       'prototype-questions': 'Prototype questions',
       'prototype-choice': 'Choose a prototype',
       'spec-approval': 'Approve the specification',
@@ -5295,7 +5295,7 @@
     const EXECUTOR_ROLES = [
       { key: 'primary', label: 'Primary', hint: 'Planning, coordination, judge', fallback: 'primary' },
       { key: 'secondary', label: 'Secondary', hint: 'Implementation, review, fixes', fallback: 'secondary' },
-      { key: 'planner', label: 'Planner', hint: 'Grill, spec, plan', fallback: 'primary' },
+      { key: 'planner', label: 'Planner', hint: 'Clarify, spec, plan', fallback: 'primary' },
       { key: 'prototyper', label: 'Prototyper', hint: 'Interactive UI prototypes', fallback: 'secondary' },
       { key: 'implementer', label: 'Implementer', hint: 'Build phases and fix cycles', fallback: 'secondary' },
       { key: 'reviewer', label: 'Reviewer', hint: 'Code review and defect audit', fallback: 'secondary' },
@@ -5804,7 +5804,7 @@
         const viewedStage = computed(() => selectedStage.value || task.value?.stage);
         const currentViewState = computed(() => task.value && stageState(task.value, viewedStage.value));
         const stageHome = computed(() => ({
-          grill: task.value?.bug ? 'Reproduction' : 'Interview',
+          clarify: task.value?.bug ? 'Reproduction' : 'Interview',
           build: 'Phase graph', review: 'Review evidence', judge: 'Verdicts', rounds: 'Round outcomes',
           'human-gate': 'Guide and notes', finish: 'Integration outcome',
         })[viewedStage.value]);
@@ -5864,25 +5864,25 @@
         });
         const stageHistory = computed(() => (task.value?.stage_history?.[viewedStage.value] || [])
           .map(index => task.value.history[index]).filter(Boolean));
-        const grill = computed(() => task.value?.discovery?.[task.value.bug ? 'bug' : 'grill'] || {});
-        const grillItems = computed(() => [...(grill.value.qa || []), ...(grill.value.questions || [])]);
-        const grillQuestionText = (q) => (q && typeof q === 'object') ? (q.question || q.text || '') : String(q || '');
-        const grillContextText = (q) => (q && typeof q === 'object' && typeof q.context === 'string') ? q.context : '';
-        const grillOptions = (q) => (q && typeof q === 'object' && Array.isArray(q.options))
+        const clarify = computed(() => task.value?.discovery?.[task.value.bug ? 'bug' : 'clarify'] || {});
+        const clarifyItems = computed(() => [...(clarify.value.qa || []), ...(clarify.value.questions || [])]);
+        const clarifyQuestionText = (q) => (q && typeof q === 'object') ? (q.question || q.text || '') : String(q || '');
+        const clarifyContextText = (q) => (q && typeof q === 'object' && typeof q.context === 'string') ? q.context : '';
+        const clarifyOptions = (q) => (q && typeof q === 'object' && Array.isArray(q.options))
           ? q.options.map(opt => (opt && typeof opt === 'object') ? (opt.label || opt.text || String(opt)) : String(opt || '')).filter(Boolean)
           : [];
-        const grillAnswerText = (q) => (q && typeof q === 'object') ? (q.answer || q.decision || '') : '';
+        const clarifyAnswerText = (q) => (q && typeof q === 'object') ? (q.answer || q.decision || '') : '';
         const waitingStripText = computed(() => {
           const t = task.value;
           if (!t) return '';
-          const openGrillQs = Array.isArray(grill.value?.questions) ? grill.value.questions : [];
+          const openClarifyQs = Array.isArray(clarify.value?.questions) ? clarify.value.questions : [];
           if (
-            viewedStage.value === 'grill'
-            && (t.checkpoint === 'grill-questions' || t.checkpoint === 'grill-bug' || openGrillQs.length > 0)
+            viewedStage.value === 'clarify'
+            && (t.checkpoint === 'clarify-questions' || t.checkpoint === 'clarify-bug' || openClarifyQs.length > 0)
           ) {
             const kindWord = t.bug ? 'bug' : 'discovery';
-            if (openGrillQs.length > 0) {
-              return `${openGrillQs.length} open ${kindWord} ${openGrillQs.length === 1 ? 'question' : 'questions'} — review below and answer in terminal`;
+            if (openClarifyQs.length > 0) {
+              return `${openClarifyQs.length} open ${kindWord} ${openClarifyQs.length === 1 ? 'question' : 'questions'} — review below and answer in terminal`;
             }
             return `Open ${kindWord} questions — review below and answer in terminal`;
           }
@@ -6805,7 +6805,7 @@
           openToolsDrawer, loadTools, toolsList, toolsHealth, toolsLoading, herdrInfo, herdrServerRunning, herdrCoreName,
           renderMarkdown, resolveTaskMarkdownTarget, onMarkdownClick, selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
-          artifact, stageHistory, grill, grillItems, grillQuestionText, grillContextText, grillOptions, grillAnswerText, waitingStripText,
+          artifact, stageHistory, clarify, clarifyItems, clarifyQuestionText, clarifyContextText, clarifyOptions, clarifyAnswerText, waitingStripText,
           manifest, manifestStatus,
           specFile, planFullFile, planSummaryFile, activePlanFile, planDocMode, prototypeFiles, activePrototypeFile, selectedPrototypeId,
           judgeReportFile, gateGuide, evidenceRefresh, evidenceUrl,

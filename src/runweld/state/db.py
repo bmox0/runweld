@@ -516,7 +516,7 @@ def insert_task(
                 str(state.get("branch", "")),
                 str(state.get("base", "")),
                 str(state.get("status", "active")),
-                str(state.get("stage", "grill")),
+                str(state.get("stage", "clarify")),
                 str(state.get("goal", "")),
                 1 if state.get("bug") else 0,
                 int(port) if isinstance(port, int) else None,
@@ -616,7 +616,7 @@ def mutate_task_state(task_pk: int, *, db_file: Path | None = None) -> Iterator[
             """,
             (
                 str(state.get("status", "active")),
-                str(state.get("stage", "grill")),
+                str(state.get("stage", "clarify")),
                 str(state.get("base", "")),
                 int(port) if isinstance(port, int) else None,
                 json.dumps(state, ensure_ascii=False),

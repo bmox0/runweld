@@ -108,10 +108,10 @@ with tempfile.TemporaryDirectory() as td:
     started = json.loads(
         run_cli(["task", "start", "hello-v9", "--goal", goal, "--json"], cwd=repo, binary=installed, state_dir=sdir, check=True).stdout
     )
-    assert started["stage"] == "grill"
+    assert started["stage"] == "clarify"
     nxt = run_cli(["next", "hello-v9", "--details"], cwd=repo, binary=installed, state_dir=sdir, check=True)
     assert "Current stage instructions" in nxt.stdout
-    assert "# Grill" in nxt.stdout
+    assert "# Clarify" in nxt.stdout
     spec = "# Recorded specification\r\n\r\nИсходный текст.\r\n"
     task_dir = Path(started["task_dir"])
     (task_dir / "spec.md").write_bytes(spec.encode())
@@ -139,7 +139,7 @@ with tempfile.TemporaryDirectory() as td:
         with urlopen(base + "/api/state", timeout=5) as response:
             snap = json.load(response)
             task, = [t for p in snap["projects"] for t in p["tasks"]]
-        assert (task["id"], task["goal"], task["stage"]) == ("hello-v9", goal, "grill")
+        assert (task["id"], task["goal"], task["stage"]) == ("hello-v9", goal, "clarify")
         spec_item = next(item for item in task["evidence"]["spec"] if item["name"] == "spec.md")
         params = urlencode({"project": "work/project", "task": task["id"], "id": spec_item["id"]})
         with urlopen(base + "/api/evidence?" + params, timeout=5) as response:

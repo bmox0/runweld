@@ -74,7 +74,7 @@ for raw in sys.stdin:
         if (
             "Handoff Synthesis" in prompt
             or "Task Manager" in prompt
-            or "**Current stage:** `grill`" in prompt
+            or "**Current stage:** `clarify`" in prompt
             or "**Current stage:** `prototype`" in prompt
         ):
             raise AssertionError(f"Removed/non-LLM prompt must not be invoked: {prompt[:200]}")
@@ -280,12 +280,12 @@ with tempfile.TemporaryDirectory() as td:
     )
     tree, tdir = Path(started["worktree"]), Path(started["task_dir"])
 
-    # 1. Native-agent Grill via durable CLI (ZERO nested LLM calls!)
-    run_cli(["grill", "start", "full-ioc", "--json"], cwd=tree, state_dir=sdir, check=True)
+    # 1. Native-agent Clarify via durable CLI (ZERO nested LLM calls!)
+    run_cli(["clarify", "start", "full-ioc", "--json"], cwd=tree, state_dir=sdir, check=True)
     g1 = json.loads(
         run_cli(
             [
-                "grill", "save", "full-ioc",
+                "clarify", "save", "full-ioc",
                 "--question", "Should greeting default to 'Hello' and support uppercase mode?",
                 "--answer", "Default Hello; reject uppercase mode as unnecessary complexity",
                 "--result", "Default Hello; reject uppercase mode",
@@ -297,7 +297,7 @@ with tempfile.TemporaryDirectory() as td:
     assert g1["questions"] == [] and len(g1["qa"]) == 1, g1
     assert "Default Hello" in g1["qa"][0]["answer"] and "reject uppercase mode" in g1["qa"][0]["answer"], g1
 
-    # 2. Manual mid-grill deterministic `runweld handoff` -> writes handoff.md with ZERO LLM call!
+    # 2. Manual mid-clarify deterministic `runweld handoff` -> writes handoff.md with ZERO LLM call!
     ho = json.loads(
         run_cli(["handoff", "full-ioc", "--summary", "Default Hello; reject uppercase mode", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
@@ -305,15 +305,15 @@ with tempfile.TemporaryDirectory() as td:
     assert (tdir / "handoff.md").is_file()
     ho_text = (tdir / "handoff.md").read_text(encoding="utf-8")
     assert "Default Hello" in ho_text and "reject uppercase mode" in ho_text, ho_text
-    assert not (tdir / ".agy-session-counter").exists(), "grill & handoff must NOT spawn an LLM"
+    assert not (tdir / ".agy-session-counter").exists(), "clarify & handoff must NOT spawn an LLM"
 
-    # 3. Approve grill (--no-auto) -> deterministic auto-handoff #2 + advances to prototype!
-    ap_grill = json.loads(
-        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "grill done", "--no-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
+    # 3. Approve clarify (--no-auto) -> deterministic auto-handoff #2 + advances to prototype!
+    ap_clarify = json.loads(
+        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "clarify done", "--no-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert ap_grill["ok"] and ap_grill["approved_stage"] == "grill" and ap_grill["stage"] == "prototype", ap_grill
-    assert ap_grill["handoff"] and ap_grill["handoff"]["handoff_count"] == 2, ap_grill
-    assert not (tdir / ".agy-session-counter").exists(), "grill approval handoff must remain deterministic"
+    assert ap_clarify["ok"] and ap_clarify["approved_stage"] == "clarify" and ap_clarify["stage"] == "prototype", ap_clarify
+    assert ap_clarify["handoff"] and ap_clarify["handoff"]["handoff_count"] == 2, ap_clarify
+    assert not (tdir / ".agy-session-counter").exists(), "clarify approval handoff must remain deterministic"
 
     # 4. Skip prototype (--no-auto to exercise explicit `runweld run` on spec below) -> advances to spec!
     sk_proto = json.loads(
@@ -370,7 +370,7 @@ with tempfile.TemporaryDirectory() as td:
     assert nxt_hg["stage"] == "human-gate" and nxt_hg["goal"] == "Add greeting helper", nxt_hg
     ctx_hg = nxt_hg.get("context") or {}
     assert "Default Hello" in (ctx_hg.get("handoff_md") or "") and "reject uppercase mode" in (ctx_hg.get("handoff_md") or ""), ctx_hg
-    assert (ctx_hg.get("discovery") or {}).get("grill", {}).get("qa"), ctx_hg
+    assert (ctx_hg.get("discovery") or {}).get("clarify", {}).get("qa"), ctx_hg
     hg_rev = ctx_hg.get("human_gate_revision")
     assert hg_rev, ctx_hg
 

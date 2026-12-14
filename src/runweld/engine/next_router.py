@@ -232,14 +232,14 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "context": context,
         }
 
-    # Stage 1: grill (feature or bug — native-agent led, engine routed)
-    if stage == "grill":
+    # Stage 1: clarify (feature or bug — native-agent led, engine routed)
+    if stage == "clarify":
         if st["bug"]:
             b = st["discovery"]["bug"]
             guide_ref = "workflow/bug/GUIDE.md"
             if b["status"] == "pending":
-                actions.append(_act("work", "Read the bug reproduction guide", command="runweld grill bug guide", role="coordinator"))
-                actions.append(_act("run", "Start bug reproduction on base commit", command=f"runweld grill bug start {tid}"))
+                actions.append(_act("work", "Read the bug reproduction guide", command="runweld clarify bug guide", role="coordinator"))
+                actions.append(_act("run", "Start bug reproduction on base commit", command=f"runweld clarify bug start {tid}"))
             else:
                 b_open = has_open_questions(b)
                 if b_open:
@@ -247,18 +247,18 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                         _act(
                             "ask",
                             f"Resolve open bug question(s): {'; '.join(b_open)}",
-                            command=f'runweld grill bug save {tid} --clear-questions --answer "<answer>" --result "..."',
-                            checkpoint="grill-bug",
+                            command=f'runweld clarify bug save {tid} --clear-questions --answer "<answer>" --result "..."',
+                            checkpoint="clarify-bug",
                         )
                     )
-                actions.append(_act("run", "Save investigation notes or Q&A", command=f'runweld grill bug save {tid} --result "..."'))
+                actions.append(_act("run", "Save investigation notes or Q&A", command=f'runweld clarify bug save {tid} --result "..."'))
                 if not b_open and b.get("command") and b.get("artifact"):
                     actions.append(
                         _act(
                             "ask",
                             "Confirm root cause + red test patch with the human, then finish bug reproduction",
-                            command=f'runweld grill bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
-                            checkpoint="grill-bug-confirm",
+                            command=f'runweld clarify bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                            checkpoint="clarify-bug-confirm",
                         )
                     )
                 else:
@@ -266,41 +266,41 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                         _act(
                             "run",
                             "Confirm root cause + red test patch",
-                            command=f'runweld grill bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
+                            command=f'runweld clarify bug done {tid} --result "..." --command "..." --artifact <path> --by "<Human>" --words "<unchanged human words>"',
                         )
                     )
         else:
-            g = st["discovery"]["grill"]
-            guide_ref = "workflow/grill/GUIDE.md" if g["status"] == "pending" else "workflow/grill/references/INTERVIEW.md"
-            if g["status"] == "pending":
-                actions.append(_act("work", "Read the grill interview guide", command="runweld grill guide", role="coordinator"))
-                actions.append(_act("run", "Start grill interview with the human", command=f"runweld grill start {tid}"))
+            c = st["discovery"]["clarify"]
+            guide_ref = "workflow/clarify/GUIDE.md" if c["status"] == "pending" else "workflow/clarify/references/INTERVIEW.md"
+            if c["status"] == "pending":
+                actions.append(_act("work", "Read the clarify interview guide", command="runweld clarify guide", role="coordinator"))
+                actions.append(_act("run", "Start clarify interview with the human", command=f"runweld clarify start {tid}"))
                 actions.append(
                     _act(
                         "run",
-                        "Or skip grill only after explicit human confirmation",
-                        command=f'runweld grill skip {tid} --by "<Human>" --words "<unchanged human words>"',
+                        "Or skip clarify only after explicit human confirmation",
+                        command=f'runweld clarify skip {tid} --by "<Human>" --words "<unchanged human words>"',
                     )
                 )
             else:
-                g_open = has_open_questions(g)
-                if g_open:
+                c_open = has_open_questions(c)
+                if c_open:
                     actions.append(
                         _act(
                             "ask",
-                            f"Ask human open question(s): {'; '.join(g_open)}",
-                            command=f'runweld grill save {tid} --clear-questions --answer "<answer>" --result "..."',
-                            checkpoint="grill-questions",
+                            f"Ask human open question(s): {'; '.join(c_open)}",
+                            command=f'runweld clarify save {tid} --clear-questions --answer "<answer>" --result "..."',
+                            checkpoint="clarify-questions",
                         )
                     )
-                actions.append(_act("run", "Save settled answers or clear answered questions", command=f'runweld grill save {tid} --result "..." [--clear-questions]'))
-                if not g_open and (g.get("result") or g.get("qa")):
+                actions.append(_act("run", "Save settled answers or clear answered questions", command=f'runweld clarify save {tid} --result "..." [--clear-questions]'))
+                if not c_open and (c.get("result") or c.get("qa")):
                     actions.append(
                         _act(
                             "ask",
-                            "Confirm shared understanding with the human, then finish grill",
+                            "Confirm shared understanding with the human, then finish clarify",
                             command=f'runweld approve {tid} --by "<Human>" --words "<unchanged human words>"',
-                            checkpoint="grill-confirm",
+                            checkpoint="clarify-confirm",
                         )
                     )
 
@@ -602,7 +602,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
     guide_text = None
     if guide_ref:
         try:
-            end_before = "## The end" if guide_ref == "workflow/grill/GUIDE.md" else None
+            end_before = "## The end" if guide_ref == "workflow/clarify/GUIDE.md" else None
             guide_text = read_guide_file(guide_ref, end_before=end_before)
         except RunweldError:
             guide_text = None
@@ -775,7 +775,7 @@ def _print_durable_context(ctx: dict[str, Any]) -> None:
     if ctx.get("handoff_md"):
         parts.append(f"[handoff.md: {ctx.get('handoff_path')}]\n{str(ctx['handoff_md']).rstrip()}")
     discovery = ctx.get("discovery") if isinstance(ctx.get("discovery"), dict) else {}
-    for key, label in (("grill", "Grill"), ("bug", "Bug"), ("prototype", "Prototype")):
+    for key, label in (("clarify", "Clarify"), ("bug", "Bug"), ("prototype", "Prototype")):
         bucket = discovery.get(key)
         if not isinstance(bucket, dict):
             continue

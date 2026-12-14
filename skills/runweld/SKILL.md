@@ -1,6 +1,6 @@
 ---
 name: runweld
-description: Drive the Runweld Agent Factory from your native AI terminal — onboard repos with zero repo footprint, run Grill and Prototype with durable state, delegate Spec/Plan/Build/Review/Judge/Land to the autonomous Engine in Herdr, and monitor or stop tasks cleanly across sessions.
+description: Drive the Runweld Agent Factory from your native AI terminal — onboard repos with zero repo footprint, run Clarify and Prototype with durable state, delegate Spec/Plan/Build/Review/Judge/Land to the autonomous Engine in Herdr, and monitor or stop tasks cleanly across sessions.
 ---
 
 # Runweld
@@ -11,9 +11,9 @@ This skill is the thin operating contract between your native AI terminal, the h
 
 ## Non-Negotiable Rules
 
-1. **Engine owns routing at every stage (including Grill & Prototype).** Start every turn, task, or resume by running `runweld next [TASK_ID] --details --json` and follow the returned `stage`, `actions`, and `context`. Never make the human remind you what comes next.
+1. **Engine owns routing at every stage (including Clarify & Prototype).** Start every turn, task, or resume by running `runweld next [TASK_ID] --details --json` and follow the returned `stage`, `actions`, and `context`. Never make the human remind you what comes next.
 2. **Zero target-repo footprint.** Never create Runweld files, configs, drafts, `.runweld/`, or `.gitignore` edits inside the target repository. Factory files live under `<factories_root>/<factory>/` and task/worktree files live under `$RUNWELD_STATE_DIR`. Only product code and product docs (`docs/spec/`, `CONTEXT.md`, `docs/adr/`) belong inside the task worktree.
-3. **Session-switch durability.** Never rely on chat history alone. Persist every clarifying question (including the `--context` proposal and `--option` choices shown to the human), human answer, settled agreement, prototype artifact, trade-off decision, and handoff into Runweld immediately (`runweld grill save`, `runweld prototype save`, `runweld build decision`, `runweld handoff`). Never store bare `"yes"` / `"да"` as a standalone answer — always store the concrete settled decision with self-contained `--context` (and optional verbatim `--words`). Any fresh native session must be able to run `runweld next [TASK_ID] --details --json` and restore 100% of context.
+3. **Session-switch durability.** Never rely on chat history alone. Persist every clarifying question (including the `--context` proposal and `--option` choices shown to the human), human answer, settled agreement, prototype artifact, trade-off decision, and handoff into Runweld immediately (`runweld clarify save`, `runweld prototype save`, `runweld build decision`, `runweld handoff`). Never store bare `"yes"` / `"да"` as a standalone answer — always store the concrete settled decision with self-contained `--context` (and optional verbatim `--words`). Any fresh native session must be able to run `runweld next [TASK_ID] --details --json` and restore 100% of context.
 4. **Never bypass human gates.** Never fabricate approval or skip a checkpoint. Capture the human's actual name and words (`--by`, `--words`) on every approval or skip, and pass the exact live `--revision` hash when approving `plan` or `human-gate`.
 5. **Delegate autonomous stages to the Engine.** Do not manually draft `spec.md`, author `plan.md`, or run build/review/judge phases unless the human explicitly asks. Launch them via `--detach` so the Runweld Engine executes in **Herdr** (`herdr` native tabs/panes or `hc`, falling back to a detached background process).
 6. **Read-only dashboard.** `runweld ui` is strictly read-only. Share its link (`context.dashboard_url` or `runweld ui status --json`) so the human can inspect status, HTML prototypes, diffs, review guides, and E2E screenshots; execute all state transitions from the terminal.
@@ -65,26 +65,26 @@ Zero target-repo footprint. Stay strictly within Runweld's public CLI (never rea
    ```
 3. **Route with the Engine:** immediately run `runweld next <id> --details --json` and follow the stage loop below.
 
-#### Stage 1: Grill / Bug Reproduction (Native Agent + Durable State)
+#### Stage 1: Clarify / Bug Reproduction (Native Agent + Durable State)
 
-- Start with `runweld grill start <id>` (or `runweld grill bug start <id>` for bug tasks; bug tasks cannot skip Stage 1).
+- Start with `runweld clarify start <id>` (or `runweld clarify bug start <id>` for bug tasks; bug tasks cannot skip Stage 1).
 - Explore the codebase in the task worktree and inspect existing rules (`runweld spec list`).
 - Ask crisp clarifying questions (1–3 at a time) and **persist immediately** with self-contained context:
   - Open questions (include the Markdown proposal/context shown to the human and optional choices):
     ```sh
-    runweld grill save <id> --context "<Markdown proposal/context shown to human>" \
+    runweld clarify save <id> --context "<Markdown proposal/context shown to human>" \
       [--option "<Choice A>" --option "<Choice B>"] --question "<crisp question>"
     ```
   - Answered Q&A in one step (never store bare `"yes"`/`"да"` without context — record the concrete settled decision in `--answer` and the proposal in `--context`):
     ```sh
-    runweld grill save <id> --context "<proposal/context>" [--option "<Choice A>" --option "<Choice B>"] \
+    runweld clarify save <id> --context "<proposal/context>" [--option "<Choice A>" --option "<Choice B>"] \
       --question "<crisp question>" --answer "<settled decision>" --result "<settled summary>"
     ```
   - Clear previously saved open questions once answered (preserves their stored `context` & `options` in archived Q&A):
     ```sh
-    runweld grill save <id> --clear-questions --answer "<settled decision>" --result "<settled summary>"
+    runweld clarify save <id> --clear-questions --answer "<settled decision>" --result "<settled summary>"
     ```
-  - (Use `runweld grill bug save` with the same `--context`, `--option`, `--question`, `--answer`, and `--result` flags for bug tasks; reproduce on base commit and save the failing red-test patch under `<task_dir>/artifacts/`.)
+  - (Use `runweld clarify bug save` with the same `--context`, `--option`, `--question`, `--answer`, and `--result` flags for bug tasks; reproduce on base commit and save the failing red-test patch under `<task_dir>/artifacts/`.)
 - When requirements (or root cause + reproduction command + red patch) are confirmed by the human:
   - Feature: `runweld approve <id> --by "<Human>" --words "<human words>"` (writes durable `handoff.md` and advances to `prototype`).
   - Bug: `runweld approve <id> --command "<cmd>" --artifact <path> --by "<Human>" --words "<human words>" --detach` (writes `handoff.md`, skips `prototype`, and starts the Engine in Herdr to draft `spec.md`).

@@ -75,7 +75,7 @@ def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str = "
     )
     tree = Path(started["worktree"])
     tdir = Path(started["task_dir"])
-    run_cli(["grill", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree, state_dir=sdir, check=True)
@@ -520,7 +520,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     assert pref9 is not None
     tref9, _ = db.get_task(pref9.id, "mr-guard")
     assert tref9 is not None
-    run_cli(["grill", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["plan", "start"], cwd=tree9, state_dir=sdir9, check=True)

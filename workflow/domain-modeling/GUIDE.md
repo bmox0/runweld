@@ -1,6 +1,6 @@
 ---
 name: domain-modeling
-description: Update a project's domain model — the glossary (`CONTEXT.md`) and ADRs (`docs/adr/`). Use directly or during Stage 1 (`grill`) as terms settle.
+description: Update a project's domain model — the glossary (`CONTEXT.md`) and ADRs (`docs/adr/`). Use directly or during Stage 1 (`clarify`) as terms settle.
 ---
 
 # Domain Modeling
@@ -41,7 +41,7 @@ Create files lazily — only when you have something to write. If no `CONTEXT.md
 
 ## When this guide applies
 
-Use it directly when domain vocabulary or architecture changes, or during Stage 1 (`runweld grill guide`) as terms settle.
+Use it directly when domain vocabulary or architecture changes, or during Stage 1 (`runweld clarify guide`) as terms settle.
 
 Recording a word does not need an epic or a plan of its own. A one-file change that introduces one term gets a glossary entry, and nothing more.
 
