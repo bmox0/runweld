@@ -112,7 +112,7 @@ Autonomous execution requires a running local herdr-core (`hc`). Install it, run
 
 1. Read `runweld next [TASK_ID] --details --json` and `runweld task status [TASK_ID] --details`. If the client reports `start_unconfirmed`, the request may already be running. Check `runweld daemon status`. If the daemon exited, `runweld daemon start` reconciles all authorized runs.
 2. Inspect the current checkpoint. A new stage or question supersedes an earlier failure or stop. Answer a pending human decision before continuing. For a failure, compare the run and attempt logs with the branch, commits, uncommitted changes and any landing backup. Worker stalls, provider inactivity or a commit without a validated result can leave the outcome uncertain.
-3. Follow the reported next action. The Engine checks saved results against the assignment and approved inputs before applying them once. A `needs_inspection` step or ambiguous legacy attempt or lease stays blocked on daemon restart and plain `run`. After checking the effects, the operator can acknowledge that blocker with `runweld run [TASK_ID] --clear-blocker`. If a worker is still live, inspect it before deciding whether to stop the task.
+3. Follow the reported next action. The Engine checks saved results against the assignment and approved inputs before applying them once. A `needs_inspection` step or unverified attempt or lease stays blocked on daemon restart and plain `run`. After checking the effects, the operator can acknowledge that blocker with `runweld run [TASK_ID] --clear-blocker`. If a worker is still live, inspect it before deciding whether to stop the task.
 
 #### Observe attempts and inspect failures
 
@@ -372,9 +372,8 @@ Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTT
 
 ## Update the CLI
 
-Before upgrading from 10.x, check for live tasks with `runweld task list --all-projects` in each state directory. Let each live run finish or explicitly stop it with `runweld stop <project>/<task_id>` and confirm the stop. Keep the existing task state, worktrees, frozen settings and evidence. Live legacy workers block new execution on the same worktree. Inspect interrupted legacy attempts with uncertain effects before resuming them.
-
-Install local `hc`, run `hc server start` and remove `--via` from scripts. After updating, refresh the global skill with `runweld skills install` and verify `runweld skills status` and `runweld tools check`. The updater restarts only the UI. When updating an existing Runweld 11 installation, use `runweld daemon stop` followed by `runweld daemon start` to load the new coordinator. Starting it reconciles authorized runs. Start with `runweld next [TASK_ID] --details` when returning to an existing task. See the [10.1 upgrade notes](releases/10.1.0.md) when upgrading from an earlier version.
-
-- Update to the latest published stable release (and restart a running `runweld ui` daemon): `runweld update`
-- Install from a local Runweld source checkout: `./scripts/install-runweld`
+1. Check `runweld task list --all-projects` in each state directory. Let live runs finish or stop individual tasks with `runweld stop <project>/<task_id>` and confirm their status. A live worker retains ownership of its worktree.
+2. Run `runweld daemon stop` to pause coordination. Live `hc` workers continue running.
+3. Run `runweld update` to install the latest stable release. The updater restarts a running dashboard by default. To install from a local source checkout, run `./scripts/install-runweld`.
+4. Refresh the agent guide with `runweld skills install` and check `runweld skills status`. Start local herdr-core with `hc server start` and verify it with `runweld tools check`.
+5. Run `runweld daemon start` in each state directory to reconcile authorized work. Check `runweld daemon status` for pending notifications and `runweld next [TASK_ID] --details` for the current checkpoint. Explicitly stopped tasks stay stopped until resumed.

@@ -1,4 +1,4 @@
-"""SQLite3 WAL persistence layer for Runweld v9 Global Factory."""
+"""SQLite3 WAL persistence layer for Runweld Global Factory."""
 
 from __future__ import annotations
 
@@ -1638,6 +1638,6 @@ def _decode_state(row: sqlite3.Row) -> dict[str, Any]:
         raise RunweldError(
             "bad-state-version",
             f"unsupported state schema version {data.get('schema_version')!r} (expected {SCHEMA_VERSION})",
-            "this CLI is Runweld v9",
+            "check the configured state directory and use a CLI compatible with its schema",
         )
     return data

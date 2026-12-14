@@ -1,4 +1,4 @@
-"""Runweld v9 persistence facade: SQLite WAL task state, atomic artifact I/O, and context resolution."""
+"""Runweld persistence facade: SQLite WAL task state, atomic artifact I/O, and context resolution."""
 
 from __future__ import annotations
 
@@ -140,7 +140,7 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     """Format editable per-task `<task>/run.toml` (frozen into SQLite state on `plan approve`)."""
     rel = release or cfg.get("release") or __version__
     lines: list[str] = [
-        "# Runweld v9 per-task run configuration (editable until `runweld plan approve`)",
+        "# Runweld per-task run configuration (editable until `runweld plan approve`)",
         f"schema_version = {SCHEMA_VERSION}",
         f"release = {_toml_val(str(rel))}",
     ]
@@ -325,7 +325,7 @@ def effective_task_run(task_dir: Path, state: dict[str, Any], *, direct: bool = 
 
 
 # ---------------------------------------------------------------------------
-# v9 Factory / Project / Task Context Resolution & SQLite State Facade
+# Factory / Project / Task Context Resolution & SQLite State Facade
 # ---------------------------------------------------------------------------
 
 def _split_project_selector(project_arg: str, factory_arg: str | None) -> tuple[str | None, str]:

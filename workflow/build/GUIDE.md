@@ -25,7 +25,7 @@ Each phase starts a separate session. A compatible grant or result correction ca
 
 ## Interruptions
 
-Inspect `runweld task status [TASK_ID] --details`, the worktree and the run and attempt logs. Check `runweld daemon status` for pending notifications. A saved result may still await application. For `needs_inspection` or an ambiguous legacy attempt or lease, plain `run` and daemon restart leave the step blocked. After inspection, the operator can use `runweld run [TASK_ID] --clear-blocker` to resume eligible work. Approvals, live workers and round limits still apply.
+Inspect `runweld task status [TASK_ID] --details`, the worktree and the run and attempt logs. Check `runweld daemon status` for pending notifications. A saved result may still await application. For `needs_inspection` or an unverified attempt or lease, plain `run` and daemon restart leave the step blocked. After inspection, the operator can use `runweld run [TASK_ID] --clear-blocker` to resume eligible work. Approvals, live workers and round limits still apply.
 
 ## Stage commands (manual / inspection)
 

@@ -1,4 +1,4 @@
-"""v9 CLI handlers for `runweld factory` and `runweld project` commands."""
+"""CLI handlers for `runweld factory` and `runweld project` commands."""
 
 from __future__ import annotations
 
@@ -602,7 +602,7 @@ def cmd_project_onboard(args: Any) -> int:
         payload,
         as_json=args.json,
         lines=[
-            f"Onboarded {pref.key} (Runweld {__version__}, zero files written to target repo)",
+            f"Onboarded {pref.key} (CLI {__version__}, zero files written to target repo)",
             f"  checkout:  {checkout}",
             f"  config:    {cfg_path}",
             f"  primary:   {_fmt_executor(effective['executors']['primary'])}",
@@ -950,7 +950,7 @@ def cmd_project_schema(args: Any) -> int:
         },
     }
     lines = [
-        f"Runweld Project Configuration Schema (v{SCHEMA_VERSION}, Runweld {__version__})",
+        f"Runweld Project Configuration Schema {SCHEMA_VERSION} (CLI {__version__})",
         "",
         "Inheritance: factory.toml -> project.toml -> <task>/run.toml (frozen on `plan approve`)",
         "",

@@ -1,4 +1,4 @@
-"""Core v9 Factory, Project, and Task reference models and runtime paths."""
+"""Core Factory, Project, and Task reference models and runtime paths."""
 
 from __future__ import annotations
 

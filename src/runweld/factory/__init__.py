@@ -1,1 +1,1 @@
-"""Global Factory models, configuration, and project knowledge loaders (Runweld v9)."""
+"""Global Factory models, configuration, and project knowledge loaders."""

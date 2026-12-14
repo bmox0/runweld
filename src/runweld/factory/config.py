@@ -91,7 +91,7 @@ def validate_profiles(profiles: Any) -> dict[str, dict[str, Any]]:
 
 
 def resolve_profile_executors(fcfg: dict[str, Any], profile_name: str | None) -> tuple[str | None, dict[str, Any]]:
-    """Resolve `(active_profile, executors)` from factory profiles or legacy top-level `[executors]`."""
+    """Resolve `(active_profile, executors)` from factory profiles or top-level `[executors]`."""
     profiles = fcfg.get("profiles") or {}
     if profile_name is not None:
         if profile_name not in profiles:
@@ -110,7 +110,7 @@ def resolve_profile_executors(fcfg: dict[str, Any], profile_name: str | None) ->
 
 
 def parse_retention_days(cfg: dict[str, Any] | None) -> int:
-    """Extract and validate `[cleanup].retention_days` (or legacy top-level `retention_days`)."""
+    """Extract and validate `[cleanup].retention_days` (or top-level `retention_days`)."""
     if not isinstance(cfg, dict):
         return DEFAULT_RETENTION_DAYS
     cleanup = cfg.get("cleanup")
@@ -174,7 +174,7 @@ def _atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
 
 def format_factory_toml(cfg: dict[str, Any]) -> str:
     lines: list[str] = [
-        "# Runweld v9 factory configuration (git-tracked in factory repo)",
+        "# Runweld factory configuration (git-tracked in factory repo)",
         f"schema_version = {SCHEMA_VERSION}",
         f"name = {_toml_val(str(cfg['name']))}",
     ]
@@ -221,7 +221,7 @@ def format_factory_toml(cfg: dict[str, Any]) -> str:
 
 def format_project_toml(cfg: dict[str, Any]) -> str:
     lines: list[str] = [
-        "# Runweld v9 project configuration (git-tracked in factory repo)",
+        "# Runweld project configuration (git-tracked in factory repo)",
         f"schema_version = {SCHEMA_VERSION}",
         f"slug = {_toml_val(str(cfg['slug']))}",
     ]
@@ -307,7 +307,7 @@ def read_factory_config(factory: FactoryRef, *, required: bool = True) -> dict[s
     data.setdefault("schema_version", SCHEMA_VERSION)
     data.setdefault("name", factory.name)
     data.setdefault("executors", {})
-    data.pop("route", None)  # Silently ignore legacy route table if present.
+    data.pop("route", None)
     data["profiles"] = validate_profiles(data.get("profiles"))
     raw_default = data.get("default_profile")
     if raw_default is None or raw_default == "":
@@ -373,7 +373,7 @@ def read_project_file(project: ProjectRef, *, required: bool = True) -> dict[str
         code="bad-project-config",
         fix=f"fix TOML syntax in {path}",
     )
-    data.pop("route", None)  # Silently ignore legacy route table if present.
+    data.pop("route", None)
     raw_profile = data.get("profile")
     if raw_profile is None or raw_profile == "":
         data.pop("profile", None)

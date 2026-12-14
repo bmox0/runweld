@@ -37,8 +37,6 @@ Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and ev
 
 Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Both foreground and detached autonomous execution require running local herdr-core (`hc`). [Install herdr-core](https://herdr.dev/core/), run `hc server start` and check that `runweld tools check` shows `hc` as `OK` after installing Runweld.
 
-If you are upgrading from Runweld 10, use `runweld task list --all-projects` to find active work. Let runs finish or stop them explicitly before switching versions. [Upgrade steps](docs/cli.md#update-the-cli)
-
 ### 1. Install Runweld and the `/runweld` skill
 
 ```sh
@@ -208,7 +206,7 @@ The default mode merges locally without pushing. For pull requests, set `how = "
 - [CLI reference](docs/cli.md) · [Resume a task](docs/cli.md#start-or-resume-a-task) · [Update Runweld](docs/cli.md#update-the-cli)
 - [Factory and project setup](workflow/run-file/references/project-config.md) · [Task settings](workflow/run-file/references/example.run.toml)
 - [Example implementation plan](workflow/plan/references/example.md) · [Example review guide](workflow/build/references/example.guide.md)
-- [Supervised execution and recovery](docs/runweld-11.md) · [Sessions and executors](references/SESSIONS.md) · [Codex runner](references/CODEX.md)
+- [Supervised execution and recovery](docs/cli.md#recover-an-interrupted-run) · [Sessions and executors](references/SESSIONS.md) · [Codex runner](references/CODEX.md)
 - [Add a CLI runner](docs/adding-a-runner.md) · [Runweld product specification](docs/spec/README.md)
 - [Regenerate the diagrams and screenshots](scripts/docs/README.md)
 

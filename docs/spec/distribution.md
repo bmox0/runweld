@@ -52,5 +52,5 @@ Runweld requires a running local herdr-core (`hc`) for autonomous execution. Bot
 One persistent local Runweld daemon per `RUNWELD_STATE_DIR` holds an exclusive `flock` independently of the UI. `runweld daemon start|stop|status` manages its lifecycle. Any autonomous request starts it when needed and records authorized run intent before dispatch. Stopping or restarting the daemon leaves live `hc` agents running.
 Why: Operators need the same supervision and recovery guarantees for every launch.
 Done: With only `herdr` available, request a run. Verify the CLI explains the missing dependency, starts no provider and leaves the task resumable.
-Done: Upgrade with a live 10.x worker. Verify no second worker starts and the original task and its evidence survive.
+Done: Request a run while a live worker without assignment metadata owns the same worktree. Verify that no second worker starts and that the task and its evidence remain intact.
 Done: Submit concurrent autonomous requests with the daemon stopped. Verify one daemon starts for the state directory, reports through `daemon status --json`, and dispatches each task only after recording its intent. Stop the UI and then the daemon. Confirm the live `hc` agents survive both stops.

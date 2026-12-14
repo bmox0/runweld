@@ -1,4 +1,4 @@
-"""Strictly read-only global multi-project state & artifact snapshot builder for `runweld ui` (v9)."""
+"""Strictly read-only global multi-project state & artifact snapshot builder for `runweld ui`."""
 
 from __future__ import annotations
 

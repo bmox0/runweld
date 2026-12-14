@@ -27,7 +27,7 @@ Find attempts with `hc ls` and watch one with `hc attach --observe <terminal>`. 
 
 Each implementation phase starts with its own provider session. Compatible retries after a grant or result correction may resume that phase. Sequential review fixes and feedback rounds may share a separate task session. Every reviewer and judge starts fresh and read-only. Session reuse depends on compatible executor settings and permissions, and the current brief and grants still apply. Codex uses `codex exec resume` with the selected thread ID, OpenCode uses `-s`, and Antigravity uses `session/resume`. See `runweld help guide codex` for persistence and sandbox details.
 
-Saved results govern recovery independently of provider session availability. For `needs_inspection` or ambiguous legacy work, inspect the logs, branch and worktree before acknowledging the interruption with `runweld run [TASK_ID] --clear-blocker`. This can resume the step immediately. Check `runweld daemon status` for pending notices.
+Saved results govern recovery independently of provider session availability. For `needs_inspection` or an unverified attempt or lease, inspect the logs, branch and worktree before acknowledging the interruption with `runweld run [TASK_ID] --clear-blocker`. This can resume the step immediately. Check `runweld daemon status` for pending notices.
 
 ## Human checkpoints and language
 

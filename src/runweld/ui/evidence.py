@@ -1,4 +1,4 @@
-"""Stage evidence indexed from a task's records, never from requested paths (Runweld v9)."""
+"""Stage evidence indexed from a task's records, never from requested paths."""
 
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 
 Install [herdr-core (`hc`)](https://herdr.dev/core/), run `hc server start` and check for `hc` status `OK` with `runweld tools check`. Foreground and detached autonomous runs require local `hc`. One execution daemon starts automatically per `RUNWELD_STATE_DIR`.
 
-Before upgrading from 10.x, inspect `runweld task list --all-projects`. Let live runs finish or explicitly stop them. Remove `--via` from older scripts. Refresh the client skill with `runweld skills install`.
+Use `runweld skills install` to refresh the agent guide and `runweld daemon status` to inspect the execution daemon.
 
 ## Set up a factory
 

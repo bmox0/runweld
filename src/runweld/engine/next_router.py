@@ -1,4 +1,4 @@
-"""Progressive-disclosure `runweld next` router (Runweld v9 Global Factory)."""
+"""Progressive-disclosure `runweld next` router."""
 
 from __future__ import annotations
 

@@ -16,7 +16,7 @@ from runweld.guides.loader import (
 )
 from runweld.state.schema import STAGES
 
-ROOT_HELP = """Runweld {version} — Global Factory & stage-first workflow CLI for parallel AI agents
+ROOT_HELP = """Runweld CLI {version} — Global Factory & stage-first workflow for parallel AI agents
 
 Usage:
   runweld <command> [subcommand...] [args...]
@@ -110,11 +110,11 @@ AGENT_HELP = """# Runweld Agent Guide
    - `plan` defines **how** (`plan.md` + `summary.md`). Plan approval immediately opens `build`.
    - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for nonmanual Done cases (on normal gate).
 6. Autonomous execution & session-switch resilience:
-   - Install hc from https://herdr.dev/core/ and run `hc server start`. Foreground and detached runs use only local hc. Remove `--via` from invocations. Before upgrading from 10.x, use `runweld task list --all-projects` to find live runs. Let them finish or stop them explicitly.
+   - Install hc from https://herdr.dev/core/ and run `hc server start`. Foreground and detached runs use only local hc. Use `runweld task list --all-projects` to find live runs.
    - Autonomous requests start one execution daemon per `RUNWELD_STATE_DIR` automatically. Use `runweld daemon start|stop|status` to manage it independently of the UI. On start and while running it reconciles authorized tasks, adopts confirmed workers, and applies eligible saved results. `daemon stop` leaves live workers running. `runweld stop <TASK_ID>` stops just that task and records the stop until explicitly resumed.
    - Observe live attempts with `hc ls` and `hc attach --observe <terminal>`. Cleanup requires a finished terminal with verified identity. Successful results need committed application. On active tasks only a matching applied repair releases a rejected attempt. On closed tasks failed and stopped terminals wait for all running attempts and pending or uncertain results to clear.
    - From a fresh client, read `runweld next <TASK_ID> --details --json`. For a blocker, inspect `runweld task status <TASK_ID> --details` and its logs before retrying. `runweld daemon status` shows pending notifications and next actions. The daemon deduplicates notices and retries failed native Herdr delivery.
-   - For `needs_inspection` or an ambiguous legacy attempt or lease, inspect the worktree, logs and any backup. Plain `run` and daemon restart leave this step blocked. Only after inspection and explicit operator direction, use `runweld run <TASK_ID> --clear-blocker`. Approvals, live workers and round limits still apply.
+   - For `needs_inspection` or an unverified attempt or lease, inspect the worktree, logs and any backup. Plain `run` and daemon restart leave this step blocked. Only after inspection and explicit operator direction, use `runweld run <TASK_ID> --clear-blocker`. Approvals, live workers and round limits still apply.
    - At the automatic round limit, await human direction. `runweld run <TASK_ID> --grant-round` allows one more judge round. For manual review, record the human's direction with `runweld judge verdict pass <TASK_ID> --report "..."` and resume landing. Human Gate still requires acceptance.
    - Compatible retries can resume their phase's session. Sequential fixes and rounds can share a separate task session. Reviews and verdicts start fresh and read-only. See `runweld help guide sessions` and `runweld help guide codex`.
    - Landing requires a record for the judged backup and current HEAD. For guided landing, use `runweld judge land record <TASK_ID> --head <sha>` and add `--summary` for multiple commits. Then verify or explicitly accept a tree difference with a recorded reason before Human Gate. Inspect `runweld human-gate page show <TASK_ID> --json` and pass the reviewed revision to `runweld human-gate accept` with `--page-revision` or `runweld approve` with `--revision`.

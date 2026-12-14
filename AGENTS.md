@@ -37,6 +37,5 @@ acceptance rules.
 
 ## Project documents
 
-See the [glossary](CONTEXT.md) and [current product rules](docs/spec/README.md).
-The [Runweld 11 specification](docs/runweld-11.md) links the accepted architecture
-decisions and explains supervised execution and recovery.
+See the [glossary](CONTEXT.md), [product rules](docs/spec/README.md) and
+[architecture decisions](docs/adr/).

@@ -142,11 +142,11 @@ def pending_run_inspection(
         interrupted = attempt["status"] == "stopped" and attempt.get("error") in ("previous run exited", "previous process exited")
         if dead_running or interrupted:
             attempt_ids.add(attempt["id"])
-            messages.append(f"Legacy attempt #{attempt['id']} ({attempt['subkey']}) has an uncertain outcome. Inspect its log and worktree.")
+            messages.append(f"Unverified attempt #{attempt['id']} ({attempt['subkey']}) has an uncertain outcome. Inspect its log and worktree.")
     if previous_lease and previous_lease["owner_kind"] != "supervisor" and (
         record.get("pid"), record.get("token")
     ) != (previous_lease["owner_pid"], previous_lease["owner_start_token"]):
-        messages.append("The previous Runweld version left an execution lease without a recorded outcome. Inspect the worktree.")
+        messages.append("Found an execution lease without a recorded outcome. Inspect the worktree.")
     if not messages:
         return {}
     return {

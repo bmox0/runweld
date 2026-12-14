@@ -193,12 +193,12 @@ with ExitStack() as cleanup:
             assert worker.poll() is None
         finally:
             worker.terminate()
-    inspection_required(legacy, f"Legacy attempt #{first['id']}")
+    inspection_required(legacy, f"Unverified attempt #{first['id']}")
     assert run(legacy, "--clear-blocker")["checkpoint"] == "judge-question"
     cli("daemon", "stop")
     assert run(legacy)["checkpoint"] == "judge-question"
     second = db.insert_attempt(legacy.pk, stage="judge", subkey="judge-c1", role="judge", provider="codex")
-    inspection_required(legacy, f"Legacy attempt #{second['id']}")
+    inspection_required(legacy, f"Unverified attempt #{second['id']}")
     assert len(db.list_attempts(legacy.pk)) == 2
 
     # Replacing a dead legacy lease preserves its uncertainty even when it had no attempt row.

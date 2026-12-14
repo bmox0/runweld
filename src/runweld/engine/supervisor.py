@@ -404,7 +404,7 @@ def launch_detached_run(
     herdr_bin: str | None = None,
 ) -> dict[str, Any]:
     if via not in ("auto", "hc", None):
-        raise RunweldError("bad-via", f"execution backend {via!r} is obsolete", "run without --via using local hc")
+        raise RunweldError("bad-via", f"unsupported execution backend {via!r}", "start local herdr-core with `hc server start`")
     return run_supervised(
         task_ref, detach=True, max_parallel=max_parallel, runner_bins=runner_bins,
         grant_round=grant_round, clear_blocker=clear_blocker, wait_seconds=wait_seconds, hc_bin=hc_bin,
