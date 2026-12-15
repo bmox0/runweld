@@ -113,7 +113,7 @@ svg +=
   text(44, 858, 'CSV export task files', 'task', 'start') +
   text(274, 858, '~/.local/state/runweld/tasks/work/reports/2026-12-12-csv-export/', 'code', 'start') +
   '</svg>'
-diagrams['factory-overview'] = svg
+diagrams['diagrams/factory-overview'] = svg
 
 // Each row advances down the center. Side branches can supply input, return later or end.
 function flow(file, title, description, rows) {
@@ -160,7 +160,7 @@ function flow(file, title, description, rows) {
       }
     }
   })
-  diagrams[file === 'workflow-board' ? file : 'workflow-stages/' + file] = svg + '</svg>'
+  diagrams[file === 'workflow-board' ? 'diagrams/' + file : 'diagrams/stages/' + file] = svg + '</svg>'
 }
 
 flow(

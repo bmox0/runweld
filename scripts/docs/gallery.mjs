@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { guide, patch, state } from './sample.mjs'
 import { diagrams } from './diagrams.mjs'
 
-const output = (name) => join(process.env.TAB_OUT, 'docs', name + '.png')
+const output = (name) => join(process.env.TAB_OUT, 'assets', name + '.png')
 const html = readFileSync('src/runweld/ui/dashboard.html', 'utf8')
 
 export default async ({ page: tab }) => {

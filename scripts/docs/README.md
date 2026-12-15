@@ -12,4 +12,4 @@ Use Python 3.11+, Node.js 22+, Playwright and a Chromium browser. The bundled [b
 - [gallery.mjs](gallery.mjs) opens the repository’s [dashboard](../../src/runweld/ui/dashboard.html) in isolated browser contexts and intercepts its API requests. No Runweld daemon or personal factory data is needed.
 - [diagrams.mjs](diagrams.mjs) draws the factory tree from the same sample projects and defines the workflow diagrams. Each row has a central step and optional left and right branches. A number on a branch gives the relative row it returns to.
 
-The renderer stages PNGs in a temporary directory and copies them into [docs](../../docs/) after the gallery passes its checks. Inspect the rendered [README](../../README.md) in both themes before committing. Check labels, arrows, clipped content and matching alt text.
+The renderer stages PNGs in a temporary directory and copies them into [assets](../../assets/) after the gallery passes its checks. Inspect the rendered [README](../../README.md) in both themes before committing. Check labels, arrows, clipped content and matching alt text.

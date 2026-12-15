@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as folder:
         # The browser driver reports scenario failures on stdout with exit code zero.
         if not Path(folder, "complete").exists():
             raise SystemExit("Gallery incomplete. No images replaced.")
-        for image in Path(folder, "docs").rglob("*.png"):
+        for image in Path(folder, "assets").rglob("*.png"):
             target = root / image.relative_to(folder)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(image.read_bytes())

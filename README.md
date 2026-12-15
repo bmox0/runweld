@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/runweld-wordmark.svg" width="280" alt="Runweld">
+  <img src="assets/brand/wordmark.svg" width="280" alt="Runweld">
 </h1>
 
 <p align="center"><strong>Work in your terminal. Watch your factory.</strong></p>
@@ -21,8 +21,8 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/build-dark.png">
-  <img src="docs/ui/build-light.png" alt="The report search workspace shows parallel build phases, checks, and commits in the read-only Runweld dashboard.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ui/build-dark.png">
+  <img src="assets/ui/build-light.png" alt="The report search workspace shows parallel build phases, checks, and commits in the read-only Runweld dashboard.">
 </picture>
 
 ## What is Runweld?
@@ -115,7 +115,7 @@ The dashboard opens in your browser on `127.0.0.1`. Use `runweld ui open report-
 
 A **factory** groups **projects** that share agent settings, executor profiles and lessons. Each project links to a Git repository and can have several **tasks** in progress. In the Reports project below, agents are building report search while CSV export awaits your approval.
 
-![Three factories branch into six projects and twelve tasks. Each task shows its current stage or outcome.](docs/factory-overview.png)
+![Three factories branch into six projects and twelve tasks. Each task shows its current stage or outcome.](assets/diagrams/factory-overview.png)
 
 One dashboard monitors all factories in the same state directory. You can choose different agents and models for `work` and `personal`. Within `work`, Reports and Accounts share those defaults while each project keeps its own test commands.
 
@@ -126,16 +126,16 @@ Runweld stores configuration and task history outside the project repositories. 
 Run `runweld ui` to open the strictly read-only observatory across all factories. Select **Waiting** to find projects or tasks that need a decision. The **Waiting on you** section shows the command to copy. These screenshots use sample data.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/projects-dark.png">
-  <img src="docs/ui/projects-light.png" alt="All Projects filtered to Running shows six repositories across three factories with task counts by status.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ui/projects-dark.png">
+  <img src="assets/ui/projects-light.png" alt="All Projects filtered to Running shows six repositories across three factories with task counts by status.">
 </picture>
 
 <details>
 <summary>Tasks awaiting approval</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/tasks-dark.png">
-  <img src="docs/ui/tasks-light.png" alt="The Reports project highlights a plan awaiting approval and a CSV export ready for acceptance above Running, Blocked, Idle and Archive.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ui/tasks-dark.png">
+  <img src="assets/ui/tasks-light.png" alt="The Reports project highlights a plan awaiting approval and a CSV export ready for acceptance above Running, Blocked, Idle and Archive.">
 </picture>
 
 </details>
@@ -144,8 +144,8 @@ Run `runweld ui` to open the strictly read-only observatory across all factories
 <summary>Inspect a commit from the report search build</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/diff-dark.png">
-  <img src="docs/ui/diff-light.png" alt="Side-by-side diff of tags.py showing how report search now matches every selected tag and ignores case.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ui/diff-dark.png">
+  <img src="assets/ui/diff-light.png" alt="Side-by-side diff of tags.py showing how report search now matches every selected tag and ignores case.">
 </picture>
 
 </details>
@@ -154,8 +154,8 @@ Run `runweld ui` to open the strictly read-only observatory across all factories
 <summary>Review CSV export at Human Gate</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ui/human-gate-dark.png">
-  <img src="docs/ui/human-gate-light.png" alt="Human Gate shows a passing Judge verdict, the CSV export acceptance guide and a revision-specific approval command to copy into the terminal.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ui/human-gate-dark.png">
+  <img src="assets/ui/human-gate-light.png" alt="Human Gate shows a passing Judge verdict, the CSV export acceptance guide and a revision-specific approval command to copy into the terminal.">
 </picture>
 
 </details>
@@ -164,14 +164,14 @@ Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E s
 
 ## Workflow
 
-![Runweld workflow from discovery and planning through parallel implementation, review, acceptance, and merge.](docs/workflow-board.png)
+![Runweld workflow from discovery and planning through parallel implementation, review, acceptance, and merge.](assets/diagrams/workflow-board.png)
 
 <details>
 <summary><strong>Clarify &amp; Prototype</strong> — Your native agent records your answers and can build a prototype. For a bug, it saves a reproduction command and failing test.</summary>
 
 For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, either `runweld approve` or `runweld skip` submits spec drafting to the daemon by default. Bug tasks require reproduction evidence and skip Prototype. [Clarify guide](workflow/clarify/GUIDE.md) · [Prototype guide](workflow/prototype/GUIDE.md)
 
-[![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](docs/workflow-stages/clarify-and-prototype.png)](docs/workflow-stages/clarify-and-prototype.png)
+[![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](assets/diagrams/stages/clarify-and-prototype.png)](assets/diagrams/stages/clarify-and-prototype.png)
 
 </details>
 
@@ -180,7 +180,7 @@ For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, eithe
 
 If no lasting product rules change, confirm the reason at Spec. The plan revision covers the approved spec digest, `plan.md`, `summary.md` and the effective settings in `run.toml`. Approval freezes those settings and opens Build.
 
-[![Specification and plan approval before the build](docs/workflow-stages/spec-and-plan.png)](docs/workflow-stages/spec-and-plan.png)
+[![Specification and plan approval before the build](assets/diagrams/stages/spec-and-plan.png)](assets/diagrams/stages/spec-and-plan.png)
 
 </details>
 
@@ -189,7 +189,7 @@ If no lasting product rules change, confirm the reason at Spec. The plan revisio
 
 By default, up to three phases run at once in the task worktree. Each has its own session and assigned paths. Before closing a phase, the Engine verifies the commits, checks for uncommitted changes in those paths and requires an outcome for every phase check.
 
-[![Independent phases run in parallel before dependent work starts](docs/workflow-stages/build.png)](docs/workflow-stages/build.png)
+[![Independent phases run in parallel before dependent work starts](assets/diagrams/stages/build.png)](assets/diagrams/stages/build.png)
 
 </details>
 
@@ -198,14 +198,14 @@ By default, up to three phases run at once in the task worktree. Each has its ow
 
 On a normal gate, the verifier runs automated Done cases after review and eligible fixes. On a small gate, all Done cases go to Human Gate for manual testing. The Judge can pass the change, request a feedback round, ask a question or request missing evidence.
 
-[![Code review, fixes and verification lead to a verdict](docs/workflow-stages/review-and-judge.png)](docs/workflow-stages/review-and-judge.png)
+[![Code review, fixes and verification lead to a verdict](assets/diagrams/stages/review-and-judge.png)](assets/diagrams/stages/review-and-judge.png)
 
 </details>
 
 <details>
 <summary><strong>Human Gate &amp; Finish</strong> — Inspect the review guide, screenshots, and diffs in <code>runweld ui</code>, then accept or request a round from your terminal.</summary>
 
-[![From reviewable commits to acceptance and merge](docs/workflow-stages/human-gate-and-finish.png)](docs/workflow-stages/human-gate-and-finish.png)
+[![From reviewable commits to acceptance and merge](assets/diagrams/stages/human-gate-and-finish.png)](assets/diagrams/stages/human-gate-and-finish.png)
 
 </details>
 
@@ -221,7 +221,7 @@ The default mode (`ff-only`) merges locally without pushing. For pull requests, 
 
 The primary executor handles planning, the first review in cycle 1 and every judgment by default. The secondary handles implementation, fixes, feedback rounds, rechecks, later review cycles, E2E verification and landing. Inspect the defaults and role overrides with `runweld task executors <id> --json`.
 
-![How the planner, implementers, reviewers and other agents share work across stages.](docs/workflow-stages/roles-and-handoffs.png)
+![How the planner, implementers, reviewers and other agents share work across stages.](assets/diagrams/stages/roles-and-handoffs.png)
 
 </details>
 
