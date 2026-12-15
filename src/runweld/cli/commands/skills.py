@@ -14,7 +14,7 @@ from typing import Any, Callable
 from runweld import __version__
 from runweld.engine.herdr import hc_status
 from runweld.errors import RunweldError
-from runweld.guides.loader import package_repo_root
+from runweld.guides.loader import resources_root
 
 SKILL_NAME = "runweld"
 MARKER_FILENAME = ".runweld-skill.json"
@@ -56,7 +56,7 @@ def _client_config_root(target: str, home: Path, use_env: bool) -> Path | None:
 
 
 def skill_source_dir() -> Path:
-    return (package_repo_root() / "skills" / SKILL_NAME).resolve()
+    return (resources_root() / "skills" / SKILL_NAME).resolve()
 
 
 def _resolve_home(args: Any) -> tuple[Path, bool]:
@@ -192,7 +192,7 @@ def cmd_skills_install(args: Any) -> int:
         raise RunweldError(
             "missing-skill-source",
             f"bundled skill `{SKILL_NAME}` not found at {skill_md}",
-            "reinstall Runweld or restore `skills/runweld/SKILL.md`",
+            "reinstall Runweld or restore `resources/skills/runweld/SKILL.md`",
         )
     digest = _sha256_file(skill_md)
     home, use_env = _resolve_home(args)

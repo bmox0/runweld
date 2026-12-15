@@ -259,7 +259,7 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - `runweld review complete [TASK_ID] --assignment A --range R` — attest review coverage for the exact range
 - `runweld review verify brief [TASK_ID] [--cases 1,2]`
 - `runweld review verify result [TASK_ID] --cycle N --head SHA --case N --outcome passed|failed|not-reached [--capture PATH] [--detail TEXT] [--width PX]`
-- `runweld review verify browser [ARGS...]` — run the [Chromium browser driver](../workflow/browser-test/GUIDE.md). Use `runweld review verify browser help` to list commands
+- `runweld review verify browser [ARGS...]` — run the [Chromium browser driver](../resources/workflow/browser-test/GUIDE.md). Use `runweld review verify browser help` to list commands
 - `runweld review fix start|brief|report|done [TASK_ID]` — run a bounded fix cycle for open defects, open conventions (written project rule violations), failed checks, and failed Done cases
 - `runweld review guide`
 
@@ -341,7 +341,7 @@ The Engine drafts the spec and pauses. After reviewing it, approve with `runweld
 
 From a fresh client, start with `runweld next report-search --details --json`. Resume an eligible idle run with `runweld run report-search --detach`.
 
-Provider session reuse is automatic and scoped to the task. A phase starts with its own session and can resume it for a compatible retry after a grant or result correction. Sequential review fixes and feedback rounds can reuse a separate session. Reviewers and judges start fresh and read-only on every assignment. Reuse depends on the provider, executor and permissions, and each attempt receives its current brief. See [Sessions and Executors](../references/SESSIONS.md).
+Provider session reuse is automatic and scoped to the task. A phase starts with its own session and can resume it for a compatible retry after a grant or result correction. Sequential review fixes and feedback rounds can reuse a separate session. Reviewers and judges start fresh and read-only on every assignment. Reuse depends on the provider, executor and permissions, and each attempt receives its current brief. See [Sessions and Executors](../resources/references/SESSIONS.md).
 
 From outside the repository, address tasks by `<project>/<task_id>` or `-p <project>`:
 

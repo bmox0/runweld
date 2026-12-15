@@ -115,8 +115,8 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["spec", "approve", "--none", "--reason", "Internal", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree, state_dir=sdir, check=True)
 
-    # Bundled workflow/plan/references/example.md compiles cleanly end-to-end
-    example_plan = (REPO_ROOT / "workflow" / "plan" / "references" / "example.md").read_text(encoding="utf-8")
+    # Bundled resources/workflow/plan/references/example.md compiles cleanly end-to-end
+    example_plan = (REPO_ROOT / "resources" / "workflow" / "plan" / "references" / "example.md").read_text(encoding="utf-8")
     (tdir / "plan.md").write_text(example_plan, encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
 

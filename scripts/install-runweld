@@ -95,8 +95,8 @@ def main() -> int:
         stage = Path(tmp) / "release"
         stage.mkdir()
 
-        # Copy modular source, launcher, prompt templates, workflow guides/roles/references, and bundled skills
-        for rel_dir in ("src", "bin", "prompts", "workflow", "agents", "references", "skills"):
+        # Copy modular source, launcher, and bundled agent resources (prompts, workflow, agents, references, skills)
+        for rel_dir in ("src", "bin", "resources"):
             if (SOURCE / rel_dir).is_dir():
                 shutil.copytree(
                     SOURCE / rel_dir,

@@ -166,33 +166,33 @@ check_out=$(PATH="$portable/bin" "$portable/bin/python3" "$repo_root/scripts/che
 [ "$?" -eq 0 ] || fail "validation#portable-default: real shared checks without clients: $check_out"
 [ ! -d "$portable/scripts/__pycache__" ] || fail "validation#portable-default: check leaves no bytecode artifacts"
 
-for f in "$repo_root"/workflow/*/GUIDE.md; do
+for f in "$repo_root"/resources/workflow/*/GUIDE.md; do
   skill=$(basename "$(dirname "$f")")
   fm=$(frontmatter "$f")
   ! printf '%s' "$fm" | grep -qi 'disable-model-invocation' \
-    || fail "TC-9: workflow/$skill/GUIDE.md should carry no disable-model-invocation"
+    || fail "TC-9: resources/workflow/$skill/GUIDE.md should carry no disable-model-invocation"
 done
 
 # --- TC-11: no retired 'Checkpoint N' or '| Segment |' outside the vocabulary
 
-checkpoint_out=$(cd "$repo_root" && grep -rn 'Checkpoint [0-9]' workflow/ 2>/dev/null)
+checkpoint_out=$(cd "$repo_root" && grep -rn 'Checkpoint [0-9]' resources/workflow/ 2>/dev/null)
 [ -z "$checkpoint_out" ] || fail "TC-11: expected no match for 'Checkpoint N', found: $checkpoint_out"
 
-segment_col_out=$(cd "$repo_root" && grep -rn '| Segment |' workflow/ 2>/dev/null)
+segment_col_out=$(cd "$repo_root" && grep -rn '| Segment |' resources/workflow/ 2>/dev/null)
 [ -z "$segment_col_out" ] || fail "TC-11: expected no match for '| Segment |', found: $segment_col_out"
 
-# --- TC-13: no scripts/ under workflow/, no tool limits, models, one version --
+# --- TC-13: no scripts/ under resources/workflow/, no tool limits, models, one version --
 
-skill_scripts=$(cd "$repo_root" && find workflow -type d -name scripts 2>/dev/null)
-[ -z "$skill_scripts" ] || fail "TC-13: no scripts/ directory under workflow/, found: $skill_scripts"
-for f in "$repo_root"/agents/*.md; do
+skill_scripts=$(cd "$repo_root" && find resources/workflow -type d -name scripts 2>/dev/null)
+[ -z "$skill_scripts" ] || fail "TC-13: no scripts/ directory under resources/workflow/, found: $skill_scripts"
+for f in "$repo_root"/resources/agents/*.md; do
   ! frontmatter "$f" | grep -q '^tools:' || fail "TC-13: $(basename "$f") should carry no tools: line"
 done
-for f in "$repo_root"/agents/*.md; do
+for f in "$repo_root"/resources/agents/*.md; do
   ! frontmatter "$f" | grep -q '^model:' || fail "run#executor-presets: TC-13: role must use the selected preset"
   grep -q 'AGENTS.md' "$f" || fail "TC-13: role must read shared rules"
 done
-caps_out=$(cd "$repo_root" && grep -rniE --exclude-dir=archive 'two fixes at most|one round per gate|fix [12]\b' workflow agents AGENTS.md README.md references docs 2>/dev/null)
+caps_out=$(cd "$repo_root" && grep -rniE --exclude-dir=archive 'two fixes at most|one round per gate|fix [12]\b' resources/workflow resources/agents resources/references AGENTS.md README.md docs 2>/dev/null)
 [ -z "$caps_out" ] || fail "build#caps-in-code: TC-13: no cap in prose an agent reads, found: $caps_out"
 grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$' "$repo_root/VERSION" || fail "invalid Runweld version"
 

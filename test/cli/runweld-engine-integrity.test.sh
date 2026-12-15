@@ -524,16 +524,16 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     # 8. Live docs/CLI integrity checks: FORMAT.md, reviewer.md, task path,
     #    task config check --json & task executors --json
     # ------------------------------------------------------------------
-    fmt_text = (REPO_ROOT / "workflow" / "spec" / "references" / "FORMAT.md").read_text(encoding="utf-8")
+    fmt_text = (REPO_ROOT / "resources" / "workflow" / "spec" / "references" / "FORMAT.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```markdown\n(.*?)\n```", fmt_text, flags=re.DOTALL)
     draft_block = next(b for b in blocks if "## Why" in b and "## Spec" in b)
     parsed_fmt = parse_spec_draft(draft_block)
     assert not parsed_fmt["problems"], f"FORMAT.md example must pass parse_spec_draft: {parsed_fmt['problems']}"
     assert len(parsed_fmt["entries"]) == 3
 
-    reviewer_md = (REPO_ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8")
+    reviewer_md = (REPO_ROOT / "resources" / "agents" / "reviewer.md").read_text(encoding="utf-8")
     for kind in FINDING_KINDS:
-        assert f"`{kind}`" in reviewer_md, f"agents/reviewer.md missing finding kind `{kind}`"
+        assert f"`{kind}`" in reviewer_md, f"resources/agents/reviewer.md missing finding kind `{kind}`"
     assert "`question`" not in reviewer_md and "`suggestion`" not in reviewer_md
 
     # `runweld task path <area>` inside worktree resolves <task_dir>/artifacts/<area>
@@ -546,17 +546,17 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     ex_json = json.loads(run_cli(["task", "executors", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
     assert f"task:{tref7.task_id}" in ex_json["source"] and ex_json["executors"]["primary"]["provider"] == "codex", ex_json
 
-    # `workflow/run-file/references/example.run.toml` parses cleanly with current schema
-    ex_toml = tomllib.loads((REPO_ROOT / "workflow" / "run-file" / "references" / "example.run.toml").read_text(encoding="utf-8"))
+    # `resources/workflow/run-file/references/example.run.toml` parses cleanly with current schema
+    ex_toml = tomllib.loads((REPO_ROOT / "resources" / "workflow" / "run-file" / "references" / "example.run.toml").read_text(encoding="utf-8"))
     norm_ex = _normalize_run_dict(ex_toml)
     assert norm_ex["executors"]["primary"]["provider"]
     assert norm_ex["executors"]["secondary"]["provider"]
     assert norm_ex["checks"]["required"]
     assert norm_ex["runtime"]["workspace"] in ("worktree", "branch")
 
-    # Every `runweld help guide <topic>` referenced in workflow/, agents/, references/ resolves
+    # Every `runweld help guide <topic>` referenced in resources/{workflow,agents,references}/ resolves
     found_topics = set()
-    for base_dir in (REPO_ROOT / "workflow", REPO_ROOT / "agents", REPO_ROOT / "references"):
+    for base_dir in (REPO_ROOT / "resources" / "workflow", REPO_ROOT / "resources" / "agents", REPO_ROOT / "resources" / "references"):
         for md in base_dir.rglob("*.md"):
             text = md.read_text(encoding="utf-8")
             for m in re.finditer(r"runweld help guide ([a-z][a-z0-9-]+)", text):

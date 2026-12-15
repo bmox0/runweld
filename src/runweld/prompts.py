@@ -7,17 +7,17 @@ import re
 from typing import Any
 
 from runweld.errors import RunweldError
-from runweld.guides.loader import package_repo_root
+from runweld.guides.loader import resources_root
 
 _VAR_RE = re.compile(r"\{\{(\w+)\}\}")
 
 
 def prompts_dir() -> Path:
-    return package_repo_root() / "prompts"
+    return resources_root() / "prompts"
 
 
 def read_prompt_template(name: str) -> str:
-    """Read a raw prompt template from `<package>/prompts/<name>`."""
+    """Read a raw prompt template from `<package>/resources/prompts/<name>`."""
     rel = name if name.endswith(".md") else f"{name}.md"
     base = prompts_dir().resolve()
     target = (base / rel).resolve()
@@ -29,7 +29,7 @@ def read_prompt_template(name: str) -> str:
         raise RunweldError(
             "missing-prompt",
             f"prompt template {rel!r} not found under {base}",
-            "reinstall Runweld or restore the prompts/ directory",
+            "reinstall Runweld or restore the resources/prompts/ directory",
         )
     return target.read_text(encoding="utf-8")
 

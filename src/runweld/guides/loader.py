@@ -64,25 +64,30 @@ def package_repo_root() -> Path:
     # src/runweld/guides/loader.py -> repo root is 3 levels up (or installed release root)
     here = Path(__file__).resolve()
     for parent in here.parents:
-        if (parent / "workflow").is_dir() and (parent / "agents").is_dir():
+        if (parent / "resources" / "workflow").is_dir() and (parent / "resources" / "agents").is_dir():
             return parent
     return here.parents[3]
 
 
+def resources_root() -> Path:
+    return package_repo_root() / "resources"
+
+
 def browser_tab_script() -> Path:
-    candidate = package_repo_root() / "workflow" / "browser-test" / "tab.mjs"
+    candidate = resources_root() / "workflow" / "browser-test" / "tab.mjs"
     if candidate.is_file():
         return candidate
     raise RunweldError("missing-browser-tool", "tab.mjs browser helper not found")
 
 
 def read_guide_file(rel: str, *, end_before: str | None = None) -> str:
-    path = package_repo_root() / rel
+    clean = rel.removeprefix("resources/")
+    path = resources_root() / clean
     if not path.is_file():
         raise RunweldError(
             "missing-guide",
             f"guide file {rel!r} not found in Runweld package",
-            "reinstall Runweld or restore workflow/, agents/, and references/",
+            "reinstall Runweld or restore resources/{workflow,agents,references}/",
         )
     text = path.read_text(encoding="utf-8")
     if end_before and end_before in text:

@@ -169,7 +169,7 @@ Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E s
 <details>
 <summary><strong>Clarify &amp; Prototype</strong> — Your native agent records your answers and can build a prototype. For a bug, it saves a reproduction command and failing test.</summary>
 
-For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, either `runweld approve` or `runweld skip` submits spec drafting to the daemon by default. Bug tasks require reproduction evidence and skip Prototype. [Clarify guide](workflow/clarify/GUIDE.md) · [Prototype guide](workflow/prototype/GUIDE.md)
+For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, either `runweld approve` or `runweld skip` submits spec drafting to the daemon by default. Bug tasks require reproduction evidence and skip Prototype. [Clarify guide](resources/workflow/clarify/GUIDE.md) · [Prototype guide](resources/workflow/prototype/GUIDE.md)
 
 [![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](assets/diagrams/stages/clarify-and-prototype.png)](assets/diagrams/stages/clarify-and-prototype.png)
 
@@ -228,9 +228,9 @@ The primary executor handles planning, the first review in cycle 1 and every jud
 ## Documentation
 
 - [CLI reference](docs/cli.md) · [Resume a task](docs/cli.md#start-or-resume-a-task) · [Update Runweld](docs/cli.md#update-the-cli)
-- [Factory and project setup](workflow/run-file/references/project-config.md) · [Task settings](workflow/run-file/references/example.run.toml)
-- [Example implementation plan](workflow/plan/references/example.md) · [Example review guide](workflow/build/references/example.guide.md)
-- [Supervised execution and recovery](docs/cli.md#recover-an-interrupted-run) · [Sessions and executors](references/SESSIONS.md) · [Codex runner](references/CODEX.md)
+- [Factory and project setup](resources/workflow/run-file/references/project-config.md) · [Task settings](resources/workflow/run-file/references/example.run.toml)
+- [Example implementation plan](resources/workflow/plan/references/example.md) · [Example review guide](resources/workflow/build/references/example.guide.md)
+- [Supervised execution and recovery](docs/cli.md#recover-an-interrupted-run) · [Sessions and executors](resources/references/SESSIONS.md) · [Codex runner](resources/references/CODEX.md)
 - [Add a CLI runner](docs/adding-a-runner.md) · [Runweld product specification](docs/spec/README.md)
 - [Regenerate the diagrams and screenshots](scripts/docs/README.md)
 

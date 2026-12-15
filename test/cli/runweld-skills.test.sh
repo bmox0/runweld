@@ -39,8 +39,8 @@ def targets_by_name(payload: dict) -> dict[str, dict]:
     raise AssertionError(f"Expected 'targets' list or dict in skills JSON payload: {payload}")
 
 
-# 1. Bundled skills/runweld/SKILL.md validation (exists, valid YAML frontmatter, no retired words, no `runweld session`)
-skill_path = REPO_ROOT / "skills" / "runweld" / "SKILL.md"
+# 1. Bundled resources/skills/runweld/SKILL.md validation (exists, valid YAML frontmatter, no retired words, no `runweld session`)
+skill_path = REPO_ROOT / "resources" / "skills" / "runweld" / "SKILL.md"
 assert skill_path.is_file(), f"missing bundled skill: {skill_path}"
 skill_text = skill_path.read_text(encoding="utf-8")
 

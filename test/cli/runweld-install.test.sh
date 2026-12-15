@@ -84,9 +84,9 @@ with tempfile.TemporaryDirectory() as td:
     install_help = run_cli(["help", "guide", "install"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert "https://herdr.dev/core/" in install_help.stdout, install_help.stdout
     assert "hc server start" in install_help.stdout, install_help.stdout
-    assert (rel_root / "prompts" / "implementer-phase.md").is_file()
-    assert (rel_root / "prompts" / "lander.md").is_file()
-    assert (rel_root / "skills" / "runweld" / "SKILL.md").is_file()
+    assert (rel_root / "resources" / "prompts" / "implementer-phase.md").is_file()
+    assert (rel_root / "resources" / "prompts" / "lander.md").is_file()
+    assert (rel_root / "resources" / "skills" / "runweld" / "SKILL.md").is_file()
     assert (rel_root / "src" / "runweld" / "ui" / "dashboard.html").is_file()
     assert (rel_root / "src" / "runweld" / "ui" / "vendor" / "vue.global.prod.js").is_file()
     inst_home = tmp / "inst-home"
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as td:
         cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=True,
     )
     # Downgrade managed targets to verify update refreshes them
-    bundled_skill = (REPO_ROOT / "skills" / "runweld" / "SKILL.md").read_text(encoding="utf-8")
+    bundled_skill = (REPO_ROOT / "resources" / "skills" / "runweld" / "SKILL.md").read_text(encoding="utf-8")
     for managed_dir in (upd_home / ".agents/skills/runweld", upd_home / ".gemini/config/skills/runweld"):
         (managed_dir / "SKILL.md").write_text("# stale skill\n", encoding="utf-8")
         (managed_dir / ".runweld-skill.json").write_text(json.dumps({"skill": "runweld", "version": "0.0.1"}), encoding="utf-8")

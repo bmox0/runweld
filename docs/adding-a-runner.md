@@ -6,7 +6,7 @@ Adding another provider (for example `claude`, `gemini`, or a custom internal CL
 
 For autonomous execution, the Runweld daemon supervises a worker in a separate local `hc` terminal per agent attempt. The runner owns the provider subprocess. Stream structured events so the worker log reflects provider activity. Return the final result to the worker. The Engine validates and applies it, including after a restart.
 
-Advertise `supports_resume` only if the adapter can continue the exact `req.resume_session` with the current prompt and permissions. For providers with optional persistence, honor `req.persist_session` on a fresh invocation. Return the provider session ID in `RunResult`. Never pick a recent conversation based on the working directory. Parallel phases can share a worktree. See the [Codex example](../references/CODEX.md) and [session rules](../references/SESSIONS.md).
+Advertise `supports_resume` only if the adapter can continue the exact `req.resume_session` with the current prompt and permissions. For providers with optional persistence, honor `req.persist_session` on a fresh invocation. Return the provider session ID in `RunResult`. Never pick a recent conversation based on the working directory. Parallel phases can share a worktree. See the [Codex example](../resources/references/CODEX.md) and [session rules](../resources/references/SESSIONS.md).
 
 ## 1. Implement `BaseRunner`
 

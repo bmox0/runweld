@@ -16,7 +16,7 @@
 **Dependencies.** Bash, Python 3.11+, Node, Git and standard shell tools. Autonomous runs require local herdr-core (`hc`) and a supported AI CLI.
 **Language.** English
 **Runtime.** a CLI invocation — `bin/runweld`, `scripts/check`, `scripts/test`,
-and `workflow/browser-test/tab.mjs` run directly from a shell. A single Runweld daemon per
+and `resources/workflow/browser-test/tab.mjs` run directly from a shell. A single Runweld daemon per
 `RUNWELD_STATE_DIR` coordinates foreground and detached requests. Use
 `runweld daemon status` to check it and `runweld stop [TASK_ID]` to stop one
 task. Stopping the daemon leaves live `hc` workers running. `runweld ui` starts
@@ -32,7 +32,7 @@ implementation, E2E verification, fixes, rounds, landing, manager turns,
 rechecks and subsequent review cycles use secondary unless overridden by role. Provider and model names are
 opaque identifiers and effort is optional. Read resolved executors from
 `runweld task executors [TASK_ID]`. Apply the selected settings explicitly to
-each dispatch. [SESSIONS.md](references/SESSIONS.md) holds the shared handoff and
+each dispatch. [SESSIONS.md](resources/references/SESSIONS.md) holds the shared handoff and
 acceptance rules.
 
 ## Project documents

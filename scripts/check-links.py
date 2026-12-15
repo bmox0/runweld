@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Check the reference layer of the runweld tree.
 
-Walks workflow/, agents/ and references/ plus the
+Walks resources/workflow/, resources/agents/ and resources/references/ plus the
 repository root's own *.md files (root only, not recursive), reads every .md
 file, and checks three things line by line (skipping anything inside a fenced
 code block):
 
   R1 file links      - [text](target) resolves to a file that exists
-  R2 namespace        - runweld <name> names a skill under workflow/ or an
-                        agent under agents/
+  R2 namespace        - runweld <name> names a skill under resources/workflow/ or an
+                        agent under resources/agents/
   R3 retired tokens     - retired skill, agent and hook names are
                         findings unless allowlisted
 
@@ -43,11 +43,11 @@ from collections import namedtuple
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WALK_DIRS = ("workflow", "agents", "references")
+WALK_DIRS = ("resources/workflow", "resources/agents", "resources/references")
 ALLOWLIST_PATH = Path(__file__).resolve().parent / "link-allow.txt"
 BUDGETS_PATH = Path(__file__).resolve().parent / "word-budgets.txt"
-SKILLS_DIR = REPO_ROOT / "workflow"
-AGENTS_DIR = REPO_ROOT / "agents"
+SKILLS_DIR = REPO_ROOT / "resources" / "workflow"
+AGENTS_DIR = REPO_ROOT / "resources" / "agents"
 
 RULES = ("R1", "R2", "R3", "ALLOWLIST", "BUDGET", "FRONT")
 
