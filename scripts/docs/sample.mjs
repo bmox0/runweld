@@ -21,6 +21,7 @@ function project(factory, name, rows) {
       factory,
       branch: 'runweld/' + id,
       workspace: 'worktree',
+      worktree: '/workspace/trees/' + key + '/' + id,
       created_at: `2026-12-${String(13 - i).padStart(2, '0')}T02:00:00Z`,
       plan: { title, phases: [] },
       stage,
@@ -31,7 +32,6 @@ function project(factory, name, rows) {
       needs_human: state === 'waiting',
       checkpoint,
       human_prompt: checkpoint && goal,
-      herdr_terminal: state === 'running' ? 'w1:p' + (i + 1) : null,
       history: [],
       skipped_stages: [],
       notes: [],
@@ -83,19 +83,16 @@ project('open-source', 'Docs', [
   ['API reference', 'review', 'running', 'Add code samples.'],
 ])
 
-const revision = 'f807c3d85e1243fb49812f56b29ac508e46ed2d8e1b49e9d03a30d495494f590'
-digest.plan.review_revision = '8eb5e793' + revision.slice(8)
-projects[0].tasks[4].build_blocker = {
-  reason: 'max_auto_rounds',
-  question: 'Allow one more round to fix the chart descriptions?',
-}
+digest.plan.review_revision = '8eb5e7935e1243fb'
+projects[0].tasks[4].state_reason = 'judge/judge-c1 failed: provider timed out'
+projects[0].tasks[4].next_command = 'runweld run chart-labels'
 csv.plan.phases = ['Export query', 'CSV writer', 'Download action', 'Export tests'].map((title, i) => ({
   title,
   n: i + 1,
   waits: [[], [1], [1], [2, 3]][i],
   status: 'done',
 }))
-csv.human_gate = { page: { revision } }
+csv.human_gate = { page: { revision: 'f807c3d85e1243fb' } }
 csv.judge = {
   latest_verdict: {
     kind: 'pass',
@@ -122,6 +119,7 @@ search.executors_raw = {
   secondary: { provider: 'codex', model: 'gpt-5.4', effort: 'medium' },
 }
 search.attempts = []
+search.state_reason = 'Running build/phase-5 (gpt-5.4)'
 search.plan.phases = [
   ['Query format', [], '14:00', '14:04'],
   ['Search index', [1], '14:04', '14:11'],
@@ -132,7 +130,15 @@ search.plan.phases = [
 ].map(([title, waits, start, end], i) => {
   const n = i + 1
   const at = (time) => time && '2026-12-13T' + time + ':00Z'
-  if (start) search.attempts.push({ subkey: 'phase-' + n, started_at: at(start), ended_at: at(end) })
+  if (start) {
+    search.attempts.push({
+      subkey: 'phase-' + n,
+      status: end ? 'done' : 'running',
+      model: search.executors_raw.secondary.model,
+      started_at: at(start),
+      ended_at: at(end),
+    })
+  }
   return { n, title, waits, status: end ? 'done' : start ? 'in progress' : 'waiting' }
 })
 const sha = 'c8a174b026f3b2e79de5ab167481e8c104f17fb3'

@@ -55,9 +55,9 @@ for (const [x, s, f] of [
 ])
   svg += `<rect x="${x}" y="42" width="15" height="15" rx="3" class="box ${f}"/>` + text(x + 24, 55, s, 'legend', 'start')
 for (const [x, s, caption] of [
-  [181, 'Runweld', 'Default state directory'],
+  [181, 'State directory', 'One execution daemon'],
   [490, 'Factories', 'Shared agent settings'],
-  [747, 'Projects', 'Linked Git repositories'],
+  [747, 'Projects', 'Linked Git checkouts'],
   [1068, 'Tasks', 'Current stage or outcome'],
 ])
   svg += text(x, 126, s, 'column') + text(x, 151, caption, 'edge')
@@ -166,7 +166,7 @@ function flow(file, title, description, rows) {
 flow(
   'workflow-board',
   'How it works',
-  'Follow the center from a goal to a merge. Dashed arrows show optional work, feedback and alternative routes.',
+  'Follow the center from a goal to a merge. The daemon coordinates agent work. You approve each checkpoint in the terminal.',
   [
     [
       ['human', 'Describe the task', 'Start in your native AI terminal'],
@@ -178,8 +178,9 @@ flow(
       [1, 'agent', 'Optional prototype', 'Try a variant or skip it'],
     ],
     [
-      ['cli', 'Hand off to the Engine', 'Save handoff.md and start the planner'],
-      ['in', 'agent', 'Bug route', 'Reproduce and save a failing test'],
+      ['cli', 'Submit work to the daemon', 'Start the planner with the saved decisions'],
+      ['in', 'human', 'Bug report', 'Confirm the command and failing test'],
+      ['out', 'cli', 'Local herdr-core', 'One terminal per agent attempt'],
     ],
     [
       ['agent', 'Planner drafts the spec', 'Describe what changes and why'],
@@ -194,7 +195,7 @@ flow(
     [
       ['human', 'Approve the plan', 'Confirm the reviewed revision'],
       null,
-      ['out', 'cli', 'Freeze run.toml', 'Open Build on approval'],
+      ['out', 'cli', 'Freeze run settings', 'Open Build on approval'],
     ],
     [
       ['cli', 'Engine schedules ready phases', 'Run independent work in parallel'],
@@ -207,17 +208,24 @@ flow(
       null,
       ['ask', 'agent', 'Fix and recheck', 'Resolve failures and repeat review'],
     ],
-    [['agent', 'Verify Done cases', 'Run automated E2E on a clean normal gate']],
+    [
+      ['cli', 'Choose how to verify Done cases', 'Save manual cases for Human Gate'],
+      ['out', 'human', 'Small gate', 'Try all cases at Human Gate'],
+      ['out', 'agent', 'Normal gate', 'Run automated E2E cases'],
+    ],
     [
       ['agent', 'Fresh Judge', 'Assess evidence and issue a verdict'],
       ['ask', 'human', 'Question or round limit', 'Decide in the terminal'],
       [-2, 'agent', 'Feedback round', 'Implement the requested changes'],
     ],
-    [['cli', 'Land and verify the result', 'Back up the tree and check the new commits']],
+    [
+      ['cli', 'Land and verify the result', 'Back up the branch and verify the final tree'],
+      ['in', 'agent', 'Lander', 'Prepare commits and a review guide'],
+    ],
     [
       ['human', 'Human Gate', 'Inspect the guide and accept in the terminal'],
-      ['out', 'doc', 'Read-only dashboard', 'Inspect diffs and screenshots'],
-      ['ask', 'agent', 'Request changes', 'Start a round and repeat review'],
+      [-4, 'human', 'Request changes', 'Record notes and start a round'],
+      ['in', 'doc', 'Read-only dashboard', 'Inspect diffs and screenshots'],
     ],
     [
       ['cli', 'runweld finish apply', 'Use the approved integration mode'],
@@ -242,27 +250,27 @@ flow(
       ['out', 'doc', 'Relevant evidence', 'Find existing code and tests'],
     ],
     [
-      ['agent', 'Clarify', 'Save the proposal, options and answers'],
-      null,
-      ['out', 'cli', 'runweld clarify save', 'Keep each decision with its context'],
+      ['agent', 'Clarify the request', 'Save questions, answers and decisions'],
+      ['in', 'doc', 'Feature', 'Record the proposal and options'],
+      ['in', 'doc', 'Bug', 'Save the command and test patch'],
     ],
     [
-      ['human', 'Confirm the scope', 'Agree on what success looks like'],
+      ['human', 'Confirm the scope or reproduction', 'Agree on what success looks like'],
       ['in', 'doc', 'Clear feature', 'Skip Clarify with explicit consent'],
+      [2, 'cli', 'Confirmed bug', 'Bypass Prototype'],
     ],
     [
-      ['human', 'Choose whether to prototype', 'Approve a variant or skip this stage'],
-      null,
-      [1, 'agent', 'Prototype', 'Save the artifact and feedback'],
+      ['human', 'Feature prototype', 'Approve a variant or skip this stage'],
+      ['in', 'agent', 'Optional prototype', 'Save the artifact and feedback'],
     ],
     [
-      ['cli', 'Write handoff.md', 'Preserve settled answers and constraints'],
-      ['in', 'agent', 'Bug tasks skip Prototype', 'Record the command and red test'],
+      ['cli', 'Submit the task to the daemon', 'Use the saved answers and artifacts'],
+      ['out', 'cli', 'Foreground', 'Wait for the next outcome'],
+      ['out', 'cli', 'With --detach', 'Report launch status to the terminal'],
     ],
     [
-      ['cli', 'Start the Engine', 'Draft the spec and wait for approval'],
-      null,
-      ['out', 'cli', 'Detached execution', 'Daemon starts workers in local hc'],
+      ['agent', 'Planner drafts the spec', 'Pause for your approval'],
+      ['in', 'cli', 'Local herdr-core', 'Start hc on demand for a new run'],
     ],
   ],
 )
@@ -270,7 +278,7 @@ flow(
 flow(
   'spec-and-plan',
   'Spec and plan',
-  'The Engine runs the planner twice. You approve the product rules before reviewing how the work will be done.',
+  'You approve the product rules before the planner drafts the implementation plan. Each approval opens a separate stage.',
   [
     [
       ['agent', 'Draft the specification', 'Write the proposed changes in spec.md'],
@@ -288,35 +296,39 @@ flow(
       ['in', 'doc', 'Task settings', 'Factory and project defaults'],
     ],
     [
-      ['cli', 'Compile and review the plan', 'Bind the files and spec digest to one revision'],
+      ['cli', 'Compile the plan', 'Validate phases, file ownership and dependencies'],
       ['in', 'doc', 'run.toml', 'Executors, checks and finish mode'],
+    ],
+    [
+      ['cli', 'runweld plan review --json', 'Show the summary, settings and revision'],
+      ['in', 'doc', 'Revision inputs', 'Spec digest, plan, summary, settings'],
     ],
     [
       ['human', 'Approve the reviewed revision', 'Use runweld approve with --revision'],
       null,
-      [-1, 'agent', 'Material edits', 'Recompile and review again'],
+      [-2, 'agent', 'Plan edits', 'Recompile and review again'],
     ],
-    [['cli', 'Open Build', 'Freeze run.toml and dispatch ready phases']],
+    [['cli', 'Open Build', 'Freeze run settings and dispatch ready phases']],
   ],
 )
 
 flow(
   'build',
   'Build',
-  'The Engine schedules ready work from the approved plan. The example has two independent phases and a dependent phase.',
+  'Phases share the task worktree. Each phase has its own session and assigned files. Up to three phases run at once by default.',
   [
     [
-      ['cli', 'Read the dependency graph', 'Find ready phases and available worker slots'],
+      ['cli', 'P1 · Query format complete', 'Find ready phases and available worker slots'],
       ['in', 'doc', 'Approved plan', 'Territories, checks and dependencies'],
     ],
     [
-      ['cli', 'Dispatch independent phases', 'Give each worker its own brief'],
+      ['cli', 'Dispatch independent phases', 'Give each worker a brief and its own hc terminal'],
       [1, 'agent', 'P2 · Search index', 'Build the index and run checks'],
       [1, 'agent', 'P3 · Tag matching', 'Match tags and run checks'],
     ],
-    [['cli', 'Validate both reports', 'Check commits, files and test results']],
+    [['cli', 'Validate each report', 'Verify commits, assigned paths and check results']],
     [
-      ['cli', 'Close completed phases', 'Only passing phases unlock dependents'],
+      ['cli', 'Close each phase', 'P4 becomes ready when both P2 and P3 close'],
       null,
       [-1, 'agent', 'Rejected report', 'Fix the issue and resubmit'],
     ],
@@ -332,34 +344,35 @@ flow(
 flow(
   'review-and-judge',
   'Review and Judge',
-  'Checks and independent review come first. On a normal gate, the verifier runs automated cases after fixes are complete.',
+  'Checks and independent review run together. A fix triggers a recheck in the same cycle. A feedback round opens a new cycle.',
   [
     [
-      ['cli', 'Open a review cycle', 'Select the gate for the current diff'],
+      ['cli', 'Open a review cycle', 'Apply the spec and select the gate for this diff'],
       ['in', 'doc', 'Approved plan', 'Checks and Done cases'],
     ],
     [
       ['cli', 'Run full and required checks', 'Record outcomes against the revision'],
-      ['in', 'agent', 'Independent review', 'Primary first, secondary on recheck'],
+      ['in', 'agent', 'Independent review', 'Review the assigned commit range'],
     ],
     [
-      ['cli', 'Resolve blocking findings', 'Check failures, defects and conventions'],
+      ['cli', 'Identify eligible fixes', 'Check failures, defects and rule violations'],
       null,
       [-1, 'agent', 'Fix and recheck', 'Commit fixes and rerun checks'],
     ],
     [
-      ['agent', 'Verify automated cases', 'Use a clean revision on a normal gate'],
-      ['out', 'human', 'Manual checks', 'Try these at Human Gate'],
+      ['cli', 'Choose how to verify Done cases', 'Save manual cases for Human Gate'],
+      ['out', 'human', 'Small gate', 'Try all cases at Human Gate'],
+      ['out', 'agent', 'Normal gate', 'Verify automated cases on this revision'],
     ],
     [
-      ['agent', 'Fresh primary Judge', 'Read the evidence and record a verdict'],
-      [-1, 'agent', 'Evidence owed', 'Supply missing results'],
-      ['ask', 'human', 'Product question', 'Answer and ask a fresh Judge'],
+      ['agent', 'Fresh, read-only Judge', 'Reassess after new evidence or a human answer'],
+      ['ask', 'agent', 'Evidence owed', 'Get reviewer or verifier evidence'],
+      ['ask', 'human', 'Product question', 'Answer in the terminal'],
     ],
     [
       ['cli', 'Evaluate the verdict', 'Pass continues to landing'],
-      [-5, 'agent', 'Approved round', 'Fix the feedback and open review'],
-      ['ask', 'human', 'Auto-round limit', 'Grant another round or override'],
+      [-5, 'agent', 'Feedback round', 'Implement notes and reopen review'],
+      ['ask', 'human', 'Auto-round limit', 'Grant a round or direct manual review'],
     ],
     [
       ['cli', 'Back up the judged tree', 'Prepare to shape clean commits'],
@@ -375,21 +388,25 @@ flow(
   'Check the landed revision before accepting. Finish verifies the accepted commit and guide before integration.',
   [
     [['cli', 'Back up the judged tree', 'Preserve the original commits']],
-    [['agent', 'Shape reviewable commits', 'Write the walkthrough and acceptance guide']],
-    [['cli', 'Verify the landed tree', 'Check against the backup and publish the page']],
+    [['agent', 'Prepare reviewable commits', 'Write the review guide and explain any split']],
+    [
+      ['cli', 'runweld judge land record', 'Bind the resulting commit to the judged backup'],
+      ['in', 'doc', 'Multiple commits', 'Explain why they remain separate'],
+    ],
+    [['cli', 'Verify the landed tree', 'Compare with the backup and publish the guide']],
     [
       ['human', 'Review at Human Gate', 'Try the manual cases and inspect the diff'],
       ['in', 'doc', 'Read-only dashboard', 'Review the guide and evidence'],
       ['ask', 'agent', 'Feedback round', 'Apply notes, review and judge again'],
     ],
-    [['human', 'Accept in the terminal', 'Bind acceptance to this page and commit']],
+    [['human', 'Accept in the terminal', 'Use the page revision for the landed commit']],
     [
       ['cli', 'runweld finish apply', 'Check the approved finish mode'],
-      ['out', 'cli', 'Local integration', 'Merge locally and clean up'],
+      ['out', 'cli', 'Local · ff-only or no-ff', 'Merge and clean up without pushing'],
     ],
     [
-      ['human', 'Pull or merge request', 'Follow the printed instructions to push'],
-      null,
+      ['human', 'External integration only', 'Push and open the pull or merge request'],
+      ['in', 'doc', 'merge-request', 'Follow the printed instructions'],
       ['out', 'cli', 'runweld finish link', 'Record the external request URL'],
     ],
     [
@@ -402,20 +419,25 @@ flow(
 flow(
   'roles-and-handoffs',
   'Roles and handoffs',
-  'Each worker receives a focused brief. Roles use the tiers below unless the project or task overrides them.',
+  'These are the default assignments. Override individual roles in factory.toml, project.toml or the task’s run.toml.',
   [
     [
       ['agent', 'Native AI agent', 'Lead Clarify and optional Prototype'],
       ['in', 'human', 'You', 'Set the goal and settle open choices'],
-      ['out', 'cli', 'Runweld CLI', 'Save answers and handoff.md'],
+      ['out', 'cli', 'Runweld CLI', 'Save decisions and artifacts'],
     ],
     [
-      ['cli', 'Engine', 'Route the task and launch isolated workers'],
-      null,
+      ['cli', 'Execution daemon', 'Coordinate runs and recover eligible work'],
+      ['in', 'doc', 'Run request', 'Foreground or detached'],
       ['out', 'doc', 'Read-only dashboard', 'Show progress and artifacts'],
     ],
     [
-      ['agent', 'Planner · primary', 'Draft the spec, then compile the plan'],
+      ['cli', 'Engine', 'Schedule work and validate saved results'],
+      ['out', 'cli', 'Local herdr-core', 'One terminal per agent attempt'],
+      ['out', 'doc', 'Task history', 'Keep attempts, logs and decisions'],
+    ],
+    [
+      ['agent', 'Planner · primary', 'Draft the spec, then the plan and summary'],
       ['out', 'human', 'You', 'Approve each checkpoint separately'],
     ],
     [
@@ -424,8 +446,9 @@ flow(
       ['out', 'cli', 'Engine', 'Validate reports and run checks'],
     ],
     [
-      ['agent', 'Independent reviewer', 'Primary first, secondary for rechecks'],
+      ['agent', 'Independent reviewer', 'Primary for the first review in cycle 1'],
       ['in', 'doc', 'Review range', 'Compare the relevant commits'],
+      ['out', 'agent', 'Secondary reviewer', 'Handle rechecks and later cycles'],
     ],
     [['agent', 'Verifier · secondary', 'Check automated Done cases when required']],
     [

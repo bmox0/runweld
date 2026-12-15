@@ -29,13 +29,13 @@
 
 Runweld is a terminal-first **Agent Factory Management System (AFMS)**. It coordinates coding agents across Git repositories, from agreeing on a feature to merging reviewed commits. It supports **Codex**, **OpenCode**, and **Antigravity**.
 
-Start with `/runweld` in your AI terminal. Your agent clarifies the goal and can build a throwaway prototype. The **Engine** then drafts a specification and a plan, pausing for your approval after each. Once you approve the plan, it runs independent phases in parallel, checks the results, coordinates review and prepares commits for your acceptance.
+Start with `/runweld` (or `$runweld` in clients that use `$`) in your AI terminal and speak naturally — onboard a repository, start or resume a task without memorizing IDs, ask where work is stuck, switch models or profiles, or inspect all projects. Your agent orchestrates everything through the `runweld` CLI, clarifies the goal and can build a throwaway prototype. The **Engine** then drafts a specification and a plan, pausing for your approval after each. Once you approve the plan, it runs independent phases in parallel, checks the results, coordinates review and prepares commits for your acceptance.
 
 Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and evidence across projects. Copy commands from the dashboard and run them in your terminal to make decisions.
 
 ## Quick start
 
-Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Install and sign in to at least one supported agent CLI before starting. Both foreground and detached autonomous execution require local herdr-core (`hc`). [Install herdr-core](https://herdr.dev/core/) — clean runs start `hc` automatically when installed (or run `hc server start` and check `runweld tools check`).
+On macOS or Linux, install Bash, Git, curl and Python 3.11+ (available as `python3`). Install and sign in to at least one supported agent CLI. For autonomous work, [install herdr-core](https://herdr.dev/core/) locally. Runweld starts its `hc` server on demand for both foreground and detached runs.
 
 ### 1. Install Runweld and the `/runweld` skill
 
@@ -43,52 +43,65 @@ Runweld requires macOS or Linux, Bash, Git, curl, and Python 3.11 or later. Inst
 curl -fsSL https://raw.githubusercontent.com/bmox0/runweld/main/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 runweld skills install
+runweld tools check
 ```
 
-If a new terminal can't find `runweld`, add the `export` line to your shell startup file.
+The installer selects the latest stable release. If a new terminal can't find `runweld`, add the `export` line to your shell startup file. A `STOPPED` status for `hc` is normal before the first run. If the task already has an unresolved worker, Runweld leaves the server stopped so you can [inspect the interrupted run](docs/cli.md#recover-an-interrupted-run).
+
+For [updates](docs/cli.md#update-the-cli), `runweld update` refreshes installed Runweld-managed skills and restarts the dashboard and execution daemon if running. Live `hc` workers keep running.
 
 ### 2. Onboard a factory and repository
 
-Open your native AI terminal inside a local Git repository and run:
+Open your AI terminal in a local Git repository with at least one commit. Start onboarding with the following command.
 
 ```text
 /runweld onboard
 ```
 
-Your agent checks the local `hc` server, probes installed runners and real models (`runweld tools models <provider>`), asks which factory to create or reuse, verifies your build and test commands locally, links the repository’s `AGENTS.md` into the factory when available, and saves `project.toml` outside the repository.
+Your agent checks the available tools and helps you choose a factory. If the factory already defines this project, the agent links your checkout. For a new project, it verifies build and test commands locally, links the repository’s `AGENTS.md` when present and saves `project.toml` in the factory.
 
 <details>
 <summary>Direct CLI factory and project setup</summary>
 
-To configure everything directly from your shell (replace `codex` and `gpt-5.4` with any model from `runweld tools models <provider>`):
+For a new factory and project, choose an installed provider from `runweld tools check` and both model IDs from `runweld tools models <provider>`. The same model can serve both roles. This example uses Codex.
 
 ```sh
-runweld tools check
 runweld tools models codex
 runweld factory init personal \
   --primary-provider codex --primary-model gpt-5.4 \
   --secondary-provider codex --secondary-model gpt-5.4-mini
 runweld project onboard --factory personal --check --json
+```
+
+Review the detected checks and run them locally. By default, onboarding selects detected local `.env*` files for copying into new task worktrees. Add `--no-env-files` to the onboarding command to disable copying, or repeat `--env-file PATH` to select specific files.
+
+```sh
 runweld project onboard --factory personal
 runweld project validate --json
 ```
+
+For a project already defined in the factory, use `runweld project link --factory personal`.
 
 </details>
 
 ### 3. Start and drive a task
 
-From your native AI terminal, describe what you want to build (or add `--bug` for a bug reproduction):
+Describe the goal in your AI terminal. The examples below use `report-search` as the task ID.
 
 ```text
 /runweld Let users search reports by title, owner, or tag.
 ```
 
 1. **Clarify the scope.** Your agent records questions, answers and decisions. Resume in a fresh terminal with `/runweld resume report-search`.
-2. **Choose a prototype.** Approve a variant or skip it. For a bug, the agent records the reproduction command and failing test instead. The unified `approve` or `skip` command starts spec drafting by default. Add `--detach` to return after launch.
-3. **Review the spec and plan separately.** After spec approval, the Engine prepares `plan.md` and a summary. Inspect the plan and run settings with `runweld plan review report-search`. Approve that exact revision with `runweld approve report-search --revision <rev> --by "<name>" --words "<approval>" --detach`.
-4. **Follow the build.** The local execution daemon starts automatically and recovers authorized runs when restarted. The Engine runs checks and independent review, then pauses for decisions, blockers and final acceptance at Human Gate. Use `hc ls` and `hc attach --observe <terminal>` to watch an attempt.
+2. **Decide whether to prototype.** Approving a variant or skipping Prototype starts spec drafting by default. For a bug (`--bug`), confirm the reproduction command and failing test patch. That approval goes straight to Spec.
+3. **Review the spec and plan separately.** Once you approve the spec, the Engine prepares `plan.md` and `summary.md`. Run `runweld plan review report-search --json` for the file paths, summary, settings and revision. After reviewing the plan, approve that revision with `runweld approve report-search --revision "<rev>" --by "<name>" --words "<approval>" --detach`.
+4. **Follow the build.** The Engine runs checks and independent review, then prepares the commits for acceptance at Human Gate. Use `hc ls` and `hc attach --observe <terminal>` to watch a live attempt.
 
-`runweld stop report-search` stops just this task until explicitly resumed. `runweld daemon stop` pauses coordination across tasks and leaves live workers running. Check `runweld daemon status` for pending notifications and `runweld next report-search --details` before resuming. Inspect the reported logs and worktree before acknowledging an uncertain outcome. [Daemon controls](docs/cli.md#daemon) · [Execution and recovery](docs/cli.md#run)
+Foreground and detached runs use the same local execution daemon. It starts automatically. With `--detach`, the CLI returns after launch confirmation or an immediate outcome. If startup is unconfirmed, check `runweld next report-search --details` and `runweld task status report-search --details` before retrying.
+
+- Stop one task with `runweld stop report-search`. After a confirmed stop, resume it with `runweld run report-search --detach`.
+- `runweld daemon stop` pauses coordination across tasks and leaves live workers running. `runweld daemon start` recovers eligible runs. Check `runweld daemon status` for pending notifications.
+- If the outcome is uncertain, inspect the logs, worktree and any landing backup before [acknowledging the interruption](docs/cli.md#recover-an-interrupted-run).
 
 ### 4. Watch the read-only dashboard
 
@@ -96,7 +109,7 @@ From your native AI terminal, describe what you want to build (or add `--bug` fo
 runweld ui
 ```
 
-The loopback-only (`127.0.0.1`) observatory opens in your browser so you can track every task, preview HTML prototypes, read review guides, and inspect side-by-side diffs while keeping all control in your terminal.
+The dashboard opens in your browser on `127.0.0.1`. Use `runweld ui open report-search` to go directly to the task.
 
 ## How Runweld works
 
@@ -104,9 +117,9 @@ A **factory** groups **projects** that share agent settings, executor profiles a
 
 ![Three factories branch into six projects and twelve tasks. Each task shows its current stage or outcome.](docs/factory-overview.png)
 
-One observatory monitors all your factories. You can choose different agents and models for `work` and `personal`. Within `work`, Reports and Accounts share those defaults while each project keeps its own test commands.
+One dashboard monitors all factories in the same state directory. You can choose different agents and models for `work` and `personal`. Within `work`, Reports and Accounts share those defaults while each project keeps its own test commands.
 
-Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and isolated Git worktree, leaving your original working directory clean. Every task reports one of six canonical states across the CLI and dashboard: **Waiting on you**, **Running**, **Blocked**, **Idle**, **Completed**, or **Cancelled**.
+Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and isolated Git worktree. The CLI and dashboard use the same six task states — **Waiting on you**, **Running**, **Blocked**, **Idle**, **Completed** and **Cancelled**.
 
 ## Runweld UI
 
@@ -156,7 +169,7 @@ Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E s
 <details>
 <summary><strong>Clarify &amp; Prototype</strong> — Your native agent records your answers and can build a prototype. For a bug, it saves a reproduction command and failing test.</summary>
 
-The agent records the chosen variant or skip and submits spec drafting to the daemon. For a bug, confirming the recorded reproduction can start spec drafting directly. [Clarify guide](workflow/clarify/GUIDE.md) · [Prototype guide](workflow/prototype/GUIDE.md)
+For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, either `runweld approve` or `runweld skip` submits spec drafting to the daemon by default. Bug tasks require reproduction evidence and skip Prototype. [Clarify guide](workflow/clarify/GUIDE.md) · [Prototype guide](workflow/prototype/GUIDE.md)
 
 [![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](docs/workflow-stages/clarify-and-prototype.png)](docs/workflow-stages/clarify-and-prototype.png)
 
@@ -165,19 +178,25 @@ The agent records the chosen variant or skip and submits spec drafting to the da
 <details>
 <summary><strong>Spec &amp; Plan</strong> — The Engine drafts the spec and then the plan. Review and approve each in your terminal.</summary>
 
+If no lasting product rules change, confirm the reason at Spec. The plan revision covers the approved spec digest, `plan.md`, `summary.md` and the effective settings in `run.toml`. Approval freezes those settings and opens Build.
+
 [![Specification and plan approval before the build](docs/workflow-stages/spec-and-plan.png)](docs/workflow-stages/spec-and-plan.png)
 
 </details>
 
 <details>
-<summary><strong>Build</strong> — The Engine runs independent phases in parallel. Dependent phases start once their prerequisites pass.</summary>
+<summary><strong>Build</strong> — Independent phases can run in parallel. Dependent phases become eligible once their prerequisites close.</summary>
+
+By default, up to three phases run at once in the task worktree. Each has its own session and assigned paths. Before closing a phase, the Engine verifies the commits, checks for uncommitted changes in those paths and requires an outcome for every phase check.
 
 [![Independent phases run in parallel before dependent work starts](docs/workflow-stages/build.png)](docs/workflow-stages/build.png)
 
 </details>
 
 <details>
-<summary><strong>Review &amp; Judge</strong> — Agents run checks, review code, fix defects, and verify E2E cases. A fresh primary Judge checks the results.</summary>
+<summary><strong>Review &amp; Judge</strong> — Checks and independent review come first. A fresh, read-only Judge evaluates the evidence.</summary>
+
+On a normal gate, the verifier runs automated Done cases after review and eligible fixes. On a small gate, all Done cases go to Human Gate for manual testing. The Judge can pass the change, request a feedback round, ask a question or request missing evidence.
 
 [![Code review, fixes and verification lead to a verdict](docs/workflow-stages/review-and-judge.png)](docs/workflow-stages/review-and-judge.png)
 
@@ -190,12 +209,17 @@ The agent records the chosen variant or skip and submits spec drafting to the da
 
 </details>
 
-Inspect the landed guide and its revision with `runweld human-gate page show <id> --json`. Record the authorized acceptor's decision with `runweld approve <id> --revision <rev> --by "<name>" --words "<approval>"`. After acceptance, run `runweld finish apply <id>`.
+Before Human Gate, the Engine backs up the judged branch, records the lander's commit and compares its tree with the backup. Inspect the landed commit, guide and page revision with `runweld human-gate page show <id> --json`.
 
-The default mode merges locally without pushing. For pull requests, set `how = "merge-request"` under `[finish]` in `project.toml` before creating the task. Follow the printed instructions, open the request externally and record its URL with `runweld finish link <url> <id>`. After merging, run `runweld finish confirm <id>`.
+- **Request changes.** [Record feedback notes](docs/cli.md#8-human-gate-acceptance-page-notes-acceptance) and start a new round with `runweld build round start <id> --run --detach`.
+- **Accept.** Use the Human Gate page revision and the authorized acceptor's own words in `runweld approve <id> --revision "<rev>" --by "<name>" --words "<approval>"`. After acceptance, run `runweld finish apply <id>`.
+
+The default mode (`ff-only`) merges locally without pushing. For pull requests, set `how = "merge-request"` under `[finish]` in `project.toml` before creating the task. Follow the printed instructions, open the request externally and record its URL with `runweld finish link <url> <id>`. After merging, run `runweld finish confirm <id>`.
 
 <details>
 <summary>Agent roles and handoffs</summary>
+
+The primary executor handles planning, the first review in cycle 1 and every judgment by default. The secondary handles implementation, fixes, feedback rounds, rechecks, later review cycles, E2E verification and landing. Inspect the defaults and role overrides with `runweld task executors <id> --json`.
 
 ![How the planner, implementers, reviewers and other agents share work across stages.](docs/workflow-stages/roles-and-handoffs.png)
 
