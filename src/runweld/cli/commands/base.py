@@ -14,7 +14,13 @@ from runweld.engine.machine import (
     require_active_task,
     require_registered,
 )
-from runweld.engine.status import classify_task_status
+from runweld.engine.status import (
+    active_workers_for_task,
+    classify_task_status,
+    sanitize_attempts_for_status,
+    task_dashboard_url,
+    task_runtime_diagnostics,
+)
 from runweld.engine.supervisor import run_supervised, stop_supervised
 from runweld.errors import RunweldError
 from runweld.factory.config import (
@@ -238,11 +244,19 @@ def cmd_task_list(args: Any) -> int:
         )
 
     items = list_project_tasks(pref, factory_name=factory_arg if pref is None else None)
+    visible = [
+        (tref, st)
+        for tref, st in items
+        if args.all or st.get("status") not in ("completed", "cancelled", "merged") or (st.get("finish") or {}).get("cleanup_pending")
+    ]
+    ts_map = db.task_activity_timestamps([tref.pk for tref, _ in visible])
     rows: list[dict[str, Any]] = []
-    for tref, st in items:
-        if not args.all and st.get("status") in ("completed", "cancelled", "merged") and not (st.get("finish") or {}).get("cleanup_pending"):
-            continue
+    for tref, st in visible:
         disp = classify_task_status(tref, st)
+        ts = ts_map.get(tref.pk, {})
+        created_at = ts.get("created_at") or str(st.get("created_at") or "")
+        updated_at = ts.get("updated_at") or created_at
+        last_activity_at = ts.get("last_activity_at") or updated_at
         rows.append(
             {
                 "project": tref.project.key,
@@ -257,6 +271,9 @@ def cmd_task_list(args: Any) -> int:
                 "branch": st["branch"],
                 "worktree": str(task_worktree_path(tref, st)),
                 "goal": st["goal"],
+                "created_at": created_at,
+                "updated_at": updated_at,
+                "last_activity_at": last_activity_at,
             }
         )
     if pref is None:
@@ -275,7 +292,14 @@ def cmd_task_status(args: Any) -> int:
         task_id=args.id,
     )
     st = load_state(tref)
-    disp = classify_task_status(tref, st)
+    attempts = db.list_attempts(tref.pk)
+    disp = classify_task_status(tref, st, attempts=attempts)
+    ts = db.task_activity_timestamps([tref.pk]).get(tref.pk, {})
+    created_at = ts.get("created_at") or str(st.get("created_at") or "")
+    updated_at = ts.get("updated_at") or created_at
+    last_activity_at = ts.get("last_activity_at") or updated_at
+    dashboard_url = task_dashboard_url(tref)
+    active_workers = active_workers_for_task(tref, attempts=attempts)
     tree = task_worktree_path(tref, st)
     lines = [
         f"Task: {tref.task_id} ({'bug' if st['bug'] else 'feature'}) · Project: {tref.project.key}",
@@ -286,6 +310,15 @@ def cmd_task_status(args: Any) -> int:
         f"Worktree: {tree}",
         f"Task dir: {tref.task_dir}",
     ]
+    if dashboard_url:
+        lines.append(f"Dashboard: {dashboard_url}")
+    if active_workers:
+        lines.append("Active workers:")
+        for w in active_workers:
+            label = f"{w['stage']}/{w['subkey']}" if w.get("subkey") else w["stage"]
+            term = f" [hc: {w['terminal']}]" if w.get("terminal") else ""
+            model = f" ({w['model']})" if w.get("model") else ""
+            lines.append(f"  #{w['attempt_id']} {label} [{w['role']}]{model}{term}")
     if disp.get("log_path"):
         lines.append(f"Run log: {disp['log_path']}")
     if disp.get("next_action"):
@@ -293,11 +326,36 @@ def cmd_task_status(args: Any) -> int:
     if st.get("outcome"):
         o = st["outcome"]
         lines.append(f"Outcome: {o['kind']} by {o['by']} — {o['reason']}")
-    if args.details and st["plan"]["phases"]:
-        lines.append("Phases:")
-        for ph in st["plan"]["phases"]:
-            lines.append(f"  P{ph['n']} [{ph['status']}]: {ph['title']}")
-    payload = {**st, "display_status": disp, "state": disp["state"]}
+    payload: dict[str, Any] = {
+        **st,
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "last_activity_at": last_activity_at,
+        "display_status": disp,
+        "state": disp["state"],
+        "dashboard_url": dashboard_url,
+        "active_workers": active_workers,
+    }
+    if args.details:
+        sanitized_attempts = sanitize_attempts_for_status(tref, attempts, active_workers=active_workers)
+        diagnostics = task_runtime_diagnostics(tref, st, disp=disp, attempts=attempts)
+        payload["attempts"] = sanitized_attempts
+        payload["diagnostics"] = diagnostics
+        if diagnostics.get("needs_inspection") and isinstance(diagnostics.get("inspection"), dict):
+            lines.append(f"Needs inspection: {diagnostics['inspection'].get('error') or 'Inspect logs and worktree'}")
+        if st["plan"]["phases"]:
+            lines.append("Phases:")
+            for ph in st["plan"]["phases"]:
+                lines.append(f"  P{ph['n']} [{ph['status']}]: {ph['title']}")
+        if sanitized_attempts:
+            lines.append("Recent attempts:")
+            for att in sanitized_attempts[-10:]:
+                label = f"{att['stage']}/{att['subkey']}" if att.get("subkey") else att["stage"]
+                term = f" [hc: {att['terminal']}]" if att.get("terminal") else ""
+                applied_tag = " applied" if att.get("applied") else ""
+                detail = att.get("error") or att.get("summary") or ""
+                detail_tag = f" — {detail}" if detail else ""
+                lines.append(f"  #{att['id']} {label} [{att['status']}{applied_tag}]{term}{detail_tag}")
     return _emit(payload, as_json=args.json, lines=lines)
 
 

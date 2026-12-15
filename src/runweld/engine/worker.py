@@ -30,7 +30,7 @@ from runweld.factory.models import TaskRef, db_path
 from runweld.git_ops.verify import head_sha
 from runweld.runners import DEFAULT_REGISTRY, EventCallback, RunEvent, RunRequest, RunResult, RunUsage
 from runweld.runners.base import clean_subprocess_env
-from runweld.state.db import pid_matches, process_start_token
+from runweld.state.db import attempt_process_alive, list_attempts, pid_matches, process_start_token
 from runweld.state.store import atomic_write_text, read_direct_bytes
 
 _START_SECONDS = 8.0
@@ -578,6 +578,100 @@ def cleanup_applied_worker(task_ref: TaskRef, attempt_id: int) -> bool:
     except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error, RunweldError):
         return False
     return True
+
+
+def _confirmed_hc_terminal(
+    task_ref: TaskRef,
+    attempt: dict[str, Any],
+    host_cache: dict[str | None, dict[str, Any]],
+) -> tuple[str | None, bool]:
+    """Return `(confirmed_terminal_address, worker_pid_alive)` without leaking private records."""
+    attempt_id = int(attempt["id"])
+    directory = _worker_dir(task_ref, attempt_id)
+    try:
+        if not _private_directory(directory) or worker_result_path(task_ref, attempt_id).exists():
+            return None, False
+        reservation = _read_json(directory / "reservation.json")
+        ready = _read_json(directory / "ready.json")
+        if not reservation or not ready:
+            return None, False
+        if (
+            reservation.get("name") != worker_name(task_ref, attempt_id)
+            or reservation.get("task_uid") != task_ref.full_id
+            or reservation.get("attempt_id") != attempt_id
+            or reservation.get("tab") != f"tab-{herdr_terminal_name(task_ref)}"
+            or reservation.get("provider") != attempt.get("provider")
+            or any(not isinstance(reservation.get(k), str) or not reservation.get(k) for k in ("core_id", "nonce", "cwd"))
+            or not isinstance(reservation.get("argv"), list)
+            or not reservation.get("argv")
+            or not all(isinstance(arg, str) for arg in reservation["argv"])
+            or ready.get("nonce") != reservation["nonce"]
+            or not isinstance(ready.get("address"), str)
+            or not _TERMINAL_ADDRESS.fullmatch(ready["address"])
+            or type(ready.get("pid")) is not int
+            or ready["pid"] <= 0
+            or not isinstance(ready.get("token"), str)
+            or not ready["token"]
+            or not pid_matches(ready["pid"], ready["token"])
+        ):
+            return None, False
+        hc_hint = (os.environ.get("RUNWELD_HC_BIN") or reservation.get("hc_bin") or "").strip() or None
+        if hc_hint not in host_cache:
+            host_cache[hc_hint] = hc_status(hc_hint)
+        host = host_cache[hc_hint]
+        if not host.get("server_running") or host.get("core_id") != reservation["core_id"] or not host.get("path"):
+            return None, True
+        terminal = _matching_terminal(host["path"], ready["address"], reservation, directory)
+        if (
+            terminal is not None
+            and terminal.get("state") == "live"
+            and terminal.get("address") == ready["address"]
+            and terminal.get("pid") == ready["pid"]
+        ):
+            return str(terminal["address"]), True
+        return None, True
+    except (OSError, ValueError, TypeError, KeyError, RunweldError):
+        return None, False
+
+
+def confirmed_active_workers(
+    task_ref: TaskRef,
+    attempts: list[dict[str, Any]] | None = None,
+    *,
+    direct: bool = False,
+) -> list[dict[str, Any]]:
+    """Return sanitized active workers with verified live `hc` terminal addresses (when available)."""
+    if direct:
+        return []
+    rows = list_attempts(task_ref.pk) if attempts is None else attempts
+    host_cache: dict[str | None, dict[str, Any]] = {}
+    workers: list[dict[str, Any]] = []
+    for att in rows:
+        if att.get("status") != "running":
+            continue
+        is_shell = att.get("provider") == "shell"
+        if not is_shell and worker_result_path(task_ref, int(att["id"])).exists():
+            continue
+        terminal_addr: str | None = None
+        worker_alive = False
+        if not is_shell:
+            terminal_addr, worker_alive = _confirmed_hc_terminal(task_ref, att, host_cache)
+        if not worker_alive and not attempt_process_alive(att):
+            continue
+        item: dict[str, Any] = {
+            "attempt_id": int(att["id"]),
+            "stage": str(att.get("stage") or ""),
+            "subkey": str(att.get("subkey") or ""),
+            "role": str(att.get("role") or ""),
+            "provider": str(att.get("provider") or ""),
+            "model": str(att.get("model") or ""),
+            "started_at": str(att.get("started_at") or ""),
+            "terminal": terminal_addr,
+        }
+        if att.get("effort"):
+            item["effort"] = str(att["effort"])
+        workers.append(item)
+    return workers
 
 
 def _contains_secret(text: str, secret_values: list[str]) -> bool:

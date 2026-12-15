@@ -635,6 +635,57 @@ def list_tasks(
     return [(_row_to_task(r), _decode_state(r)) for r in rows]
 
 
+def task_activity_timestamps(
+    task_pks: list[int] | None = None,
+    *,
+    db_file: Path | None = None,
+) -> dict[int, dict[str, str]]:
+    """Return `{task_pk: {created_at, updated_at, last_activity_at}}` across state, events, and attempts."""
+    if task_pks is not None and not task_pks:
+        return {}
+    base_sql = """
+        SELECT t.pk, t.created_at, t.updated_at,
+               (SELECT MAX(e.at) FROM task_events e WHERE e.task_pk = t.pk AND e.at != '') AS last_event_at,
+               (SELECT MAX(a.started_at) FROM task_attempts a WHERE a.task_pk = t.pk AND a.started_at != '') AS last_attempt_started_at,
+               (SELECT MAX(a.ended_at) FROM task_attempts a WHERE a.task_pk = t.pk AND a.ended_at IS NOT NULL AND a.ended_at != '') AS last_attempt_ended_at,
+               (SELECT MAX(a.applied_at) FROM task_attempts a WHERE a.task_pk = t.pk AND a.applied_at IS NOT NULL AND a.applied_at != '') AS last_attempt_applied_at
+        FROM tasks t
+    """
+    rows: list[sqlite3.Row] = []
+    with readonly(db_file) as conn:
+        if task_pks is None:
+            rows = conn.execute(base_sql).fetchall()
+        else:
+            unique_pks = list(dict.fromkeys(int(pk) for pk in task_pks))
+            for i in range(0, len(unique_pks), 500):
+                chunk = unique_pks[i : i + 500]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows.extend(conn.execute(base_sql + f" WHERE t.pk IN ({placeholders})", tuple(chunk)).fetchall())
+    out: dict[int, dict[str, str]] = {}
+    for r in rows:
+        created = str(r["created_at"] or "")
+        updated = str(r["updated_at"] or "")
+        candidates = [
+            ts
+            for ts in (
+                created,
+                updated,
+                r["last_event_at"],
+                r["last_attempt_started_at"],
+                r["last_attempt_ended_at"],
+                r["last_attempt_applied_at"],
+            )
+            if isinstance(ts, str) and ts.strip()
+        ]
+        last_activity = max(candidates) if candidates else (updated or created)
+        out[int(r["pk"])] = {
+            "created_at": created,
+            "updated_at": updated,
+            "last_activity_at": last_activity,
+        }
+    return out
+
+
 def load_task_state(task_pk: int, *, db_file: Path | None = None) -> dict[str, Any]:
     with readonly(db_file) as conn:
         row = conn.execute("SELECT state_json FROM tasks WHERE pk = ?", (task_pk,)).fetchone()

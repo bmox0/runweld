@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import quote
 
 from runweld.errors import RunweldError
 from runweld.factory.models import TaskRef
@@ -480,3 +481,129 @@ def classify_task_status(
         outcome="idle",
         next_action=str(first_any.get("command") or (f"runweld run {tid}" if stage in ("build", "review", "judge") else f"runweld next {tid}")),
     )
+
+
+def active_workers_for_task(
+    task_ref: TaskRef,
+    attempts: list[dict[str, Any]] | None = None,
+    *,
+    direct: bool = False,
+) -> list[dict[str, Any]]:
+    """Return confirmed active workers lazily without hard top-level coupling to `worker.py`."""
+    if direct:
+        return []
+    try:
+        from runweld.engine import worker as worker_mod
+
+        fn = getattr(worker_mod, "confirmed_active_workers", None)
+        if callable(fn):
+            return list(fn(task_ref, attempts=attempts, direct=direct))
+    except Exception:
+        return []
+    return []
+
+
+def task_dashboard_url(task_ref: TaskRef, *, direct: bool = False) -> str | None:
+    """Return the read-only `runweld ui` task URL when the UI daemon is running, else `None`."""
+    if direct:
+        return None
+    try:
+        from runweld.ui.daemon import daemon_status
+
+        dstat = daemon_status()
+        if dstat.get("running") and dstat.get("url"):
+            return (
+                f"{dstat['url']}/?project={quote(task_ref.project.key, safe='')}"
+                f"&task={quote(task_ref.task_id, safe='')}"
+            )
+    except Exception:
+        return None
+    return None
+
+
+def sanitize_attempts_for_status(
+    task_ref: TaskRef,
+    attempts: list[dict[str, Any]],
+    *,
+    active_workers: list[dict[str, Any]] | None = None,
+    recent_limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Project all running attempts plus recent attempts into sanitized public diagnostic records."""
+    terminals_by_id: dict[int, str | None] = {}
+    alive_worker_ids: set[int] = set()
+    for worker in active_workers or ():
+        aid = worker.get("attempt_id")
+        if isinstance(aid, int):
+            alive_worker_ids.add(aid)
+            terminals_by_id[aid] = worker.get("terminal") if isinstance(worker.get("terminal"), str) else None
+
+    recent = attempts[-recent_limit:] if recent_limit > 0 else []
+    selected_by_id: dict[int, dict[str, Any]] = {}
+    for att in attempts:
+        if att.get("status") == "running":
+            selected_by_id[int(att["id"])] = att
+    for att in recent:
+        selected_by_id[int(att["id"])] = att
+
+    out: list[dict[str, Any]] = []
+    for aid in sorted(selected_by_id):
+        att = selected_by_id[aid]
+        is_running = att.get("status") == "running"
+        alive = bool(is_running and (aid in alive_worker_ids or db.attempt_process_alive(att)))
+        item: dict[str, Any] = {
+            "id": aid,
+            "stage": str(att.get("stage") or ""),
+            "subkey": str(att.get("subkey") or ""),
+            "role": str(att.get("role") or ""),
+            "provider": str(att.get("provider") or ""),
+            "model": str(att.get("model") or ""),
+            "status": str(att.get("status") or ""),
+            "started_at": str(att.get("started_at") or ""),
+            "ended_at": str(att["ended_at"]) if att.get("ended_at") else None,
+            "summary": _redact(task_ref, str(att.get("summary") or "")),
+            "error": _redact(task_ref, str(att.get("error") or "")),
+            "log_path": str(att.get("log_path") or ""),
+            "result_head": str(att.get("result_head") or ""),
+            "applied": bool(att.get("applied_at")),
+            "applied_at": str(att["applied_at"]) if att.get("applied_at") else None,
+            "alive": alive,
+            "terminal": terminals_by_id.get(aid) if is_running else None,
+        }
+        if att.get("effort"):
+            item["effort"] = str(att["effort"])
+        out.append(item)
+    return out
+
+
+def task_runtime_diagnostics(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    *,
+    disp: dict[str, Any],
+    attempts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build sanitized runtime/inspection diagnostics reusing canonical status classification."""
+    is_active = str(st.get("status") or "active") == "active"
+    runtime = read_run_status(task_ref, state=st) if is_active else {}
+    inspection = run_inspection(task_ref, st, runtime, attempts=attempts) if is_active else {}
+    run_log = run_log_path(task_ref)
+    log_path = disp.get("log_path") or (str(run_log) if run_log.is_file() else None)
+    return {
+        "state": str(disp.get("state") or ""),
+        "outcome": str(disp.get("outcome") or ""),
+        "reason": str(disp.get("reason") or ""),
+        "next_action": str(disp.get("next_action") or ""),
+        "log_path": str(log_path) if log_path else None,
+        "needs_inspection": bool(inspection),
+        "inspection": (
+            {
+                "stage": str(inspection.get("stage") or st.get("stage") or ""),
+                "step": str(inspection.get("step") or ""),
+                "error": _redact(task_ref, str(inspection.get("error") or "")),
+            }
+            if inspection
+            else None
+        ),
+        "runtime_outcome": str(runtime["outcome"]) if runtime.get("outcome") else None,
+        "runtime_step": str(runtime["step"]) if runtime.get("step") else None,
+    }

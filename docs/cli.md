@@ -55,15 +55,15 @@ Choose or create a factory first. For an unlinked checkout, `runweld project onb
 
 Deterministic workflow router across every stage (including Clarify and Prototype):
 
-- `runweld next [TASK_ID] [-p PROJECT] [-f FACTORY] [--details] [--json]` — inside a worktree or with a task reference, shows canonical state, current stage, resolved executors, permitted next actions, and (with `--details`) full durable context (`goal`, `discovery` Q&A, recorded `decisions`, `handoff_md`, `dashboard_url`), factory knowledge, and the current stage guide. Outside a repo, summarizes active tasks across all factories.
+- `runweld next [TASK_ID] [-p PROJECT] [-f FACTORY] [--details] [--json]` — inside a worktree or with a task reference, shows canonical state, current stage, timestamps (`created_at`, `updated_at`, `last_activity_at`), resolved executors, permitted next actions, and (with `--details`) full durable context (`goal`, `discovery` Q&A, recorded `decisions`, `handoff_md`, `active_workers`, `dashboard_url`), factory knowledge, and the current stage guide. In project or global scope, lists active tasks with `created_at`, `updated_at`, and `last_activity_at`.
 
 ### `task`
 
 Create and manage isolated tasks:
 
 - `runweld task start <TASK_ID> --goal TEXT [-p PROJECT] [--bug] [--base REF] [--workspace worktree|branch] [--profile NAME] [--auto [--detach]] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [--runner-bin NAME=PATH ...] [executor flags]` — create a task branch (`runweld/<id>`), external worktree (or in-place branch with `--workspace branch`), task directory, and editable `<task>/run.toml`
-- `runweld task list [-p PROJECT] [--all] [--all-projects]` — list tasks grouped by canonical state (project-scoped inside a repo, global outside). `--all-projects` selects every project even inside a repository. `--all` adds archived tasks.
-- `runweld task status [TASK_ID] [--details]` — show canonical state, stage, approvals, phases, cycles, verdicts, attempts, live worker terminals, reports, and available failure details
+- `runweld task list [-p PROJECT] [--all] [--all-projects]` — list tasks grouped by canonical state (project-scoped inside a repo, global outside) with `created_at`, `updated_at`, and `last_activity_at` in JSON. `--all-projects` selects every project even inside a repository. `--all` adds archived tasks.
+- `runweld task status [TASK_ID] [--details]` — show canonical state, stage, timestamps (`created_at`, `updated_at`, `last_activity_at`), approvals, phases, cycles, verdicts, confirmed `active_workers[]` (with verified `hc` terminal addresses), `dashboard_url` (or `null` when UI is stopped), reports, and (with `--details`) sanitized recent/active `attempts` (with `applied` state and `log_path`, excluding internal tokens/raw records) and structured runtime `diagnostics` (`needs_inspection`, `inspection`, failure details)
 - `runweld task setup [TASK_ID] [--preview]` — preview or run `[runtime].setup` in the task worktree with allocated `RUNWELD_PORT` / `RUNWELD_DATA_DIR`
 - `runweld task path [TASK_ID] [AREA]` — print the task directory or `<task_dir>/artifacts/<AREA>` (inside a worktree, `runweld task path <AREA>` resolves the current task automatically)
 - `runweld task config show [TASK_ID]` — print effective task (or project) run configuration (`<task>/run.toml` or `project.toml`)
@@ -103,7 +103,7 @@ One execution daemon holds an exclusive lock per `RUNWELD_STATE_DIR` and coordin
 
 Autonomous execution requires local herdr-core (`hc`). Install it and verify availability with `runweld tools check` — clean autonomous runs start `hc` automatically when installed (or run `hc server start` manually). If a task already has an unresolved running worker reservation while `hc` is stopped, Runweld fails closed instead of starting a fresh server so a crashed host is never masked. Both foreground and detached requests use the same host. Native Herdr is optional for notifications. Autonomous execution has no fallback host. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)
 
-- `runweld run [TASK_ID] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task.
+- `runweld run [TASK_ID] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task. JSON responses include `dashboard_url` (or `null` when `runweld ui` is stopped) and any already-confirmed `active_workers[]`.
   - `--detach` — return after a confirmed worker start (`started`) or an immediate outcome (`finished_immediately` on success). Without it, the client waits for the outcome. A client disconnect leaves the request with the daemon.
   - `--grant-round` — with human consent, grant one additional judge round when paused at the round limit.
   - `--clear-blocker` — clear a resolved non-round build blocker or acknowledge an interrupted step after inspection. This can resume work immediately. Approval, live-worker and round-limit guards still apply.
@@ -138,7 +138,7 @@ Probe installed runners, discover real models, and verify connectivity:
 
 ### `skills`
 
-Install and manage the global thin `/runweld` skill for native AI coding terminals:
+Install and manage the global `/runweld` (`$runweld`) orchestration skill for native AI coding terminals:
 
 - `runweld skills install [--target TARGET ...] [--json]` — install or update the global `/runweld` skill (`SKILL.md`) for detected clients and `~/.agents` by default. Select `all` or repeat `--target` with `agents`, `codex`, `claude`, `agy` or `opencode`. These are skill destinations. Use `runweld tools check` to see which autonomous runners are installed.
 - `runweld skills status [--json]` — report installed skill locations and sync status
@@ -366,9 +366,9 @@ Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTT
 
 `runweld next [TASK_ID] --details --json` returns deterministic routing state and full session-switch context:
 
-- `scope: "task"` — includes `project`, `id`, `status`, `state`, `display_status`, `stage`, `task_dir`, `worktree`, `branch`, `executors`, `actions`, durable `context` (`goal`, `discovery` Q&A, `decisions`, `handoff_md`, `dashboard_url`), `knowledge`, and `guide` (when `--details` is set).
-- `scope: "project"` — active tasks or onboarding guidance for the current repository.
-- `scope: "global"` — active tasks across all factories and projects when invoked outside a repository.
+- `scope: "task"` — includes `project`, `id`, `status`, `state`, `display_status`, `stage`, `created_at`, `updated_at`, `last_activity_at`, `task_dir`, `worktree`, `branch`, `executors`, `actions`, durable `context` (`goal`, `discovery` Q&A, `decisions`, `handoff_md`, `active_workers`, `dashboard_url`), `knowledge`, and `guide` (when `--details` is set).
+- `scope: "project"` — active tasks (with `created_at`, `updated_at`, `last_activity_at`) or onboarding guidance for the current repository.
+- `scope: "global"` — active tasks (with `created_at`, `updated_at`, `last_activity_at`) across all factories and projects when invoked outside a repository.
 
 ## Update the CLI
 

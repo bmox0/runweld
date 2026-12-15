@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from urllib.parse import quote
 
 from runweld.cli.commands.build_review import (
     MAX_FIXES_PER_CYCLE,
@@ -18,7 +17,7 @@ from runweld.cli.commands.build_review import (
 )
 from runweld.cli.commands.judge_finish import _current_land_backup, landing_record_matches
 from runweld.engine.machine import has_open_questions, question_text
-from runweld.engine.status import classify_task_status
+from runweld.engine.status import active_workers_for_task, classify_task_status, task_dashboard_url
 from runweld.errors import RunweldError
 from runweld.factory.config import load_effective_project_config, load_project_knowledge
 from runweld.factory.models import TaskRef
@@ -102,23 +101,18 @@ def _build_durable_context(
         except (RunweldError, OSError, UnicodeError):
             handoff_md = None
 
+    active_workers = active_workers_for_task(task_ref, direct=direct)
+
     herdr_terminal: str | None = None
     if isinstance(live_proc, dict) and live_proc.get("herdr_terminal"):
         herdr_terminal = str(live_proc["herdr_terminal"])
+    else:
+        for w in active_workers:
+            if w.get("terminal"):
+                herdr_terminal = str(w["terminal"])
+                break
 
-    dashboard_url: str | None = None
-    if not direct:
-        try:
-            from runweld.ui.daemon import daemon_status
-
-            dstat = daemon_status()
-            if dstat.get("running") and dstat.get("url"):
-                dashboard_url = (
-                    f"{dstat['url']}/?project={quote(task_ref.project.key, safe='')}"
-                    f"&task={quote(tid, safe='')}"
-                )
-        except Exception:
-            dashboard_url = None
+    dashboard_url = task_dashboard_url(task_ref, direct=direct)
 
     return {
         "discovery": st.get("discovery") or {},
@@ -130,6 +124,7 @@ def _build_durable_context(
         "plan_revision": plan_revision,
         "human_gate_revision": human_gate_revision,
         "herdr_terminal": herdr_terminal,
+        "active_workers": active_workers,
         "dashboard_url": dashboard_url,
     }
 
@@ -190,6 +185,10 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         human_gate_revision=human_gate_revision,
         live_proc=live_proc,
     )
+    ts = db.task_activity_timestamps([task_ref.pk]).get(task_ref.pk, {})
+    created_at = ts.get("created_at") or str(st.get("created_at") or "")
+    updated_at = ts.get("updated_at") or created_at
+    last_activity_at = ts.get("last_activity_at") or updated_at
 
     # Terminal / cleanup states
     if status == "merged":
@@ -206,6 +205,9 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "state": display["state"],
             "display_status": display,
             "stage": stage,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "last_activity_at": last_activity_at,
             "task_dir": str(tdir),
             "worktree": str(tree),
             "branch": st["branch"],
@@ -226,6 +228,9 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "state": display["state"],
             "display_status": display,
             "stage": stage,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "last_activity_at": last_activity_at,
             "task_dir": str(tdir),
             "worktree": str(tree),
             "branch": st["branch"],
@@ -633,6 +638,9 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         "display_status": display,
         "stage": stage,
         "bug": st["bug"],
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "last_activity_at": last_activity_at,
         "task_dir": str(tdir),
         "worktree": str(tree),
         "branch": st["branch"],
@@ -712,21 +720,33 @@ def cmd_next(args: Any) -> int:
             }
             return _print_next(payload, as_json=args.json, details=args.details)
 
+        open_items = [
+            (tref, st)
+            for tref, st in list_project_tasks(factory_name=factory_arg)
+            if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending"))
+        ]
+        ts_map = db.task_activity_timestamps([tref.pk for tref, _ in open_items])
         open_tasks = []
         actions = []
-        for tref, st in list_project_tasks(factory_name=factory_arg):
-            if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending")):
-                disp = classify_task_status(tref, st)
-                open_tasks.append({
-                    "project": tref.project.key,
-                    "id": tref.task_id,
-                    "stage": st["stage"],
-                    "status": st["status"],
-                    "state": disp["state"],
-                    "reason": disp["reason"],
-                    "goal": st["goal"],
-                })
-                actions.append(_act("run", f"Resume `{tref.project.key}:{tref.task_id}` [{disp['state']}] (stage: {st['stage']}) — {st['goal']}", command=f"runweld next -p {tref.project.key} {tref.task_id}"))
+        for tref, st in open_items:
+            disp = classify_task_status(tref, st)
+            ts = ts_map.get(tref.pk, {})
+            created_at = ts.get("created_at") or str(st.get("created_at") or "")
+            updated_at = ts.get("updated_at") or created_at
+            last_activity_at = ts.get("last_activity_at") or updated_at
+            open_tasks.append({
+                "project": tref.project.key,
+                "id": tref.task_id,
+                "stage": st["stage"],
+                "status": st["status"],
+                "state": disp["state"],
+                "reason": disp["reason"],
+                "goal": st["goal"],
+                "created_at": created_at,
+                "updated_at": updated_at,
+                "last_activity_at": last_activity_at,
+            })
+            actions.append(_act("run", f"Resume `{tref.project.key}:{tref.task_id}` [{disp['state']}] (stage: {st['stage']}) — {st['goal']}", command=f"runweld next -p {tref.project.key} {tref.task_id}"))
         if not actions:
             actions.append(_act("ask", "Open a linked repository and start a task, or open the global UI", command="runweld ui", checkpoint="new-task"))
         payload = {"scope": "global", "factories": [f.name for f in factories], "tasks": open_tasks, "actions": actions}
@@ -753,20 +773,32 @@ def cmd_next(args: Any) -> int:
         }
         return _print_next(payload, as_json=args.json, details=args.details)
 
+    open_items = [
+        (tref, st)
+        for tref, st in list_project_tasks(pref)
+        if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending"))
+    ]
+    ts_map = db.task_activity_timestamps([tref.pk for tref, _ in open_items])
     open_tasks = []
     actions = []
-    for tref, st in list_project_tasks(pref):
-        if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending")):
-            disp = classify_task_status(tref, st)
-            open_tasks.append({
-                "id": tref.task_id,
-                "stage": st["stage"],
-                "status": st["status"],
-                "state": disp["state"],
-                "reason": disp["reason"],
-                "goal": st["goal"],
-            })
-            actions.append(_act("run", f"Resume `{tref.task_id}` [{disp['state']}] (stage: {st['stage']}) — {st['goal']}", command=f"runweld next {tref.task_id}"))
+    for tref, st in open_items:
+        disp = classify_task_status(tref, st)
+        ts = ts_map.get(tref.pk, {})
+        created_at = ts.get("created_at") or str(st.get("created_at") or "")
+        updated_at = ts.get("updated_at") or created_at
+        last_activity_at = ts.get("last_activity_at") or updated_at
+        open_tasks.append({
+            "id": tref.task_id,
+            "stage": st["stage"],
+            "status": st["status"],
+            "state": disp["state"],
+            "reason": disp["reason"],
+            "goal": st["goal"],
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "last_activity_at": last_activity_at,
+        })
+        actions.append(_act("run", f"Resume `{tref.task_id}` [{disp['state']}] (stage: {st['stage']}) — {st['goal']}", command=f"runweld next {tref.task_id}"))
     actions.append(_act("ask", "Start a new parallel task in its own worktree", command='runweld task start <id> --goal "<goal>" [--bug]', checkpoint="new-task"))
     payload = {
         "scope": "project",

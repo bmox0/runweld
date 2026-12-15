@@ -5,11 +5,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path("src").resolve()))
 sys.path.insert(0, str(Path("test/cli").resolve()))
+from runweld.cli.parser import build_parser
 from v9_helpers import REPO_ROOT, git_run, init_state_env, make_repo, run_cli
 
 
@@ -49,6 +52,40 @@ assert front_findings["FRONT"] == [], f"invalid frontmatter in SKILL.md: {front_
 retired_hits = [m.group(0) for m in check_links.RETIRED_WORD_RE.finditer(skill_text)]
 assert not retired_hits, f"retired words found in SKILL.md: {retired_hits}"
 assert "runweld session" not in skill_text.lower(), "SKILL.md must not reference removed `runweld session`"
+
+# 1b. Every CLI invocation in SKILL.md code spans / fenced blocks must resolve against the live parser
+parser = build_parser()
+checked_cmds: set[str] = set()
+body = skill_text.split("---", 2)[2]
+code_segments = re.findall(r"```[^\n]*\n(.*?)```", body, flags=re.S) + re.findall(r"`([^`\n]+)`", body)
+for seg in code_segments:
+    for line in seg.splitlines():
+        for m in re.finditer(r"(?<![/$A-Za-z0-9_.-])runweld\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*){0,3})", line):
+            tokens = m.group(1).split()
+            cur = parser
+            matched: list[str] = []
+            for tok in tokens:
+                submap = getattr(cur, "subcommand_map", {}) or {}
+                if tok in submap:
+                    matched.append(tok)
+                    cur = submap[tok]
+                else:
+                    assert matched, f"Unknown top-level runweld command in SKILL.md: {m.group(0)!r}"
+                    # If the parent parser still requires a subcommand, verify tok is an argument/special help token rather than a typo
+                    if submap and matched[0] != "help" and not tok.startswith("-"):
+                        # Commands like `runweld ui`, `runweld review verify browser help` accept optional subcommands/args
+                        if matched not in (["ui"], ["review", "verify", "browser"]):
+                            raise AssertionError(
+                                f"Unknown subcommand {tok!r} in SKILL.md command {m.group(0)!r} (valid: {sorted(submap)})"
+                            )
+                    break
+            checked_cmds.add(" ".join(["runweld", *matched]))
+assert len(checked_cmds) >= 35, f"Expected broad CLI command coverage in SKILL.md, got {len(checked_cmds)}: {sorted(checked_cmds)}"
+
+# 1c. `runweld help agents` reflects orchestration & diagnostic updates
+agents_help = run_cli(["help", "agents"], cwd=REPO_ROOT, check=True).stdout
+for needle in ("$runweld", "last_activity_at", "active_workers", "dashboard_url", "needs_inspection"):
+    assert needle in agents_help, f"Missing {needle!r} in `runweld help agents`"
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td).resolve()
@@ -133,6 +170,37 @@ with tempfile.TemporaryDirectory() as td:
     )
     assert st_fixed["agy"]["installed"] is True and st_fixed["agy"]["up_to_date"] is True, st_fixed["agy"]
     assert agy_skill.read_text(encoding="utf-8") == skill_text
+
+    # 5b. `runweld skills install` actively checks `hc` (OK / STOPPED / MISSING) in both JSON and text output
+    hc_ok_json = json.loads(
+        run_cli(["skills", "install", "--target", "agy", "--home", str(tmp_home), "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+    )
+    assert hc_ok_json["herdr"]["available"] is True and hc_ok_json["herdr"]["server_running"] is True, hc_ok_json["herdr"]
+    hc_ok_txt = run_cli(["skills", "install", "--target", "agy", "--home", str(tmp_home)], cwd=repo, state_dir=sdir, check=True).stdout
+    assert "herdr-core (hc): OK" in hc_ok_txt, hc_ok_txt
+
+    hc_stopped_txt = run_cli(
+        ["skills", "install", "--target", "agy", "--home", str(tmp_home)],
+        cwd=repo,
+        env={"RUNWELD_TEST_HC_OFFLINE": "1"},
+        state_dir=sdir,
+        check=True,
+    ).stdout
+    assert "herdr-core (hc): STOPPED" in hc_stopped_txt, hc_stopped_txt
+
+    hc_missing_env = {"RUNWELD_HC_BIN": str(tmp / "no-such-hc")}
+    hc_missing_json = json.loads(
+        run_cli(["skills", "install", "--target", "agy", "--home", str(tmp_home), "--json"], cwd=repo, env=hc_missing_env, state_dir=sdir, check=True).stdout
+    )
+    assert hc_missing_json["herdr"]["available"] is False, hc_missing_json["herdr"]
+    hc_missing_txt = run_cli(
+        ["skills", "install", "--target", "agy", "--home", str(tmp_home)],
+        cwd=repo,
+        env=hc_missing_env,
+        state_dir=sdir,
+        check=True,
+    ).stdout
+    assert "herdr-core (hc): MISSING" in hc_missing_txt and "https://herdr.dev/core/" in hc_missing_txt, hc_missing_txt
 
     # 6. `runweld skills uninstall --target all` cleans up all 5 targets cleanly
     un_out = json.loads(

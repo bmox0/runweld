@@ -10,7 +10,7 @@ from typing import Any
 from runweld.engine.herdr import hc_status
 from runweld.engine.machine import record_history, require_active_task, require_registered
 from runweld.engine.runner import TaskOrchestrator, synthesize_deterministic_handoff
-from runweld.engine.status import classify_task_status
+from runweld.engine.status import classify_task_status, task_dashboard_url
 from runweld.engine.supervisor import daemon_status, pending_notifications, run_supervised, start_daemon, stop_daemon, stop_supervised
 from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
@@ -155,6 +155,19 @@ def _run_options(args: Any) -> dict[str, Any]:
     }
 
 
+def _fmt_workers_line(workers: Any) -> list[str]:
+    if not isinstance(workers, list) or not workers:
+        return []
+    parts: list[str] = []
+    for w in workers:
+        if not isinstance(w, dict):
+            continue
+        label = f"{w.get('stage')}/{w.get('subkey')}" if w.get("subkey") else str(w.get("stage") or "")
+        term = f" (hc:{w['terminal']})" if w.get("terminal") else ""
+        parts.append(f"#{w.get('attempt_id')} {label}{term}")
+    return [f"  workers: {', '.join(parts)}"] if parts else []
+
+
 def cmd_run(args: Any) -> int:
     tref = _resolve_task(args)
     res = run_supervised(
@@ -166,6 +179,8 @@ def cmd_run(args: Any) -> int:
         *(["Error: " + res["error"]] if res.get("error") else []),
         f"Run for `{tref.task_id}`: outcome={res['outcome']} · state={res.get('state') or res['status']} · stage={res['stage']}",
         *(["  reason: " + res["reason"]] if res.get("reason") and not res.get("error") else []),
+        *_fmt_workers_line(res.get("active_workers")),
+        *(["  dashboard: " + res["dashboard_url"]] if res.get("dashboard_url") else []),
         *(["  log: " + res["log_path"]] if res.get("log_path") else []),
         *(["  revision: " + res["revision"]] if res.get("revision") else []),
         *(["  next: " + res["next_action"]] if res.get("next_action") else []),
@@ -246,6 +261,8 @@ def cmd_approve(args: Any) -> int:
         res["run"] = run_supervised(tref, **_run_options(args))
         res["stage"] = res["run"]["stage"]
         res["ok"] = bool(res["run"]["ok"])
+    run_res = res.get("run")
+    res["dashboard_url"] = run_res.get("dashboard_url") if isinstance(run_res, dict) else task_dashboard_url(tref)
     lines = [
         f"Approved `{res.get('approved_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}",
     ]
@@ -255,13 +272,15 @@ def cmd_approve(args: Any) -> int:
             lines.append(f"  handoff: {ho['path']}")
         elif ho.get("error"):
             lines.append(f"  handoff warning: {ho['error']}")
-    run_res = res.get("run")
     if isinstance(run_res, dict):
         lines.append(
             f"  run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')} · status={run_res.get('status')}"
         )
+        lines.extend(_fmt_workers_line(run_res.get("active_workers")))
         if run_res.get("error"):
             lines.append(f"  run error: {run_res['error']}")
+    if res.get("dashboard_url"):
+        lines.append(f"  dashboard: {res['dashboard_url']}")
     if res.get("error"):
         lines.append(f"  error: {res['error']}")
     _emit(res, as_json=args.json, lines=lines)
@@ -289,10 +308,14 @@ def cmd_skip(args: Any) -> int:
         res["run"] = run_supervised(tref, **_run_options(args))
         res["stage"] = res["run"]["stage"]
         res["ok"] = bool(res["run"]["ok"])
-    lines = [f"Skipped `{res.get('skipped_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}"]
     run_res = res.get("run")
+    res["dashboard_url"] = run_res.get("dashboard_url") if isinstance(run_res, dict) else task_dashboard_url(tref)
+    lines = [f"Skipped `{res.get('skipped_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}"]
     if isinstance(run_res, dict):
         lines.append(f"  run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')}")
+        lines.extend(_fmt_workers_line(run_res.get("active_workers")))
+    if res.get("dashboard_url"):
+        lines.append(f"  dashboard: {res['dashboard_url']}")
     _emit(res, as_json=args.json, lines=lines)
     return 0 if res.get("ok") else 1
 

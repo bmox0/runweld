@@ -12,6 +12,7 @@ import tempfile
 from typing import Any, Callable
 
 from runweld import __version__
+from runweld.engine.herdr import hc_status
 from runweld.errors import RunweldError
 from runweld.guides.loader import package_repo_root
 
@@ -208,6 +209,21 @@ def cmd_skills_install(args: Any) -> int:
         _atomic_install_skill_dir(src_dir, dst, marker)
         installed.append({"name": name, "path": str(dst)})
 
+    herdr = hc_status()
+    if herdr["available"] and herdr["server_running"]:
+        h_ver = f" ({herdr['version']})" if herdr.get("version") else ""
+        hc_line = f"herdr-core (hc): OK — {herdr['path']}{h_ver} (running)"
+    elif herdr["available"]:
+        hc_line = (
+            f"herdr-core (hc): STOPPED — {herdr['path']} "
+            "(auto-started on clean autonomous runs, or run `hc server start`)"
+        )
+    else:
+        hc_line = (
+            "herdr-core (hc): MISSING — required for autonomous runs. "
+            "Install from https://herdr.dev/core/ (see `runweld help guide install`)."
+        )
+
     payload = {
         "ok": True,
         "skill": SKILL_NAME,
@@ -215,11 +231,12 @@ def cmd_skills_install(args: Any) -> int:
         "source": str(src_dir),
         "sha256": digest,
         "installed": installed,
+        "herdr": herdr,
     }
     lines = [
         f"Installed global `/{SKILL_NAME}` skill (v{__version__}, sha256={digest[:12]}) to {len(installed)} target(s):",
         *[f"  {item['name']:<10} {item['path']}" for item in installed],
-        "Autonomous tasks require local herdr-core (hc). See `runweld help guide install`.",
+        hc_line,
     ]
     return _emit(payload, as_json=bool(getattr(args, "json", False)), lines=lines)
 

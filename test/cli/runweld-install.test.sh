@@ -18,15 +18,28 @@ with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
     sdir = init_state_env(tmp)
     prefix = tmp / "prefix"
-    subprocess.run(
+    inst_proc = subprocess.run(
         [str(REPO_ROOT / "scripts" / "install-runweld"), "--prefix", str(prefix)],
         env=clean_env(state_dir=sdir),
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        text=True,
     )
+    assert "herdr-core (hc): OK" in inst_proc.stdout, inst_proc.stdout
     installed = prefix / "bin" / "runweld"
     assert installed.is_file()
+
+    # Verify installer also reports MISSING when `hc` is not installed
+    miss_proc = subprocess.run(
+        [str(REPO_ROOT / "scripts" / "install-runweld"), "--prefix", str(prefix)],
+        env=clean_env({"RUNWELD_HC_BIN": str(tmp / "missing-hc")}, state_dir=sdir),
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert "herdr-core (hc): MISSING" in miss_proc.stdout and "https://herdr.dev/core/" in miss_proc.stdout, miss_proc.stdout
 
     probe = (
         "import sys; sys.path.insert(0, sys.argv[1]); "

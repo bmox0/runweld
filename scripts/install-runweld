@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -43,6 +44,39 @@ def build_manifest(stage: Path, version: str) -> tuple[bytes, str]:
     payload = json.dumps({"version": version, "files": files}, indent=2, sort_keys=True).encode("utf-8") + b"\n"
     digest = hashlib.sha256(payload).hexdigest()
     return payload, f"{version}@{digest[:16]}"
+
+
+def format_hc_check() -> str:
+    explicit = os.environ.get("RUNWELD_HC_BIN", "").strip()
+    hc_path: str | None = None
+    if explicit:
+        p = Path(explicit).expanduser()
+        hc_path = str(p.absolute()) if (p.is_file() and os.access(p, os.X_OK)) else shutil.which(explicit)
+    else:
+        hc_path = shutil.which("hc")
+        if not hc_path:
+            local_hc = Path.home() / ".local" / "bin" / "hc"
+            if local_hc.is_file() and os.access(local_hc, os.X_OK):
+                hc_path = str(local_hc)
+    if not hc_path:
+        return "herdr-core (hc): MISSING — required for autonomous runs. Install from https://herdr.dev/core/."
+    try:
+        proc = subprocess.run(
+            [hc_path, "server", "status", "--json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        data = json.loads(proc.stdout) if proc.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        data = {}
+    core = data.get("core") if isinstance(data, dict) else None
+    if isinstance(core, dict) and core.get("id"):
+        ver = f" ({data['version']})" if isinstance(data, dict) and data.get("version") else ""
+        return f"herdr-core (hc): OK — {hc_path}{ver} (running)"
+    return f"herdr-core (hc): STOPPED — {hc_path} (auto-started on clean autonomous runs, or run `hc server start`)"
 
 
 def main() -> int:
@@ -88,7 +122,7 @@ def main() -> int:
         atomic_write(store / "current", (rel_id + "\n").encode("utf-8"))
         atomic_write(launcher, (final / "bin" / "runweld").read_bytes(), 0o755)
 
-    print(f"Installed Runweld {rel_id}\nRun {launcher} or add {launcher.parent} to PATH")
+    print(f"Installed Runweld {rel_id}\nRun {launcher} or add {launcher.parent} to PATH\n{format_hc_check()}")
     return 0
 
 

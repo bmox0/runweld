@@ -22,8 +22,8 @@ from typing import Any
 
 from runweld.engine.herdr import ensure_hc_running, find_hc, find_herdr, hc_status, hc_stop_terminal, notify_herdr
 from runweld.engine.status import (
-    pending_run_inspection, queue_run_notice, read_run_status, read_run_status_record, record_run_failure,
-    recover_waiting_notice, run_inspection, run_log_path, write_run_status,
+    active_workers_for_task, pending_run_inspection, queue_run_notice, read_run_status, read_run_status_record,
+    record_run_failure, recover_waiting_notice, run_inspection, run_log_path, task_dashboard_url, write_run_status,
 )
 from runweld.errors import RunweldError
 from runweld.factory.models import TaskRef, state_dir
@@ -107,6 +107,8 @@ def _base_result(task_ref: TaskRef, *, detach: bool, pid: int | None = None) -> 
         "log_path": str(run_log_path(task_ref)),
         "detached": detach,
         "backend": "hc",
+        "dashboard_url": task_dashboard_url(task_ref),
+        "active_workers": active_workers_for_task(task_ref),
     }
 
 
