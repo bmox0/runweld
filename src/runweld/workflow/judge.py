@@ -1,0 +1,580 @@
+"""Stage 7 domain logic (`judge`: fresh primary verdicts and hybrid land — Layer 2)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from runweld.core.io import atomic_write_text
+from runweld.core.models import TaskRef
+from runweld.core.schema import (
+    NOTE_CAUSES,
+    require_nonempty,
+    require_single_line,
+    resolve_role_executor,
+    utc_now,
+)
+from runweld.errors import RunweldError
+from runweld.factory.config import load_project_knowledge
+from runweld.git_ops.land_finish import (
+    create_land_backup,
+    land_history_requires_summary,
+    revert_land_backup,
+    verify_land_tree,
+)
+from runweld.git_ops.verify import (
+    git,
+    head_sha,
+    require_clean_tree,
+    require_on_branch,
+    resolve_commit,
+)
+from runweld.guides.loader import load_role_guide, load_stage_guide
+from runweld.prompts import render_prompt
+from runweld.state.store import load_state, mutate_state, task_worktree_path
+from runweld.workflow.build import project_knowledge_lines, require_round_limit_verdict
+from runweld.workflow.common import WorkflowResult, resolve_task
+from runweld.workflow.guards import record_history, require_registered, require_stage, transition
+from runweld.workflow.human_gate import _write_notes_md
+from runweld.workflow.review import (
+    checks_satisfied,
+    open_defects_and_failures,
+    require_cycle_evidence_ready,
+)
+
+MAX_CONSECUTIVE_JUDGE_ROUNDS = 3
+
+
+def _current_cycle(st: dict[str, Any]) -> dict[str, Any]:
+    cycles = st["review"]["cycles"]
+    if not cycles:
+        raise RunweldError("no-cycle", "review has not been started yet", f"run `runweld review start {st['id']}`")
+    return cycles[-1]
+
+
+def _open_fix(cycle: dict[str, Any]) -> dict[str, Any] | None:
+    fixes = cycle.get("fixes", [])
+    if fixes and fixes[-1]["status"] == "open":
+        return fixes[-1]
+    return None
+
+
+def _project_knowledge_summary(knowledge: dict[str, Any]) -> dict[str, Any]:
+    """Return a compact, secret-safe summary of factory knowledge paths and key names."""
+    return {
+        "agents_path": knowledge.get("agents_path"),
+        "knowledge_path": knowledge.get("knowledge_path"),
+        "lessons_path": knowledge.get("lessons_path"),
+        "shared_lessons_path": knowledge.get("shared_lessons_path"),
+        "local_secrets_path": knowledge.get("local_secrets_path"),
+        "local_secret_env_keys": list(knowledge.get("local_secret_env_keys") or []),
+        "local_secret_account_keys": list(knowledge.get("local_secret_account_keys") or []),
+    }
+
+
+def _require_evidence_ready(
+    st: dict[str, Any],
+    tree: Path,
+    *,
+    allow_e2e_exception: bool = False,
+) -> tuple[dict[str, Any], str]:
+    return require_cycle_evidence_ready(st, tree, allow_e2e_exception=allow_e2e_exception)
+
+
+def judge_guide(_args: Any) -> WorkflowResult:
+    text = load_stage_guide("judge")
+    return WorkflowResult(data={"stage": "judge", "guide": text}, raw_text=text.removesuffix("\n"))
+
+
+def judge_brief(args: Any) -> WorkflowResult:
+    """STRICTLY read-only judge brief generator (NEVER silently mutates task state!)."""
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
+    st = load_state(task_ref)
+    require_stage(st, "review", "judge")
+    tree = task_worktree_path(task_ref, st)
+    require_on_branch(tree, st["branch"])
+    note = getattr(args, "note", None)
+    cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(note))
+
+    pq = st["judge"].get("pending_question")
+    if pq and not pq.get("answer"):
+        raise RunweldError(
+            "question-unanswered",
+            f"human has not answered the pending judge question yet: {pq['text']!r}",
+            f"record the human's answer explicitly via `runweld judge answer {tid} --text \"...\"`",
+        )
+
+    ec = resolve_role_executor(st["run"], "judge")
+    ec_label = " / ".join(p for p in (ec.get("provider"), ec.get("model"), ec.get("effort")) if p)
+    knowledge = load_project_knowledge(task_ref.project)
+    knowledge_lines = project_knowledge_lines(knowledge)
+    open_items = open_defects_and_failures(st, cycle, cur_head)
+    brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
+    content = render_prompt(
+        "judge",
+        task_id=tid,
+        cycle_id=cycle["id"],
+        executor=ec_label,
+        worktree=str(tree),
+        branch=st["branch"],
+        head=cur_head,
+        gate_level=cycle["gate_level"],
+        spec_file=str(tdir / "spec.md"),
+        plan_file=str(tdir / "plan.md"),
+        knowledge_block="\n".join(knowledge_lines),
+        question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
+        note_block=(f"- **Evidence note:** {note}" if note else ""),
+        items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+        output_instructions=(
+            "## Verdict commands\n\n"
+            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round`\n'
+            f'- `runweld judge verdict round {tid} --report "..." --note "text" <cause> [--question "..."]`\n'
+            f'- `runweld judge verdict question {tid} --report "..." --question "..."`\n'
+            f'- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report "..."`'
+        ),
+        role_guide=load_role_guide("judge").strip(),
+    )
+    atomic_write_text(brief_path, content)
+    return WorkflowResult(
+        data={
+            "id": tid,
+            "cycle": cycle["id"],
+            "head": cur_head,
+            "brief": str(brief_path),
+            "executor": ec,
+            "project_knowledge": _project_knowledge_summary(knowledge),
+        },
+        lines=[f"Wrote judge brief (judge): {brief_path}"],
+    )
+
+
+def record_judge_answer(task_ref: TaskRef, text: str) -> dict[str, Any]:
+    """Explicitly record the human's answer to a pending judge question."""
+    require_registered(task_ref.project)
+    ans = require_nonempty(text, "--text")
+    with mutate_state(task_ref) as st:
+        require_stage(st, "judge", "review")
+        pq = st["judge"].get("pending_question")
+        if not pq:
+            raise RunweldError("no-question", "there is no pending judge question to answer")
+        if pq.get("answer"):
+            raise RunweldError("already-answered", "the pending judge question already has an answer")
+        pq["answer"] = ans
+        pq["answered_at"] = utc_now()
+        record_history(st, "judge.answer", ans[:80])
+    return pq
+
+
+def judge_answer(args: Any) -> WorkflowResult:
+    """Explicitly record the human's answer to a pending judge question (pure state transition)."""
+    task_ref = resolve_task(args)
+    pq = record_judge_answer(task_ref, args.text)
+    tid = task_ref.task_id
+    return WorkflowResult(
+        data=pq,
+        lines=[f"Recorded human answer for `{tid}`. Next: `runweld run {tid}`."],
+    )
+
+
+def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
+    """Record a judge verdict (pass | round | question | evidence-owed).
+
+    A `round` verdict can also carry `--question`, stored independently in
+    `judge.pending_question` so the question is preserved across the round.
+    """
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
+    report = require_nonempty(args.report, "--report")
+
+    with mutate_state(task_ref) as st:
+        require_stage(st, "review", "judge")
+        tree = task_worktree_path(task_ref, st)
+        require_on_branch(tree, st["branch"])
+        cycle = _current_cycle(st)
+        cur_head = head_sha(tree)
+
+        round_override = None
+        blocker = st.get("build_blocker") or {}
+        if blocker.get("reason") == "max_auto_rounds":
+            if kind != "pass":
+                raise RunweldError("round-limit", "the judge round is awaiting a human decision", f"see `runweld next {tid}`")
+            round_override = require_round_limit_verdict(st, blocker, cur_head)
+
+        if kind == "evidence-owed":
+            if _open_fix(cycle):
+                raise RunweldError("fix-open", "cannot request evidence-owed while a fix is open")
+            verdict = {
+                "cycle": cycle["id"],
+                "head": cur_head,
+                "kind": "evidence-owed",
+                "owed": args.owed,
+                "cases": list(args.case or []),
+                "prior_reviews": len(cycle.get("reviews", [])),
+                "prior_results": len(cycle.get("results", [])),
+                "report": report,
+                "at": utc_now(),
+            }
+            st["judge"]["verdicts"].append(verdict)
+            transition(st, "review", action="judge.verdict.evidence-owed", detail=f"owed={args.owed}")
+            return WorkflowResult(data=verdict, lines=[f"Recorded `evidence-owed` ({args.owed}) for `{tid}`."])
+
+        # Substantive verdicts (pass / round / question) require full current evidence
+        cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(getattr(args, "evidence_note", None)))
+        _all_chk, _missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
+
+        # Cannot pass while an unanswered pending_question still exists!
+        pq = st["judge"].get("pending_question")
+        if kind == "pass" and pq and not pq.get("answer"):
+            raise RunweldError(
+                "question-unanswered",
+                f"cannot pass while human question remains unanswered: {pq['text']!r}",
+                f"get the human's answer and run `runweld judge answer {tid} --text \"...\"` first",
+            )
+        if kind == "pass" and failed_req:
+            raise RunweldError(
+                "mandatory-check-failed",
+                f"cannot pass while mandatory check(s) failed: {', '.join(failed_req)}",
+                "fix the mandatory check failures and rerun checks",
+            )
+
+        substantive = [v for v in st["judge"]["verdicts"] if v["kind"] != "evidence-owed"]
+        is_first = len(substantive) == 0
+        if is_first:
+            if not getattr(args, "predicted", None) or not getattr(args, "engine", None):
+                raise RunweldError(
+                    "first-verdict-fields",
+                    "first substantive verdict requires `--predicted pass|round` and `--engine NAME`",
+                    "pass both `--predicted` and `--engine`",
+                )
+            engine = require_single_line(args.engine, "--engine")
+            judge_md = tdir / "judge.md"
+            atomic_write_text(
+                judge_md,
+                f"# Judge Record — `{tid}`\n\n- Engine: {engine}\n- Predicted: {args.predicted}\n- At: {utc_now()}\n\n{report}\n",
+            )
+
+        # Check all open items have explicit --decide on pass/round
+        decisions = [{"id": d[0], "action": d[1], "reason": d[2]} for d in (getattr(args, "decide", None) or [])]
+        decided_ids = {d["id"] for d in decisions}
+        open_items: list[dict[str, Any]] = []
+        if kind in ("pass", "round"):
+            open_items = open_defects_and_failures(st, cycle, cur_head)
+            undecided = [i["id"] for i in open_items if i["id"] not in decided_ids]
+            if round_override:
+                decisions.extend({"id": item_id, "action": "let-through", "reason": report} for item_id in undecided)
+                undecided = []
+            if undecided:
+                raise RunweldError(
+                    "undecided-items",
+                    f"verdict must decide open item(s): {', '.join(undecided)}",
+                    "add `--decide ID let-through|round REASON` for each open item",
+                )
+
+        # Store independent pending_question if asked (on EITHER `question` OR combined `round --question`)!
+        q_text = getattr(args, "question", None)
+        if q_text:
+            st["judge"]["pending_question"] = {
+                "text": require_nonempty(q_text, "--question"),
+                "asked_at": utc_now(),
+                "answer": None,
+                "answered_at": None,
+            }
+        elif kind == "pass" and pq and pq.get("answer"):
+            # Clear answered question once judge passes
+            st["judge"]["pending_question"] = None
+
+        stopped = False
+        stop_reason = None
+        added_notes: list[dict[str, Any]] = []
+        if kind == "round":
+            raw_notes = getattr(args, "note", None) or []
+            if not raw_notes:
+                raise RunweldError("missing-note", "verdict `round` requires at least one `--note TEXT CAUSE`")
+            st["judge"]["judge_rounds_streak"] += 1
+            if st["judge"]["judge_rounds_streak"] > MAX_CONSECUTIVE_JUDGE_ROUNDS:
+                stopped = True
+                stop_reason = f"exceeded cap of {MAX_CONSECUTIVE_JUDGE_ROUNDS} consecutive judge rounds"
+            else:
+                for text_val, cause_val in raw_notes:
+                    if cause_val not in NOTE_CAUSES:
+                        raise RunweldError("bad-cause", f"invalid note cause {cause_val!r}")
+                    note_n = len(st["notes"]) + 1
+                    note_obj = {
+                        "n": note_n,
+                        "text": require_nonempty(text_val, "--note text"),
+                        "cause": cause_val,
+                        "author": "judge",
+                        "status": "open",
+                        "round": None,
+                        "source": None,
+                        "at": utc_now(),
+                    }
+                    st["notes"].append(note_obj)
+                    added_notes.append(note_obj)
+
+        verdict = {
+            "cycle": cycle["id"],
+            "head": cur_head,
+            "kind": kind,
+            "report": report,
+            "predicted": getattr(args, "predicted", None),
+            "engine": getattr(args, "engine", None),
+            "decisions": decisions,
+            "notes": [n["n"] for n in added_notes],
+            "question": q_text,
+            "stopped": stopped,
+            "stop_reason": stop_reason,
+            "at": utc_now(),
+        }
+        if kind == "pass":
+            st["judge"]["judge_rounds_streak"] = 0
+        if round_override:
+            deferred_notes = []
+            for note in st["notes"]:
+                if note["n"] in round_override.get("notes", []) and note["author"] == "judge" and note["status"] == "open":
+                    note["status"] = "superseded"
+                    deferred_notes.append(note["n"])
+            verdict["round_override"] = {"notes": deferred_notes, "items": open_items}
+            st["build_blocker"] = None
+            _write_notes_md(tdir, st)
+        st["judge"]["verdicts"].append(verdict)
+        transition(st, "judge", action=f"judge.verdict.{kind}", detail=stop_reason or kind)
+
+    lines = [f"Recorded judge verdict `{kind}` for `{tid}`."]
+    if stopped:
+        next_step = "fix the mandatory checks and obtain a fresh verdict" if failed_req else "escalate to land / human-gate"
+        lines.append(f"Round cap reached ({stop_reason}) — {next_step}.")
+    elif kind == "pass":
+        lines.append(f"Next: `runweld judge land backup {tid}`.")
+    elif kind == "round":
+        lines.append(f"Next: `runweld build round start {tid}`" + (" (and remember: pending human question is preserved!)" if q_text else "."))
+    elif kind == "question":
+        lines.append(f"Ask human: {q_text}\nThen record answer with `runweld judge answer {tid} --text \"...\"`.")
+    return WorkflowResult(data=verdict, lines=lines)
+
+
+# ---------------------------------------------------------------------------
+# Stage 7b: Hybrid judge land {backup|record|verify|accept-diff|revert}
+# ---------------------------------------------------------------------------
+
+
+def _require_judge_passed(st: dict[str, Any]) -> dict[str, Any]:
+    verdicts = st["judge"].get("verdicts", [])
+    if not verdicts:
+        raise RunweldError("no-verdict", "judge has not issued a verdict yet")
+    last = verdicts[-1]
+    if last["kind"] != "pass" and not last.get("stopped"):
+        raise RunweldError("not-passed", f"last judge verdict is `{last['kind']}`, expected `pass`")
+    pq = st["judge"].get("pending_question")
+    if pq and not pq.get("answer"):
+        raise RunweldError("question-unanswered", "cannot land while a judge question is unanswered")
+    cycle = _current_cycle(st)
+    if last["cycle"] != cycle["id"]:
+        raise RunweldError("verdict-cycle-mismatch", "the verdict applies to a different review cycle")
+    _, missing, failed = checks_satisfied(st, cycle, last["head"])
+    required = set((st["run"].get("checks") or {}).get("required") or [])
+    unpassed = failed + [cmd for cmd in missing if cmd in required]
+    if unpassed:
+        raise RunweldError(
+            "mandatory-check-failed",
+            f"cannot land without passing mandatory check(s): {', '.join(unpassed)}",
+            "fix the mandatory checks and obtain a fresh verdict",
+        )
+    return last
+
+
+def _current_land_backup(st: dict[str, Any], verdict: dict[str, Any]) -> dict[str, Any] | None:
+    for b in reversed(st["judge"]["land"].get("backups", [])):
+        if (b.get("verdict_head") or b.get("head")) == verdict["head"] and (
+            b.get("cycle") is None or b.get("cycle") == verdict["cycle"]
+        ):
+            return b
+    return None
+
+
+def judge_land_backup(args: Any) -> WorkflowResult:
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    project = task_ref.project.checkout
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
+        require_stage(st, "judge")
+        last = _require_judge_passed(st)
+        tree = task_worktree_path(task_ref, st)
+        require_on_branch(tree, st["branch"])
+        cur_head = head_sha(tree)
+        if cur_head != last["head"]:
+            raise RunweldError(
+                "verdict-head-mismatch",
+                f"HEAD {cur_head[:12]} does not match passed judge verdict HEAD {last['head'][:12]}",
+                "reset to the judged commit or re-verify and obtain a new judge verdict",
+            )
+        backup = create_land_backup(project, tree, st["branch"])
+        backup["verdict_head"] = last["head"]
+        backup["cycle"] = last["cycle"]
+        st["judge"]["land"]["backups"].append(backup)
+        st["judge"]["land"]["recorded"] = None
+        st["judge"]["land"]["verified"] = None
+        record_history(st, "judge.land.backup", f"{backup['branch']} tree={backup['tree_id'][:12]}")
+    return WorkflowResult(
+        data=backup,
+        lines=[
+            f"Created backup `{backup['branch']}` (tree `{backup['tree_id'][:12]}`).",
+            f"Prepare reviewable commits per `runweld judge guide`, then use `runweld judge land record {tid} --head <sha>`.",
+        ],
+    )
+
+
+def judge_land_record(args: Any) -> WorkflowResult:
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
+        require_stage(st, "judge")
+        verdict = _require_judge_passed(st)
+        backup = _current_land_backup(st, verdict)
+        if not backup:
+            raise RunweldError("no-backup", "create a backup for the current verdict first", f"run `runweld judge land backup {tid}`")
+        if args.backup and backup["branch"] != args.backup:
+            raise RunweldError("land-backup-stale", "the judged backup changed while landing")
+        tree = task_worktree_path(task_ref, st)
+        require_on_branch(tree, st["branch"])
+        require_clean_tree(tree)
+        cur_head = head_sha(tree)
+        if resolve_commit(tree, args.head) != cur_head:
+            raise RunweldError("land-stale", "the reported landing commit does not match current HEAD")
+        summary = require_nonempty(args.summary, "--summary") if args.summary is not None else None
+        if summary is None:
+            if land_history_requires_summary(tree, st["base"], cur_head):
+                raise RunweldError("land-history-unexplained", "explain the split or retained commit history with --summary")
+            summary = "Retained the reviewed history." if cur_head == backup["head"] else "Prepared reviewable history."
+        record = {
+            "backup_branch": backup["branch"],
+            "backup_head": backup["head"],
+            "head": cur_head,
+            "summary": summary,
+            "at": utc_now(),
+        }
+        st["judge"]["land"]["recorded"] = record
+        record_history(st, "judge.land.record", f"{backup['branch']} -> {cur_head[:12]}")
+    return WorkflowResult(
+        data=record,
+        lines=[f"Recorded landing at {cur_head[:12]}. Next: `runweld judge land verify {tid}`."],
+    )
+
+
+def landing_record_matches(st: dict[str, Any], backup: dict[str, Any], head: str) -> bool:
+    record = st["judge"]["land"].get("recorded") or {}
+    return (
+        record.get("backup_branch") == backup["branch"]
+        and record.get("backup_head") == backup["head"]
+        and record.get("head") == head
+    )
+
+
+def _check_landed_tree(st: dict[str, Any], tree: Path, backup: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    matches, info = verify_land_tree(tree, st["branch"], backup)
+    if not landing_record_matches(st, backup, info["head"]):
+        raise RunweldError(
+            "land-not-recorded",
+            "landing has no record for the current backup and HEAD",
+            f"review the history and run `runweld judge land record {st['id']} --head {info['head']}`",
+        )
+    return matches, info
+
+
+def judge_land_verify(args: Any) -> WorkflowResult:
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
+        require_stage(st, "judge")
+        last = _require_judge_passed(st)
+        backup = _current_land_backup(st, last)
+        if not backup:
+            raise RunweldError(
+                "no-backup",
+                f"create a backup for current verdict (cycle {last['cycle']}, HEAD {last['head'][:12]}) before verifying land",
+                f"run `runweld judge land backup {tid}`",
+            )
+        tree = task_worktree_path(task_ref, st)
+        matches, info = _check_landed_tree(st, tree, backup)
+        if not matches:
+            diff = git("diff", "--stat", backup["head"], info["head"], "--", cwd=tree).stdout.rstrip()
+            raise RunweldError(
+                "land-tree-mismatch",
+                f"HEAD tree `{info['actual_tree_id'][:12]}` differs from checked backup `{info['expected_tree_id'][:12]}`\n{diff}",
+                f"run `runweld judge land revert {tid}` or explicitly accept hook diff via `runweld judge land accept-diff {tid} --note \"...\"`",
+            )
+        st["judge"]["land"]["verified"] = {**info, "diff_accepted_note": None}
+        transition(st, "human-gate", action="judge.land.verify", detail=f"head={info['head'][:12]}")
+    return WorkflowResult(
+        data=info,
+        lines=[
+            f"Land verified for `{tid}` — tree `{info['actual_tree_id'][:12]}` matches backup identically.",
+            f"Next stage: `human-gate` (`runweld human-gate page write {tid} ...`).",
+        ],
+    )
+
+
+def judge_land_accept_diff(args: Any) -> WorkflowResult:
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    note = require_nonempty(args.note, "--note")
+    with mutate_state(task_ref) as st:
+        require_stage(st, "judge")
+        last = _require_judge_passed(st)
+        backup = _current_land_backup(st, last)
+        if not backup:
+            raise RunweldError(
+                "no-backup",
+                f"no backup exists for current verdict (cycle {last['cycle']}, HEAD {last['head'][:12]})",
+                f"run `runweld judge land backup {tid}`",
+            )
+        tree = task_worktree_path(task_ref, st)
+        matches, info = _check_landed_tree(st, tree, backup)
+        if matches:
+            raise RunweldError("land-no-diff", "the tree matches the checked backup", f"run `runweld judge land verify {tid}`")
+        verified = {**info, "diff_accepted_note": note}
+        st["judge"]["land"]["verified"] = verified
+        transition(st, "human-gate", action="judge.land.accept-diff", detail=note)
+    return WorkflowResult(
+        data=verified,
+        lines=[f"Accepted land tree diff for `{tid}` ({note}). Next stage: `human-gate`."],
+    )
+
+
+def judge_land_revert(args: Any) -> WorkflowResult:
+    """Reset the branch to a land backup (allowed only in `judge` or `human-gate`)."""
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    with mutate_state(task_ref) as st:
+        require_stage(st, "judge", "human-gate")
+        backups = st["judge"]["land"]["backups"]
+        if not backups:
+            raise RunweldError("no-backup", "no land backup to revert to")
+        verdicts = st["judge"].get("verdicts", [])
+        last = verdicts[-1] if verdicts else None
+        target_backup = None
+        if last and (last["kind"] == "pass" or last.get("stopped")):
+            target_backup = _current_land_backup(st, last)
+        if target_backup is None:
+            target_backup = backups[-1]
+        tree = task_worktree_path(task_ref, st)
+        restored = revert_land_backup(tree, st["branch"], target_backup, force=bool(getattr(args, "force", False)))
+        st["judge"]["land"]["recorded"] = None
+        st["judge"]["land"]["verified"] = None
+        st["human_gate"]["page"] = None
+        st["judge"]["land"]["stops"].append({"kind": "revert", "backup": target_backup["branch"], "at": utc_now()})
+        transition(st, "judge", action="judge.land.revert", detail=f"restored {restored[:12]}")
+    return WorkflowResult(
+        data={"id": tid, "restored_head": restored, "stage": "judge"},
+        lines=[f"Reverted `{tid}` to `{target_backup['branch']}` ({restored[:12]})."],
+    )

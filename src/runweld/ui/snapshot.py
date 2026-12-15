@@ -11,8 +11,9 @@ from typing import Any
 from urllib.parse import quote
 
 from runweld import __version__
-from runweld.cli.commands.judge_finish import compute_live_human_gate_page_revision
-from runweld.cli.commands.spec_plan import compute_live_plan_revision
+from runweld.core.io import read_direct_bytes, sha256_json, sha256_text
+from runweld.core.models import TaskRef, state_dir
+from runweld.core.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
 from runweld.engine.next_router import _route_task
 from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
@@ -22,13 +23,13 @@ from runweld.factory.config import (
     read_project_file,
     resolve_profile_executors,
 )
-from runweld.factory.models import TaskRef, state_dir
 from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state import db
-from runweld.state.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
-from runweld.state.store import effective_task_run, read_direct_bytes, sha256_json, sha256_text, task_worktree_path
+from runweld.state.store import effective_task_run, task_worktree_path
 from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
 from runweld.ui.icons import discover_project_icon
+from runweld.workflow.human_gate import compute_live_human_gate_page_revision
+from runweld.workflow.spec_plan import compute_live_plan_revision
 
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")

@@ -1,0 +1,297 @@
+"""Judge and Land stage (Stage 7) orchestration."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from runweld.core.io import atomic_write_text
+from runweld.core.models import TaskRef
+from runweld.core.schema import resolve_role_executor
+from runweld.core.structured import (
+    format_output_schema,
+    validate_judge,
+    validate_lander,
+)
+from runweld.engine.handoff import _fmt_exec, _knowledge_block, _sanitize_guide_markdown
+from runweld.engine.results import apply_result, result_payload, run_commands
+from runweld.errors import RunweldError
+from runweld.factory import config as factory_config
+from runweld.factory.config import load_project_knowledge
+from runweld.git_ops.land_finish import land_history_requires_summary
+from runweld.git_ops.verify import dirty_paths, head_sha
+from runweld.guides.loader import load_role_guide
+from runweld.prompts import render_prompt
+from runweld.state import db
+from runweld.state.store import load_state, task_worktree_path
+from runweld.workflow.build import judge_round_count
+from runweld.workflow.judge import _current_land_backup, _require_judge_passed
+from runweld.workflow.review import open_defects_and_failures
+
+
+class JudgeStageMixin:
+    """Mixin for Stage 7 (`judge` + `land`) orchestration."""
+
+    async def _drive_judge_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
+        """Execute Stage 7 (RO `judge` + hybrid `land` with `lander`) and stop cleanly at `human-gate`."""
+        tree = task_worktree_path(task_ref, st)
+        tdir = task_ref.task_dir
+        tid = task_ref.task_id
+        env = self._runner_env(task_ref, st)
+        pq = st["judge"].get("pending_question")
+        if pq and not pq.get("answer"):
+            return "waiting_human"
+
+        cycle = st["review"]["cycles"][-1]
+        cur_head = head_sha(tree)
+        verdicts = st["judge"].get("verdicts") or []
+        last = verdicts[-1] if verdicts else None
+        same_scope = bool(last and last.get("cycle") == cycle["id"] and last.get("head") == cur_head)
+        land_subkey = f"land-c{cycle['id']}"
+        land_attempt = next((
+            item for item in reversed(db.list_attempts(task_ref.pk))
+            if item["role"] == "lander" and (
+                item["subkey"] == land_subkey or item["subkey"].startswith(f"{land_subkey}-repair-")
+            )
+        ), None)
+        landing_pending = bool(
+            land_attempt and last and last.get("cycle") == cycle["id"]
+            and (last["kind"] == "pass" or last.get("stopped"))
+        )
+        if (
+            not landing_pending and last and last.get("cycle") == cycle["id"]
+            and (last["kind"] == "pass" or last.get("stopped")) and not same_scope
+        ):
+            raise RunweldError(
+                "land-target-changed", "HEAD changed after the judge verdict and before landing",
+                "restore the judged revision or review the current revision and obtain a fresh verdict",
+            )
+        needs_verdict = not landing_pending and (
+            not same_scope or last.get("kind") in ("question", "evidence-owed")
+        )
+        kn = load_project_knowledge(task_ref.project)
+        kn_block = _knowledge_block(kn)
+
+        if needs_verdict:
+            prior_ev_owed = sum(
+                1
+                for v in verdicts
+                if isinstance(v, dict)
+                and v.get("cycle") == cycle["id"]
+                and v.get("head") == cur_head
+                and v.get("kind") == "evidence-owed"
+            )
+            substantive = [v for v in verdicts if v["kind"] != "evidence-owed"]
+            is_first = len(substantive) == 0
+            open_items = open_defects_and_failures(st, cycle, cur_head)
+            open_item_ids = [i["id"] for i in open_items]
+            ec = resolve_role_executor(st["run"], "judge")
+            verdict_seq = len(verdicts) + 1
+            j_subkey = f"judge-c{cycle['id']}" if verdict_seq == 1 else f"judge-c{cycle['id']}-v{verdict_seq}"
+            j_brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
+            j_prompt = render_prompt(
+                "judge",
+                task_id=tid,
+                cycle_id=cycle["id"],
+                executor=_fmt_exec(ec),
+                worktree=str(tree),
+                branch=st["branch"],
+                head=cur_head,
+                gate_level=cycle["gate_level"],
+                spec_file=str(tdir / "spec.md"),
+                plan_file=str(tdir / "plan.md"),
+                knowledge_block=kn_block,
+                question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
+                note_block="",
+                items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+                output_instructions=format_output_schema("judge", is_first=is_first, open_item_ids=open_item_ids),
+                role_guide=load_role_guide("judge").strip(),
+            )
+            atomic_write_text(j_brief_path, j_prompt)
+
+            attempt, res, parsed = await self._run_structured_attempt(
+                task_ref,
+                st,
+                stage="judge",
+                subkey=j_subkey,
+                role="judge",
+                schema_kind="judge",
+                prompt=j_prompt,
+                brief_path=j_brief_path,
+                validator=lambda d, r: validate_judge(d, is_first=is_first, open_item_ids=open_item_ids, raw_text=r),
+                read_only=True,
+                cycle_id=cycle["id"],
+                cancel_event=cancel,
+                target_head=cur_head,
+            )
+            if res.stopped or cancel.is_set():
+                return "stopped"
+            if not res.ok or parsed is None:
+                self._last_errors[task_ref.full_id] = res.error or "judge runner failed"
+                return "failed"
+
+            v_kind = parsed["verdict"]
+            if v_kind == "evidence-owed" and prior_ev_owed >= 2:
+                self._last_errors[task_ref.full_id] = "judge repeatedly requested evidence-owed on the same HEAD"
+                return "failed"
+            v_args = ["judge", "verdict", v_kind, tid, "--report", parsed["report"]]
+            if v_kind == "evidence-owed":
+                v_args.extend(["--owed", parsed["owed"]])
+                for c_num in parsed.get("cases") or []:
+                    v_args.extend(["--case", str(c_num)])
+            else:
+                if is_first or parsed.get("predicted"):
+                    engine_name = str(attempt.get("provider") or ec.get("provider") or "runweld")
+                    v_args.extend(["--engine", engine_name])
+                    if parsed.get("predicted"):
+                        v_args.extend(["--predicted", parsed["predicted"]])
+                for dec in parsed.get("decisions") or []:
+                    v_args.extend(["--decide", dec["id"], dec["action"], dec["reason"]])
+                if v_kind == "round":
+                    for note in parsed.get("notes") or []:
+                        v_args.extend(["--note", note["text"], note["cause"]])
+                    if parsed.get("question"):
+                        v_args.extend(["--question", parsed["question"]])
+                elif v_kind == "question":
+                    v_args.extend(["--question", parsed["question"]])
+
+            apply_result(task_ref, attempt, [v_args])
+            st = load_state(task_ref)
+            verdicts = st["judge"].get("verdicts") or []
+            last = verdicts[-1] if verdicts else None
+
+        if not last:
+            self._last_errors[task_ref.full_id] = "judge finished without recording a verdict"
+            return "failed"
+        if last["kind"] == "question":
+            return "waiting_human"
+        if last["kind"] == "evidence-owed":
+            return "continue"
+        if last["kind"] == "round" and not last.get("stopped"):
+            prior_judge_rounds = judge_round_count(st)
+            max_auto = factory_config.factory_max_auto_rounds(task_ref.project.factory)
+            if prior_judge_rounds >= max_auto:
+                self._record_blocker(
+                    task_ref,
+                    stage="judge",
+                    subkey=f"judge-c{cycle['id']}",
+                    parsed={
+                        "reason": "max_auto_rounds",
+                        "verdict_index": len(verdicts) - 1,
+                        "question": (
+                            f"Judge requested another fix round after {prior_judge_rounds} judge round(s) "
+                            f"(automatic limit={max_auto}): {str(last.get('report') or '')[:240]}. "
+                            f"Resume with `runweld run {tid} --grant-round` to grant one more round, or override with "
+                            f"`runweld judge verdict pass {tid}`."
+                        ),
+                    },
+                    attempt_id=None,
+                )
+                return "waiting_human"
+            await self._run_cli(["build", "round", "start", tid], cwd=tree, env_extra=env)
+            return "continue"
+
+        # pass or stopped -> land backup -> lander (shape commits + write human review guide) -> land verify -> human-gate
+        _require_judge_passed(st)
+        backup = _current_land_backup(st, last)
+        if backup is None:
+            await self._run_cli(["judge", "land", "backup", tid], cwd=tree, env_extra=env)
+            st = load_state(task_ref)
+            backup = _current_land_backup(st, last)
+        if backup is None:
+            raise RunweldError("no-backup", "no backup is recorded for the landed verdict")
+
+        fin_cfg = st["run"].get("finish") or {}
+        fin_how = str(fin_cfg.get("how") or "ff-only")
+        fin_target = str(fin_cfg.get("target") or "main")
+        require_merge_message = fin_how != "ff-only"
+
+        lander_ec = resolve_role_executor(st["run"], "lander")
+        if cycle["gate_level"] == "small":
+            manual_cases = list(st["plan"].get("done_cases") or [])
+        else:
+            manual_cases = [c for c in (st["plan"].get("done_cases") or []) if c.get("manual")]
+        manual_cases_block = "\n".join(f"- Case #{c['n']}: {c['text']}" for c in manual_cases) or "- None"
+        decisions_block = (
+            "\n".join(
+                f"- `{d['id']}` ({d.get('by') or 'agent'}): {d['question']} -> {d['answer']} (why: {d['why']}; cost: {d['cost']})"
+                for d in (st.get("decisions") or [])
+            )
+            or "- None"
+        )
+        land_brief_path = tdir / "briefs" / f"land-cycle-{cycle['id']}.md"
+        land_prompt = render_prompt(
+            "lander",
+            task_id=tid,
+            goal=st["goal"],
+            executor=_fmt_exec(lander_ec),
+            worktree=str(tree),
+            branch=st["branch"],
+            base_sha=st["base"],
+            head=last["head"],
+            finish_how=fin_how,
+            finish_target=fin_target,
+            spec_file=str(tdir / "spec.md"),
+            plan_file=str(tdir / "plan.md"),
+            knowledge_block=kn_block,
+            verdict_summary=last.get("report") or "Passed verification.",
+            manual_cases_block=manual_cases_block,
+            decisions_block=decisions_block,
+            output_instructions=format_output_schema("lander", require_merge_message=require_merge_message),
+        )
+        atomic_write_text(land_brief_path, land_prompt)
+
+        def _check_lander_post(parsed: dict[str, Any], _before_head: str, output_head: str) -> list[str]:
+            if not parsed.get("history_note") and land_history_requires_summary(tree, st["base"], output_head):
+                return ["'history_note' is required and must explain why the final history contains multiple commits"]
+            return []
+
+        l_att, l_res, l_parsed = await self._run_structured_attempt(
+            task_ref,
+            st,
+            stage="judge",
+            subkey=land_subkey,
+            role="lander",
+            schema_kind="lander",
+            prompt=land_prompt,
+            brief_path=land_brief_path,
+            validator=lambda d, r: validate_lander(d, require_merge_message=require_merge_message, raw_text=r),
+            post_check=_check_lander_post,
+            read_only=False,
+            cycle_id=cycle["id"],
+            cancel_event=cancel,
+            target_head=None if landing_pending else last["head"],
+        )
+        if l_res.stopped or cancel.is_set():
+            return "stopped"
+        if not l_res.ok or l_parsed is None:
+            self._last_errors[task_ref.full_id] = l_res.error or "lander runner failed"
+            return "failed"
+
+        record_args = ["judge", "land", "record", tid, "--backup", backup["branch"], "--head", l_att["result_head"]]
+        if l_parsed.get("history_note"):
+            record_args.extend(["--summary", l_parsed["history_note"]])
+        apply_result(task_ref, l_att, [record_args])
+
+        msg_args: list[str] = []
+        if l_parsed.get("merge_message"):
+            msg_args = ["--message", l_parsed["merge_message"]]
+        elif require_merge_message:
+            msg_args = ["--message", f"{st['id']}: {st['goal'][:72]}"]
+        clean_guide = _sanitize_guide_markdown(l_parsed["guide"])
+        try:
+            with db.transaction():
+                result_payload(task_ref, l_att)
+                run_commands(task_ref, [
+                    ["judge", "land", "verify", tid],
+                    ["human-gate", "page", "write", tid, "--guide", clean_guide, *msg_args],
+                ])
+        except RunweldError as exc:
+            if exc.code != "land-tree-mismatch" or head_sha(tree) != l_att["result_head"] or dirty_paths(tree):
+                raise
+            code, _, _ = await self._run_cli(["judge", "land", "revert", tid], cwd=tree, env_extra=env, check=False)
+            if code:
+                raise
+            self._last_errors[task_ref.full_id] = f"land verify failed (reverted to backup): {exc.message}"
+            return "failed"
+        return "waiting_human"

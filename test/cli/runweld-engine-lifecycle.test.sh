@@ -23,11 +23,11 @@ from runweld.engine.supervisor import launch_detached_run
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import classify_task_status
 from runweld.factory.config import write_local_secrets
-from runweld.git_ops.worktree import run_task_setup
 from runweld.state import db
 from runweld.state.store import load_state, resolve_task_ref
 from runweld.ui.evidence import read_commit_patch
 from runweld.ui.snapshot import build_global_snapshot
+from runweld.workflow.workspace import run_task_setup
 
 
 def write_exec(path: Path, content: str) -> Path:

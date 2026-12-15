@@ -6,9 +6,9 @@ from pathlib import Path
 import re
 from typing import Any
 
+from runweld.core.io import atomic_write_text, sha256_text
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import git
-from runweld.state.store import atomic_write_text, sha256_text
 
 RULE_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]*)#([a-z0-9][a-z0-9-]*)$")
 ENTRY_RE = re.compile(r"^([+~-])\s+([a-z0-9][a-z0-9-]*)#([a-z0-9][a-z0-9-]*)\s*$")

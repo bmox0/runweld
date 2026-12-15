@@ -13,8 +13,8 @@ import subprocess
 import time
 from typing import Any
 
+from runweld.core.models import TaskRef
 from runweld.errors import RunweldError
-from runweld.factory.models import TaskRef
 
 HERDR_SPACE = "runweld"
 _HC_START_TIMEOUT = 10.0

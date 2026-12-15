@@ -1,0 +1,700 @@
+"""Worker attempt execution, structured validation/repair, blockers, and shell checks."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable
+
+from runweld.core.io import read_task_text, sha256_text
+from runweld.core.machine import record_history
+from runweld.core.models import TaskRef
+from runweld.core.schema import resolve_role_executor, utc_now
+from runweld.core.structured import (
+    StructuredValidationError,
+    extract_json_object,
+    format_repair_prompt,
+)
+from runweld.engine.results import (
+    apply_result,
+    assignment_scope,
+    attempt_assignment,
+    check_result_revision,
+    planner_artifacts,
+    recovery_error,
+    result_payload,
+)
+from runweld.engine.sessions import prior_session, save_session_record, session_record
+from runweld.errors import RunweldError
+from runweld.factory.config import read_local_secrets
+from runweld.git_ops.verify import (
+    dirty_paths,
+    git,
+    git_common_dir,
+    head_sha,
+    is_ancestor,
+    require_on_branch,
+    resolve_commit,
+)
+from runweld.guides.loader import package_repo_root
+from runweld.runners import RunEvent, RunRequest, RunResult
+from runweld.runners.base import clean_subprocess_env, resolve_binary
+from runweld.state import db
+from runweld.state.store import (
+    effective_task_run,
+    load_state,
+    mutate_state,
+    task_worktree_path,
+)
+from runweld.workflow.build import require_round_limit_verdict, start_feedback_round
+
+StructuredValidator = Callable[[dict[str, Any], str], dict[str, Any]]
+PostCheckFn = Callable[[dict[str, Any], str, str], list[str]]
+
+
+def _worktree_git_writable_dirs(tree: Path) -> list[str]:
+    """Return Git metadata directories required for `git commit`/`rebase` inside a linked worktree."""
+    if not tree.is_dir():
+        return []
+    dirs: list[str] = []
+    try:
+        common = git_common_dir(tree).resolve()
+        if common.is_dir():
+            dirs.append(str(common))
+    except RunweldError:
+        pass
+    proc = git("rev-parse", "--git-dir", cwd=tree, check=False)
+    if proc.returncode == 0 and proc.stdout.strip():
+        raw_gd = Path(proc.stdout.strip())
+        gd = (raw_gd if raw_gd.is_absolute() else (tree / raw_gd)).resolve()
+        if gd.is_dir() and str(gd) not in dirs:
+            dirs.append(str(gd))
+    return dirs
+
+
+class AttemptMixin:
+    """Mixin providing subprocess CLI, agent worker attempts, structured validation, blockers, and shell checks."""
+
+    def _extract_json_object(self, text: str) -> dict[str, Any] | None:
+        return extract_json_object(text)
+
+    def _bin_runweld(self) -> str:
+        return str((package_repo_root() / "bin" / "runweld").resolve())
+
+    def _runner_env(self, task_ref: TaskRef, st: dict[str, Any]) -> dict[str, str]:
+        bin_dir = str((package_repo_root() / "bin").resolve())
+        cur_path = os.environ.get("PATH", "")
+        path_val = f"{bin_dir}:{cur_path}" if bin_dir not in cur_path.split(":") else cur_path
+        secrets = read_local_secrets(task_ref.project)
+        local_env = secrets.get("env") if isinstance(secrets.get("env"), dict) else {}
+        alloc = st.get("alloc") or {}
+        env = {
+            **{str(k): str(v) for k, v in local_env.items() if str(v) != ""},
+            "PATH": path_val,
+            "RUNWELD_PROJECT_KEY": task_ref.project.key,
+            "RUNWELD_TASK_ID": task_ref.task_id,
+            "RUNWELD_TASK_PATH": str(task_ref.task_dir),
+            "RUNWELD_WORKTREE": str(task_worktree_path(task_ref, st)),
+        }
+        if alloc.get("port") is not None:
+            env["RUNWELD_PORT"] = str(alloc["port"])
+        if alloc.get("data_dir"):
+            env["RUNWELD_DATA_DIR"] = str(alloc["data_dir"])
+        if os.environ.get("RUNWELD_STATE_DIR"):
+            env["RUNWELD_STATE_DIR"] = os.environ["RUNWELD_STATE_DIR"]
+        return env
+
+    async def _run_cli(
+        self,
+        args: list[str],
+        *,
+        cwd: Path,
+        env_extra: dict[str, str] | None = None,
+        check: bool = True,
+    ) -> tuple[int, str, str]:
+        env = clean_subprocess_env(env_extra)
+        proc = await asyncio.create_subprocess_exec(
+            self._bin_runweld(),
+            *args,
+            cwd=str(cwd),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        out_b, err_b = await proc.communicate()
+        stdout = out_b.decode("utf-8", "replace")
+        stderr = err_b.decode("utf-8", "replace")
+        code = int(proc.returncode or 0)
+        if check and code != 0:
+            raise RunweldError(
+                "orchestrator-cli-failed",
+                f"runweld {' '.join(args)} failed (exit {code}): {(stderr or stdout).strip()[:400]}",
+            )
+        return code, stdout, stderr
+
+    @contextmanager
+    def _dispatch_permit(self, task_ref: TaskRef) -> Iterator[None]:
+        if self.owner_kind != "supervisor":
+            yield
+            return
+        from runweld.engine.supervisor import DaemonPaused, dispatch_permit
+
+        try:
+            with dispatch_permit(task_ref):
+                yield
+        except DaemonPaused:
+            self._paused_dispatch.add(task_ref.full_id)
+            raise
+
+    async def _run_agent_attempt(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        *,
+        stage: str,
+        subkey: str,
+        role: str,
+        prompt: str,
+        system_prompt: str = "",
+        read_only: bool = False,
+        full_access: bool | None = None,
+        cycle_id: int = 1,
+        is_initial_review: bool | None = None,
+        resume_session: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+        result_assignment: dict[str, Any],
+        prior: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], RunResult]:
+        tree = task_worktree_path(task_ref, st)
+        cwd = tree if tree.is_dir() else task_ref.project.checkout
+        record = None
+        if prior is not None:
+            attempt = {**prior, "recovered": True}
+            req = RunRequest(
+                prompt="",
+                cwd=cwd,
+                model=prior["model"] or None,
+                effort=prior["effort"] or None,
+                resume_session=prior["session_id"] or None,
+                cancel_event=cancel_event,
+            )
+        else:
+            run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, st)
+            ec = resolve_role_executor(run_cfg, role, cycle_id=cycle_id, is_initial_review=is_initial_review)
+            provider = str(ec.get("provider") or "")
+            model = str(ec.get("model") or "")
+            effort = str(ec.get("effort") or "")
+            runner = self.registry.get(provider)
+            if runner is None:
+                raise RunweldError(
+                    "unknown-runner",
+                    f"no CLI runner registered for provider {provider!r} (role `{role}`)",
+                    f"registered runners: {', '.join(self.registry.list_names())}",
+                )
+            bin_override = self.binary_overrides.get(runner.name)
+            binary = resolve_binary(runner.binary, bin_override)
+            if not binary:
+                raise RunweldError(
+                    "missing-runner-binary",
+                    f"CLI binary `{bin_override or runner.binary}` for provider `{runner.name}` (role `{role}`) not found in PATH",
+                    "install the CLI or update executors via `runweld profile add|use` or `factory.toml`/`project.toml`",
+                )
+
+            add_dirs = [str(task_ref.task_dir)]
+            if task_ref.project.factory.root.is_dir():
+                add_dirs.append(str(task_ref.project.factory.root))
+            if not read_only:
+                add_dirs.extend(_worktree_git_writable_dirs(tree))
+            req = RunRequest(
+                prompt=prompt,
+                cwd=cwd,
+                system_prompt=system_prompt,
+                model=model or None,
+                effort=effort or None,
+                read_only=read_only,
+                full_access=not read_only and (full_access is None or bool(full_access)),
+                add_dirs=list(dict.fromkeys(add_dirs)),
+                env=self._runner_env(task_ref, st),
+                binary_override=bin_override,
+                cancel_event=cancel_event,
+            )
+            if runner.capabilities.supports_resume:
+                record, assignment, repair = session_record(st, req, stage=stage, subkey=subkey, role=role, binary=binary)
+                req.persist_session = bool(record["scope"] and prompt.strip())
+                req.resume_session = prior_session(
+                    task_ref, req, record, provider=runner.name, stage=stage, role=role, assignment=assignment,
+                    repair=repair, repair_session=resume_session, cycle_id=cycle_id,
+                )
+                if not req.prompt.strip() or (runner.name == "codex" and not req.persist_session):
+                    record = None
+            with self._dispatch_permit(task_ref):
+                attempt = db.insert_attempt(
+                    task_ref.pk,
+                    stage=stage,
+                    subkey=subkey,
+                    role=role,
+                    provider=runner.name,
+                    model=model,
+                    effort=effort,
+                    status="running",
+                    session_id=req.resume_session or "",
+                    owner_pid=os.getpid(),
+                    assignment=result_assignment,
+                )
+
+        logs_dir = task_ref.task_dir / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = logs_dir / f"attempt-{attempt['id']}.log"
+        with db.transaction() as conn:
+            conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
+        attempt["log_path"] = str(log_path)
+        if record is not None:
+            save_session_record(task_ref, attempt["id"], record)
+
+        self._emit(
+            "attempt.started",
+            {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "attempt": attempt},
+        )
+
+        log_handle = log_path.open("a", encoding="utf-8")
+
+        def on_event(ev: RunEvent) -> None:
+            line = ""
+            if ev.kind == "text":
+                line = ev.text if ev.delta else (ev.text + "\n")
+            elif ev.kind == "thinking":
+                line = f"[thinking] {ev.text}\n"
+            elif ev.kind == "tool":
+                line = f"▸ {ev.text}\n"
+            elif ev.kind == "tool_result":
+                tag = "✓" if ev.ok else "✕"
+                line = f"  {tag} {ev.text}\n" if ev.text else f"  {tag}\n"
+            elif ev.kind == "error":
+                line = f"[error] {ev.text}\n"
+            elif ev.kind == "status" and ev.text:
+                line = f"{ev.text}\n"
+            if line:
+                log_handle.write(line)
+                log_handle.flush()
+            self._emit(
+                "attempt.event",
+                {
+                    "task_uid": task_ref.full_id,
+                    "attempt_id": attempt["id"],
+                    "stage": stage,
+                    "subkey": subkey,
+                    "event": {
+                        "kind": ev.kind,
+                        "text": ev.text,
+                        "tool_id": ev.tool_id,
+                        "ok": ev.ok,
+                        "delta": ev.delta,
+                        "data": ev.data,
+                    },
+                },
+            )
+
+        def on_spawn(pid: int, pgid: int) -> None:
+            db.update_attempt_process(attempt["id"], worker_pid=pid, worker_pgid=pgid)
+            db.update_task_lease_worker(task_ref.pk, worker_pid=pid, worker_pgid=pgid)
+
+        req.on_spawn = on_spawn
+        from runweld.engine.supervisor import DaemonPaused, defer_unstarted_dispatch
+
+        try:
+            from runweld.engine.worker import run_worker
+
+            res = await run_worker(task_ref, attempt, req, on_event)
+        except DaemonPaused:
+            defer_unstarted_dispatch(attempt["id"])
+            self._paused_dispatch.add(task_ref.full_id)
+            raise
+        finally:
+            log_handle.close()
+            db.update_task_lease_worker(task_ref.pk, worker_pid=None, worker_pgid=None)
+
+        return attempt, res
+
+    def _finish_agent_attempt(
+        self,
+        task_ref: TaskRef,
+        attempt: dict[str, Any],
+        res: RunResult,
+        *,
+        status: str,
+        result: dict[str, Any] | None = None,
+        output_head: str | None = None,
+        recover_stopped: bool = False,
+    ) -> dict[str, Any]:
+        summary = res.text.splitlines()[0][:180] if res.text else ""
+        if result and result.get("status") == "blocked":
+            summary = f"blocked ({result.get('reason') or 'question'}): {str(result.get('question') or '')[:140]}"
+        finished = db.finish_attempt(
+            attempt["id"],
+            status=status,
+            input_tokens=res.usage.input_tokens,
+            output_tokens=res.usage.output_tokens,
+            cached_tokens=res.usage.cached_tokens,
+            session_id=res.session_id or attempt["session_id"],
+            summary=summary,
+            error=res.error,
+            result_json=result,
+            result_head=output_head,
+            recover_stopped=recover_stopped,
+        )
+        if finished is None:
+            raise recovery_error(attempt, "the reservation disappeared before completion")
+        self._emit(
+            "attempt.finished",
+            {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "attempt": finished},
+        )
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
+        return finished
+
+    async def _run_structured_attempt(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        *,
+        stage: str,
+        subkey: str,
+        role: str,
+        schema_kind: str,
+        prompt: str,
+        validator: StructuredValidator,
+        brief_path: Path | None = None,
+        read_only: bool = False,
+        full_access: bool | None = None,
+        cycle_id: int = 1,
+        is_initial_review: bool | None = None,
+        resume_session: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+        max_repairs: int = 1,
+        post_check: PostCheckFn | None = None,
+        target_head: str | None = None,
+    ) -> tuple[dict[str, Any], RunResult, dict[str, Any] | None]:
+        from runweld.engine.status import acknowledged_legacy_attempt_ids, read_run_status_record
+        from runweld.engine.supervisor import is_unstarted_dispatch
+
+        tree = task_worktree_path(task_ref, st)
+        require_on_branch(tree, st["branch"])
+        origin_head = head_sha(tree)
+        if target_head is not None and origin_head != target_head:
+            raise RunweldError("attempt-target-changed", f"{subkey} was prepared for {target_head[:12]}, HEAD is {origin_head[:12]}")
+        scope = assignment_scope(task_ref, st, schema_kind, subkey)
+        task_attempts = db.list_attempts(task_ref.pk)
+        acknowledged = acknowledged_legacy_attempt_ids(read_run_status_record(task_ref))
+        attempts = [
+            item for item in task_attempts
+            if item["stage"] == stage and item["role"] == role
+            and (item["subkey"] == subkey or item["subkey"].startswith(f"{subkey}-repair-"))
+            and not is_unstarted_dispatch(item)
+            and not (item["id"] in acknowledged and item["status"] == "stopped" and not item["assignment_json"])
+        ]
+        matched = {item["id"] for item in attempts}
+        for item in task_attempts:
+            if item["id"] in matched or item["applied_at"] or not item["assignment_json"]:
+                continue
+            if item["status"] not in ("done", "running"):
+                continue
+            meta = attempt_assignment(item)
+            if schema_kind != "implementer_phase" or meta["schema"] != "implementer_phase":
+                raise recovery_error(item, "the pending attempt belongs to a different workflow step")
+
+        if schema_kind != "lander":
+            resolved = max((item["id"] for item in attempts if item["applied_at"]), default=0)
+            attempts = [item for item in attempts if item["id"] > resolved]
+        last = attempts[-1] if attempts else None
+        if last and last["status"] == "stopped" and last["result_head"] == origin_head:
+            meta = attempt_assignment(last)
+            if meta["before_head"] == origin_head and not dirty_paths(tree):
+                attempts = []
+                last = None
+        if last and last["status"] == "done":
+            parsed = result_payload(task_ref, last)
+            return last, RunResult(ok=True, session_id=last["session_id"]), parsed
+
+        current_prompt = prompt
+        resume_sid = resume_session
+        repair_of = None
+        for turn in range(max_repairs + 1):
+            current_subkey = subkey if not turn else f"{subkey}-repair-{turn}"
+            prior = next((item for item in reversed(attempts) if item["subkey"] == current_subkey), None)
+            if prior:
+                meta = attempt_assignment(prior)
+                if meta["scope"] != scope or meta["schema"] != schema_kind:
+                    raise recovery_error(prior, "the assignment or its approved inputs changed")
+                origin_head = meta["before_head"]
+            if prior and prior["status"] == "failed":
+                rejected = json.loads(prior["result_json"] or "{}")
+                errors = rejected.get("repair_errors")
+                if not errors or turn == max_repairs:
+                    raise recovery_error(prior, prior["error"] or "the worker left no validated result")
+                if prior is last:
+                    check_result_revision(task_ref, prior, prior["result_head"])
+                attempt = prior
+                res = RunResult(ok=True, session_id=prior["session_id"], text=rejected["text"])
+            else:
+                recover_stopped = prior is not None and db.can_recover_stopped_result(prior)
+                if prior and prior["status"] != "running" and not recover_stopped:
+                    raise recovery_error(prior, f"the {prior['status']} worker left no validated result")
+                if prior:
+                    try:
+                        from runweld.engine.worker import worker_result_path
+                    except ModuleNotFoundError as exc:
+                        if exc.name != "runweld.engine.worker":
+                            raise
+                        raise recovery_error(prior, "the previous worker cannot be reattached") from exc
+                    output_path = worker_result_path(task_ref, prior["id"])
+                    if recover_stopped and not output_path.is_file():
+                        raise recovery_error(prior, "the stopped worker left no saved result")
+                    if not output_path.parent.is_dir():
+                        raise recovery_error(prior, "the previous launch has no worker reservation")
+                attempt, res = await self._run_agent_attempt(
+                    task_ref,
+                    st,
+                    stage=stage,
+                    subkey=current_subkey,
+                    role=role,
+                    prompt=current_prompt,
+                    read_only=read_only,
+                    full_access=full_access,
+                    cycle_id=cycle_id,
+                    is_initial_review=is_initial_review,
+                    resume_session=resume_sid,
+                    cancel_event=cancel_event,
+                    result_assignment={
+                        "version": 11,
+                        "schema": schema_kind,
+                        "scope": scope,
+                        "subkey": subkey,
+                        "before_head": origin_head,
+                        **({"repair_of": repair_of} if repair_of is not None else {}),
+                    },
+                    prior=prior,
+                )
+                if recover_stopped:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return attempt, RunResult(ok=False, stopped=True), None
+                    if not res.ok or res.stopped:
+                        raise recovery_error(attempt, res.error or "the stopped worker left no successful result")
+                output_head = ""
+                try:
+                    from runweld.engine.worker import worker_result_path
+                except ModuleNotFoundError as exc:
+                    if exc.name != "runweld.engine.worker":
+                        raise
+                    output_head = head_sha(tree)
+                else:
+                    output_path = worker_result_path(task_ref, attempt["id"])
+                    if output_path.is_file():
+                        try:
+                            raw = json.loads(read_task_text(output_path, direct=True))
+                            output_head = str(raw.get("output_head") or "") if isinstance(raw, dict) else ""
+                        except (OSError, ValueError) as exc:
+                            raise recovery_error(attempt, "could not read the saved worker result revision") from exc
+                if res.stopped:
+                    stopped = self._finish_agent_attempt(task_ref, attempt, res, status="stopped", output_head=output_head)
+                    return stopped, res, None
+                if not res.ok:
+                    failed = self._finish_agent_attempt(task_ref, attempt, res, status="failed", output_head=output_head)
+                    return failed, res, None
+
+                check_result_revision(task_ref, attempt, output_head)
+                try:
+                    raw_obj = self._extract_json_object(res.text)
+                    parsed = validator(raw_obj, res.text)
+                    if parsed.get("commits"):
+                        try:
+                            commits = [resolve_commit(tree, ref) for ref in parsed["commits"]]
+                        except RunweldError as exc:
+                            raise StructuredValidationError([exc.message], raw_text=res.text) from exc
+                        if any(not is_ancestor(tree, commit, output_head) for commit in commits):
+                            raise StructuredValidationError(["reported commits must be on the worker's resulting revision"], raw_text=res.text)
+                        parsed["commits"] = commits
+                    if post_check is not None:
+                        post_errors = post_check(parsed, origin_head, output_head)
+                        if post_errors:
+                            raise StructuredValidationError(list(post_errors), raw_text=res.text)
+                except StructuredValidationError as exc:
+                    errors = exc.errors
+                    err_msg = f"{schema_kind} validation failed: {exc}"
+                    if recover_stopped:
+                        raise recovery_error(attempt, err_msg) from exc
+                    failed_res = RunResult(ok=False, text=res.text, usage=res.usage, session_id=res.session_id, error=err_msg)
+                    attempt = self._finish_agent_attempt(
+                        task_ref, attempt, failed_res, status="failed",
+                        result={"repair_errors": errors, "text": res.text}, output_head=output_head,
+                    )
+                    if turn == max_repairs:
+                        self._last_errors[task_ref.full_id] = err_msg
+                        return attempt, failed_res, None
+                else:
+                    if schema_kind == "planner_turn" and stage in ("spec", "plan"):
+                        parsed["_draft_artifacts"] = planner_artifacts(task_ref, stage)
+                    saved = self._finish_agent_attempt(
+                        task_ref, attempt, res, status="done", result=parsed,
+                        output_head=output_head, recover_stopped=recover_stopped,
+                    )
+                    return saved, res, parsed
+
+            repair_of = attempt["id"]
+            self._emit(
+                "attempt.repairing",
+                {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "stage": stage,
+                 "subkey": subkey, "attempt_id": attempt["id"], "errors": errors},
+            )
+            repair = format_repair_prompt(schema_kind, errors, previous_output=res.text)
+            runner = self.registry.get(str(attempt.get("provider") or ""))
+            if runner and runner.capabilities.supports_resume and res.session_id:
+                resume_sid = res.session_id
+                current_prompt = repair
+            else:
+                resume_sid = None
+                brief_note = f"Original brief: `{brief_path}`\n\n" if brief_path else ""
+                current_prompt = f"{brief_note}{repair}"
+
+        raise AssertionError("structured attempt exhausted its repair budget")
+
+    def _record_blocker(
+        self,
+        task_ref: TaskRef,
+        *,
+        stage: str,
+        subkey: str,
+        parsed: dict[str, Any],
+        phase: int | None = None,
+        attempt_id: int | None = None,
+    ) -> dict[str, Any]:
+        blocker = {
+            "stage": stage,
+            "phase": phase,
+            "subkey": subkey,
+            "reason": parsed.get("reason") or "question",
+            "question": parsed.get("question") or "",
+            "paths": list(parsed.get("paths") or []),
+            "partial_became": parsed.get("partial_became"),
+            "at": utc_now(),
+        }
+        if "verdict_index" in parsed:
+            blocker["verdict_index"] = parsed["verdict_index"]
+
+        def record() -> None:
+            with mutate_state(task_ref) as mst:
+                if "verdict_index" in blocker:
+                    require_round_limit_verdict(mst, blocker, head_sha(task_worktree_path(task_ref, mst)))
+                mst["build_blocker"] = blocker
+                record_history(mst, f"{stage}.blocked", f"{subkey}: {blocker['reason']} — {blocker['question'][:120]}")
+
+        if attempt_id is None:
+            record()
+        else:
+            apply_result(task_ref, {"id": attempt_id, "subkey": subkey}, [], mutate=record)
+        self._emit(
+            "task.blocked",
+            {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "blocker": blocker},
+        )
+        self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
+        return blocker
+
+    def _resolve_blocker_before_run(
+        self,
+        task_ref: TaskRef,
+        *,
+        grant_round: bool = False,
+        clear_blocker: bool = False,
+    ) -> dict[str, Any] | None:
+        """Guard human-gated blockers so automatic recovery or plain re-runs never bypass limits.
+
+        Returns the active blocker dict if execution must remain paused for the human, or None if clear.
+        """
+        st = load_state(task_ref)
+        cur = st.get("build_blocker")
+        if not isinstance(cur, dict) or not cur:
+            return None
+        reason = str(cur.get("reason") or "question")
+        if reason == "max_auto_rounds":
+            pq = st["judge"].get("pending_question")
+            if not grant_round or (pq and not pq.get("answer")):
+                return cur
+            start_feedback_round(task_ref, grant=cur)
+            return None
+        if clear_blocker:
+            with mutate_state(task_ref) as mst:
+                mst["build_blocker"] = None
+                record_history(mst, "build.unblocked", "blocker cleared by human")
+            return None
+        return cur
+
+    async def _run_shell_check(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        *,
+        cycle_id: int,
+        cmd_str: str,
+        cur_head: str,
+        cancel_event: asyncio.Event,
+    ) -> dict[str, Any]:
+        from runweld.engine.supervisor import (
+            DaemonPaused, apply_shell_check, is_unstarted_dispatch, require_shell_check_head, run_shell_check,
+            shell_check_result,
+        )
+
+        if cancel_event.is_set():
+            raise asyncio.CancelledError
+        tree = task_worktree_path(task_ref, st)
+        required = cmd_str in (st["run"]["checks"].get("required") or [])
+        require_shell_check_head(tree, cur_head, required=required)
+        digest = sha256_text(f"{cur_head}\0{cmd_str}")
+        assignment = f"check-v11-{cycle_id}-{digest}"
+        attempt = next(
+            (a for a in reversed(db.list_attempts(task_ref.pk))
+             if a["provider"] == "shell" and a["subkey"] == assignment),
+            None,
+        )
+        if attempt is not None and is_unstarted_dispatch(attempt):
+            attempt = None
+        if attempt is not None and attempt["status"] in ("done", "failed"):
+            result = shell_check_result(attempt, cmd=cmd_str, head=cur_head)
+            if result.get("invalidated") is True or (
+                required and type(result.get("exit_code")) is int and result.get("clean") is not True
+            ):
+                attempt = None
+        new_attempt = attempt is None
+        if attempt is None:
+            with self._dispatch_permit(task_ref):
+                attempt = db.insert_attempt(
+                    task_ref.pk, stage="review", subkey=assignment, role="checks", provider="shell",
+                    model=cmd_str[:80], status="running", owner_pid=os.getpid(),
+                )
+        logs_dir = task_ref.task_dir / "logs"
+        logs_dir.mkdir(exist_ok=True)
+        log_path = logs_dir / f"attempt-{attempt['id']}.log"
+        if new_attempt:
+            with db.transaction() as conn:
+                conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
+            attempt["log_path"] = str(log_path)
+            self._emit("attempt.started", {"task_uid": task_ref.full_id, "attempt": attempt})
+
+        try:
+            finished = await run_shell_check(
+                task_ref, attempt, cwd=tree, env=clean_subprocess_env(self._runner_env(task_ref, st)),
+                log_path=log_path, cmd=cmd_str, head=cur_head, launch=new_attempt, cancel=cancel_event,
+                supervised=self.owner_kind == "supervisor",
+            )
+        except DaemonPaused:
+            self._paused_dispatch.add(task_ref.full_id)
+            raise
+        code = shell_check_result(finished, cmd=cmd_str, head=cur_head)["exit_code"]
+        self._emit("attempt.finished", {"task_uid": task_ref.full_id, "attempt": finished})
+        if not cancel_event.is_set():
+            apply_shell_check(
+                task_ref, finished, cwd=tree, cycle_id=cycle_id, cmd=cmd_str, head=cur_head, log_path=log_path,
+            )
+        return {"kind": "check", "cmd": cmd_str, "exit": code}

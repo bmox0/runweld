@@ -29,7 +29,6 @@ from runweld.factory.config import (
 )
 from runweld.factory.models import state_dir
 from runweld.git_ops.verify import has_head_commit, resolve_commit
-from runweld.git_ops.worktree import create_task_workspace, run_task_setup
 from runweld.guides.loader import package_repo_root
 from runweld.state import db
 from runweld.state.schema import (
@@ -58,6 +57,7 @@ from runweld.state.store import (
     task_worktree_path,
     write_task_run_toml,
 )
+from runweld.workflow.workspace import create_task_workspace, run_task_setup
 
 
 def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str]) -> int:

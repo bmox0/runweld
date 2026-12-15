@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from runweld.core.io import file_lock
+from runweld.core.schema import utc_now
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import (
     current_branch,
@@ -15,8 +17,6 @@ from runweld.git_ops.verify import (
     require_on_branch,
     tree_id,
 )
-from runweld.state.schema import utc_now
-from runweld.state.store import file_lock
 
 
 def next_backup_branch(project: Path, branch: str) -> str:

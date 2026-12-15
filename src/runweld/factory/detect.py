@@ -8,37 +8,13 @@ from pathlib import Path
 import re
 from typing import Any
 
-from runweld.factory.models import ProjectRef
+from runweld.core.models import ProjectRef
 from runweld.git_ops.verify import git
+from runweld.git_ops.worktree import _SKIP_DIRS, _should_skip_dir, find_node_modules_dirs
 
-_SKIP_DIRS = frozenset(
-    {
-        "node_modules",
-        ".git",
-        ".next",
-        "dist",
-        "dist-server",
-        "dist-demo",
-        "build",
-        "out",
-        "out-demo",
-        "coverage",
-        ".turbo",
-        "vendor",
-        "target",
-        ".venv",
-        "venv",
-        ".pnpm-store",
-        "openspec",
-    }
-)
 _ENV_FILE_RE = re.compile(r"^\.env(\..+)?$")
 _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,63})\s*=")
-
-
-def _should_skip_dir(name: str) -> bool:
-    return name in _SKIP_DIRS or name.startswith(".") or name.startswith(("dist-", "out-"))
 
 
 def detect_default_branch(checkout: Path) -> str:
@@ -109,30 +85,6 @@ def extract_env_var_names(checkout: Path, env_files: list[str] | None = None) ->
                     seen.add(key)
                     names.append(key)
     return names
-
-
-def find_node_modules_dirs(checkout: Path, *, max_depth: int = 3) -> list[str]:
-    """Locate `node_modules` directories inside `checkout` (root + monorepo packages up to `max_depth`)."""
-    found: list[str] = []
-    root = checkout.resolve()
-
-    def _walk(cur: Path, depth: int) -> None:
-        try:
-            entries = list(cur.iterdir())
-        except OSError:
-            return
-        for entry in entries:
-            name = entry.name
-            if entry.is_symlink() or not entry.is_dir():
-                continue
-            if name == "node_modules":
-                found.append(entry.relative_to(root).as_posix())
-                continue
-            if depth < max_depth and not _should_skip_dir(name):
-                _walk(entry, depth + 1)
-
-    _walk(root, 0)
-    return sorted(found)
 
 
 def _detect_baseline_commands(checkout: Path) -> dict[str, Any]:

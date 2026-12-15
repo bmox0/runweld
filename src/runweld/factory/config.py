@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import copy
-import json
 import os
 from pathlib import Path
 import tomllib
 from typing import Any
 
-from runweld.errors import RunweldError
-from runweld.factory.models import FactoryRef, ProjectRef, validate_slug
-from runweld.state.schema import (
+from runweld.core.io import (
+    atomic_write_text as _atomic_write,
+    toml_str as _toml_str,
+    toml_val as _toml_val,
+)
+from runweld.core.models import FactoryRef, ProjectRef, validate_slug
+from runweld.core.schema import (
     ALL_EXECUTOR_KEYS,
     FINISH_MODES,
     NAMED_AGENT_ROLES,
@@ -21,6 +24,7 @@ from runweld.state.schema import (
     validate_executors,
     validate_workspace_mode,
 )
+from runweld.errors import RunweldError
 
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_MAX_AUTO_ROUNDS = 1
@@ -135,41 +139,6 @@ def parse_retention_days(cfg: dict[str, Any] | None) -> int:
             "set `[cleanup].retention_days` to a non-negative integer (0 disables automatic pruning)",
         )
     return raw
-
-
-def _toml_str(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
-def _toml_val(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str):
-        return _toml_str(value)
-    if isinstance(value, list):
-        return "[" + ", ".join(_toml_val(x) for x in value) + "]"
-    raise TypeError(f"unsupported TOML value: {value!r}")
-
-
-def _atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
-    import contextlib
-    import tempfile
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(text.encode("utf-8"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
 
 
 def format_factory_toml(cfg: dict[str, Any]) -> str:

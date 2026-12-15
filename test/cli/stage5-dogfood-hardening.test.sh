@@ -17,12 +17,13 @@ from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
 from runweld.engine.results import apply_result
 from runweld.engine.runner import TaskOrchestrator, _sanitize_guide_markdown
 from runweld.git_ops.verify import git_common_dir
-from runweld.git_ops.worktree import cleanup_task_worktree, run_task_setup
+from runweld.git_ops.worktree import cleanup_task_worktree
 from runweld.runners.agy import AgyRunner
 from runweld.runners.base import RunRequest
 from runweld.runners.codex import CodexRunner, codex_args
 from runweld.state import db
 from runweld.state.store import load_state, mutate_state, read_task_run_toml, resolve_task_ref
+from runweld.workflow.workspace import run_task_setup
 
 
 def write_exec(path: Path, body: str) -> Path:

@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr, redirect_stdout
 import hashlib
-from io import StringIO
 import json
 from pathlib import Path
 import re
 from typing import Any, Callable
 
+from runweld.core.models import TaskRef
+from runweld.core.schema import utc_now
 from runweld.errors import RunweldError
-from runweld.factory.models import TaskRef
 from runweld.git_ops.verify import head_sha, is_ancestor, require_on_branch
 from runweld.state import db
-from runweld.state.schema import utc_now
 from runweld.state.store import load_state, task_worktree_path
+from runweld.workflow.dispatch import run_workflow_commands
 
 
 _ASSESSED_SCHEMAS = {"reviewer", "verifier", "judge", "planner_turn"}
@@ -42,7 +41,7 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
 
         verify_approved_spec_digest(st, task_ref.task_dir / "spec.md")
     if plan["approved"]:
-        from runweld.cli.commands.spec_plan import compute_live_plan_revision
+        from runweld.workflow.spec_plan import compute_live_plan_revision
 
         if compute_live_plan_revision(task_ref.task_dir, st) != plan["approved"]["revision"]:
             raise RunweldError("plan-drifted", "the plan, summary, or run configuration differs from the approved revision")
@@ -133,21 +132,7 @@ def result_payload(task_ref: TaskRef, attempt: dict[str, Any]) -> dict[str, Any]
 
 
 def run_commands(task_ref: TaskRef, commands: list[list[str]]) -> None:
-    from runweld.cli.parser import build_parser
-
-    if not commands:
-        return
-    parser = build_parser()
-    errors = StringIO()
-    with redirect_stdout(StringIO()), redirect_stderr(errors):
-        for command in commands:
-            try:
-                args = parser.parse_args(command)
-            except SystemExit as exc:
-                raise RunweldError("orchestrator-cli-failed", errors.getvalue().strip()) from exc
-            args.project = task_ref.project.key
-            if args.handler(args):
-                raise RunweldError("orchestrator-cli-failed", f"runweld {' '.join(command[:3])} failed")
+    run_workflow_commands(task_ref, commands)
 
 
 def apply_result(
@@ -178,7 +163,7 @@ def apply_result(
         output_head = saved["result_head"]
         current_head = _check_result_head(tree, st["branch"], saved, meta, output_head)
         if meta["schema"] == "implementer_phase" and result["status"] == "done":
-            from runweld.cli.commands.build_review import unreported_phase_changes
+            from runweld.workflow.build import unreported_phase_changes
 
             phase = next((p for p in st["plan"]["phases"] if f"phase-{p['n']}" == meta["subkey"]), None)
             if phase is None:

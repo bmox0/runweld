@@ -10,10 +10,11 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
+from runweld.core.models import TaskRef
 from runweld.errors import RunweldError
-from runweld.factory.models import TaskRef
 from runweld.state import db
-from runweld.state.store import atomic_write_text, load_state, read_direct_bytes, sha256_text, task_worktree_path
+from runweld.state.store import load_state, task_worktree_path
 
 TASK_DISPLAY_STATUSES = ("waiting", "running", "blocked", "idle", "completed", "cancelled")
 
@@ -508,9 +509,9 @@ def task_dashboard_url(task_ref: TaskRef, *, direct: bool = False) -> str | None
     if direct:
         return None
     try:
-        from runweld.ui.daemon import daemon_status
+        from runweld.state.ui_meta import read_ui_daemon_status
 
-        dstat = daemon_status()
+        dstat = read_ui_daemon_status()
         if dstat.get("running") and dstat.get("url"):
             return (
                 f"{dstat['url']}/?project={quote(task_ref.project.key, safe='')}"

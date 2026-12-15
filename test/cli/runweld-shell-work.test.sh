@@ -19,9 +19,9 @@ from unittest.mock import patch
 from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
 from runweld.engine.runner import TaskOrchestrator
 from runweld.errors import RunweldError
-from runweld.git_ops.worktree import run_supervised_task_setup
 from runweld.state import db
 from runweld.state.store import sha256_text
+from runweld.workflow.workspace import run_supervised_task_setup
 
 
 @contextmanager

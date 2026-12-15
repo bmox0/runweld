@@ -17,7 +17,7 @@ import unittest
 
 from v9_helpers import clean_env, git_run, init_state_env, make_repo, onboard_repo, REPO_ROOT, run_cli
 
-from runweld.cli.commands import build_review
+from runweld.workflow import build as wf_build, review as wf_review
 from runweld.engine.results import apply_result, assignment_scope
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import write_run_status
@@ -112,7 +112,7 @@ class ResultsTests(unittest.TestCase):
             return await real_cli(args, **kwargs)
 
         with patch.dict(sys.modules, {"runweld.engine.worker": worker}):
-            with patch.object(build_review, "cmd_build_round_done", side_effect=Crash), patch.object(
+            with patch.object(wf_build, "build_round_done", side_effect=Crash), patch.object(
                 orchestrator, "_run_cli", interrupt_cli,
             ):
                 with self.assertRaises(Crash):
@@ -160,7 +160,7 @@ class ResultsTests(unittest.TestCase):
         worker_path = self.task.task_dir / "raw.json"
         worker_path.write_text(json.dumps({"output_head": self.head}))
         worker = SimpleNamespace(run_worker=run, worker_result_path=lambda *_args: worker_path)
-        real_finding = build_review.cmd_review_finding
+        real_finding = wf_review.review_finding
         real_cli = orchestrator._run_cli
 
         def interrupt_finding(args):
@@ -177,7 +177,7 @@ class ResultsTests(unittest.TestCase):
             return asyncio.run(orchestrator._drive_review_step(self.task, load_state(self.task), asyncio.Event()))
 
         with patch.dict(sys.modules, {"runweld.engine.worker": worker}):
-            with patch.object(build_review, "cmd_review_finding", interrupt_finding), patch.object(
+            with patch.object(wf_review, "review_finding", interrupt_finding), patch.object(
                 orchestrator, "_run_cli", interrupt_cli,
             ):
                 with self.assertRaises(Crash):
