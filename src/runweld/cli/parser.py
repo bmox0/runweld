@@ -1,4 +1,4 @@
-"""Parser for base commands and the nine workflow stages."""
+"""Parser for base commands and the eight workflow stages."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from runweld.cli.commands import base, build_review, factory, judge_finish, runt
 from runweld.cli.commands.next import cmd_next
 from runweld.cli.common import cli_handler
 from runweld.cli.help import TreeParser, cmd_help
-from runweld.core.schema import EXECUTOR_ROLES, FINISH_MODES, WORKSPACE_MODES
+from runweld.core.schema import FINISH_MODES, NAMED_AGENT_ROLES, WORKSPACE_MODES
 from runweld.ui.server import cmd_ui
 from runweld.workflow.dispatch import register_stage_subparsers
 
@@ -29,13 +29,24 @@ def _add_opt_id(p: argparse.ArgumentParser) -> None:
     _add_project_flags(p)
 
 
-def _add_executor_flags(p: argparse.ArgumentParser) -> None:
-    for role in EXECUTOR_ROLES:
+def _add_executor_flags(p: argparse.ArgumentParser, *, allow_clear_effort: bool = True) -> None:
+    p.add_argument("--provider", help="default executor provider name ([executors.default])")
+    p.add_argument("--model", help="default executor model name ([executors.default])")
+    if allow_clear_effort:
+        dg = p.add_mutually_exclusive_group()
+        dg.add_argument("--effort", help="optional default effort level")
+        dg.add_argument("--no-effort", action="store_true", help="clear default effort")
+    else:
+        p.add_argument("--effort", help="optional default effort level")
+    for role in NAMED_AGENT_ROLES:
         p.add_argument(f"--{role}-provider", help=f"{role} executor provider name")
         p.add_argument(f"--{role}-model", help=f"{role} executor model name")
-        g = p.add_mutually_exclusive_group()
-        g.add_argument(f"--{role}-effort", help=f"optional {role} effort level")
-        g.add_argument(f"--no-{role}-effort", action="store_true", help=f"clear {role} effort")
+        if allow_clear_effort:
+            g = p.add_mutually_exclusive_group()
+            g.add_argument(f"--{role}-effort", help=f"optional {role} effort level")
+            g.add_argument(f"--no-{role}-effort", action="store_true", help=f"clear {role} effort")
+        else:
+            p.add_argument(f"--{role}-effort", help=f"optional {role} effort level")
 
 
 class _ScopeOptionAction(argparse.Action):
@@ -92,8 +103,8 @@ Examples:
   runweld factory root                                      # inspect unified factories directory
   runweld factory root ~/Documents/Runweld                  # optional custom directory for factories
   runweld factory init personal \\
-    --primary-provider codex --primary-model gpt-5.4 \\
-    --secondary-provider codex --secondary-model gpt-5.4-mini
+    --provider codex --model gpt-5.4-mini \\
+    --planner-model gpt-5.4 --judge-model gpt-5.4
   runweld factory clone work git@github.com:org/work-factory.git
   runweld factory add custom ~/custom-factory               # register an existing local clone
   runweld factory list
@@ -335,7 +346,7 @@ Examples:
         _add_json(p_tcfga)
         p_tcfga.set_defaults(handler=base.cmd_task_config)
 
-    p_tex = s_task.add_parser("executors", help="show resolved primary, secondary, and per-role executors")
+    p_tex = s_task.add_parser("executors", help="show resolved default and per-role executors")
     _add_opt_id(p_tex)
     _add_json(p_tex)
     p_tex.set_defaults(handler=base.cmd_task_executors)
@@ -361,12 +372,7 @@ Examples:
     p_apr_a = s_pr_top.add_parser("add", help="add or update a named executor profile in factory.toml")
     p_apr_a.add_argument("name", metavar="NAME", help="lowercase profile slug (e.g. codex, claude)")
     p_apr_a.add_argument("-f", "--factory", help="factory name (auto-detected from cwd or single factory)")
-    p_apr_a.add_argument("--primary-provider", required=True, help="primary executor provider name")
-    p_apr_a.add_argument("--primary-model", required=True, help="primary executor model name")
-    p_apr_a.add_argument("--primary-effort", help="optional primary effort level")
-    p_apr_a.add_argument("--secondary-provider", required=True, help="secondary executor provider name")
-    p_apr_a.add_argument("--secondary-model", required=True, help="secondary executor model name")
-    p_apr_a.add_argument("--secondary-effort", help="optional secondary effort level")
+    _add_executor_flags(p_apr_a, allow_clear_effort=False)
     p_apr_a.add_argument("--default", action="store_true", help="set as factory default_profile")
     _add_json(p_apr_a)
     p_apr_a.set_defaults(handler=runtime_ops.cmd_profile_add)
@@ -455,6 +461,8 @@ Examples:
     p_run.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
     p_run.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     p_run.add_argument("--detach", action="store_true", help="return after a confirmed start or immediate outcome")
+    p_run.add_argument("--prep", action="store_true", help="drive reactive preparation (hot Planner + parallel Scouts + Prototyper) in clarify/prototype/plan")
+    p_run.add_argument("--message", default=None, help="send a verbatim human reply or direction to the reactive Planner in clarify/prototype/plan")
     p_run.add_argument("--grant-round", action="store_true", help="with human consent, grant one more judge round at max_auto_rounds")
     p_run.add_argument("--clear-blocker", action="store_true", help="acknowledge an inspected interruption or clear a resolved non-round build blocker and resume")
     _add_json(p_run)
@@ -559,14 +567,13 @@ Examples:
     # 12. approve (checkpoint approval with deterministic handoff)
     p_app = top.add_parser(
         "approve",
-        help="approve the current stage checkpoint (clarify/prototype/spec/plan/human-gate) with automatic handoff",
+        help="approve the current stage checkpoint (clarify/prototype/plan/human-gate) with automatic handoff",
     )
     _add_opt_id(p_app)
     p_app.add_argument("--by", default="Human", help="approving human (default: Human)")
     p_app.add_argument("--words", default="Approved", help="approval words (default: Approved)")
     p_app.add_argument("--revision", help="expected plan or acceptance-page revision hash (refuses on mismatch)")
-    p_app.add_argument("--none", action="store_true", help="confirm no product rule changes (`spec` stage)")
-    p_app.add_argument("--reason", help="rationale (required with --none on `spec`, or summary fallback on `clarify`/`prototype`)")
+    p_app.add_argument("--reason", help="summary fallback on `clarify`/`prototype`")
     p_app.add_argument("--artifact", help="artifact path (for `clarify bug` or `prototype`)")
     p_app.add_argument("--command", help="reproduction command (for `clarify bug`)")
     p_app.add_argument("--run", action="store_true", help="continue driving the next stage automatically (default behavior)")
@@ -626,7 +633,8 @@ Examples:
     p_upd.set_defaults(handler=base.cmd_update)
 
     # =========================================================================
-    # 9 WORKFLOW STAGES: clarify, prototype, spec, plan, build, review, judge, human-gate, finish
+    # 8 WORKFLOW STAGES: clarify, prototype, plan, build, review, judge, human-gate, finish
+    # Plus OpenSpec helpers (`spec`)
     # =========================================================================
     register_stage_subparsers(
         top,

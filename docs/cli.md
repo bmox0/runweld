@@ -1,6 +1,6 @@
 # Runweld CLI Reference
 
-Runweld uses a stage-first command tree (`runweld <command> [subcommand...] [flags]`) organized into **base commands** and **9 ordered workflow stages**.
+Runweld uses a stage-first command tree (`runweld <command> [subcommand...] [flags]`) organized into **base commands**, **OpenSpec helpers**, and **8 ordered workflow stages**.
 
 Runweld stores its own configuration and task history outside target repositories.
 
@@ -22,14 +22,14 @@ Uniform terminal help (`runweld help <path...>` equals `runweld <path...> --help
 - `runweld help [PATH...]` — command tree and subcommand help
 - `runweld help agents` — concise Runweld operating guide for external coding agents
 - `runweld help guide` — list available topics. Use `runweld help guide <topic>` for the full guide. For example, `judge` includes landing, `human-gate` covers feedback rounds and `sessions` describes handoffs.
-- `runweld help role` — list available roles. Use `runweld help role <name>` to print a role card (`implementer`, `reviewer`, `judge`)
+- `runweld help role` — list available roles. Use `runweld help role <name>` to print a role card (`implementer`, `judge`, `prototyper`, `reviewer`, `scout`)
 
 ### `factory`
 
 Manage factory knowledge folders (each optionally its own Git repository):
 
 - `runweld factory root [PATH | --reset]` — inspect or configure the default directory for factories
-- `runweld factory init <NAME> [PATH] [--git] [--remote URL] [--primary-provider P --primary-model M ...] [--secondary-provider P --secondary-model M ...]` — write `factory.toml`, create `projects/` and `shared/` directories, and register the factory (custom `PATH` is optional)
+- `runweld factory init <NAME> [PATH] [--git] [--remote URL] [--provider P --model M [--effort E]] [--<role>-provider P --<role>-model M [--<role>-effort E] ...]` — write `factory.toml`, create `projects/` and `shared/` directories, and register the factory (custom `PATH` is optional)
 - `runweld factory clone <NAME> <URL> [PATH] [--branch REF]` — clone an existing factory repository and register it
 - `runweld factory add <NAME> <PATH>` — register an existing local factory folder containing `factory.toml`
 - `runweld factory list` — list registered factories
@@ -69,7 +69,7 @@ Create and manage isolated tasks:
 - `runweld task path [TASK_ID] [AREA]` — print the task directory or `<task_dir>/artifacts/<AREA>` (inside a worktree, `runweld task path <AREA>` resolves the current task automatically)
 - `runweld task config show [TASK_ID]` — print effective task (or project) run configuration (`<task>/run.toml` or `project.toml`)
 - `runweld task config check [TASK_ID]` — validate task (or project) run configuration
-- `runweld task executors [TASK_ID]` — print resolved primary, secondary, and per-role executors for a task (or project)
+- `runweld task executors [TASK_ID]` — print resolved default and per-role executors for a task (or project)
 - `runweld task complete [TASK_ID] --by WHO --reason TEXT` — close a task early as `completed` at its current stage
 - `runweld task cancel [TASK_ID] --by WHO --reason TEXT` — close a task early as `cancelled` at its current stage
 
@@ -78,7 +78,7 @@ Create and manage isolated tasks:
 Manage named executor profiles in `factory.toml`:
 
 - `runweld profile list [-p PROJECT] [-f FACTORY]` — list executor profiles defined in `factory.toml`
-- `runweld profile add <NAME> [-f FACTORY] --primary-provider P --primary-model M [--primary-effort E] --secondary-provider P --secondary-model M [--secondary-effort E] [--default]` — add or update a named executor profile
+- `runweld profile add <NAME> [-f FACTORY] --provider P --model M [--effort E] [--<role>-provider P --<role>-model M [--<role>-effort E] ...] [--default]` — add or update a named executor profile
 - `runweld profile use <NAME> [TASK_ID] [-p [PROJECT]] [-f [FACTORY]]` — apply a profile to a task (default), project (`--project`), or factory default (`--factory`)
 
 ### `ui`
@@ -104,7 +104,9 @@ One execution daemon holds an exclusive lock per `RUNWELD_STATE_DIR` and coordin
 
 Autonomous execution requires local herdr-core (`hc`). Install it and verify availability with `runweld tools check` — clean autonomous runs start `hc` automatically when installed (or run `hc server start` manually). If a task already has an unresolved running worker reservation while `hc` is stopped, Runweld fails closed instead of starting a fresh server so a crashed host is never masked. Both foreground and detached requests use the same host. Native Herdr is optional for notifications. Autonomous execution has no fallback host. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)
 
-- `runweld run [TASK_ID] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task. JSON responses include `dashboard_url` (or `null` when `runweld ui` is stopped) and any already-confirmed `active_workers[]`.
+- `runweld run [TASK_ID] [--prep] [--message TEXT] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive preparation, drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task. JSON responses include `dashboard_url` (or `null` when `runweld ui` is stopped) and any already-confirmed `active_workers[]`.
+  - `--prep` — during `clarify`, `prototype`, or `plan`, drive reactive Orchestrator preparation using a hot `planner` session that can spawn parallel read-only `scout` workers, run a `prototyper`, persist structured `ask_human` questions, or draft `spec.md` + `plan.md` + `summary.md` for Iron Gate #1. Plain `runweld run` during `clarify` / `prototype` (without `--prep` or `--message`) continues returning `waiting_human` immediately without launching an LLM.
+  - `--message TEXT` — durably record a verbatim human reply (archiving open discovery questions when present) and feed it directly into the hot `planner` session during `clarify`, `prototype`, or `plan`.
   - `--detach` — return after a confirmed worker start (`started`) or an immediate outcome (`finished_immediately` on success). Without it, the client waits for the outcome. A client disconnect leaves the request with the daemon.
   - A confirmed detached start returns `request_id` and `delivery` in JSON. With `hc`, the daemon sends a completion summary to the originating agent once that same process is idle or done. It requires only herdr-core. With `wait`, run the wait command once in the calling session’s background tool to receive the result there.
   - `--grant-round` — with human consent, grant one additional judge round when paused at the round limit.
@@ -150,13 +152,13 @@ Install and manage the global `/runweld` (`$runweld`) orchestration skill for na
 
 Unified checkpoint approval with automatic handoff and optional detached Engine advance:
 
-- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--none] [--reason TEXT] [--artifact PATH] [--command CMD] [--run | --no-auto] [--detach] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`clarify`, `prototype`, `spec`, `plan`, or `human-gate`). On discovery and spec transitions, automatically writes durable `<task>/handoff.md` (unless `--no-handoff`). By default this also runs the next autonomous stage in the foreground. Use `--detach` to return after launch or `--no-auto` to record approval without dispatch. If submission fails, check `runweld next` before retrying because the approval may already be recorded. Pass `--revision` to bind `plan` or `human-gate` approval to the exact displayed revision.
+- `runweld approve [TASK_ID] [--by WHO] [--words TEXT] [--revision REV] [--reason TEXT] [--artifact PATH] [--command CMD] [--run | --no-auto] [--detach] [--no-handoff] [--max-parallel N] [--runner-bin NAME=PATH ...]` — approves the current human checkpoint (`clarify`, `prototype`, `plan`, or `human-gate`). On discovery transitions, automatically writes durable `<task>/handoff.md` (unless `--no-handoff`). By default this also runs the next autonomous stage in the foreground. Use `--detach` to return after launch or `--no-auto` to record approval without dispatch. If submission fails, check `runweld next` before retrying because the approval may already be recorded. Pass `--revision` to bind `plan` (Iron Gate #1, which also atomically approves `spec.md`) or `human-gate` approval to the exact displayed revision.
 
 ### `skip`
 
 Skip an optional discovery stage:
 
-- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `clarify` or `prototype` with explicit human confirmation (bug tasks cannot skip `clarify bug`, and `plan` can never be skipped). Skipping `prototype` starts spec drafting by default. Use `--detach` to return after launch or `--no-auto` to skip without dispatch.
+- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `clarify` or `prototype` with explicit human confirmation (bug tasks cannot skip `clarify bug`, and `plan` can never be skipped). Skipping `prototype` starts plan drafting by default. Use `--detach` to return after launch or `--no-auto` to skip without dispatch.
 
 ### `handoff`
 
@@ -191,9 +193,9 @@ Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and th
 
 ---
 
-## Ordered workflow stages (9)
+## Ordered workflow stages (8)
 
-The state machine enforces strict ordering: `clarify` → `prototype` → `spec` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`.
+The state machine enforces strict ordering: `clarify` → `prototype` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`.
 
 ### 1. `clarify` (Feature interview or bug reproduction)
 
@@ -206,37 +208,38 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - Bug tasks (`task start --bug`, cannot skip):
   - `runweld clarify bug start [TASK_ID]`
   - `runweld clarify bug save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]`
-  - `runweld clarify bug done [TASK_ID] --result TEXT --command CMD --artifact PATH --by WHO --words TEXT`
+  - `runweld clarify bug done [TASK_ID] --result TEXT --command CMD --artifact PATH --by WHO --words TEXT` — opens `plan` directly (bugs skip `prototype`)
   - `runweld clarify bug guide`
 
 ### 2. `prototype` (Optional throwaway variant)
 
 - `runweld prototype start [TASK_ID]`
 - `runweld prototype save [TASK_ID] [--result TEXT] [--artifact PATH] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]`
-- `runweld prototype done [TASK_ID] --result TEXT [--artifact PATH] --by WHO --words TEXT`
-- `runweld prototype skip [TASK_ID] --by WHO --words TEXT [--reason TEXT]`
+- `runweld prototype done [TASK_ID] --result TEXT [--artifact PATH] --by WHO --words TEXT` — opens `plan`
+- `runweld prototype skip [TASK_ID] --by WHO --words TEXT [--reason TEXT]` — opens `plan`
 - `runweld prototype guide`
 
-### 3. `spec` (OpenSpec *what & why*)
+### 3. `plan` (Unified spec + implementation plan — Iron Gate #1)
 
-- `runweld spec list [-p PROJECT]` — list all product rules in `docs/spec/`
-- `runweld spec show <AREA#RULE> [-p PROJECT]` — inspect one rule and its archive history
-- `runweld spec start [TASK_ID]` — create `<task>/spec.md` draft
-- `runweld spec check [TASK_ID] [--base REF]` — validate `<task>/spec.md` against `docs/spec/`
-- `runweld spec approve [TASK_ID] --by WHO --words TEXT [--digest SHA256] [--none --reason TEXT]` — approve `<task>/spec.md` (or confirm no rule changes) and open `plan`
-- `runweld spec apply [TASK_ID]` — write approved rules to `docs/spec/` and archive the spec (invoked in `review`)
-- `runweld spec guide`
+Optional product rule changes (`<task>/spec.md`) are drafted alongside `<task>/plan.md` and `<task>/summary.md`, validated automatically during `plan compile|review|approve`, and atomically approved with the plan at Iron Gate #1:
 
-### 4. `plan` (Implementation *how* — mandatory)
+- OpenSpec helpers (`spec`):
+  - `runweld spec list [-p PROJECT]` — list all product rules in `docs/spec/`
+  - `runweld spec show <AREA#RULE> [-p PROJECT]` — inspect one rule and its archive history
+  - `runweld spec start [TASK_ID]` — create `<task>/spec.md` draft (allowed during `clarify`, `prototype`, or `plan`)
+  - `runweld spec check [TASK_ID] [--base REF]` — validate `<task>/spec.md` against `docs/spec/`
+  - `runweld spec apply [TASK_ID]` — write approved rules to `docs/spec/` and archive the spec (invoked automatically in `review`)
+  - `runweld spec guide`
+- Plan commands (`plan`):
+  - `runweld plan start [TASK_ID]` — create `<task>/plan.md` draft
+  - `runweld plan import [TASK_ID] --plan PATH [--spec PATH] [--summary PATH]` — validate an external `plan.md` (and optional `spec.md` and `summary.md`, synthesizing a concise `summary.md` if omitted) before mutating task state, transition cleanly to `plan` (requiring verified reproduction first on `--bug` tasks in `clarify`), compile the plan, clear any planner session, and park at Iron Gate #1 with a live `plan_revision`
+  - `runweld plan compile [TASK_ID]` — validate `<task>/spec.md` (when present and non-`none`) and parse/validate phases, territories, dependencies, and Done cases
+  - `runweld plan review [TASK_ID]` — validate `<task>/spec.md` and `<task>/summary.md` (<= 350 words), and print the revision hash binding live `spec` digest + `plan.md` + `summary.md` + `run.toml`
+  - `runweld plan approve [TASK_ID] --revision REV --by WHO --words TEXT [--acceptor WHO --authority TEXT]` — atomically approve `<task>/spec.md` and `<task>/plan.md`, freeze `run.toml`, and open `build`
+  - `runweld plan base <REF> [TASK_ID] [--note TEXT]` — update the task's base commit
+  - `runweld plan guide`
 
-- `runweld plan start [TASK_ID]` — create `<task>/plan.md` draft
-- `runweld plan compile [TASK_ID]` — parse and validate phases, territories, dependencies, gate level, and Done cases
-- `runweld plan review [TASK_ID]` — validate `<task>/summary.md` (<= 350 words) and print the revision hash binding `spec` digest + `plan.md` + `summary.md` + `run.toml`
-- `runweld plan approve [TASK_ID] --revision REV --by WHO --words TEXT [--acceptor WHO --authority TEXT]` — freeze `run.toml` and open `build`
-- `runweld plan base <REF> [TASK_ID] [--note TEXT]` — update the task's base commit
-- `runweld plan guide`
-
-### 5. `build` (Parallel phases & feedback rounds)
+### 4. `build` (Parallel phases & feedback rounds)
 
 - `runweld build start [TASK_ID]` — run worktree setup if configured and list ready phases
 - `runweld build phase start <N> [TASK_ID] [--note TEXT]`
@@ -252,9 +255,9 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - `runweld build round done [TASK_ID]` — close the round and open a fresh review cycle
 - `runweld build guide`
 
-### 6. `review` (Checks, code review, E2E verification, fixes)
+### 5. `review` (Checks, code review, E2E verification, fixes)
 
-- `runweld review start [TASK_ID] [--note TEXT]` — apply approved spec to `docs/spec/`, compute gate level (`small` promotes to `normal` if changed paths escape phase territories outside `docs/spec/`), and open a review cycle
+- `runweld review start [TASK_ID] [--note TEXT]` — apply approved spec rules to `docs/spec/` (when present) and open a review cycle
 - `runweld review checks record [TASK_ID] --cmd CMD --exit CODE [--head SHA] [--log PATH]` — record a check command outcome bound to HEAD
 - `runweld review brief [TASK_ID]` — write reviewer brief with assigned commit range
 - `runweld review finding [TASK_ID] --assignment A --range R --kind defect|convention|observation|unjudged --text TEXT [--where FILE:LINE] [--source SRC] [--again ID]`
@@ -265,13 +268,13 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - `runweld review fix start|brief|report|done [TASK_ID]` — run a bounded fix cycle for open defects, open conventions (written project rule violations), failed checks, and failed Done cases
 - `runweld review guide`
 
-### 7. `judge` (Fresh primary verdict & hybrid land)
+### 6. `judge` (Fresh verdict & hybrid land)
 
 - `runweld judge brief [TASK_ID] [--note TEXT]`
 - `runweld judge answer [TASK_ID] --text TEXT [--run [--detach] [--runner-bin NAME=PATH ...]]` — record the human's answer to a pending judge product question and optionally resume execution
-- `runweld judge verdict pass [TASK_ID] --report TEXT [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--evidence-note TEXT]`
-- `runweld judge verdict round [TASK_ID] --report TEXT --note TEXT CAUSE ... [--question TEXT] [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--evidence-note TEXT]`
-- `runweld judge verdict question [TASK_ID] --report TEXT --question TEXT [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--evidence-note TEXT]`
+- `runweld judge verdict pass [TASK_ID] --report TEXT [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--changes-json JSON] [--evidence-note TEXT]`
+- `runweld judge verdict round [TASK_ID] --report TEXT --note TEXT CAUSE ... [--question TEXT] [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--changes-json JSON] [--evidence-note TEXT]`
+- `runweld judge verdict question [TASK_ID] --report TEXT --question TEXT [--predicted pass|round] [--engine NAME] [--decide ID ACTION REASON ...] [--changes-json JSON] [--evidence-note TEXT]`
 - `runweld judge verdict evidence-owed [TASK_ID] --owed reviewer|verify [--case N ...] --report TEXT`
 - `runweld judge land backup [TASK_ID]` — require a clean tree, create `backup/<branch>-N`, and record the checked tree hash
 - `runweld judge land record [TASK_ID] --head SHA [--summary TEXT] [--backup REF] [--json]` — record prepared history for the judged backup and clean task-branch HEAD. Supply `--summary` when retaining or deliberately splitting multiple commits. A clean single commit can be recorded as it stands.
@@ -280,9 +283,9 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `spec`
 - `runweld judge land revert [TASK_ID] [--force]` — reset branch to `backup/<branch>-N` (refuses a dirty tree unless `--force` is passed)
 - `runweld judge guide`
 
-The first substantive verdict requires `--engine` and `--predicted`. For a guided pass or round, give each open item a disposition using `--decide ID ACTION REASON` (`let-through` or `round`). At the automatic round limit, wait for human direction. A grant authorizes one more judge round and preserves judge authorship. For manual review, record the explicit direction with `runweld judge verdict pass [TASK_ID] --report TEXT`, then resume landing with `runweld run [TASK_ID] --detach`. This pass uses the report as the reason for any remaining undecided items, clears the matching limit and ends the judge streak. The checked revision and evidence guards still apply. Human Gate shows the deferred items and still requires separate acceptance.
+The first substantive verdict requires `--engine` and `--predicted`. For a guided pass or round, give each open item a disposition using `--decide ID ACTION REASON` (`let-through` or `round`). `--changes-json` accepts a JSON list of `{behavior, plan_ref, unplanned_ok?, why?}` entries mapping observable diff changes to `plan.md`/`spec.md` references; `judge verdict pass` refuses blocking unmapped changes (`plan_ref: null`, `unplanned_ok: false`) with `unplanned-changes` unless overriding at the round limit, and `human-gate page write` surfaces any justified `unplanned_ok: true` or override-deferred changes in `<task>/guide.md`. At the automatic round limit, wait for human direction. A grant authorizes one more judge round and preserves judge authorship. For manual review, record the explicit direction with `runweld judge verdict pass [TASK_ID] --report TEXT`, then resume landing with `runweld run [TASK_ID] --detach`. This pass uses the report as the reason for any remaining undecided items, clears the matching limit and ends the judge streak. The checked revision and evidence guards still apply. Human Gate shows the deferred items and still requires separate acceptance.
 
-### 8. `human-gate` (Acceptance page, notes, acceptance)
+### 7. `human-gate` (Acceptance page, notes, acceptance)
 
 - `runweld human-gate page write [TASK_ID] (--guide TEXT | --guide-file PATH) [--message TITLE]` — publish the review guide and compute its page revision hash. `--message` is required for `no-ff` and `merge-request`.
 - `runweld human-gate page show [TASK_ID] [--json]` — use JSON to read the guide, landed `head` and page `revision`
@@ -292,7 +295,7 @@ The first substantive verdict requires `--engine` and `--predicted`. For a guide
 - `runweld human-gate accept [TASK_ID] --by WHO --words TEXT [--page-revision REV]` — bind the authorized acceptor's consent to the clean landed HEAD and published guide, opening `finish`. Supply the reviewed `--page-revision` to reject changes since inspection. The equivalent unified command uses `--revision`.
 - `runweld human-gate guide`
 
-### 9. `finish` (Integration, cleanup & final report)
+### 8. `finish` (Integration, cleanup & final report)
 
 - `runweld finish apply [TASK_ID]` — execute local `ff-only` or `no-ff` merge, cleanup, synchronous `report.md` and asynchronous `final-report.json` generation, or display PR/MR push instructions for `merge-request`
 - `runweld finish link <URL> [TASK_ID]` — record an opened external PR/MR URL
@@ -316,8 +319,8 @@ runweld tools models codex
 
 # 2. Initialize a factory (default: ~/.local/state/runweld/factories/personal)
 runweld factory init personal \
-  --primary-provider codex --primary-model gpt-5.4 \
-  --secondary-provider codex --secondary-model gpt-5.4-mini
+  --provider codex --model gpt-5.4-mini \
+  --planner-model gpt-5.4 --judge-model gpt-5.4
 
 # 3. Onboard a Git repository (writes nothing to the target repo)
 cd ~/src/reports
@@ -342,11 +345,11 @@ runweld skip report-search --by "Alex" --words "Skip the prototype" --detach
 runweld ui
 ```
 
-The Engine drafts the spec and pauses. After reviewing it, approve with `runweld approve report-search --by "Alex" --words "<approval>" --detach` to draft the plan. Inspect `runweld plan review report-search`, then use `runweld approve report-search --revision <rev> --by "Alex" --words "<approval>" --detach` with the reviewed revision to start Build.
+The Engine drafts optional product rule changes (`spec.md`) together with `plan.md` and `summary.md`, then pauses at Iron Gate #1. Inspect `runweld plan review report-search`, then use `runweld approve report-search --revision <rev> --by "Alex" --words "<approval>" --detach` with the reviewed revision to approve spec + plan, freeze `run.toml`, and start Build.
 
 From a fresh client, start with `runweld next report-search --details --json`. Resume an eligible idle run with `runweld run report-search --detach`.
 
-Provider session reuse is automatic and scoped to the task. A phase starts with its own session and can resume it for a compatible retry after a grant or result correction. Sequential review fixes and feedback rounds can reuse a separate session. Reviewers and judges start fresh and read-only on every assignment. Reuse depends on the provider, executor and permissions, and each attempt receives its current brief. See [Sessions and Executors](../resources/references/SESSIONS.md).
+Provider session reuse is automatic and scoped to the task. During preparation (`clarify`, `prototype`, `plan`), `planner` reuses a hot session across scout follow-ups, human replies, and plan drafting until `handoff` or `plan approve` invalidates it. A phase starts with its own session and can resume it for a compatible retry after a grant or result correction. Sequential review fixes and feedback rounds can reuse a separate session. Scouts, prototypers, reviewers, verifiers, judges, landers, and reporters start fresh (`scout`, `reviewer`, and `judge` strictly read-only). Reuse depends on the provider, executor and permissions, and each attempt receives its current brief. See [Sessions and Executors](../resources/references/SESSIONS.md).
 
 From outside the repository, address tasks by `<project>/<task_id>` or `-p <project>`:
 

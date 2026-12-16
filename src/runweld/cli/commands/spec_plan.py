@@ -1,4 +1,4 @@
-"""CLI adapters for Stage 3 (spec) and Stage 4 (plan) handlers."""
+"""CLI adapters for OpenSpec helpers (`spec`) and Stage 3 (`plan`) handlers."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from runweld.workflow.spec_plan import (
     plan_base,
     plan_compile,
     plan_guide,
+    plan_import,
     plan_review,
     plan_start,
     spec_apply,
-    spec_approve,
     spec_check,
     spec_guide,
     spec_list,
@@ -27,11 +27,11 @@ cmd_spec_list = cli_handler(spec_list)
 cmd_spec_show = cli_handler(spec_show)
 cmd_spec_start = cli_handler(spec_start)
 cmd_spec_check = cli_handler(spec_check)
-cmd_spec_approve = cli_handler(spec_approve)
 cmd_spec_apply = cli_handler(spec_apply)
 
 cmd_plan_guide = cli_handler(plan_guide)
 cmd_plan_start = cli_handler(plan_start)
+cmd_plan_import = cli_handler(plan_import)
 cmd_plan_compile = cli_handler(plan_compile)
 cmd_plan_review = cli_handler(plan_review)
 cmd_plan_approve = cli_handler(plan_approve)
@@ -43,10 +43,10 @@ __all__ = [
     "cmd_plan_base",
     "cmd_plan_compile",
     "cmd_plan_guide",
+    "cmd_plan_import",
     "cmd_plan_review",
     "cmd_plan_start",
     "cmd_spec_apply",
-    "cmd_spec_approve",
     "cmd_spec_check",
     "cmd_spec_guide",
     "cmd_spec_list",

@@ -7,6 +7,7 @@ from typing import Any
 from runweld.core.io import read_task_text, sha256_text
 from runweld.core.machine import has_open_questions
 from runweld.core.models import TaskRef
+from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES, resolve_role_executor
 from runweld.engine.status import active_workers_for_task, classify_task_status, last_worker_result, task_dashboard_url
 from runweld.errors import RunweldError
 from runweld.factory.config import load_effective_project_config, load_project_knowledge
@@ -148,8 +149,10 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         eff_run = st.get("run") or {}
         run_error = exc.message
     executors = eff_run.get("executors") or (st.get("run") or {}).get("executors") or {}
-    prim_label = _fmt_exec(executors.get("primary"))
-    sec_label = _fmt_exec(executors.get("secondary"))
+    resolved_exec_labels = {role: _fmt_exec(resolve_role_executor(eff_run, role)) for role in NAMED_AGENT_ROLES}
+    default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
+    default_label = _fmt_exec(default_ec) if isinstance(default_ec, dict) and default_ec else resolved_exec_labels["implementer"]
+    exec_summary: dict[str, str] = {DEFAULT_EXECUTOR_KEY: default_label, **resolved_exec_labels}
     knowledge = load_project_knowledge(task_ref.project)
 
     live_proc: dict[str, Any] | None = None
@@ -160,7 +163,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             live_proc = None
 
     plan_revision: str | None = None
-    if status == "active" and stage == "plan":
+    if status == "active" and stage in ("plan", "spec"):
         try:
             plan_revision = compute_live_plan_revision(tdir, st, direct=direct)
         except Exception:
@@ -209,7 +212,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "task_dir": str(tdir),
             "worktree": str(tree),
             "branch": st["branch"],
-            "executors": {"primary": prim_label, "secondary": sec_label},
+            "executors": exec_summary,
             "actions": actions,
             "guide": None,
             "knowledge": knowledge,
@@ -232,7 +235,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "task_dir": str(tdir),
             "worktree": str(tree),
             "branch": st["branch"],
-            "executors": {"primary": prim_label, "secondary": sec_label},
+            "executors": exec_summary,
             "actions": [],
             "guide": None,
             "knowledge": knowledge,
@@ -247,6 +250,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             if b["status"] == "pending":
                 actions.append(_act("work", "Read the bug reproduction guide", command="runweld clarify bug guide", role="coordinator"))
                 actions.append(_act("run", "Start bug reproduction on base commit", command=f"runweld clarify bug start {tid}"))
+                actions.append(_act("run", "Or drive bug investigation via reactive Planner + Scouts", command=f"runweld run {tid} --prep --detach"))
             else:
                 b_open = has_open_questions(b)
                 if b_open:
@@ -259,6 +263,10 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                         )
                     )
                 actions.append(_act("run", "Save investigation notes or Q&A", command=f'runweld clarify bug save {tid} --result "..."'))
+                if b_open:
+                    actions.append(_act("run", "Or reply directly to the reactive Planner", command=f'runweld run {tid} --message "<reply>" --detach'))
+                else:
+                    actions.append(_act("run", "Or continue bug investigation via reactive Planner + Scouts", command=f"runweld run {tid} --prep --detach"))
                 if not b_open and b.get("command") and b.get("artifact"):
                     actions.append(
                         _act(
@@ -268,6 +276,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                             checkpoint="clarify-bug-confirm",
                         )
                     )
+                    actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
                 else:
                     actions.append(
                         _act(
@@ -289,6 +298,8 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                         command=f'runweld clarify skip {tid} --by "<Human>" --words "<unchanged human words>"',
                     )
                 )
+                actions.append(_act("run", "Or drive preparation via reactive Planner + Scouts", command=f"runweld run {tid} --prep --detach"))
+                actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
             else:
                 c_open = has_open_questions(c)
                 if c_open:
@@ -301,6 +312,11 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                         )
                     )
                 actions.append(_act("run", "Save settled answers or clear answered questions", command=f'runweld clarify save {tid} --result "..." [--clear-questions]'))
+                if c_open:
+                    actions.append(_act("run", "Or send the human reply to the reactive Planner", command=f'runweld run {tid} --message "<reply>" --detach'))
+                else:
+                    actions.append(_act("run", "Or continue preparation via reactive Planner + Scouts", command=f"runweld run {tid} --prep --detach"))
+                actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
                 if not c_open and (c.get("result") or c.get("qa")):
                     actions.append(
                         _act(
@@ -311,7 +327,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                         )
                     )
 
-    # Stage 2: prototype (optional, native-agent led, engine routed)
+    # Stage 2: prototype (optional, native-agent led or Orchestrator-driven)
     elif stage == "prototype":
         p = st["discovery"]["prototype"]
         guide_ref = "workflow/prototype/GUIDE.md"
@@ -319,7 +335,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             actions.append(
                 _act(
                     "ask",
-                    "Ask the human whether to build a prototype or skip straight to spec",
+                    "Ask the human whether to build a prototype or skip straight to plan",
                     command=f'runweld skip {tid} --by "<Human>" --words "<unchanged human words>" --detach',
                     checkpoint="prototype-choice",
                 )
@@ -333,6 +349,8 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     command=f'runweld skip {tid} --by "<Human>" --words "<unchanged human words>" --detach',
                 )
             )
+            actions.append(_act("run", "Or drive prototyping via reactive Planner + Prototyper", command=f"runweld run {tid} --prep --detach"))
+            actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
         else:
             p_open = has_open_questions(p)
             if p_open:
@@ -345,6 +363,11 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     )
                 )
             actions.append(_act("run", "Save prototype progress/artifact", command=f'runweld prototype save {tid} --result "..." --artifact <path>'))
+            if p_open:
+                actions.append(_act("run", "Or send prototype feedback to the reactive Planner", command=f'runweld run {tid} --message "<reply>" --detach'))
+            else:
+                actions.append(_act("run", "Or continue via reactive Planner + Prototyper", command=f"runweld run {tid} --prep --detach"))
+            actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
             if not p_open and p.get("artifact"):
                 actions.append(
                     _act(
@@ -355,71 +378,51 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     )
                 )
 
-    # Stage 3: spec (OpenSpec before plan — Human Checkpoint #1)
-    elif stage == "spec":
-        sp = st["spec"]
-        guide_ref = "workflow/spec/GUIDE.md"
-        spec_file = tdir / "spec.md"
-        if sp.get("none") and not sp.get("checked_digest") and sp["status"] != "pending":
-            reason = sp.get("none_reason") or "No lasting product rules change"
-            actions.append(
-                _act(
-                    "ask",
-                    f"Confirm no lasting product rules change ({reason}) to open `plan`",
-                    command=f'runweld approve {tid} --none --reason "{reason}" --by "<Human>" --words "<approval>" --detach',
-                    checkpoint="spec-approval",
-                )
-            )
-        elif sp["status"] == "pending" or not spec_file.is_file():
-            actions.append(_act("run", "Auto-draft & check `spec.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
-            actions.append(_act("run", "Or initialize standalone OpenSpec draft (`spec.md`) manually", command=f"runweld spec start {tid}"))
-            actions.append(_act("work", "Inspect existing rules (`runweld spec list`) and author `spec.md` (*what & why*)", command="runweld spec guide", role="primary"))
-        else:
-            cur_digest = sha256_text(read_task_text(spec_file, direct=direct))
-            if sp.get("checked_digest") != cur_digest:
-                actions.append(_act("run", "Validate `spec.md` against `docs/spec/`", command=f"runweld spec check {tid}"))
-            else:
-                actions.append(
-                    _act(
-                        "ask",
-                        f"Present `{spec_file}` (*what & why*) to the human for explicit spec approval",
-                        command=f'runweld approve {tid} --by "<Human>" --words "<approval>" --detach',
-                        checkpoint="spec-approval",
-                    )
-                )
-
-    # Stage 4: plan (NO plan skip; approve immediately opens build — Human Checkpoint #2)
-    elif stage == "plan":
+    # Stage 3: plan (unified spec + plan drafting; Iron Gate #1 — NO skip; approve opens build)
+    # Also gracefully handles any legacy task still in stage == "spec".
+    elif stage in ("plan", "spec"):
         pl = st["plan"]
+        sp = st["spec"]
         guide_ref = "workflow/plan/GUIDE.md"
+        spec_file = tdir / "spec.md"
         plan_file = tdir / "plan.md"
         summary_file = tdir / "summary.md"
-        if pl["status"] == "pending" or not plan_file.is_file():
-            actions.append(_act("run", "Auto-draft & compile `plan.md` + `summary.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
+        if stage == "spec" or pl["status"] == "pending" or not plan_file.is_file():
+            actions.append(_act("run", "Auto-draft & validate `spec.md` (if rules change), `plan.md`, and `summary.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
+            actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
             actions.append(_act("run", "Or initialize implementation plan (`plan.md`) manually", command=f"runweld plan start {tid}"))
-            actions.append(_act("work", "Author `plan.md` (*how* to implement the approved spec) and `summary.md` (<= 350 words)", command="runweld plan guide", role="primary"))
+            actions.append(_act("work", "Author optional `spec.md` (`runweld spec start`), `plan.md`, and `summary.md` (<= 350 words)", command="runweld plan guide", role="planner"))
         else:
             cur_digest = sha256_text(read_task_text(plan_file, direct=direct))
+            spec_drifted = False
+            if spec_file.is_file():
+                try:
+                    spec_digest = sha256_text(read_task_text(spec_file, direct=direct))
+                    spec_drifted = bool(sp.get("checked_digest") and sp.get("checked_digest") != spec_digest)
+                except (RunweldError, OSError, UnicodeError):
+                    spec_drifted = True
             if run_error:
                 actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld task config check {tid}", role="coordinator"))
-            elif pl.get("compiled_digest") != cur_digest:
-                actions.append(_act("run", "Validate and compile `plan.md` into task state", command=f"runweld plan compile {tid}"))
+            elif pl.get("compiled_digest") != cur_digest or spec_drifted:
+                actions.append(_act("run", "Validate `spec.md` and compile `plan.md` into task state", command=f"runweld plan compile {tid}"))
             elif not summary_file.is_file():
                 actions.append(_act("run", "Auto-draft missing `summary.md` via Runweld engine", command=f"runweld run {tid} --detach"))
-                actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="primary"))
+                actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="planner"))
             else:
                 rev_arg = plan_revision or "<REV>"
-                actions.append(_act("run", f"Render plan & run.toml review (`{tdir / TASK_RUN_FILENAME}`) and revision hash", command=f"runweld plan review {tid}"))
+                actions.append(_act("run", f"Render spec, plan & run.toml review (`{tdir / TASK_RUN_FILENAME}`) and revision hash", command=f"runweld plan review {tid}"))
                 actions.append(
                     _act(
                         "ask",
-                        f"Present plan summary & executors (primary={prim_label}, secondary={sec_label}) to the human; approval immediately opens `build`",
+                        f"Present spec, plan summary & executors (default={default_label}) to the human; approval atomically approves spec+plan and immediately opens `build`",
                         command=f'runweld approve {tid} --revision {rev_arg} --by "<Human>" --words "<approval>" --detach',
                         checkpoint="plan-approval",
                     )
                 )
+                actions.append(_act("run", "Or send revision feedback to the hot Planner", command=f'runweld run {tid} --message "<feedback>" --detach'))
+                actions.append(_act("run", "Or replace with an imported external plan.md", command=f"runweld plan import {tid} --plan <path>"))
 
-    # Stage 5: build (parallel phases OR open feedback round)
+    # Stage 4: build (parallel phases OR open feedback round)
     elif stage == "build":
         guide_ref = "workflow/build/GUIDE.md"
         blocker = st.get("build_blocker")
@@ -449,11 +452,12 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 )
             )
         rnd = _open_round(st)
+        imp_label = resolved_exec_labels["implementer"]
         if rnd:
             if not rnd.get("report"):
                 if not (tdir / "briefs" / f"round-{rnd['n']}.md").is_file():
-                    actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role=f"secondary: {sec_label}"))
-                actions.append(_act("work", f"Implement Round {rnd['n']} changes and report", command=f"runweld build round report {tid} --became \"...\" --commit <sha>", role=f"secondary: {sec_label}"))
+                    actions.append(_act("run", f"Generate brief for Round {rnd['n']} ({rnd['kind']})", command=f"runweld build round brief {tid}", role=f"implementer: {imp_label}"))
+                actions.append(_act("work", f"Implement Round {rnd['n']} changes and report", command=f"runweld build round report {tid} --became \"...\" --commit <sha>", role=f"implementer: {imp_label}"))
             else:
                 missing_src = [n["n"] for n in round_human_notes(st, rnd) if not n.get("source")]
                 if missing_src:
@@ -470,15 +474,15 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                         actions.append(_act("run", f"Verify territory & close Phase {ph['n']} ({ph['title']})", command=f"runweld build phase done {ph['n']} {tid}"))
                     else:
                         if not (tdir / "briefs" / f"phase-{ph['n']}.md").is_file():
-                            actions.append(_act("run", f"Generate implementer brief for Phase {ph['n']}", command=f"runweld build phase brief {ph['n']} {tid}", role=f"secondary: {sec_label}"))
-                        actions.append(_act("work", f"Implement Phase {ph['n']} and report commits", command=f"runweld build phase report {ph['n']} {tid} --became \"...\" --commit <sha>", role=f"secondary: {sec_label}"))
+                            actions.append(_act("run", f"Generate implementer brief for Phase {ph['n']}", command=f"runweld build phase brief {ph['n']} {tid}", role=f"implementer: {imp_label}"))
+                        actions.append(_act("work", f"Implement Phase {ph['n']} and report commits", command=f"runweld build phase report {ph['n']} {tid} --became \"...\" --commit <sha>", role=f"implementer: {imp_label}"))
                 elif ph["status"] == "waiting":
                     if all(w in done_nums for w in ph["waits"]):
-                        actions.append(_act("run", f"Start ready Phase {ph['n']} ({ph['title']})", command=f"runweld build phase start {ph['n']} {tid}", role=f"secondary: {sec_label}"))
+                        actions.append(_act("run", f"Start ready Phase {ph['n']} ({ph['title']})", command=f"runweld build phase start {ph['n']} {tid}", role=f"implementer: {imp_label}"))
             if phases and len(done_nums) == len(phases):
                 actions.append(_act("run", "All phases done — apply spec and open parallel review cycle", command=f"runweld review start {tid}"))
 
-    # Stage 6: review (PARALLEL checks + reviewer + verify; bounded fix loop)
+    # Stage 5: review (checks + reviewer + verify; bounded fix loop)
     elif stage == "review":
         guide_ref = "workflow/build/references/gate.md"
         cycle = st["review"]["cycles"][-1]
@@ -503,15 +507,15 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         fix = _open_fix(cycle)
         if fix:
             if not fix.get("report"):
-                actions.append(_act("run", f"Generate brief for Fix {fix['n']}", command=f"runweld review fix brief {tid}", role="secondary"))
-                actions.append(_act("work", "Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="secondary"))
+                actions.append(_act("run", f"Generate brief for Fix {fix['n']}", command=f"runweld review fix brief {tid}", role="implementer"))
+                actions.append(_act("work", "Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="implementer"))
             else:
                 actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
         else:
             all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
             exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
             reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
-            auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
+            auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
             rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
             missing_cases = [n for n in auto_cases if n not in rec_cases]
 
@@ -525,11 +529,11 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     )
                 )
             if not reviewed:
-                actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="primary" if cycle["id"] == 1 else "secondary"))
-                actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="primary" if cycle["id"] == 1 else "secondary"))
+                actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="reviewer"))
+                actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="reviewer"))
             if missing_cases:
-                actions.append(_act("run", f"Generate verify brief for Done case(s) {missing_cases}", command=f"runweld review verify brief {tid}", role="secondary"))
-                actions.append(_act("work", f"Run E2E verify for case(s) {missing_cases} and record results", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {missing_cases[0]} --outcome passed --capture <path>", role="secondary"))
+                actions.append(_act("run", f"Generate verify brief for Done case(s) {missing_cases}", command=f"runweld review verify brief {tid}", role="verifier"))
+                actions.append(_act("work", f"Run E2E verify for case(s) {missing_cases} and record results", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {missing_cases[0]} --outcome passed --capture <path>", role="verifier"))
 
             if all_chk and reviewed and not missing_cases:
                 open_items = open_defects_and_failures(st, cycle, cur_head)
@@ -541,9 +545,9 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     if pq and not pq.get("answer"):
                         actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
                     else:
-                        actions.append(_act("run", "All verification evidence ready — brief fresh primary Judge", command=f"runweld judge brief {tid}", role="primary"))
+                        actions.append(_act("run", "All verification evidence ready — brief fresh Judge", command=f"runweld judge brief {tid}", role="judge"))
 
-    # Stage 7: judge (verdict + hybrid land)
+    # Stage 6: judge (verdict + hybrid land)
     elif stage == "judge":
         guide_ref = "workflow/build/references/judge.md"
         blocker = st.get("build_blocker")
@@ -577,9 +581,9 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     else:
                         actions.append(_act("ask", "The landed tree differs from the checked tree. Revert or explicitly accept the difference.", command=f'runweld judge land accept-diff {tid} --note "<reason>"'))
             else:
-                actions.append(_act("run", "Generate fresh Judge brief", command=f"runweld judge brief {tid}", role="primary"))
+                actions.append(_act("run", "Generate fresh Judge brief", command=f"runweld judge brief {tid}", role="judge"))
 
-    # Stage 8: human-gate (Human Checkpoint #3)
+    # Stage 7: human-gate (Iron Gate #2)
     elif stage == "human-gate":
         guide_ref = "workflow/build/references/rounds.md"
         page = st["human_gate"].get("page")
@@ -599,7 +603,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 )
             )
 
-    # Stage 9: finish
+    # Stage 8: finish
     elif stage == "finish":
         guide_ref = "workflow/finish/GUIDE.md"
         fin = st["run"]["finish"]
@@ -642,7 +646,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         "task_dir": str(tdir),
         "worktree": str(tree),
         "branch": st["branch"],
-        "executors": {"primary": prim_label, "secondary": sec_label},
+        "executors": exec_summary,
         "review_head": review_head,
         "build_blocker": st.get("build_blocker"),
         "actions": actions,

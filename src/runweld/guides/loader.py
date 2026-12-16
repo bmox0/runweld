@@ -42,21 +42,24 @@ TOPIC_GUIDES: dict[str, tuple[str, ...]] = {
 
 ROLE_GUIDES: dict[str, str] = {
     "implementer": "agents/implementer.md",
-    "reviewer": "agents/reviewer.md",
     "judge": "agents/judge.md",
+    "prototyper": "agents/prototyper.md",
+    "reviewer": "agents/reviewer.md",
+    "scout": "agents/scout.md",
 }
 
 SPEC_STAGE_ADDENDUM = """
 ---
-### Stage 3 Contract (`spec` before `plan`)
-Specification runs as its own stage before planning:
-- `<task>/spec.md` defines **what & why** (product rules, invariants, and verifiable Done scenarios; applied to `docs/spec/` at `review`).
-- `<task>/plan.md` defines **how** to implement the approved spec (phases, territories, checks).
+### OpenSpec Contract (Validated & Approved at Iron Gate #1 — `plan approve`)
+Specification is authored alongside `plan.md` before Iron Gate #1:
+- `<task>/spec.md` defines **what & why** (product rules, invariants, and verifiable Done scenarios; applied to `docs/spec/` at `review`). Omit or write `none` when no lasting product rules change.
+- `<task>/plan.md` defines **how** to implement the change (phases, territories, checks, and Done scenarios).
 Commands:
   runweld spec start [TASK_ID]
   runweld spec check [TASK_ID]
-  runweld spec approve [TASK_ID] --by "<Human>" --words "<approval>"
-  runweld spec approve [TASK_ID] --none --reason "<why no rules change>" --by "<Human>" --words "<approval>"
+  runweld plan compile [TASK_ID]
+  runweld plan review [TASK_ID]
+  runweld plan approve [TASK_ID] --revision <REV> --by "<Human>" --words "<approval>"
 """.strip()
 
 

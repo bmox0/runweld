@@ -34,7 +34,7 @@ def register_stage_subparsers(
     wrap: Callable[[Callable[[Any], Any]], Callable[[Any], int]] | None = None,
     overrides: dict[str, Callable[[Any], Any]] | None = None,
 ) -> None:
-    """Register all 9 workflow stages onto a top-level subparsers action."""
+    """Register all 8 workflow stages (plus OpenSpec helpers) onto a top-level subparsers action."""
 
     def _bind(key: str, fn: Callable[[Any], Any]) -> Callable[[Any], Any]:
         if overrides and key in overrides:
@@ -42,7 +42,8 @@ def register_stage_subparsers(
         return wrap(fn) if wrap is not None else fn
 
     # =========================================================================
-    # 9 WORKFLOW STAGES: clarify, prototype, spec, plan, build, review, judge, human-gate, finish
+    # 8 WORKFLOW STAGES: clarify, prototype, plan, build, review, judge, human-gate, finish
+    # Plus OpenSpec helpers (`spec`: list|show|start|check|apply|guide)
     # =========================================================================
 
     # Stage 1: clarify {start|save|done|skip|bug|guide}
@@ -120,7 +121,7 @@ def register_stage_subparsers(
     p_cb_gd.set_defaults(handler=_bind("clarify.bug.guide", discovery.clarify_bug_guide))
 
     # Stage 2: prototype {start|save|done|skip|guide}
-    p_pr = top.add_parser("prototype", help="Stage 2: optional prototype before spec")
+    p_pr = top.add_parser("prototype", help="Stage 2: optional prototype before plan")
     s_pr = p_pr.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_pr_s = s_pr.add_parser("start", help="start prototyping")
@@ -161,8 +162,8 @@ def register_stage_subparsers(
     p_pr_gd = s_pr.add_parser("guide", help="print prototype guide")
     p_pr_gd.set_defaults(handler=_bind("prototype.guide", discovery.prototype_guide))
 
-    # Stage 3: spec {list|show|start|check|approve|apply|guide}
-    p_sp = top.add_parser("spec", help="Stage 3: OpenSpec *what & why* (`spec.md` -> `docs/spec/`)")
+    # OpenSpec helpers: spec {list|show|start|check|apply|guide} (approved atomically at `plan approve`)
+    p_sp = top.add_parser("spec", help="OpenSpec *what & why* helpers (`spec.md` -> `docs/spec/`, approved at `plan approve`)")
     s_sp = p_sp.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_sp_l = s_sp.add_parser("list", help="list all product rules in docs/spec/")
@@ -187,16 +188,6 @@ def register_stage_subparsers(
     _add_json(p_sp_ck)
     p_sp_ck.set_defaults(handler=_bind("spec.check", spec_plan.spec_check))
 
-    p_sp_ap = s_sp.add_parser("approve", help="record human approval of spec and open Stage 4 (`plan`)")
-    _add_opt_id(p_sp_ap)
-    p_sp_ap.add_argument("--by", required=True, help="approving human")
-    p_sp_ap.add_argument("--words", required=True, help="human's approval words")
-    p_sp_ap.add_argument("--digest", help="expected spec.md SHA256 digest (refuses if spec changed)")
-    p_sp_ap.add_argument("--none", action="store_true", help="explicitly confirm no product rules change")
-    p_sp_ap.add_argument("--reason", help="rationale when using --none")
-    _add_json(p_sp_ap)
-    p_sp_ap.set_defaults(handler=_bind("spec.approve", spec_plan.spec_approve))
-
     p_sp_ay = s_sp.add_parser("apply", help="apply approved spec to `docs/spec/` (review stage only)")
     _add_opt_id(p_sp_ay)
     _add_json(p_sp_ay)
@@ -205,14 +196,25 @@ def register_stage_subparsers(
     p_sp_gd = s_sp.add_parser("guide", help="print spec guide and format")
     p_sp_gd.set_defaults(handler=_bind("spec.guide", spec_plan.spec_guide))
 
-    # Stage 4: plan {start|compile|review|approve|base|guide} (NO plan skip!)
-    p_pl = top.add_parser("plan", help="Stage 4: implementation plan *how* (mandatory; approval opens build)")
+    # Stage 3: plan {start|compile|review|approve|base|guide} (Iron Gate #1 — NO plan skip!)
+    p_pl = top.add_parser("plan", help="Stage 3: spec & implementation plan (Iron Gate #1; approval opens build)")
     s_pl = p_pl.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_pl_st = s_pl.add_parser("start", help="create `<task>/plan.md` draft")
     _add_opt_id(p_pl_st)
     _add_json(p_pl_st)
     p_pl_st.set_defaults(handler=_bind("plan.start", spec_plan.plan_start))
+
+    p_pl_im = s_pl.add_parser(
+        "import",
+        help="validate and import an external plan.md (and optional spec.md / summary.md) directly to Iron Gate #1",
+    )
+    _add_opt_id(p_pl_im)
+    p_pl_im.add_argument("--plan", required=True, metavar="PATH", help="path to external plan.md file")
+    p_pl_im.add_argument("--spec", default=None, metavar="PATH", help="optional path to external spec.md file")
+    p_pl_im.add_argument("--summary", default=None, metavar="PATH", help="optional path to external summary.md file")
+    _add_json(p_pl_im)
+    p_pl_im.set_defaults(handler=_bind("plan.import", spec_plan.plan_import))
 
     p_pl_cm = s_pl.add_parser("compile", help="validate and compile `plan.md` into task state")
     _add_opt_id(p_pl_cm)
@@ -244,8 +246,8 @@ def register_stage_subparsers(
     p_pl_gd = s_pl.add_parser("guide", help="print plan guide")
     p_pl_gd.set_defaults(handler=_bind("plan.guide", spec_plan.plan_guide))
 
-    # Stage 5: build {start|phase|owner|grant|decision|round|guide}
-    p_bd = top.add_parser("build", help="Stage 5: phase execution, territories, decisions, and rounds")
+    # Stage 4: build {start|phase|owner|grant|decision|round|guide}
+    p_bd = top.add_parser("build", help="Stage 4: phase execution, territories, decisions, and rounds")
     s_bd = p_bd.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_bd_st = s_bd.add_parser("start", help="initialize worktree setup and print ready phases")
@@ -345,11 +347,11 @@ def register_stage_subparsers(
     p_bd_gd = s_bd.add_parser("guide", help="print build guide")
     p_bd_gd.set_defaults(handler=_bind("build.guide", build.build_guide))
 
-    # Stage 6: review {start|checks|brief|finding|complete|verify|fix|guide}
-    p_rv = top.add_parser("review", help="Stage 6: parallel checks, code review, E2E verify, and fixes")
+    # Stage 5: review {start|checks|brief|finding|complete|verify|fix|guide}
+    p_rv = top.add_parser("review", help="Stage 5: parallel checks, code review, E2E verify, and fixes")
     s_rv = p_rv.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
-    p_rv_s = s_rv.add_parser("start", help="apply spec, compute gate level, and open review cycle")
+    p_rv_s = s_rv.add_parser("start", help="apply spec and open review cycle")
     _add_opt_id(p_rv_s)
     p_rv_s.add_argument("--note", help="optional justification if starting before all phases are done")
     _add_json(p_rv_s)
@@ -444,8 +446,8 @@ def register_stage_subparsers(
     p_rv_gd = s_rv.add_parser("guide", help="print review & gate guide")
     p_rv_gd.set_defaults(handler=_bind("review.guide", review.review_guide))
 
-    # Stage 7: judge {brief|answer|verdict|land|guide}
-    p_jd = top.add_parser("judge", help="Stage 7: fresh primary judge verdicts and hybrid land")
+    # Stage 6: judge {brief|answer|verdict|land|guide}
+    p_jd = top.add_parser("judge", help="Stage 6: fresh judge verdicts and hybrid land")
     s_jd = p_jd.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_jd_b = s_jd.add_parser("brief", help="write read-only judge brief")
@@ -472,6 +474,7 @@ def register_stage_subparsers(
         vp.add_argument("--predicted", choices=("pass", "round"), help="required on first substantive verdict")
         vp.add_argument("--engine", help="judge model/engine name (required on first substantive verdict)")
         vp.add_argument("--decide", nargs=3, action="append", metavar=("ID", "ACTION", "REASON"))
+        vp.add_argument("--changes-json", help="JSON array of observable behavior changes mapped to plan/spec references")
         vp.add_argument("--evidence-note", help="optional E2E exception justification")
         _add_json(vp)
 
@@ -539,8 +542,8 @@ def register_stage_subparsers(
     p_jd_gd = s_jd.add_parser("guide", help="print judge & land guide")
     p_jd_gd.set_defaults(handler=_bind("judge.guide", judge.judge_guide))
 
-    # Stage 8: human-gate {page|note|accept|guide}
-    p_hg = top.add_parser("human-gate", help="Stage 8: human review page, feedback notes, and acceptance")
+    # Stage 7: human-gate {page|note|accept|guide}
+    p_hg = top.add_parser("human-gate", help="Stage 7: human review page, feedback notes, and acceptance")
     s_hg = p_hg.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_hg_p = s_hg.add_parser("page", help="publish or show human review guide")
@@ -585,7 +588,7 @@ def register_stage_subparsers(
     _add_json(p_nd)
     p_nd.set_defaults(handler=_bind("human-gate.note.drop", human_gate.human_gate_note_drop))
 
-    p_hg_ac = s_hg.add_parser("accept", help="record explicit human acceptance and open Stage 9 (`finish`)")
+    p_hg_ac = s_hg.add_parser("accept", help="record explicit human acceptance and open Stage 8 (`finish`)")
     _add_opt_id(p_hg_ac)
     p_hg_ac.add_argument("--by", required=True)
     p_hg_ac.add_argument("--words", required=True)
@@ -596,8 +599,8 @@ def register_stage_subparsers(
     p_hg_gd = s_hg.add_parser("guide", help="print human-gate & rounds guide")
     p_hg_gd.set_defaults(handler=_bind("human-gate.guide", human_gate.human_gate_guide))
 
-    # Stage 9: finish {apply|link|confirm|cleanup|guide}
-    p_fn = top.add_parser("finish", help="Stage 9: merge / PR integration and worktree cleanup")
+    # Stage 8: finish {apply|link|confirm|cleanup|guide}
+    p_fn = top.add_parser("finish", help="Stage 8: merge / PR integration and worktree cleanup")
     s_fn = p_fn.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
     p_fn_a = s_fn.add_parser("apply", help="perform local merge (ff-only/no-ff) or show PR instructions")
@@ -636,7 +639,7 @@ def register_stage_subparsers(
 
 
 def build_stage_parser() -> argparse.ArgumentParser:
-    """Build a standalone parser containing the nine workflow stages for in-process dispatch."""
+    """Build a standalone parser containing the eight workflow stages (plus spec helpers) for in-process dispatch."""
     root = argparse.ArgumentParser(prog="runweld")
     top = root.add_subparsers(dest="l1", metavar="COMMAND", required=True)
     register_stage_subparsers(top)

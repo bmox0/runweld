@@ -347,7 +347,10 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
         if binaries:
             os.environ.update(binaries)
             _save_daemon_binaries()
-        options = {k: request[k] for k in ("id", "runner_bins", "max_parallel", "hc_bin", "grant_round", "clear_blocker")}
+        options = {
+            k: request.get(k)
+            for k in ("id", "runner_bins", "max_parallel", "hc_bin", "grant_round", "clear_blocker", "prep", "message")
+        }
         attempts = db.list_attempts(task_ref.pk)
         options["after_attempt"] = attempts[-1]["id"] if attempts else 0
         options["pending"] = [a["id"] for a in attempts if a["status"] in ("running", "done") and not a["applied_at"]]
@@ -375,6 +378,8 @@ def run_supervised(
     runner_bins: dict[str, str] | None = None,
     grant_round: bool = False,
     clear_blocker: bool = False,
+    prep: bool = False,
+    message: str | None = None,
     wait_seconds: float = 12.0,
     hc_bin: str | None = None,
 ) -> dict[str, Any]:
@@ -386,9 +391,20 @@ def run_supervised(
             **_base_result(task_ref, detach=False),
             "ok": False, "outcome": st["status"], "error": f"task is `{st['status']}`",
         }
+    prep_message = message.strip() if isinstance(message, str) and message.strip() else None
+    if (prep or prep_message) and st["stage"] not in ("clarify", "prototype", "plan", "spec"):
+        raise RunweldError(
+            "invalid-prep-stage",
+            f"--prep/--message is only valid during preparation stages (current stage: `{st['stage']}`)",
+            f"run `runweld run {task_ref.task_id}` without --prep/--message or inspect `runweld next {task_ref.task_id}`",
+        )
+    needs_hc = (
+        st["stage"] in ("spec", "plan", "build", "review", "judge")
+        or (st["stage"] in ("clarify", "prototype") and bool(prep or prep_message))
+    )
     host = (
         require_hc(hc_bin, allow_autostart=not has_unresolved_hc_worker(task_ref))
-        if st["stage"] in ("spec", "plan", "build", "review", "judge")
+        if needs_hc
         else find_hc(hc_bin)
     )
     notifier = find_herdr()
@@ -405,7 +421,9 @@ def run_supervised(
         "runner_bins": binaries, "max_parallel": max_parallel,
         "hc_bin": str(Path(host).absolute()) if host else None,
         "herdr_bin": str(Path(notifier).absolute()) if notifier else None,
-        "grant_round": grant_round, "clear_blocker": clear_blocker, "env": dict(os.environ),
+        "grant_round": grant_round, "clear_blocker": clear_blocker,
+        "prep": bool(prep), "message": prep_message,
+        "env": dict(os.environ),
     }
     outcome = "start_unconfirmed"
     error = "Run acknowledgement timed out. Check task status before resubmitting."
@@ -531,6 +549,8 @@ def launch_detached_run(
     runner_bins: dict[str, str] | None = None,
     grant_round: bool = False,
     clear_blocker: bool = False,
+    prep: bool = False,
+    message: str | None = None,
     wait_seconds: float = 8.0,
     hc_bin: str | None = None,
     herdr_bin: str | None = None,
@@ -539,7 +559,8 @@ def launch_detached_run(
         raise RunweldError("bad-via", f"unsupported execution backend {via!r}", "start local herdr-core with `hc server start`")
     return run_supervised(
         task_ref, detach=True, max_parallel=max_parallel, runner_bins=runner_bins,
-        grant_round=grant_round, clear_blocker=clear_blocker, wait_seconds=wait_seconds, hc_bin=hc_bin,
+        grant_round=grant_round, clear_blocker=clear_blocker, prep=prep, message=message,
+        wait_seconds=wait_seconds, hc_bin=hc_bin,
     )
 
 
@@ -594,6 +615,14 @@ def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
                 "ok": False, "outcome": "stopped", "state": "idle", "reason": "Stopped by user",
             })
             _write(_intent_path(task_ref), {**intent, "phase": "done"})
+        from runweld.engine.task_terminal import append_task_timeline, close_task_terminal
+
+        append_task_timeline(
+            task_ref,
+            {"kind": "run.stopped", "stage": stop_state["stage"], "state": "idle", "msg": "Stopped by user"},
+        )
+        with suppress(Exception):
+            close_task_terminal(task_ref, final_state="idle", final_msg="Stopped by user")
     return result
 
 
@@ -722,7 +751,7 @@ def _deliver_notices(task_ref: TaskRef) -> None:
             receipt = saved.get("response") or {}
             if receipt.get("request_id") != path.stem or receipt.get("outcome") == "paused":
                 continue
-            delivered = notify_coordinator(notice["coordinator"], receipt)
+            delivered = notify_coordinator(notice["coordinator"], receipt, task_ref=task_ref)
         else:
             delivered = notify_herdr(notice["title"], notice["body"], sound="request")
         tries = notice.get("tries", 0) + 1
@@ -730,10 +759,13 @@ def _deliver_notices(task_ref: TaskRef) -> None:
 
 
 def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
+    from runweld.engine.final_report import live_report_driver_pid
+    from runweld.engine.task_terminal import close_task_terminal, has_task_terminal_state
     from runweld.engine.worker import cleanup_applied_worker, expire_abandoned_worker_requests
 
+    tasks = db.list_tasks()
     candidates = []
-    for tref, _st in db.list_tasks():
+    for tref, _st in tasks:
         attempts = db.list_attempts(tref.pk)
         expire_abandoned_worker_requests(tref, attempts)
         candidates.extend(
@@ -742,21 +774,35 @@ def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
             and attempt["provider"] != "shell"
             and attempt["id"] not in cleaned
         )
-    if not candidates:
-        return
+    if candidates:
+        candidates.sort()
+        # Cap each sweep so new attempt IDs cannot delay a retry.
+        ceiling = cursor[1] if len(cursor) > 1 else 0
+        remaining = [item for item in candidates if cursor[0] < item[0] <= ceiling]
+        if not remaining:
+            cursor[:] = [0, candidates[-1][0]]
+            remaining = candidates
+        for attempt_id, tref in remaining[:2]:
+            cursor[0] = attempt_id
+            try:
+                if cleanup_applied_worker(tref, attempt_id):
+                    cleaned.add(attempt_id)
+            except (OSError, RunweldError, ValueError):
+                continue
 
-    candidates.sort()
-    # Cap each sweep so new attempt IDs cannot delay a retry.
-    ceiling = cursor[1] if len(cursor) > 1 else 0
-    remaining = [item for item in candidates if cursor[0] < item[0] <= ceiling]
-    if not remaining:
-        cursor[:] = [0, candidates[-1][0]]
-        remaining = candidates
-    for attempt_id, tref in remaining[:2]:
-        cursor[0] = attempt_id
+    for tref, st in tasks:
         try:
-            if cleanup_applied_worker(tref, attempt_id):
-                cleaned.add(attempt_id)
+            if not has_task_terminal_state(tref):
+                continue
+            if _live_supervisor(tref) is not None or live_report_driver_pid(tref) is not None:
+                continue
+            intent = _read(_intent_path(tref))
+            intent_active = intent.get("phase") in ("queued", "running", "stopping")
+            lease = db.get_task_lease(tref.pk)
+            lease_alive = bool(lease and db.attempt_process_alive(lease))
+            closed = st.get("status") in ("merged", "completed", "cancelled")
+            if closed or (not intent_active and not lease_alive):
+                close_task_terminal(tref)
         except (OSError, RunweldError, ValueError):
             continue
 
@@ -1061,9 +1107,12 @@ async def run_shell_check(
     task_ref: TaskRef, attempt: dict[str, Any], *, cwd: Path, env: dict[str, str], log_path: Path,
     cmd: str, head: str, launch: bool, cancel: asyncio.Event, supervised: bool,
 ) -> dict[str, Any]:
+    from runweld.engine.task_terminal import append_task_timeline
+
     attempt_id = attempt["id"]
     process = None
     deadline = time.monotonic() + 5
+    watched_running = launch
     if launch and not cancel.is_set():
         try:
             with dispatch_permit(task_ref) if supervised else nullcontext(), log_path.open("ab") as log:
@@ -1078,6 +1127,16 @@ async def run_shell_check(
         except DaemonPaused:
             defer_unstarted_dispatch(attempt_id)
             raise
+        append_task_timeline(
+            task_ref,
+            {
+                "kind": "check.started",
+                "attempt_id": attempt_id,
+                "cmd": cmd,
+                "head": head[:12],
+                "msg": f"Check: {cmd}",
+            },
+        )
     while not cancel.is_set():
         current = next((a for a in db.list_attempts(task_ref.pk) if a["id"] == attempt_id), None)
         if current is None:
@@ -1088,8 +1147,23 @@ async def run_shell_check(
         if current["status"] != "running":
             result = shell_check_result(current, cmd=cmd, head=head)
             if current["status"] in ("done", "failed") and type(result.get("exit_code")) is int:
+                if watched_running:
+                    code = int(result["exit_code"])
+                    append_task_timeline(
+                        task_ref,
+                        {
+                            "kind": "check.finished",
+                            "attempt_id": attempt_id,
+                            "cmd": cmd,
+                            "head": head[:12],
+                            "exit_code": code,
+                            "ok": code == 0,
+                            "msg": f"Check {'passed' if code == 0 else f'failed (exit {code})'}: {cmd}",
+                        },
+                    )
                 return current
             break
+        watched_running = True
         if not current["worker_start_token"] or not db.pgid_matches(
             current["worker_pgid"], current["worker_pid"], current["worker_start_token"],
         ):
@@ -1185,7 +1259,13 @@ async def _drive(task_ref: TaskRef, request: dict[str, Any]) -> dict[str, Any]:
 
     orch.subscribe(log_event)
     return await orch.drive_task(
-        task_ref, cancel_event=cancel, grant_round=request["grant_round"], clear_blocker=request["clear_blocker"],
+        task_ref,
+        cancel_event=cancel,
+        grant_round=bool(request.get("grant_round")),
+        clear_blocker=bool(request.get("clear_blocker")),
+        prep=bool(request.get("prep")),
+        message=request.get("message"),
+        request_id=request.get("id"),
     )
 
 
@@ -1234,4 +1314,13 @@ def _main() -> None:
         step = read_run_status(task_ref).get("step") or load_state(task_ref)["stage"]
         failure = record_run_failure(task_ref, step, str(exc))
         result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
+        from runweld.engine.task_terminal import append_task_timeline, close_task_terminal
+
+        err_msg = str(failure.get("error") or exc)
+        append_task_timeline(
+            task_ref,
+            {"kind": "run.finished", "outcome": "failed", "stage": step, "state": "error", "msg": err_msg},
+        )
+        with suppress(Exception):
+            close_task_terminal(task_ref, hc_bin=request.get("hc_bin"), final_state="error", final_msg=err_msg)
     _save_result(task_ref, request, result, pid=os.getpid())

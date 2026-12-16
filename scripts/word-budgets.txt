@@ -5,8 +5,10 @@
 
 resources/agents/implementer.md 482
 resources/agents/judge.md 100
+resources/agents/prototyper.md 100
 resources/agents/reporter.md 115
 resources/agents/reviewer.md 100
+resources/agents/scout.md 100
 resources/references/CODEX.md 400
 resources/references/SESSIONS.md 650
 resources/references/VOCABULARY.md 705

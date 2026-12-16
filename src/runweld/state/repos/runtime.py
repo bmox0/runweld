@@ -217,6 +217,7 @@ def finish_attempt(
     result_json: str | dict[str, Any] | list[Any] | None = None,
     result_head: str | None = None,
     recover_stopped: bool = False,
+    reject_unapplied: bool = False,
     db_file: Path | None = None,
 ) -> dict[str, Any] | None:
     now = ended_at or utc_now()
@@ -235,7 +236,13 @@ def finish_attempt(
             if status == "done" and (not isinstance(result_json, dict) or not result_json or not result_head):
                 raise RunweldError("unvalidated-attempt", f"attempt {attempt_id} needs a validated result and revision")
             if cur_row["status"] != "running" and not (
-                recover_stopped and status == "done" and can_recover_stopped_result(cur_row)
+                (recover_stopped and status == "done" and can_recover_stopped_result(cur_row))
+                or (
+                    reject_unapplied
+                    and status == "failed"
+                    and cur_row["status"] == "done"
+                    and not cur_row["applied_at"]
+                )
             ):
                 raise RunweldError("attempt-not-running", f"attempt {attempt_id} is already {cur_row['status']}")
         conn.execute(
@@ -527,7 +534,7 @@ def list_live_running_task_uids(*, db_file: Path | None = None) -> list[str]:
 
 
 def list_live_session_task_uids(*, db_file: Path | None = None) -> list[str]:
-    """Return task UIDs (`factory/slug:task_id`) with a live interactive planner/manager/handoff attempt."""
+    """Return task UIDs (`factory/slug:task_id`) with a live interactive planner/handoff attempt."""
     uids: list[str] = []
     seen: set[str] = set()
     with readonly(db_file) as conn:
@@ -538,7 +545,7 @@ def list_live_session_task_uids(*, db_file: Path | None = None) -> list[str]:
             JOIN tasks t ON t.pk = a.task_pk
             JOIN projects p ON p.id = t.project_id
             WHERE a.status = 'running'
-              AND (a.subkey = 'manager' OR a.subkey LIKE 'session-%' OR a.subkey LIKE 'handoff-%')
+              AND (a.subkey LIKE 'session-%' OR a.subkey LIKE 'handoff-%')
             """
         ).fetchall()
         for row in rows:

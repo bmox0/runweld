@@ -165,8 +165,8 @@ class AttemptMixin:
         system_prompt: str = "",
         read_only: bool = False,
         full_access: bool | None = None,
+        extra_add_dirs: list[str] | None = None,
         cycle_id: int = 1,
-        is_initial_review: bool | None = None,
         resume_session: str | None = None,
         cancel_event: asyncio.Event | None = None,
         result_assignment: dict[str, Any],
@@ -187,7 +187,7 @@ class AttemptMixin:
             )
         else:
             run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, st)
-            ec = resolve_role_executor(run_cfg, role, cycle_id=cycle_id, is_initial_review=is_initial_review)
+            ec = resolve_role_executor(run_cfg, role)
             provider = str(ec.get("provider") or "")
             model = str(ec.get("model") or "")
             effort = str(ec.get("effort") or "")
@@ -208,6 +208,8 @@ class AttemptMixin:
                 )
 
             add_dirs = [str(task_ref.task_dir)]
+            if extra_add_dirs:
+                add_dirs.extend(str(d) for d in extra_add_dirs if d)
             if task_ref.project.factory.root.is_dir():
                 add_dirs.append(str(task_ref.project.factory.root))
             if not read_only:
@@ -261,6 +263,27 @@ class AttemptMixin:
         self._emit(
             "attempt.started",
             {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "attempt": attempt},
+        )
+        from runweld.engine.task_terminal import append_task_timeline
+        from runweld.engine.terminal_ui import format_worker_title
+
+        worker_title = format_worker_title(
+            role, subkey, str(attempt.get("model") or ""), str(attempt.get("effort") or ""),
+        )
+        append_task_timeline(
+            task_ref,
+            {
+                "kind": "worker.started",
+                "attempt_id": attempt["id"],
+                "stage": stage,
+                "role": role,
+                "subkey": subkey,
+                "provider": attempt["provider"],
+                "model": attempt.get("model") or "",
+                "effort": attempt.get("effort") or "",
+                "title": worker_title,
+                "msg": f"Running {worker_title}",
+            },
         )
 
         log_handle = log_path.open("a", encoding="utf-8")
@@ -332,11 +355,14 @@ class AttemptMixin:
         result: dict[str, Any] | None = None,
         output_head: str | None = None,
         recover_stopped: bool = False,
+        reject_unapplied: bool = False,
     ) -> dict[str, Any]:
         text = next((result[k] for k in ("summary", "settled", "became", "reply")
                      if result and isinstance(result.get(k), str) and result[k]), res.text)
-        summary = text.splitlines()[0][:180] if text else ""
+        full_summary = text.splitlines()[0] if text else ""
+        summary = full_summary[:180]
         if result and result.get("status") == "blocked":
+            full_summary = f"blocked ({result.get('reason') or 'question'}): {str(result.get('question') or '')}"
             summary = f"blocked ({result.get('reason') or 'question'}): {str(result.get('question') or '')[:140]}"
         finished = db.finish_attempt(
             attempt["id"],
@@ -350,12 +376,29 @@ class AttemptMixin:
             result_json=result,
             result_head=output_head,
             recover_stopped=recover_stopped,
+            reject_unapplied=reject_unapplied,
         )
         if finished is None:
             raise recovery_error(attempt, "the reservation disappeared before completion")
         self._emit(
             "attempt.finished",
             {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "attempt": finished},
+        )
+        from runweld.engine.task_terminal import append_task_timeline
+
+        append_task_timeline(
+            task_ref,
+            {
+                "kind": "worker.finished",
+                "attempt_id": finished["id"],
+                "stage": finished.get("stage") or "",
+                "role": finished.get("role") or "",
+                "subkey": finished.get("subkey") or "",
+                "status": status,
+                "summary": full_summary,
+                "error": res.error or "",
+                "msg": f"{finished.get('subkey') or finished.get('role') or 'worker'} {status}",
+            },
         )
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
         return finished
@@ -376,27 +419,80 @@ class AttemptMixin:
     def _recover_planner_drafts(
         self, task_ref: TaskRef, st: dict[str, Any], attempts: list[dict[str, Any]],
     ) -> None:
+        from runweld.core.structured import validate_prototyper, validate_scout
+        from runweld.engine.worker import saved_worker_result
+
         for item in attempts:
             stage = item["stage"]
-            if (stage not in ("spec", "plan") or item["role"] != "planner" or item["status"] != "running"
-                    or not item["assignment_json"] or db.attempt_process_alive(item)):
+            role = item["role"]
+            if (
+                stage not in ("clarify", "prototype", "spec", "plan")
+                or role not in ("planner", "scout", "prototyper")
+                or item.get("applied_at")
+                or not item["assignment_json"]
+            ):
                 continue
             meta = attempt_assignment(item)
-            if meta["schema"] != "planner_turn":
+            schema = meta["schema"]
+            if schema not in ("planner_turn", "scout", "prototyper"):
                 continue
-            from runweld.engine.worker import saved_worker_result
 
-            saved = saved_worker_result(task_ref, item, task_worktree_path(task_ref, st))
-            if not saved:
-                continue
-            res, head = saved
-            if not res.ok or head != meta["before_head"]:
-                continue
-            try:
-                check_result_revision(task_ref, item, head)
-            except RunweldError as exc:
-                self._reject_revision(
-                    task_ref, item, res, head, exc, lambda data, raw: validate_planner_turn(data, stage=stage, raw_text=raw),
+            if schema == "planner_turn":
+                validator = lambda data, raw, _s=stage: validate_planner_turn(data, stage=_s, raw_text=raw)
+            elif schema == "scout":
+                validator = lambda data, raw: validate_scout(data, raw_text=raw)
+            else:
+                validator = lambda data, raw: validate_prototyper(data, raw_text=raw)
+
+            def _scope_superseded(meta_obj: dict[str, Any], att_item: dict[str, Any]) -> RunweldError | None:
+                try:
+                    current_scope = assignment_scope(task_ref, st, meta_obj["schema"], meta_obj["subkey"])
+                except RunweldError as exc:
+                    return exc
+                if current_scope != meta_obj["scope"]:
+                    return recovery_error(att_item, "the assignment or its approved inputs changed")
+                return None
+
+            if item["status"] == "running":
+                if db.attempt_process_alive(item):
+                    continue
+                scope_err = _scope_superseded(meta, item)
+                if scope_err is None:
+                    # Scope is unchanged (still in same prep stage/inputs): do NOT auto-fail even if HEAD moved,
+                    # so normal inspection/revision checks protect unverified branch mutations.
+                    continue
+                saved = saved_worker_result(task_ref, item, task_worktree_path(task_ref, st))
+                if saved:
+                    res, head = saved
+                    if res.ok and head == meta["before_head"]:
+                        self._reject_revision(task_ref, item, res, head, scope_err, validator)
+                        continue
+                self._finish_agent_attempt(
+                    task_ref,
+                    item,
+                    RunResult(ok=False, error=scope_err.message),
+                    status="failed",
+                    result={"application_error": scope_err.message},
+                    output_head=meta["before_head"],
+                )
+            elif item["status"] == "done":
+                scope_err = _scope_superseded(meta, item)
+                if scope_err is None:
+                    continue
+                try:
+                    existing_res = json.loads(item.get("result_json") or "{}")
+                except ValueError:
+                    existing_res = {}
+                if not isinstance(existing_res, dict):
+                    existing_res = {}
+                self._finish_agent_attempt(
+                    task_ref,
+                    item,
+                    RunResult(ok=False, session_id=item.get("session_id") or "", error=scope_err.message),
+                    status="failed",
+                    result={**existing_res, "application_error": scope_err.message},
+                    output_head=item.get("result_head") or "",
+                    reject_unapplied=True,
                 )
 
     async def _run_structured_attempt(
@@ -413,8 +509,8 @@ class AttemptMixin:
         brief_path: Path | None = None,
         read_only: bool = False,
         full_access: bool | None = None,
+        extra_add_dirs: list[str] | None = None,
         cycle_id: int = 1,
-        is_initial_review: bool | None = None,
         resume_session: str | None = None,
         cancel_event: asyncio.Event | None = None,
         max_repairs: int = 1,
@@ -446,7 +542,7 @@ class AttemptMixin:
             if item["status"] not in ("done", "running"):
                 continue
             meta = attempt_assignment(item)
-            if schema_kind != "implementer_phase" or meta["schema"] != "implementer_phase":
+            if not (schema_kind in ("implementer_phase", "scout") and meta["schema"] == schema_kind):
                 raise recovery_error(item, "the pending attempt belongs to a different workflow step")
 
         if schema_kind != "lander":
@@ -507,8 +603,8 @@ class AttemptMixin:
                     prompt=current_prompt,
                     read_only=read_only,
                     full_access=full_access,
+                    extra_add_dirs=extra_add_dirs,
                     cycle_id=cycle_id,
-                    is_initial_review=is_initial_review,
                     resume_session=resume_sid,
                     cancel_event=cancel_event,
                     result_assignment={
@@ -583,8 +679,12 @@ class AttemptMixin:
                         self._last_errors[task_ref.full_id] = err_msg
                         return attempt, failed_res, None
                 else:
-                    if schema_kind == "planner_turn" and stage in ("spec", "plan"):
-                        parsed["_draft_artifacts"] = planner_artifacts(task_ref, stage)
+                    if schema_kind == "planner_turn" and stage in ("clarify", "prototype", "spec", "plan"):
+                        arts = planner_artifacts(task_ref, stage)
+                        if stage in ("spec", "plan") or any(
+                            arts.get(k) is not None for k in ("spec.md", "plan.md", "summary.md")
+                        ):
+                            parsed["_draft_artifacts"] = arts
                     saved = self._finish_agent_attempt(
                         task_ref, attempt, res, status="done", result=parsed,
                         output_head=output_head, recover_stopped=recover_stopped,
@@ -646,6 +746,19 @@ class AttemptMixin:
         self._emit(
             "task.blocked",
             {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "blocker": blocker},
+        )
+        from runweld.engine.task_terminal import append_task_timeline
+
+        append_task_timeline(
+            task_ref,
+            {
+                "kind": "task.blocked",
+                "stage": stage,
+                "subkey": subkey,
+                "reason": blocker["reason"],
+                "msg": str(blocker["question"] or blocker["reason"]),
+                "osc_kind": "question",
+            },
         )
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
         return blocker

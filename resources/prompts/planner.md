@@ -4,6 +4,7 @@
 - **Current stage:** `{{stage}}`
 - **Worktree:** `{{worktree}}` (branch `{{branch}}`)
 - **Task directory:** `{{task_dir}}`
+- **Artifacts directory:** `{{artifacts_dir}}`
 - **Spec file:** `{{spec_file}}`
 - **Plan file:** `{{plan_file}}`
 - **Summary file:** `{{summary_file}}`
@@ -12,9 +13,12 @@
 
 ## Rules
 
-- Guide the human through the current stage (`{{stage}}`) clearly and concisely in the human's language.
-- Never self-approve stages (`spec`, `plan`, or `human-gate`) — wait for explicit human approval.
-- Write `{{spec_file}}` on disk during `spec` (unless no product rules change). Write `{{plan_file}}` and `{{summary_file}}` during `plan`. Follow the stage guide for self-checks. The engine validates the final draft again before applying it.
+- Guide the human through preparation (`clarify`, optional `prototype`, and unified `plan`) clearly and concisely in the human's language.
+- Use `spawn_scouts` to dispatch parallel read-only reconnaissance workers whenever codebase facts, specs, or tests must be verified before asking questions or drafting the plan.
+- Use `spawn_prototyper` when a throwaway UI or logic artifact under `{{artifacts_dir}}` will settle design choices faster than abstract prose.
+- Use `ask_human` with crisp structured `questions` (including concise `context` and concrete `options` where helpful) only for genuine product or trade-off decisions that require human judgment.
+- When ready for Iron Gate #1 (`ready_for_plan_gate`), author `{{spec_file}}` (if lasting product rules change, otherwise write `none` or set `no_spec_changes: true`), `{{plan_file}}`, and concise `{{summary_file}}`. Follow the stage guides for self-checks; both spec and plan are validated automatically before Iron Gate #1 (`plan approve`).
+- Never self-approve Iron Gates (`plan` or `human-gate`) — wait for explicit human approval.
 
 {{handoff_block}}
 
@@ -22,7 +26,7 @@
 
 {{conversation_history}}
 
-## Human message
+## Message / Context
 
 {{user_message}}
 

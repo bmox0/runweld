@@ -29,8 +29,10 @@ STATUS_LABELS: dict[str, str] = {
 }
 
 _STEP_PROGRESS = {
+    "clarify": {"clarify.start", "clarify.save", "clarify.bug.start", "clarify.bug.save", "prototype.save"},
+    "prototype": {"prototype.start", "prototype.save"},
     "spec": {"spec.start", "spec.check"},
-    "plan": {"plan.start", "plan.compile"},
+    "plan": {"plan.start", "plan.compile", "plan.migrate", "plan.import", "spec.start", "spec.check", "prototype.save"},
     "build": {"build.start", "build.phase.start", "build.phase.report", "build.phase.done",
               "build.grant", "build.decision", "build.blocked", "build.round.report"},
     "review": {"review.checks.record", "review.finding", "review.complete", "review.verify.result",
@@ -139,7 +141,7 @@ def pending_run_inspection(
             continue
         if attempt.get("assignment_json") or attempt["subkey"].startswith("check-v11-"):
             continue
-        if attempt["role"] not in ("planner", "implementer", "reviewer", "verifier", "judge", "lander", "checks"):
+        if attempt["role"] not in ("scout", "planner", "prototyper", "implementer", "reviewer", "verifier", "judge", "lander", "checks"):
             continue
         dead_running = attempt["status"] == "running" and not db.attempt_process_alive(attempt)
         interrupted = attempt["status"] == "stopped" and attempt.get("error") in ("previous run exited", "previous process exited")

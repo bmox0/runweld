@@ -13,14 +13,20 @@ from runweld.runners.base import RunRequest
 from runweld.state import db
 
 
-def _scope_key(stage: str, assignment: str) -> str:
-    if stage == "build":
-        if re.fullmatch(r"phase-[1-9][0-9]*", assignment):
-            return assignment
-        if re.fullmatch(r"round-[1-9][0-9]*", assignment):
+_PLANNER_PREP_STAGES = frozenset({"clarify", "prototype", "plan", "spec"})
+
+
+def _scope_key(stage: str, assignment: str, role: str = "implementer") -> str:
+    if role == "planner" and stage in _PLANNER_PREP_STAGES:
+        return "planner"
+    if role == "implementer":
+        if stage == "build":
+            if re.fullmatch(r"phase-[1-9][0-9]*", assignment):
+                return assignment
+            if re.fullmatch(r"round-[1-9][0-9]*", assignment):
+                return "fixer"
+        if stage == "review" and re.fullmatch(r"fix-c[1-9][0-9]*-[1-9][0-9]*", assignment):
             return "fixer"
-    if stage == "review" and re.fullmatch(r"fix-c[1-9][0-9]*-[1-9][0-9]*", assignment):
-        return "fixer"
     return ""
 
 
@@ -29,13 +35,13 @@ def session_record(
 ) -> tuple[dict[str, Any], str, int]:
     repair = re.fullmatch(r"(.+)-repair-([1-9][0-9]*)", subkey)
     assignment = repair[1] if repair else subkey
-    scope = _scope_key(stage, assignment) if role == "implementer" and not req.read_only else ""
+    scope = _scope_key(stage, assignment, role) if role in ("implementer", "planner") and not req.read_only else ""
     phase = {}
     if scope.startswith("phase-"):
         phase = next((p for p in (st.get("plan") or {}).get("phases", []) if f"phase-{p['n']}" == scope), {})
         if not phase:
             scope = ""
-    permissions = sha256_json({
+    perm_payload: dict[str, Any] = {
         "binary": str(Path(binary).resolve()),
         "cwd": str(req.cwd.resolve()),
         "branch": st.get("branch"),
@@ -45,7 +51,16 @@ def session_record(
         "add_dirs": sorted(req.add_dirs),
         "territory": sorted(phase.get("territory") or []),
         "system_prompt": req.system_prompt,
-    })
+    }
+    if scope == "planner":
+        ps = st.get("planner_session") if isinstance(st.get("planner_session"), dict) else {}
+        plan_approved = (st.get("plan") or {}).get("approved")
+        perm_payload["planner_epoch"] = {
+            "handoff_count": int(ps.get("handoff_count") or 0),
+            "reset_count": int(ps.get("reset_count") or 0),
+            "plan_approved_at": plan_approved.get("at") if isinstance(plan_approved, dict) else None,
+        }
+    permissions = sha256_json(perm_payload)
     record = {"scope": scope, "permissions": permissions, "grants": sorted(phase.get("grants") or [])}
     return record, assignment, int(repair[2]) if repair else 0
 
@@ -90,8 +105,16 @@ def prior_session(
         return None
     scope = record["scope"]
     if repair:
-        brief_name = assignment if scope else ""
-        if role == "reviewer":
+        brief_name = assignment if (scope and role != "planner") else ""
+        if role == "planner":
+            if (task_ref.task_dir / "briefs" / f"brief-{assignment}.md").is_file():
+                brief_name = f"brief-{assignment}"
+            elif (task_ref.task_dir / "briefs" / f"{assignment}.md").is_file():
+                brief_name = assignment
+        elif role in {"scout", "prototyper"}:
+            if (task_ref.task_dir / "briefs" / f"brief-{assignment}.md").is_file():
+                brief_name = f"brief-{assignment}"
+        elif role == "reviewer":
             brief_name = f"reviewer-{assignment.removeprefix('review-')}"
         elif role in {"judge", "verifier", "lander"}:
             prefix = {"judge": "judge", "verifier": "verify", "lander": "land"}[role]
@@ -119,7 +142,7 @@ def prior_session(
                 continue
             if attempt["subkey"] != previous_key:
                 return None
-        elif _scope_key(attempt["stage"], attempt_assignment) != scope:
+        elif _scope_key(attempt["stage"], attempt_assignment, attempt["role"]) != scope:
             continue
 
         # A newer attempt in this scope supersedes older context even if it failed.

@@ -19,7 +19,7 @@ from runweld.state.store import load_state, read_direct_bytes, task_worktree_pat
 
 DOCUMENTS = {
     "run.toml": "plan",
-    "spec.md": "spec",
+    "spec.md": "plan",
     "summary.md": "plan",
     "plan.md": "plan",
     "guide.md": "human-gate",
@@ -37,7 +37,18 @@ IMAGE_TYPES = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
-BRIEF_STAGES = {"reviewer": "review", "verify": "review", "fix": "review", "judge": "judge", "land": "judge", "round": "rounds"}
+BRIEF_STAGES = {
+    "scout": "plan",
+    "brief": "plan",
+    "prep": "plan",
+    "prototyper": "prototype",
+    "reviewer": "review",
+    "verify": "review",
+    "fix": "review",
+    "judge": "judge",
+    "land": "judge",
+    "round": "rounds",
+}
 EVIDENCE_STAGES = (*STAGES, "rounds")
 OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
 

@@ -108,5 +108,42 @@ with tempfile.TemporaryDirectory(prefix="runweld-sessions-test-") as tmp:
     attempt("phase-2", None, output="different-model", provider="opencode", model="model-b")
     attempt("phase-2", None, output="different-effort", provider="opencode", model="model-b", effort="low")
 
+    # build#session-scope — hot Planner session across clarify -> scout -> prototype -> plan;
+    # scouts & prototyper stay strictly cold; handoff & plan approve invalidate Planner session!
+    prep_ref, prep_state = task("planner-hot-test")
+    attempt("prep-clarify-1", None, stage="clarify", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-1")
+    # Scouts and prototyper are strictly cold even in preparation stages
+    attempt("scout-1-auth", None, stage="clarify", role="scout", task_ref=prep_ref, st=prep_state, output="scout-sid-1", read_only=True)
+    attempt("prototyper-1", None, stage="prototype", role="prototyper", task_ref=prep_ref, st=prep_state, output="proto-sid-1")
+    # Planner resumes across clarify -> prototype -> plan (ignoring cold scout/prototyper attempts)
+    attempt("prep-clarify-2", "plan-sid-1", stage="clarify", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-1")
+    attempt("prep-prototype-3", "plan-sid-1", stage="prototype", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-1")
+    attempt("prep-plan-4", "plan-sid-1", stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-1")
+    # Provider/model/effort changes invalidate hot Planner session
+    attempt("prep-plan-5", None, stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-2", model="model-b")
+    attempt("prep-plan-6", "plan-sid-2", stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-2", model="model-b")
+    # Explicit handoff resets planner_session (handoff_count increments) -> invalidates hot session
+    run_cli(["handoff", "planner-hot-test", "--summary", "Checkpoint"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    _, prep_state = db.get_task(project.id, "planner-hot-test")
+    attempt("prep-plan-7", None, stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-3", model="model-b")
+    attempt("prep-plan-8", "plan-sid-3", stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-3", model="model-b")
+    # plan approve clears planner_session and invalidates hot Planner session
+    run_cli(["clarify", "skip", "planner-hot-test", "--by", "Tester", "--words", "skip"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    run_cli(["prototype", "skip", "planner-hot-test", "--by", "Tester", "--words", "skip"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    run_cli(["plan", "start", "planner-hot-test"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    (prep_ref.task_dir / "plan.md").write_text(
+        "# Hot Session Plan\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/a.py\nWaits: none\n\n## Done\n\n1. Works — you check\n",
+        encoding="utf-8",
+    )
+    (prep_ref.task_dir / "summary.md").write_text("One phase plan.\n", encoding="utf-8")
+    run_cli(["plan", "compile", "planner-hot-test"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    import json as _json
+    rev = _json.loads(run_cli(["plan", "review", "planner-hot-test", "--json"], cwd=prep_ref.worktree, state_dir=state_dir, check=True).stdout)["revision"]
+    run_cli(["plan", "approve", "planner-hot-test", "--revision", rev, "--by", "Tester", "--words", "go"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    _, prep_state = db.get_task(project.id, "planner-hot-test")
+    assert prep_state["planner_session"]["session_id"] == "", prep_state["planner_session"]
+    attempt("prep-plan-9", None, stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-4", model="model-b")
+    attempt("prep-build-1", None, stage="build", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-5", model="model-b")
+
 print("ok")
 PY

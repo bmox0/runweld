@@ -19,20 +19,23 @@
 and `resources/workflow/browser-test/tab.mjs` run directly from a shell. A single Runweld daemon per
 `RUNWELD_STATE_DIR` coordinates foreground and detached requests. Use
 `runweld daemon status` to check it and `runweld stop [TASK_ID]` to stop one
-task. Stopping the daemon leaves live `hc` workers running. `runweld ui` starts
-a loopback-only (`127.0.0.1`) read-only observatory dashboard server.
+task. Stopping the daemon leaves live `hc` workers running. `runweld run [TASK_ID] --prep`
+or `--message TEXT` drives reactive preparation (hot `planner`, parallel read-only `scout`
+workers, optional `prototyper`), and `runweld plan import` enters Iron Gate #1 directly.
+`runweld ui` starts a loopback-only (`127.0.0.1`) read-only observatory dashboard server.
 
 ## Executors
 
-Configure primary and secondary defaults in `factory.toml` (or via named profiles
-with `runweld profile add|use`) and optional project or role overrides in
-`project.toml` or `<task>/run.toml`. Planning, the initial review in cycle 1
-(including a small gate) and every judge use primary by default. Prototyping,
-implementation, E2E verification, fixes, rounds, landing, manager turns,
-rechecks, subsequent review cycles and final reporting (`reporter`) use secondary unless overridden by role. Provider and model names are
-opaque identifiers and effort is optional. Read resolved executors from
-`runweld task executors [TASK_ID]`. Apply the selected settings explicitly to
-each dispatch. [SESSIONS.md](resources/references/SESSIONS.md) holds the shared handoff and
+Configure `[executors.default]` in `factory.toml` (or via named profiles with
+`runweld profile add|use`) and optional project or per-role overrides
+(`[executors.<role>]`) in `project.toml` or `<task>/run.toml`. The 9 named
+agent roles are `scout`, `planner`, `prototyper`, `implementer`, `reviewer`,
+`verifier`, `judge`, `lander`, and `reporter`. Every role inherits
+`[executors.default]` unless overridden explicitly (or all 9 roles are defined
+explicitly). Provider and model names are opaque identifiers and effort is
+optional. Read resolved executors from `runweld task executors [TASK_ID]`.
+Apply the selected settings explicitly to each dispatch.
+[SESSIONS.md](resources/references/SESSIONS.md) holds the shared handoff and
 acceptance rules.
 
 ## Project documents

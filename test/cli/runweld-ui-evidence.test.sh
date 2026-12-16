@@ -218,7 +218,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert legacy_proto["name"] == "legacy.html"
         assert json.loads(fetch(legacy_proto["id"], "legacy")[2])["text"] == "<p>Legacy prototype</p>"
 
-        assert {i["name"] for i in evidence["plan"]} == {"run.toml", "plan.md", "summary.md"}
+        assert {i["name"] for i in evidence["plan"]} == {"run.toml", "spec.md", "plan.md", "summary.md"}
         build = {i["name"]: i for i in evidence["build"]}
         assert build["phase-1.md"]["available"] is True
         assert build["phase-2.md"]["available"] is False
@@ -236,7 +236,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert fetch(missing_capture, view="image")[0] == 404
         code, headers, body = fetch(capture["id"], view="image")
         assert code == 200 and headers.get_content_type() == "image/png" and body == image
-        spec = next(i for i in evidence["spec"] if i["name"] == "spec.md")
+        spec = next(i for i in evidence["plan"] if i["name"] == "spec.md")
         assert json.loads(fetch(spec["id"])[2])["text"] == "# 原文\r\n\r\nTexte inchangé.\r\n"
         code, _, body = fetch(build["phase-2.md"]["id"])
         assert code == 404 and "unavailable" in json.loads(body)["message"].lower()

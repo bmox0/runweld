@@ -18,7 +18,7 @@ from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.dispatch import run_workflow_commands
 
 
-_ASSESSED_SCHEMAS = {"reviewer", "verifier", "judge", "planner_turn"}
+_ASSESSED_SCHEMAS = {"reviewer", "verifier", "judge", "planner_turn", "scout", "prototyper"}
 
 
 def _file_digest(path: Path) -> str | None:
@@ -26,7 +26,12 @@ def _file_digest(path: Path) -> str | None:
 
 
 def planner_artifacts(task_ref: TaskRef, stage: str) -> dict[str, str | None]:
-    names = {"spec": ("spec.md",), "plan": ("plan.md", "summary.md", "run.toml")}.get(stage, ())
+    names = {
+        "clarify": ("spec.md", "plan.md", "summary.md", "run.toml"),
+        "prototype": ("spec.md", "plan.md", "summary.md", "run.toml"),
+        "spec": ("spec.md",),
+        "plan": ("spec.md", "plan.md", "summary.md", "run.toml"),
+    }.get(stage, ())
     return {name: _file_digest(task_ref.task_dir / name) for name in names}
 
 
@@ -67,12 +72,14 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
     elif schema == "lander":
         inputs.extend([cycle.get("id"), judge["verdicts"], judge["land"]["backups"], st["decisions"]])
     elif schema == "planner_turn":
-        # Self-checks persist the current draft before the planner returns.
+        # Self-checks persist the current spec/plan draft before the planner returns.
         inputs.extend([st["goal"], st["discovery"]])
-        if st["stage"] != "spec":
+        if st["stage"] not in ("spec", "plan"):
             inputs.append(spec)
         if st["stage"] != "plan":
             inputs.append(plan)
+    elif schema in {"scout", "prototyper"}:
+        inputs.extend([st["goal"], st["discovery"], plan.get("compiled_digest"), subkey])
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

@@ -35,12 +35,23 @@ def _sanitize_guide_markdown(text: str) -> str:
 def _normalize_planner_session(st: dict[str, Any]) -> dict[str, Any]:
     raw = st.get("planner_session")
     if not isinstance(raw, dict):
-        return {"stage": None, "session_id": "", "handoff_cursor_msg_id": 0, "handoff_count": 0}
+        return {
+            "stage": None,
+            "session_id": "",
+            "handoff_cursor_msg_id": 0,
+            "handoff_count": 0,
+            "reset_count": 0,
+            "last_message_request_id": "",
+            "last_completed_request_id": "",
+        }
     return {
         "stage": raw.get("stage"),
         "session_id": str(raw.get("session_id") or ""),
         "handoff_cursor_msg_id": int(raw.get("handoff_cursor_msg_id") or 0),
         "handoff_count": int(raw.get("handoff_count") or 0),
+        "reset_count": int(raw.get("reset_count") or 0),
+        "last_message_request_id": str(raw.get("last_message_request_id") or ""),
+        "last_completed_request_id": str(raw.get("last_completed_request_id") or ""),
     }
 
 
@@ -245,8 +256,6 @@ def render_durable_handoff_markdown(
     plan_desc = f"status=`{pl.get('status') or 'pending'}`"
     if pl.get("title"):
         plan_desc += f", title={pl['title']!r}"
-    if pl.get("gate_level"):
-        plan_desc += f", gate=`{pl['gate_level']}`"
     if (tdir / "plan.md").is_file():
         plan_desc += ", `plan.md` present"
     if (tdir / "summary.md").is_file():

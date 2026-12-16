@@ -36,7 +36,12 @@ from runweld.engine.stages.build import (
     _is_test_only_path,
     _validate_auto_grant_paths,
 )
-from runweld.engine.stages.drafting import AUTO_PLAN_PROMPT, AUTO_SPEC_PROMPT
+from runweld.engine.stages.drafting import (
+    AUTO_PLAN_PROMPT,
+    AUTO_PREP_PROMPT,
+    MAX_PROTOTYPE_SPAWNS_PER_TURN,
+    MAX_SCOUT_ROUNDS_PER_TURN,
+)
 from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
 from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
@@ -48,10 +53,12 @@ from runweld.workflow.spec_plan import compute_live_plan_revision
 BusListener = Callable[[dict[str, Any]], None]
 
 __all__ = [
-    "AUTO_SPEC_PROMPT",
     "AUTO_PLAN_PROMPT",
+    "AUTO_PREP_PROMPT",
     "MAX_AUTO_GRANTS_PER_PHASE",
     "MAX_AUTO_GRANT_PATHS_PER_PHASE",
+    "MAX_PROTOTYPE_SPAWNS_PER_TURN",
+    "MAX_SCOUT_ROUNDS_PER_TURN",
     "BusListener",
     "StructuredValidator",
     "PostCheckFn",
@@ -166,16 +173,20 @@ class TaskOrchestrator(
         cancel_event: asyncio.Event | None = None,
         grant_round: bool = False,
         clear_blocker: bool = False,
+        prep: bool = False,
+        message: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """Drive a task autonomously across the full lifecycle until the next human gate, stop, or completion.
 
         Handles:
-        - `clarify` / `prototype` -> native-agent discovery (never spawns an LLM; immediately returns routed waiting_human)
-        - `spec` (pending/unchecked) -> draft & check spec.md -> pause for human approval
-        - `plan` (pending/uncompiled) -> draft & compile plan.md + summary.md -> pause for human approval
-        - `build` -> `review` -> `judge` -> `land` -> pause at `human-gate` (or judge question / blocker)
+        - `clarify` / `prototype` (plain `run`) -> returns routed waiting_human without spawning an LLM
+        - `clarify` / `prototype` (with `prep=True` or `message`) -> reactive hot Planner + Scouts + Prototyper loop
+        - `plan` (pending/uncompiled or with `message`) -> reactive hot Planner drafting -> pause at Iron Gate #1
+        - `build` -> `review` -> `judge` -> `land` -> pause at Iron Gate #2 (`human-gate`, or judge question / blocker)
         """
         from runweld.engine.status import (
+            _redact,
             acknowledged_legacy_attempt_ids,
             inspection_command,
             pending_run_inspection,
@@ -187,6 +198,7 @@ class TaskOrchestrator(
             write_run_status,
         )
         from runweld.engine.supervisor import has_unresolved_hc_worker, require_hc
+        from runweld.engine.task_terminal import append_task_timeline, close_task_terminal
         from runweld.engine.worker import worker_result_path
 
         uid = task_ref.full_id
@@ -195,8 +207,20 @@ class TaskOrchestrator(
         if existing is not None and existing is not current and not existing.done():
             return {"ok": False, "outcome": "already_running", "task_uid": uid}
 
+        prep_message = message.strip() if isinstance(message, str) and message.strip() else None
+        prep_requested = bool(prep or prep_message)
+        eff_request_id = (request_id or os.environ.get("RUNWELD_SUPERVISOR_REQUEST") or "").strip() or None
         st0 = load_state(task_ref)
-        if st0["status"] == "active" and st0["stage"] in ("spec", "plan", "build", "review", "judge"):
+        if st0["status"] == "active" and prep_requested and st0["stage"] not in ("clarify", "prototype", "plan", "spec"):
+            raise RunweldError(
+                "invalid-prep-stage",
+                f"--prep/--message is only valid during preparation stages (current stage: `{st0['stage']}`)",
+                f"run `runweld run {task_ref.task_id}` without --prep/--message or inspect `runweld next {task_ref.task_id}`",
+            )
+        if st0["status"] == "active" and (
+            st0["stage"] in ("spec", "plan", "build", "review", "judge")
+            or (st0["stage"] in ("clarify", "prototype") and prep_requested)
+        ):
             require_hc(allow_autostart=not has_unresolved_hc_worker(task_ref))
         pending_clear = bool(clear_blocker)
         with db.transaction():
@@ -245,6 +269,7 @@ class TaskOrchestrator(
         self._cancels[uid] = cancel
         self._last_errors.pop(uid, None)
         self._emit("run.started", {"task_uid": uid, "task_id": task_ref.task_id})
+        append_task_timeline(task_ref, {"kind": "run.started", "stage": st0["stage"], "msg": f"Starting {st0['stage']}"})
         outcome = "waiting_human"
         error = ""
         last_turn: dict[str, Any] | None = None
@@ -273,6 +298,7 @@ class TaskOrchestrator(
                 write_run_status(task_ref, {
                     "outcome": "running", "step": label, "prior_attempt_id": last_attempt_id, **identity,
                 }, state=st)
+                append_task_timeline(task_ref, {"kind": "stage.changed", "stage": st["stage"], "step": label, "msg": f"Stage: {label}"})
 
         def pending_assignment() -> bool:
             stages = ("review", "judge") if stage == "review" else (stage,)
@@ -303,30 +329,41 @@ class TaskOrchestrator(
                     stage = st["stage"]
 
                     if stage in ("clarify", "prototype"):
-                        outcome = "waiting_human"
-                        break
-
-                    if stage == "spec":
-                        if self._spec_ready_for_human(task_ref, st) and not pending_assignment():
+                        if not prep_requested:
                             outcome = "waiting_human"
                             break
-                        start_step("spec draft", st)
-                        last_turn = await self._draft_stage_turn(task_ref, AUTO_SPEC_PROMPT, stage="spec", cancel_event=cancel)
+                        start_step(f"prep ({stage})", st)
+                        last_turn = await self._drive_prep_step(
+                            task_ref,
+                            user_text=prep_message,
+                            prep=bool(prep),
+                            request_id=eff_request_id,
+                            cancel_event=cancel,
+                        )
                         if last_turn.get("stopped") or cancel.is_set():
                             outcome = "stopped"
                         elif not last_turn.get("ok"):
                             outcome = "failed"
-                            error = str(last_turn.get("error") or "spec drafting failed")
+                            error = str(last_turn.get("error") or f"{stage} preparation failed")
                         else:
                             outcome = "waiting_human"
                         break
 
-                    if stage == "plan":
-                        if self._plan_ready_for_human(task_ref, st) and not pending_assignment():
+                    if stage in ("plan", "spec"):
+                        ps_now = self._planner_session(st)
+                        completed_req = bool(eff_request_id and ps_now.get("last_completed_request_id") == eff_request_id)
+                        if stage == "plan" and self._plan_ready_for_human(task_ref, st) and not pending_assignment() and (not prep_message or completed_req):
                             outcome = "waiting_human"
                             break
                         start_step("plan draft", st)
-                        last_turn = await self._draft_stage_turn(task_ref, AUTO_PLAN_PROMPT, stage="plan", cancel_event=cancel)
+                        last_turn = await self._drive_prep_step(
+                            task_ref,
+                            user_text=prep_message or AUTO_PLAN_PROMPT,
+                            prep=bool(prep),
+                            stage="plan",
+                            request_id=eff_request_id,
+                            cancel_event=cancel,
+                        )
                         if last_turn.get("stopped") or cancel.is_set():
                             outcome = "stopped"
                         elif not last_turn.get("ok"):
@@ -432,14 +469,18 @@ class TaskOrchestrator(
             if isinstance(page, dict):
                 revision, _drifted = compute_live_human_gate_page_revision(task_ref.task_dir, page)
 
+        redacted_actions = [
+            {**a, "summary": _redact(task_ref, str(a["summary"]))} if isinstance(a, dict) and a.get("summary") else a
+            for a in (routed.get("actions") or [])
+        ]
         result: dict[str, Any] = {
             "ok": outcome in ("waiting_human", "merged", "completed"),
             "outcome": outcome,
             "state": display["state"],
-            "reason": display["reason"],
+            "reason": _redact(task_ref, str(display["reason"] or "")),
             "checkpoint": display["checkpoint"],
-            "next_action": display["next_action"],
-            "actions": list(routed.get("actions") or []),
+            "next_action": _redact(task_ref, str(display["next_action"] or "")),
+            "actions": redacted_actions,
             "task_uid": uid,
             "task_id": task_ref.task_id,
             "stage": final_st["stage"],
@@ -451,12 +492,65 @@ class TaskOrchestrator(
             result["revision"] = revision
         if isinstance(last_turn, dict):
             if last_turn.get("reply"):
-                result["reply"] = last_turn["reply"]
+                result["reply"] = _redact(task_ref, str(last_turn["reply"]))
             if last_turn.get("questions"):
-                result["questions"] = last_turn["questions"]
+                result["questions"] = [_redact(task_ref, str(q)) for q in last_turn["questions"]]
+            if last_turn.get("question_items"):
+                redacted_qitems: list[dict[str, Any]] = []
+                for qi in last_turn["question_items"]:
+                    if isinstance(qi, dict):
+                        redacted_qitems.append({
+                            "question": _redact(task_ref, str(qi.get("question") or "")),
+                            "context": _redact(task_ref, str(qi["context"])) if qi.get("context") is not None else None,
+                            "options": [_redact(task_ref, str(o)) for o in (qi.get("options") or [])],
+                        })
+                result["question_items"] = redacted_qitems
+            if last_turn.get("scout_reports"):
+                redacted_scouts: list[dict[str, Any]] = []
+                for sr in last_turn["scout_reports"]:
+                    if isinstance(sr, dict):
+                        redacted_scouts.append({
+                            **sr,
+                            "focus": _redact(task_ref, str(sr.get("focus") or "")),
+                            "summary": _redact(task_ref, str(sr.get("summary") or "")),
+                            "findings": [_redact(task_ref, str(f)) for f in (sr.get("findings") or [])],
+                            "risks": [_redact(task_ref, str(r)) for r in (sr.get("risks") or [])],
+                        })
+                result["scout_reports"] = redacted_scouts
+            if last_turn.get("prototype_artifact"):
+                result["prototype_artifact"] = last_turn["prototype_artifact"]
             result["ready_for_approval"] = bool(last_turn.get("ready_for_approval"))
         self._emit("run.finished", result)
         self._emit("task.updated", {"task_uid": uid, "task_id": task_ref.task_id})
+        if outcome != "paused":
+            state_map = {
+                "merged": ("done", ""),
+                "completed": ("done", ""),
+                "waiting_human": ("blocked", "question"),
+                "failed": ("error", ""),
+                "stopped": ("idle", ""),
+            }
+            final_state, final_kind = state_map.get(outcome, ("idle", ""))
+            final_msg = str(result.get("error") or result.get("reason") or outcome)
+            append_task_timeline(
+                task_ref,
+                {
+                    "kind": "run.finished",
+                    "outcome": outcome,
+                    "stage": final_st["stage"],
+                    "state": final_state,
+                    "msg": final_msg,
+                },
+            )
+            try:
+                close_task_terminal(
+                    task_ref,
+                    final_state=final_state,
+                    final_msg=final_msg,
+                    final_kind=final_kind,
+                )
+            except Exception:
+                pass
         return result
 
     def start_background(self, task_ref: TaskRef) -> asyncio.Task[dict[str, Any]]:
