@@ -1,4 +1,4 @@
-"""Thin CLI adapter for Stage 7 (`judge`), Stage 8 (`human-gate`), and Stage 9 (`finish`)."""
+"""Thin CLI adapter for Stage 6 (`judge`), Stage 7 (`human-gate`), and Stage 8 (`finish`)."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ from runweld.workflow.judge import (
 )
 
 # ---------------------------------------------------------------------------
-# Stage 7: judge {brief|answer|verdict|land|guide}
+# Stage 6: judge {brief|answer|verdict|land|guide}
 # ---------------------------------------------------------------------------
 
 cmd_judge_guide = cli_handler(judge_guide)
@@ -110,7 +110,7 @@ cmd_judge_land_accept_diff = cli_handler(judge_land_accept_diff)
 cmd_judge_land_revert = cli_handler(judge_land_revert)
 
 # ---------------------------------------------------------------------------
-# Stage 8: human-gate {page {write|show}|note {add|edit|drop}|accept|guide}
+# Stage 7: human-gate {page {write|show}|note {add|edit|drop}|accept|guide}
 # ---------------------------------------------------------------------------
 
 cmd_human_gate_guide = cli_handler(human_gate_guide)
@@ -122,7 +122,7 @@ cmd_human_gate_note_drop = cli_handler(human_gate_note_drop)
 cmd_human_gate_accept = cli_handler(human_gate_accept)
 
 # ---------------------------------------------------------------------------
-# Stage 9: finish {apply|link|confirm|cleanup|report|guide}
+# Stage 8: finish {apply|link|confirm|cleanup|report|guide}
 # ---------------------------------------------------------------------------
 
 def _wake_report_if_pending(

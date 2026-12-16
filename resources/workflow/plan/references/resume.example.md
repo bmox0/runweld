@@ -13,7 +13,7 @@ names the action using it.
 
 ## Phases
 
-`1 → 2 ∥ 3 · normal`
+`1 → 2 ∥ 3`
 
 1. Store the user's overrides alongside settings; load and reset them without
    copying the default map.

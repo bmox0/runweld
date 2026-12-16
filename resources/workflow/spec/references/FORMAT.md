@@ -24,7 +24,7 @@ A rule is addressed as `area#rule`. Both `area` and `rule` use lowercase ASCII l
 
 ## The task draft (`<task>/spec.md`)
 
-Every task authors `<task>/spec.md` in Stage 3 (`spec`) before planning. It requires:
+Tasks with lasting product rule changes author `<task>/spec.md` during discovery or Stage 3 (`plan`) (omit it or write `none` when no rules change). When present and non-`none`, it requires:
 
 1. A `# Title` heading.
 2. A non-empty `## Why` section explaining why this change exists.
@@ -71,8 +71,7 @@ runweld spec list                         # List all product rules in docs/spec/
 runweld spec show <area#rule>             # Show one rule and its archive history
 runweld spec start [TASK_ID]              # Create <task>/spec.md draft
 runweld spec check [TASK_ID] [--base REV] # Validate <task>/spec.md against docs/spec/
-runweld spec approve [TASK_ID] --by "<Human>" --words "<approval>" [--none --reason "..."]
 runweld spec apply [TASK_ID]              # Apply approved spec.md to docs/spec/ (during review)
 ```
 
-`runweld spec check` validates structure, verifies `+` does not collide with existing rules, verifies `~`/`-` target existing rules, and records the verified digest. During `review`, `runweld review start` (or `runweld spec apply`) applies the approved delta to `docs/spec/`, updates `docs/spec/README.md`, archives modified/removed rules under `docs/spec/archive/`, and commits `docs/spec/` on the task branch.
+`runweld spec check` (and automatically `plan compile|review|approve`) validates structure, verifies `+` does not collide with existing rules, verifies `~`/`-` target existing rules, and records the verified digest. `runweld plan approve` (Iron Gate #1) atomically approves `<task>/spec.md` together with `<task>/plan.md`. During `review`, `runweld review start` (or `runweld spec apply`) applies the approved delta to `docs/spec/`, updates `docs/spec/README.md`, archives modified/removed rules under `docs/spec/archive/`, and commits `docs/spec/` on the task branch.

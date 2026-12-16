@@ -9,10 +9,10 @@ Every instruction document in Runweld lives in `resources/` (`workflow/`, `agent
 
 ## Layout and registration
 
-- **Stage guides** (`resources/workflow/<topic>/GUIDE.md`): registered in `STAGE_GUIDES` in `src/runweld/guides/loader.py`, displayed by `runweld <stage> guide`, `runweld next --details`, and injected into Stage 1–4 planner prompts.
+- **Stage guides** (`resources/workflow/<topic>/GUIDE.md`): registered in `STAGE_GUIDES` in `src/runweld/guides/loader.py`, displayed by `runweld <stage> guide`, `runweld next --details`, and injected into Stage 1–3 planner prompts.
 - **Topic guides** (`resources/workflow/<topic>/GUIDE.md` or `resources/references/*.md`): registered in `TOPIC_GUIDES` in `src/runweld/guides/loader.py`, displayed by `runweld help guide <topic>`.
 - **Role guides** (`resources/agents/<role>.md`): registered in `ROLE_GUIDES` in `src/runweld/guides/loader.py`, displayed by `runweld help role <role>` and injected into `resources/prompts/*.md` (`{{role_guide}}`).
-- **Prompt templates** (`resources/prompts/*.md`): rendered by `src/runweld/prompts.py` for autonomous IoC runners (`planner`, `handoff`, `manager`, `implementer-*`, `reviewer`, `verifier`, `judge`, `lander`).
+- **Prompt templates** (`resources/prompts/*.md`): rendered by `src/runweld/prompts.py` for autonomous IoC runners (`planner`, `handoff`, `implementer-*`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`).
 
 ## Frontmatter, links, and budgets
 

@@ -10,6 +10,6 @@ Use `runweld skills install` to refresh the agent guide and `runweld daemon stat
 2. Choose a factory with the human.
    - Clone with `runweld factory clone work git@github.com:org/work-factory.git`.
    - Register an existing clone with `runweld factory add <name> <path>`.
-   - Confirm executors via `runweld tools models <provider>`, then use `runweld factory init personal --primary-provider P --primary-model M --secondary-provider P2 --secondary-model M2`.
+   - Confirm executors via `runweld tools models <provider>`, then use `runweld factory init personal --provider P --model M [--planner-model M2] [--judge-model M2]`.
 3. Inside the checkout, use `runweld project link --factory <name>` for existing projects. Otherwise preview `runweld project onboard --factory <name> --check --json`, confirm settings, then onboard without `--check`.
 4. Check the factory's `AGENTS.md` link, add `knowledge.md` and lessons, and use `runweld project secrets --init` for machine-local credentials if needed. Run `runweld project validate --json`. Inspect `runweld project schema --json` and [worktree paths](../../../references/WORKFLOW-PATHS.md).

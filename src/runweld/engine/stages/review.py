@@ -1,4 +1,4 @@
-"""Review stage (Stage 6) orchestration: shell checks, reviewer, fix loop, and deferred verifier."""
+"""Review stage (Stage 5) orchestration: shell checks, reviewer, fix loop, and deferred verifier."""
 
 from __future__ import annotations
 
@@ -35,10 +35,10 @@ from runweld.workflow.review import (
 
 
 class ReviewStageMixin:
-    """Mixin for Stage 6 (`review`) orchestration."""
+    """Mixin for Stage 5 (`review`) orchestration."""
 
     async def _drive_review_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute one autonomous step in Stage 6 (`review`): fast checks + RO reviewer, fix loop, then deferred verifier."""
+        """Execute one autonomous step in Stage 5 (`review`): fast checks + RO reviewer, fix loop, then deferred verifier."""
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id
@@ -144,7 +144,7 @@ class ReviewStageMixin:
         else:
             reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
 
-        auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
+        auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]]
         if ev_owed and ev_owed.get("owed") == "verify":
             owed_case_ids = {int(c) for c in (ev_owed.get("cases") or []) if str(c).isdigit()}
             target_cases = [c for c in st["plan"]["done_cases"] if c["n"] in owed_case_ids] if owed_case_ids else auto_cases
@@ -170,16 +170,13 @@ class ReviewStageMixin:
             )
 
         if not reviewed:
-            is_initial = cycle["id"] == 1 and not [f for f in cycle["fixes"] if f["status"] == "done"]
-            tier = "primary" if is_initial else "secondary"
-            ec = resolve_role_executor(st["run"], "reviewer", cycle_id=cycle["id"], is_initial_review=is_initial)
+            ec = resolve_role_executor(st["run"], "reviewer")
             r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
             r_kn_lines = ([kn_block] if kn_block else []) + prior_cycle_review_notes(st, cycle)
             r_prompt = render_prompt(
                 "reviewer",
                 task_id=tid,
                 assignment=exp_assign,
-                tier=tier,
                 executor=_fmt_exec(ec),
                 worktree=str(tree),
                 branch=st["branch"],
@@ -205,7 +202,6 @@ class ReviewStageMixin:
                     validator=lambda d, r: validate_reviewer(d, raw_text=r),
                     read_only=True,
                     cycle_id=cycle["id"],
-                    is_initial_review=is_initial,
                     cancel_event=cancel,
                     target_head=cur_head,
                 )
@@ -274,7 +270,6 @@ class ReviewStageMixin:
             verify_delta_note = ""
             if (
                 cycle["id"] > 1
-                and cycle["gate_level"] == "normal"
                 and not (ev_owed and ev_owed.get("owed") == "verify")
             ):
                 cycles = (st.get("review") or {}).get("cycles") or []

@@ -2,9 +2,10 @@
 
 from runweld.core.schema import (
     ALL_EXECUTOR_KEYS,
-    EXECUTOR_ROLES,
+    DEFAULT_EXECUTOR_KEY,
     FINDING_KINDS,
     FINISH_MODES,
+    LEGACY_EXECUTOR_KEYS,
     NAMED_AGENT_ROLES,
     NOTE_CAUSES,
     SCHEMA_VERSION,
@@ -13,6 +14,7 @@ from runweld.core.schema import (
     VERIFY_OUTCOMES,
     WORKSPACE_MODES,
     initial_task_state,
+    is_legacy_executors,
     require_nonempty,
     require_single_line,
     resolve_role_executor,
@@ -26,9 +28,10 @@ from runweld.core.schema import (
 
 __all__ = [
     "ALL_EXECUTOR_KEYS",
-    "EXECUTOR_ROLES",
+    "DEFAULT_EXECUTOR_KEY",
     "FINDING_KINDS",
     "FINISH_MODES",
+    "LEGACY_EXECUTOR_KEYS",
     "NAMED_AGENT_ROLES",
     "NOTE_CAUSES",
     "SCHEMA_VERSION",
@@ -37,6 +40,7 @@ __all__ = [
     "VERIFY_OUTCOMES",
     "WORKSPACE_MODES",
     "initial_task_state",
+    "is_legacy_executors",
     "require_nonempty",
     "require_single_line",
     "resolve_role_executor",

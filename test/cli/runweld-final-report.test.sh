@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -120,7 +121,7 @@ emit_codex("```json\n" + json.dumps(narrative) + "\n```")
 class FinalReportEngineTests(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
+        self.addCleanup(self._cleanup_tempdir, td)
         self.root = Path(td.name)
         self.state = init_state_env(self.root)
         self.fixture_dir = Path(os.environ["PYTHONPATH"].split(os.pathsep)[-1])
@@ -149,7 +150,63 @@ class FinalReportEngineTests(unittest.TestCase):
         assert self.pref is not None
         write_local_secrets(self.pref, env={"PROJECT_SECRET_TOKEN": "super-secret-value"})
 
-        self.addCleanup(self.cli, "daemon", "stop", check=False)
+        self.addCleanup(self._cleanup_runtime)
+
+    def _cleanup_runtime(self):
+        try:
+            (self.ctrl_dir / "hold").unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.cli("daemon", "stop", check=False)
+        hc_dir = self.state / "fake-hc"
+        if hc_dir.is_dir():
+            deadline = time.monotonic() + 3.0
+            signaled = False
+            while time.monotonic() < deadline:
+                live_pids = []
+                pending_exit = False
+                for meta_path in list(hc_dir.glob("t*.json")):
+                    if meta_path.with_suffix(".exit").exists():
+                        continue
+                    pending_exit = True
+                    try:
+                        pid = int(json.loads(meta_path.read_text(encoding="utf-8")).get("pid") or 0)
+                    except (OSError, ValueError, TypeError):
+                        continue
+                    if pid > 0:
+                        live_pids.append(pid)
+                if not pending_exit:
+                    break
+                if live_pids and not signaled and time.monotonic() > deadline - 2.4:
+                    signaled = True
+                    for pid in live_pids:
+                        try:
+                            os.kill(pid, signal.SIGTERM)
+                        except OSError:
+                            pass
+                time.sleep(0.05)
+            for meta_path in list(hc_dir.glob("t*.json")):
+                if meta_path.with_suffix(".exit").exists():
+                    continue
+                try:
+                    pid = int(json.loads(meta_path.read_text(encoding="utf-8")).get("pid") or 0)
+                except (OSError, ValueError, TypeError):
+                    continue
+                if pid > 0:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+    def _cleanup_tempdir(self, td):
+        for attempt in range(10):
+            try:
+                td.cleanup()
+                return
+            except OSError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.05)
 
     def cli(self, *args, env=None, check=True, cwd=None):
         merged = {
@@ -195,12 +252,11 @@ class FinalReportEngineTests(unittest.TestCase):
         for cmd in (
             ("clarify", "skip"),
             ("prototype", "skip"),
-            ("spec", "approve", "--none", "--reason", "test"),
         ):
             self.cli(*cmd, task_id, "--by", "Tester", "--words", "Proceed")
         self.cli("plan", "start", task_id)
         (tref.task_dir / "plan.md").write_text(
-            f"# Plan {task_id}\n\nGate: small\n\n## Phases\n\n"
+            f"# Plan {task_id}\n\n## Phases\n\n"
             f"### Phase 1: Add {task_id}\nTerritory: src/{task_id}.txt\nWaits: none\n\n"
             "## Done\n\n1. File exists — scripts/check\n",
             encoding="utf-8",
@@ -415,12 +471,11 @@ class FinalReportEngineTests(unittest.TestCase):
         for cmd in (
             ("clarify", "skip"),
             ("prototype", "skip"),
-            ("spec", "approve", "--none", "--reason", "test"),
         ):
             self.cli(*cmd, "t-mr", "--by", "Tester", "--words", "Proceed")
         self.cli("plan", "start", "t-mr")
         (tref.task_dir / "plan.md").write_text(
-            "# Plan t-mr\n\nGate: small\n\n## Phases\n\n"
+            "# Plan t-mr\n\n## Phases\n\n"
             "### Phase 1: Add mr\nTerritory: src/mr.txt\nWaits: none\n\n"
             "## Done\n\n1. File exists — scripts/check\n",
             encoding="utf-8",

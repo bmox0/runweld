@@ -328,9 +328,11 @@ def verify_approved_spec_digest(st: dict[str, Any], spec_file: Path) -> str:
         raise RunweldError(
             "spec-unapproved",
             "spec has not been approved",
-            f"run `runweld spec approve {st['id']}`",
+            f"run `runweld plan approve {st['id']}`",
         )
     if not spec_file.is_file():
+        if st["spec"].get("none") and approved["digest"] == "none":
+            return "none"
         raise RunweldError(
             "no-spec-draft",
             f"approved spec file {spec_file} is missing",
@@ -341,7 +343,7 @@ def verify_approved_spec_digest(st: dict[str, Any], spec_file: Path) -> str:
         raise RunweldError(
             "spec-drifted",
             f"spec.md changed after approval (approved {approved['digest'][:12]}, current {cur_digest[:12]})",
-            f"restore the approved spec.md or re-approve via `runweld spec approve {st['id']}`",
+            f"restore the approved spec.md or re-approve via `runweld plan approve {st['id']}`",
         )
     return cur_digest
 

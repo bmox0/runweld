@@ -64,7 +64,7 @@ def validate_profiles(profiles: Any) -> dict[str, dict[str, Any]]:
         raise RunweldError(
             "bad-profile-config",
             "[profiles] must be a TOML table",
-            "define named executor profiles under `[profiles.<name>.primary]` and `[profiles.<name>.secondary]`",
+            "define named executor profiles under `[profiles.<name>.default]` or explicit `[profiles.<name>.<role>]` tables",
         )
     normalized: dict[str, dict[str, Any]] = {}
     for name, exec_cfg in profiles.items():
@@ -80,7 +80,7 @@ def validate_profiles(profiles: Any) -> dict[str, dict[str, Any]]:
             raise RunweldError(
                 "bad-profile-config",
                 f"invalid executor profile {name!r}: {'; '.join(problems)}",
-                f"configure `[profiles.{name}.primary]` and `[profiles.{name}.secondary]` with provider and model",
+                f"configure `[profiles.{name}.default]` (or explicit role tables) with provider and model",
             )
         assert isinstance(exec_cfg, dict)
         norm_execs: dict[str, dict[str, Any]] = {}
@@ -454,9 +454,22 @@ def write_local_secrets(
 
 def _merge_executors(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
-    for role in ALL_EXECUTOR_KEYS:
-        b = dict(base.get(role)) if isinstance(base.get(role), dict) else {}
-        o = override.get(role) if isinstance(override.get(role), dict) else {}
+    keys: list[str] = list(ALL_EXECUTOR_KEYS)
+    for src in (base, override):
+        if isinstance(src, dict):
+            for k in src:
+                if k not in keys:
+                    keys.append(k)
+    for role in keys:
+        raw_b = base.get(role) if isinstance(base, dict) else None
+        raw_o = override.get(role) if isinstance(override, dict) else None
+        if raw_b is None and raw_o is None:
+            continue
+        if (raw_b is not None and not isinstance(raw_b, dict)) or (raw_o is not None and not isinstance(raw_o, dict)):
+            merged[role] = raw_o if raw_o is not None else raw_b
+            continue
+        b = dict(raw_b) if isinstance(raw_b, dict) else {}
+        o = raw_o if isinstance(raw_o, dict) else {}
         if o.get("provider") and o.get("provider") != b.get("provider"):
             if not o.get("model"):
                 b.pop("model", None)

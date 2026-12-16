@@ -2,7 +2,6 @@
 
 A worked example: the territories and commands are made up. It compiles cleanly with `runweld plan compile`.
 
-Gate: normal
 Clarify: done
 Prototype: `$RUNWELD_STATE_DIR/tasks/personal/app/2026-12-07-shortcut-rebinding/artifacts/settings-shortcuts.html`, variant B
 
@@ -60,7 +59,6 @@ Waits: 1
   while other phases run.
 - After all phases: the same commands on the whole project; a review; e2e in the running Electron app through browser-test
   at 1280 and 1920 px.
-- Gate: normal — the bindings are stored user data, but only the shortcuts code reads them.
 
 ## Done
 

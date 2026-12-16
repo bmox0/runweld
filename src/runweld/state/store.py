@@ -26,6 +26,7 @@ from runweld.core.schema import (
     ALL_EXECUTOR_KEYS,
     FINISH_MODES,
     SCHEMA_VERSION,
+    is_legacy_executors,
     validate_env_files,
     validate_executors,
     validate_task_id,
@@ -104,8 +105,12 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     return "\n".join(lines)
 
 
-def _normalize_run_dict(data: dict[str, Any]) -> dict[str, Any]:
-    problems = validate_executors(data.get("executors"))
+def _normalize_run_dict(data: dict[str, Any], *, allow_legacy_executors: bool = False) -> dict[str, Any]:
+    raw_executors = data.get("executors")
+    if allow_legacy_executors and is_legacy_executors(raw_executors):
+        problems: list[str] = []
+    else:
+        problems = validate_executors(raw_executors)
     finish = data.get("finish")
     if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
         problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
@@ -186,12 +191,13 @@ def read_task_run_toml(
     *,
     fallback: dict[str, Any] | None = None,
     direct: bool = False,
+    allow_legacy_fallback: bool = False,
 ) -> tuple[dict[str, Any], Path | None]:
     """Read and validate `<task>/run.toml` if present, or fall back to state['run']."""
     path = task_dir / TASK_RUN_FILENAME
     if not path.exists():
         if fallback is not None:
-            return _normalize_run_dict(fallback), None
+            return _normalize_run_dict(fallback, allow_legacy_executors=allow_legacy_fallback), None
         raise RunweldError("missing-run-toml", f"{path} does not exist", "start the task via `runweld task start`")
     if path.is_symlink() or not path.is_file():
         raise RunweldError("bad-run-config", f"{path} must be a regular file", "replace it with a valid TOML file")
@@ -210,21 +216,23 @@ def effective_task_run(task_dir: Path, state: dict[str, Any], *, direct: bool = 
     `run.toml` are reported as `drifted=True` until re-approved.
     """
     approved = (state.get("plan") or {}).get("approved")
+    closed = state.get("status") != "active"
     run_path = task_dir / TASK_RUN_FILENAME
-    if not approved:
+    if not approved and not closed:
         cfg, used_path = read_task_run_toml(task_dir, fallback=state.get("run"), direct=direct)
         src = str(used_path) if used_path else f"task:{state['id']}"
         return cfg, src, False
 
-    frozen = _normalize_run_dict(state["run"])
+    frozen = _normalize_run_dict(state["run"], allow_legacy_executors=True)
     drifted = False
-    if run_path.is_file():
+    if approved and run_path.is_file():
         try:
             live, _ = read_task_run_toml(task_dir, direct=direct)
             drifted = sha256_json(live) != sha256_json(frozen)
         except RunweldError:
-            drifted = True
-    return frozen, f"task:{state['id']} (approved)", drifted
+            drifted = not is_legacy_executors(frozen.get("executors"))
+    label = f"task:{state['id']} (approved)" if approved else f"task:{state['id']} ({state.get('status')})"
+    return frozen, label, drifted
 
 
 # ---------------------------------------------------------------------------

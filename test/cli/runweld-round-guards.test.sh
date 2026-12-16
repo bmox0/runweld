@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as td:
         st["stage"] = "review"
         st["run"]["checks"] = {"full": ["true"], "required": ["true"]}
         st["review"]["cycles"] = [{
-            "id": 1, "round": None, "gate_level": "small", "head": checked_head,
+            "id": 1, "round": None, "head": checked_head,
             "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
         }]
 

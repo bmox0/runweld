@@ -7,7 +7,7 @@ description: Integrate an accepted task branch via local merge or PR/MR, clean u
 
 Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 
-Stage 9 (`finish`) opens only after explicit human acceptance (`runweld human-gate accept`). Every finish command verifies that the worktree is clean and HEAD still matches the accepted commit.
+Stage 8 (`finish`) opens only after explicit human acceptance (`runweld human-gate accept`). Every finish command verifies that the worktree is clean and HEAD still matches the accepted commit.
 
 ## Local merge (`ff-only` or `no-ff`)
 

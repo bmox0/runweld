@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
 
 def http_get(url: str, headers: dict[str, str] | None = None):
@@ -147,6 +147,10 @@ with tempfile.TemporaryDirectory() as td:
         run_cli(["spec", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "spec.md").write_text("# Spec\n\n## Why\nИсходный текст.\n\n## Spec\nnone\n", encoding="utf-8")
         run_cli(["spec", "check", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(["plan", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
+        (tdir_a / "plan.md").write_text("# Spec Plan\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
+        run_cli(["plan", "compile", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
+        (tdir_a / "summary.md").write_text("Plan awaiting approval.\n", encoding="utf-8")
 
         b = json.loads(
             run_cli(
@@ -162,9 +166,8 @@ with tempfile.TemporaryDirectory() as td:
         run_cli(["spec", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "spec.md").write_bytes((tdir_a / "spec.md").read_bytes())
         run_cli(["spec", "check", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["spec", "approve", "feat-build", "--by", "Oleg", "--words", "ok"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["plan", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        (tdir_b / "plan.md").write_text("# Build\n\nGate: small\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
+        (tdir_b / "plan.md").write_text("# Build\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
         run_cli(["plan", "compile", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "summary.md").write_text("One phase.\n", encoding="utf-8")
         rev = json.loads(run_cli(["plan", "review", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
@@ -402,8 +405,8 @@ assert.equal(location.searchParams.get('task'), 'feat-build');
 assert.equal(ui.sidebarMini.value, true);
 assert.equal(ui.viewedStage.value, 'build');
 assert.equal(ui.taskStages.value.some(stage => stage.id === 'rounds'), false);
-ui.onStageClick('spec');
-assert.equal(ui.viewedStage.value, 'spec');
+ui.onStageClick('plan');
+assert.equal(ui.viewedStage.value, 'plan');
 assert.equal(ui.task.value.stage, 'build', 'ui#stage-workspace: browsing does not advance the task');
 assert.equal(ui.stageState(ui.task.value, 'prototype'), 'skipped');
 assert.equal(ui.stageState(ui.task.value, 'finish'), 'upcoming');
@@ -413,7 +416,7 @@ await tick();
 assert.equal(requests.length, requestCount, 'Pause stops automatic fetches');
 await ui.pollState(true);
 assert.equal(requests.length, requestCount + 1, 'Manual refresh works while paused');
-assert.equal(ui.viewedStage.value, 'spec', 'Refresh preserves a selected stage');
+assert.equal(ui.viewedStage.value, 'plan', 'Refresh preserves a selected stage');
 ui.toggleRefresh();
 await tick();
 assert.equal(requests.at(-1)['If-None-Match'], '"fixture"');
@@ -884,7 +887,7 @@ regression('Item #3/#10 [ui#stage-evidence] resolveTaskMarkdownTarget and Docume
   assert.equal(planRes?.nav, 'plan:full');
   const specRes = commit.resolveTaskMarkdownTarget('spec.md', mdTask);
   assert.equal(specRes?.kind, 'nav');
-  assert.equal(specRes?.nav, 'stage:spec');
+  assert.equal(specRes?.nav, 'plan:spec');
   const htmlRes = commit.resolveTaskMarkdownTarget('artifacts/prototypes/demo.html', mdTask);
   assert.equal(htmlRes?.kind, 'evidence-html');
   assert.match(htmlRes?.href || '', /^\/api\/evidence\?.*view=preview/);
@@ -907,7 +910,7 @@ regression('Item #3/#10 [ui#stage-evidence] resolveTaskMarkdownTarget and Docume
   ].join('\n\n');
   const html = docView.rendered.value;
   assert.ok(html.includes('data-rw-nav="plan:full"'), html);
-  assert.ok(html.includes('data-rw-nav="stage:spec"'), html);
+  assert.ok(html.includes('data-rw-nav="plan:spec"'), html);
   assert.ok(html.includes('view=preview'), html);
   assert.ok(html.includes('<img src="/api/evidence?') && html.includes('alt="Shot Rel"'), html);
   assert.ok(html.includes('alt="Shot Abs"'), html);
@@ -1006,26 +1009,26 @@ assert.deepEqual(failures, []);
             return task, response_headers
 
         record_review_checks(sha)
-        for stage in ("spec", "plan"):
-            draft = tdir_b / f"{stage}.md"
-            original = draft.with_name(f"{stage}-draft.md")
+        for doc_name in ("spec", "plan"):
+            draft = tdir_b / f"{doc_name}.md"
+            original = draft.with_name(f"{doc_name}-draft.md")
             draft.rename(original)
             draft.symlink_to(original.name)
             route = json.loads(run_cli(["next", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
             assert route["stage"] == "review" and route["review_head"] == sha
             assert not any("review checks record" in action.get("command", "") for action in route["actions"])
             review_task, review_headers = review_snapshot()
-            assert review_task["artifacts"][f"{stage}_md"] is None
+            assert review_task["artifacts"][f"{doc_name}_md"] is None
             assert review_task["next_actions"][0]["summary"].startswith("unavailable-document")
-            item = f"{stage}:{stage}.md"
-            assert any(f["id"] == item and not f["available"] for f in review_task["evidence"][stage])
+            item = f"plan:{doc_name}.md"
+            assert any(f["id"] == item and not f["available"] for f in review_task["evidence"]["plan"])
             assert http_get(f"{base_url}/api/evidence?project=work%2Fproject&task=feat-build&id={item}")[0] == 404
             review = review_task["review"]
-            assert review["current_head"] == sha, f"D13: active Review must resolve HEAD with linked {stage}.md"
+            assert review["current_head"] == sha, f"D13: active Review must resolve HEAD with linked {doc_name}.md"
             assert review["check_commands"] == check_commands
             saved_checks = review["latest_cycle"]["checks"]
             assert [(c["cmd"], c["head"], c["exit_code"]) for c in saved_checks] == [(cmd, sha, 0) for cmd in check_commands]
-            if stage == "spec":
+            if doc_name == "spec":
                 original.replace(draft)
 
         git_run(["commit", "--allow-empty", "-m", "Advance task HEAD"], cwd=tree)
@@ -1071,6 +1074,7 @@ assert.deepEqual(failures, []);
     finally:
         proc.send_signal(signal.SIGINT)
         rc = proc.wait(timeout=5)
+        stop_test_runtime(repo, sdir)
         assert rc == 0, f"expected clean exit 0 on SIGINT, got {rc}"
 
 print("ok")

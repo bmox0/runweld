@@ -233,7 +233,7 @@ def clarify_done(args: Any) -> WorkflowResult:
         bucket["approved_by"] = by
         bucket["approved_words"] = words
         bucket["status"] = "done"
-        next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
+        next_stage = "plan" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
         transition(st, next_stage, action="clarify.done", detail=f"by {by}: {result}")
     return WorkflowResult(
         data={"id": tid, "stage": next_stage, "clarify": bucket},
@@ -260,7 +260,7 @@ def clarify_skip(args: Any) -> WorkflowResult:
         bucket["reason"] = reason
         bucket["skipped_by"] = by
         bucket["skipped_words"] = words
-        next_stage = "spec" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
+        next_stage = "plan" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
         transition(st, next_stage, action="clarify.skip", detail=f"by {by}: {reason}")
     return WorkflowResult(
         data={"id": tid, "stage": next_stage, "clarify": bucket},
@@ -364,11 +364,11 @@ def clarify_bug_done(args: Any) -> WorkflowResult:
         bucket["approved_by"] = by
         bucket["approved_words"] = words
         bucket["status"] = "done"
-        # Converges into `spec` (which can be confirmed with rules or `--none`) -> `plan`
-        transition(st, "spec", action="clarify.bug.done", detail=f"by {by}: {result}")
+        # Converges directly into `plan` (Iron Gate #1 validates & approves spec.md + plan.md together)
+        transition(st, "plan", action="clarify.bug.done", detail=f"by {by}: {result}")
     return WorkflowResult(
-        data={"id": tid, "stage": "spec", "bug": bucket},
-        lines=[f"Bug reproduction confirmed for `{tid}` by {by}. Next stage: `spec`."],
+        data={"id": tid, "stage": "plan", "bug": bucket},
+        lines=[f"Bug reproduction confirmed for `{tid}` by {by}. Next stage: `plan`."],
     )
 
 
@@ -459,10 +459,10 @@ def prototype_done(args: Any) -> WorkflowResult:
         bucket["approved_by"] = by
         bucket["approved_words"] = words
         bucket["status"] = "done"
-        transition(st, "spec", action="prototype.done", detail=f"by {by}: {result}")
+        transition(st, "plan", action="prototype.done", detail=f"by {by}: {result}")
     return WorkflowResult(
-        data={"id": tid, "stage": "spec", "prototype": bucket},
-        lines=[f"Prototype completed for `{tid}` by {by}. Next stage: `spec`."],
+        data={"id": tid, "stage": "plan", "prototype": bucket},
+        lines=[f"Prototype completed for `{tid}` by {by}. Next stage: `plan`."],
     )
 
 
@@ -482,8 +482,8 @@ def prototype_skip(args: Any) -> WorkflowResult:
         bucket["reason"] = reason
         bucket["skipped_by"] = by
         bucket["skipped_words"] = words
-        transition(st, "spec", action="prototype.skip", detail=f"by {by}: {reason}")
+        transition(st, "plan", action="prototype.skip", detail=f"by {by}: {reason}")
     return WorkflowResult(
-        data={"id": tid, "stage": "spec", "prototype": bucket},
-        lines=[f"Prototype skipped for `{tid}` by {by}. Next stage: `spec`."],
+        data={"id": tid, "stage": "plan", "prototype": bucket},
+        lines=[f"Prototype skipped for `{tid}` by {by}. Next stage: `plan`."],
     )

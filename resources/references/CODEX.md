@@ -19,8 +19,9 @@ Assign Codex as a factory default or named profile:
 
 ```sh
 runweld profile add codex \
-  --primary-provider codex --primary-model gpt-5.4 --primary-effort high \
-  --secondary-provider codex --secondary-model gpt-5.4-mini --secondary-effort medium \
+  --provider codex --model gpt-5.4-mini --effort medium \
+  --planner-model gpt-5.4 --planner-effort high \
+  --judge-model gpt-5.4 --judge-effort high \
   --default
 ```
 

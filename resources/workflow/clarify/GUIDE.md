@@ -28,4 +28,4 @@ Clarify requires explicit human confirmation in the terminal:
   - Complete (only after open questions are cleared): `runweld clarify done [TASK_ID] --result "..." --by "<Human>" --words "<approval>"`
   - Skip: `runweld clarify skip [TASK_ID] --by "<Human>" --words "<confirmation>" [--reason "..."]`
 
-After clarify, move to Stage 2 (`prototype`) — offer a quick throwaway prototype or skip to Stage 3 (`spec`) where the Engine drafts `spec.md`.
+After clarify, move to Stage 2 (`prototype`) — offer a quick throwaway prototype or skip to Stage 3 (`plan`) where the Engine drafts optional `spec.md`, `plan.md`, and `summary.md`.

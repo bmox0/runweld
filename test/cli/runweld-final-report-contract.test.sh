@@ -289,12 +289,13 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
     fdir = init_factory(tmp, "work", state_dir=sdir)
     onboard_repo(repo, factory_name="work", state_dir=sdir)
 
-    # Define two profiles, select one at project scope, override reviewer with different provider (no model -> no leakage)
+    # Define two profiles, select one at project scope, verify cross-provider leak guard + validation
     run_cli(
         [
             "profile", "add", "alpha",
-            "--primary-provider", "openai", "--primary-model", "gpt-5", "--primary-effort", "high",
-            "--secondary-provider", "openai", "--secondary-model", "gpt-5-mini",
+            "--provider", "openai", "--model", "gpt-5-mini",
+            "--planner-model", "gpt-5", "--planner-effort", "high",
+            "--judge-model", "gpt-5", "--judge-effort", "high",
             "--default", "--json",
         ],
         cwd=repo, state_dir=sdir, check=True,
@@ -302,18 +303,37 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
     run_cli(
         [
             "profile", "add", "beta",
-            "--primary-provider", "anthropic", "--primary-model", "claude-4-opus", "--primary-effort", "high",
-            "--secondary-provider", "anthropic", "--secondary-model", "claude-4-sonnet",
+            "--provider", "anthropic", "--model", "claude-4-sonnet",
+            "--planner-model", "claude-4-opus", "--planner-effort", "high",
+            "--judge-model", "claude-4-opus", "--judge-effort", "high",
             "--json",
         ],
         cwd=repo, state_dir=sdir, check=True,
     )
     run_cli(["profile", "use", "beta", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
 
-    # Override reviewer at project scope to a different provider without model (must NOT leak claude-4-opus)
+    # Override reviewer at project scope to a different provider without model -> must NOT leak claude-4-sonnet and MUST fail validation
     proj_toml = fdir / "projects" / repo.name / "project.toml"
+    proj_before = proj_toml.read_text(encoding="utf-8")
     proj_toml.write_text(
-        proj_toml.read_text(encoding="utf-8") + "\n[executors.reviewer]\nprovider = \"codex\"\n",
+        proj_before + "\n[executors.reviewer]\nprovider = \"codex\"\n",
+        encoding="utf-8",
+    )
+    bad_start = run_cli(["task", "start", "roles-bad", "--goal", "Check leak guard", "--json"], cwd=repo, state_dir=sdir)
+    assert bad_start.returncode != 0 and "incomplete-config" in bad_start.stderr and "reviewer" in bad_start.stderr, bad_start.stderr
+    assert resolve_role_executor(
+        {
+            "executors": {
+                "default": {"provider": "anthropic", "model": "claude-4-sonnet"},
+                "reviewer": {"provider": "codex"},
+            }
+        },
+        "reviewer",
+    ) == {"provider": "codex"}
+
+    # With explicit model on the cross-provider override, all 9 roles resolve cleanly
+    proj_toml.write_text(
+        proj_before + "\n[executors.reviewer]\nprovider = \"codex\"\nmodel = \"gpt-5.4\"\n",
         encoding="utf-8",
     )
 
@@ -326,7 +346,7 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
     assert set(ex1["roles"].keys()) == set(NAMED_AGENT_ROLES), ex1["roles"]
     assert len(ex1["roles"]) == 9, ex1["roles"]
     assert ex1["roles"]["reporter"] == {"provider": "anthropic", "model": "claude-4-sonnet"}, ex1["roles"]["reporter"]
-    assert ex1["roles"]["reviewer"] == {"provider": "codex"}, f"model leaked across providers: {ex1['roles']['reviewer']}"
+    assert ex1["roles"]["reviewer"] == {"provider": "codex", "model": "gpt-5.4"}, ex1["roles"]["reviewer"]
 
     # Precedence: factory -> project -> task, then freeze and change factory
     fac_toml = fdir / "factory.toml"

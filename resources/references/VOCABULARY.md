@@ -10,7 +10,7 @@
 
 - **Task.** One tracked unit of work with an ID, branch (`runweld/<id>`), external worktree (or `--workspace branch`), SQLite state, and task folder under `$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<date>-<id>/`.
 - **Run file.** `<task>/run.toml`, initialized from factory and project settings on `runweld task start`. Holds executors, checks, runtime setup, and finish mode. Editable until `runweld plan approve` freezes it into task state.
-- **Executor profile.** A named preset of primary, secondary, and optional per-role models defined in `factory.toml` and managed via `runweld profile list|add|use`.
+- **Executor profile.** A named preset of `[executors.default]` and optional per-role models defined in `factory.toml` and managed via `runweld profile list|add|use`.
 - **Runner.** A pluggable CLI adapter (`agy`, `codex`, `opencode`) invoked by the Runweld engine to run agent turns.
 
 ## Supervised execution
@@ -21,17 +21,16 @@
 - **Application.** Recording a validated result's effect on the task. A worker can finish before the Engine applies its result.
 - **Session.** Provider conversation scoped to a phase or to sequential fixes and rounds in a task. Reviewers and judges start fresh and read-only.
 
-## Stages (9, strictly ordered)
+## Stages (8, strictly ordered)
 
 1. **Clarify** (`clarify` / `clarify bug`). Feature interview to settle scope and open questions, or bug reproduction on the base commit with a failing test patch.
-2. **Prototype** (`prototype`). Optional throwaway HTML, in-app, or logic prototype to settle a design question before spec.
-3. **Spec** (`spec`). Standalone `<task>/spec.md` defining *what & why* (`+`, `~`, `-` product rule deltas or `none`). Applied to `docs/spec/` when `review` opens.
-4. **Plan** (`plan`). `<task>/plan.md` + `<task>/summary.md` defining *how*: phases, territories, dependencies, gate level, and Done cases. Approval binds spec, plan, summary, and `run.toml` into one revision hash and immediately opens `build`.
-5. **Build** (`build`). Parallel implementation of ready phases inside assigned territories, plus feedback rounds when ordered.
-6. **Review** (`review`). Full and required project checks, read-only code review, bounded fix loop, and deferred end-to-end verification of Done cases.
-7. **Judge** (`judge`). Fresh primary read-only judge issuing `pass`, `round`, `question`, or `evidence-owed`, followed on `pass` by hybrid **Land**: `judge land backup`, `lander` commit shaping, `judge land record`, and `judge land verify` (`HEAD^{tree} == backup^{tree}`). A tree difference requires a revert or an explicit `judge land accept-diff` explanation against the recorded landing.
-8. **Human gate** (`human-gate`). Human reviews `<task>/guide.md`, E2E captures, diffs, and decisions, then accepts (`runweld human-gate accept`) or adds notes for a feedback round.
-9. **Finish** (`finish`). Local merge (`ff-only` / `no-ff`) via `runweld finish apply`, or PR/MR via `runweld finish link` + `runweld finish confirm`, followed by worktree/branch cleanup and `<task>/report.md`.
+2. **Prototype** (`prototype`). Optional throwaway HTML, in-app, or logic prototype to settle a design question before planning.
+3. **Plan** (`plan`). Unified drafting of optional `<task>/spec.md` (`+`, `~`, `-` product rule deltas or absent/`none`) plus `<task>/plan.md` and `<task>/summary.md` (phases, territories, dependencies, Done cases). Iron Gate #1 approval binds live spec digest, plan, summary, and `run.toml` into one revision hash, atomically approves `spec.md`, freezes `run.toml`, and opens `build`.
+4. **Build** (`build`). Parallel implementation of ready phases inside assigned territories, plus feedback rounds when ordered.
+5. **Review** (`review`). Applies approved `spec.md` to `docs/spec/`, runs full and required project checks, read-only code review, bounded fix loop, and E2E verification of all automated Done cases.
+6. **Judge** (`judge`). Fresh read-only judge issuing `pass`, `round`, `question`, or `evidence-owed`, followed on `pass` by hybrid **Land**: `judge land backup`, `lander` commit shaping, `judge land record`, and `judge land verify` (`HEAD^{tree} == backup^{tree}`). A tree difference requires a revert or an explicit `judge land accept-diff` explanation against the recorded landing.
+7. **Human gate** (`human-gate`). Human reviews `<task>/guide.md`, E2E captures, diffs, and decisions, then accepts (`runweld human-gate accept`) or adds notes for a feedback round.
+8. **Finish** (`finish`). Local merge (`ff-only` / `no-ff`) via `runweld finish apply`, or PR/MR via `runweld finish link` + `runweld finish confirm`, followed by worktree/branch cleanup and `<task>/report.md`.
 
 ## Artifacts and records
 

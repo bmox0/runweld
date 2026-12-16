@@ -13,7 +13,7 @@ import tempfile
 sys.path.insert(0, str(Path("test/cli").resolve()))
 sys.path.insert(0, str(Path("src").resolve()))
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 from runweld.engine.results import apply_result
 from runweld.engine.runner import TaskOrchestrator, _sanitize_guide_markdown
 from runweld.git_ops.verify import git_common_dir
@@ -180,8 +180,11 @@ last_file.write_text(reply, encoding="utf-8")
         )
         tref1 = resolve_task_ref(cwd=tree1, task_id="hardening-1")
         with mutate_state(tref1) as mst:
-            mst["run"]["executors"]["primary"] = {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""}
-            mst["run"]["executors"]["secondary"] = {"provider": "codex", "model": "gpt-6.2-sol", "effort": ""}
+            mst["run"]["executors"] = {
+                "default": {"provider": "codex", "model": "gpt-6.2-sol", "effort": ""},
+                "planner": {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""},
+                "judge": {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""},
+            }
         st1 = load_state(tref1)
         orch = TaskOrchestrator(binary_overrides={"codex": str(probe_codex)})
         for stage, subkey, role, read_only, full_access in (
@@ -279,6 +282,7 @@ last_file.write_text(reply, encoding="utf-8")
         assert not (tdir1 / "briefs").exists() and not (tdir1 / "logs").exists()
         assert (tdir1 / "report.md").is_file() and (tdir1 / "artifacts" / "case-1.png").is_file()
         assert (tdir2 / "briefs" / "keep.md").is_file(), "active task must never be pruned"
+        stop_test_runtime(repo, sdir)
 
     print("ok")
 

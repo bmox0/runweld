@@ -34,7 +34,7 @@ Done: Open a project with tasks in all six states, compare filter counts, expand
 
 ## stage-workspace-and-evidence
 
-Each task displays its goal, branch, resolved executors, run manifest (`Editable` or `Frozen` with TOML highlighting), nine-stage timeline from Clarify to Finish (plus `Rounds` when rounds exist), stage artifacts, and stage history. HTML prototypes preview in a sandboxed iframe (`sandbox allow-scripts`, no `allow-same-origin`); Markdown renders safely with verbatim Copy/Source; diff/patch files color additions and deletions; and polling preserves selection, focus, and open artifact groups.
+Each task displays its goal, branch, resolved executors, run manifest (`Editable` or `Frozen` with TOML highlighting), eight-stage timeline from Clarify to Finish (plus `Rounds` when rounds exist, with `spec.md` inspectable inside `plan`), stage artifacts, and stage history. HTML prototypes preview in a sandboxed iframe (`sandbox allow-scripts`, no `allow-same-origin`); Markdown renders safely with verbatim Copy/Source; diff/patch files color additions and deletions; and polling preserves selection, focus, and open artifact groups.
 Why: Operators can inspect any stage's artifacts and history without losing focus or risking untrusted HTML executing in the dashboard origin.
 Done: Switch across stages, inspect `run.toml`, preview an HTML prototype confirming CSP sandbox headers, and verify polling preserves selected artifacts and keyboard focus.
 

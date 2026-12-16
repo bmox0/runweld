@@ -1,4 +1,4 @@
-"""Stage 5 (build) workflow logic: phases, territories, decisions, and feedback rounds (Layer 2)."""
+"""Stage 4 (build) workflow logic: phases, territories, decisions, and feedback rounds (Layer 2)."""
 
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ def round_human_notes(st: dict[str, Any], rnd: dict[str, Any]) -> list[dict[str,
 
 
 # ---------------------------------------------------------------------------
-# Stage 5: build
+# Stage 4: build
 # ---------------------------------------------------------------------------
 
 
@@ -163,16 +163,18 @@ def build_start(args: Any) -> WorkflowResult:
             raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
         st["alloc"] = st_snap["alloc"]
         record_history(st, "build.start", f"port={info['port']}")
-        prim = fmt_exec(st["run"]["executors"]["primary"])
-        sec = fmt_exec(st["run"]["executors"]["secondary"])
+        imp = fmt_exec(resolve_role_executor(st["run"], "implementer"))
+        rev = fmt_exec(resolve_role_executor(st["run"], "reviewer"))
+        jdg = fmt_exec(resolve_role_executor(st["run"], "judge"))
         executors = st["run"]["executors"]
         ready_phases = [p["n"] for p in st["plan"]["phases"] if p["status"] == "waiting" and not p["waits"]]
     return WorkflowResult(
         data={"id": tid, "stage": "build", "worktree": str(tree), "executors": executors, "setup": info},
         lines=[
             f"Build ready for `{tid}` in {tree}",
-            f"  primary:   {prim}",
-            f"  secondary: {sec}",
+            f"  implementer: {imp}",
+            f"  reviewer:    {rev}",
+            f"  judge:       {jdg}",
             f"Ready phases: {ready_phases}",
         ],
     )
@@ -230,12 +232,12 @@ def build_phase_start(args: Any) -> WorkflowResult:
         ph["status"] = "in progress"
         ph["before_head"] = head_sha(tree)
         record_history(st, "build.phase.start", f"P{args.n}" + (f" ({args.note})" if args.note else ""))
-        sec = fmt_exec(st["run"]["executors"]["secondary"])
+        imp = fmt_exec(resolve_role_executor(st["run"], "implementer"))
     return WorkflowResult(
         data=ph,
         lines=[
             f"Started Phase {args.n} (`{ph['title']}`) for `{tid}`.",
-            f"  executor (secondary): {sec}",
+            f"  executor (implementer): {imp}",
         ],
     )
 
@@ -492,7 +494,7 @@ def build_decision(args: Any) -> WorkflowResult:
 
 
 # ---------------------------------------------------------------------------
-# Stage 5b: build round {start|brief|report|done}
+# Stage 4b: build round {start|brief|report|done}
 # ---------------------------------------------------------------------------
 
 
@@ -727,7 +729,6 @@ def build_round_done(args: Any) -> WorkflowResult:
             {
                 "id": cycle_id,
                 "round": rnd["n"],
-                "gate_level": st["plan"]["gate_level"],
                 "head": head_sha(tree),
                 "checks": [],
                 "reviews": [],

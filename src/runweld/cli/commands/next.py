@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from runweld.core.machine import question_text
+from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES
 from runweld.engine.next_router import build_next_payload
 
 
@@ -108,7 +109,17 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
             print(f"Branch: {br}")
         ex = payload.get("executors")
         if isinstance(ex, dict):
-            print(f"Executors: primary={ex.get('primary', '-')} · secondary={ex.get('secondary', '-')}")
+            default_ex = ex.get(DEFAULT_EXECUTOR_KEY)
+            parts: list[str] = []
+            if default_ex and default_ex != "-":
+                parts.append(f"default={default_ex}")
+            for role in NAMED_AGENT_ROLES:
+                val = ex.get(role)
+                if val and val != "-" and val != default_ex:
+                    parts.append(f"{role}={val}")
+            if not parts:
+                parts = [f"{k}={v}" for k, v in ex.items() if v and v != "-"]
+            print("Executors: " + (" · ".join(parts) if parts else "-"))
         ctx = payload.get("context")
         if isinstance(ctx, dict):
             if ctx.get("herdr_terminal"):

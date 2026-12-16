@@ -1,6 +1,6 @@
 # Reviewer Brief — Task `{{task_id}}` · {{assignment}}
 
-- **Role:** `reviewer` ({{tier}}: `{{executor}}`)
+- **Role:** `reviewer` (`{{executor}}`)
 - **Worktree:** `{{worktree}}` (branch `{{branch}}`)
 - **Range:** `{{commit_range}}`
 - **Spec file:** `{{spec_file}}`

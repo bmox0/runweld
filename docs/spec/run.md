@@ -16,15 +16,15 @@ Done: Run `runweld project onboard --factory <name> --check --json` in an unlink
 
 ## executor-profiles-and-roles
 
-Runweld resolves two base tiers (`primary` and `secondary`) and nine optional role overrides (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`, `reporter`). Named profiles live under `[profiles.<name>]` in `factory.toml`. Operators manage them with `runweld profile list|add|use` or select one with `task start --profile <name>`. Each executor has an opaque provider and model and optional effort. Changing a role's provider without specifying a model clears the inherited model.
-The reporter defaults to secondary. `[executors.reporter]` follows the usual factory, project and task precedence. Dispatch and retry use the task's resolved settings, respecting a frozen configuration.
-Why: Teams can choose a separate reporting model while existing profiles and tasks keep working without configuration changes.
-Done: Define two profiles, select one at project scope and override the reviewer. Verify `runweld task executors <id>` resolves all nine roles, with reporter on the selected secondary and no model leakage across providers.
+Runweld resolves an optional base `[executors.default]` and nine explicit named agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`). Every role inherits `[executors.default]` unless explicitly overridden (or all nine roles are configured explicitly), with zero hidden tier or cycle-based switching. Legacy `primary`/`secondary` keys and unknown role names are rejected on active config validation with a migration hint, while read-only inspection tolerates frozen historical snapshots. Named profiles live under `[profiles.<name>]` in `factory.toml`. Operators manage them with `runweld profile list|add|use` or select one with `task start --profile <name>`. Each executor has an opaque provider and model and optional effort. Changing a role's provider without specifying a model clears the inherited model and fails validation until a model is supplied.
+`[executors.reporter]` follows the usual factory, project and task precedence. Dispatch and retry use the task's resolved settings, respecting a frozen configuration.
+Why: Explicit role-based executors are transparent, predictable across review cycles, and prevent cross-provider model leaks.
+Done: Define two profiles, select one at project scope and override the reviewer. Verify `runweld task executors <id>` resolves `[executors.default]` and all nine roles with no model leakage across providers, and confirm legacy `primary`/`secondary` keys are rejected on validation.
 Done: Override reporter at factory, project and task scope in turn. Verify each takes precedence, then freeze the task and change the factory. The report and its retry use the frozen task override.
 
 ## approval-freezes-run
 
-`<task>/run.toml` remains editable through `clarify`, `prototype`, `spec`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev> --by <name> --words "<approval>"`) freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
+`<task>/run.toml` remains editable through `clarify`, `prototype`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev> --by <name> --words "<approval>"`) atomically approves `<task>/spec.md` and freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
 Why: Human approval binds both what is being built and how it will be executed, verified, and merged.
 Done: Edit `<task>/run.toml` before `plan approve` and verify `plan review` updates the revision hash; verify changing a finish target or check command invalidates a previously computed revision.
 

@@ -115,11 +115,12 @@ Open **Reports**, set the owner to **Alex** and choose **Export CSV**.
 The export uses the same filters and sort order as the table. Dates use ISO format so the file can be imported across time zones.`
 
 search.executors_raw = {
-  primary: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
-  secondary: { provider: 'codex', model: 'gpt-5.4', effort: 'medium' },
+  default: { provider: 'codex', model: 'gpt-5.4-mini', effort: 'medium' },
+  planner: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
+  judge: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
 }
 search.attempts = []
-search.state_reason = 'Running build/phase-5 (gpt-5.4)'
+search.state_reason = 'Running build/phase-5 (gpt-5.4-mini)'
 search.plan.phases = [
   ['Query format', [], '14:00', '14:04'],
   ['Search index', [1], '14:04', '14:11'],
@@ -134,7 +135,7 @@ search.plan.phases = [
     search.attempts.push({
       subkey: 'phase-' + n,
       status: end ? 'done' : 'running',
-      model: search.executors_raw.secondary.model,
+      model: search.executors_raw.default.model,
       started_at: at(start),
       ended_at: at(end),
     })

@@ -1,6 +1,6 @@
 # Adding a New CLI Agent Runner
 
-Runweld dispatches agent roles (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`, `reporter`) through pluggable CLI runners in `src/runweld/runners/`. Built-in runners are `agy`, `codex`, and `opencode`.
+Runweld dispatches agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`) through pluggable CLI runners in `src/runweld/runners/`. Built-in runners are `agy`, `codex`, and `opencode`.
 
 Adding another provider (for example `claude`, `gemini`, or a custom internal CLI) requires one module and one registration line.
 
@@ -74,5 +74,5 @@ def build_default_registry() -> RunnerRegistry:
 ## 3. Configure and Verify
 
 1. Run `runweld tools check` to confirm the binary and version are discovered.
-2. Assign the provider in `factory.toml`, `project.toml`, or `<task>/run.toml` (either under `[executors.primary]`/`[executors.secondary]` or a role override like `[executors.reviewer]`).
+2. Assign the provider in `factory.toml`, `project.toml`, or `<task>/run.toml` (either under `[executors.default]` or an explicit role override like `[executors.reviewer]`).
 3. Add offline tests alongside `test/cli/stage2-runners.test.sh` for fresh, resumed and read-only requests, cancellation and event delivery. To make a live read-only request, use `runweld tools test mycli --model <model>`. This probes the runner directly. Autonomous tasks also require `hc`.

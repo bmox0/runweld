@@ -1,13 +1,13 @@
 ---
 name: build
-description: Drive an approved plan through parallel build phases, verification, judge verdict, land, and human gate. Use once Stage 4 (`plan`) is approved.
+description: Drive an approved plan through parallel build phases, verification, judge verdict, land, and human gate. Use once Stage 3 (`plan`) is approved.
 ---
 
 # Build
 
 Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
 
-`runweld plan approve` freezes `<task>/run.toml` and opens Stage 5 (`build`).
+`runweld plan approve` freezes `<task>/run.toml` and opens Stage 4 (`build`).
 
 ## Recommended autonomous path
 
@@ -42,9 +42,9 @@ Inspect current status and next due step with `runweld next [TASK_ID] [--details
 
 ### Review, Judge, and Human Gate
 
-Once all phases close, open Stage 6 (`review`) with `runweld review start [TASK_ID]` (applies approved `spec.md` to `docs/spec/` and computes the cycle gate level). Follow [gate.md](references/gate.md), [judge.md](references/judge.md), [rounds.md](references/rounds.md), and [human-guide.md](references/human-guide.md).
+Once all phases close, open Stage 5 (`review`) with `runweld review start [TASK_ID]` (applies approved `spec.md` to `docs/spec/` when present). Follow [gate.md](references/gate.md), [judge.md](references/judge.md), [rounds.md](references/rounds.md), and [human-guide.md](references/human-guide.md).
 
 - Record feedback notes: `runweld human-gate note add [TASK_ID] --text "..." --cause <cause>`
 - Run a feedback round: `runweld build round start|brief|report|done [TASK_ID]`
 - Publish and show the acceptance guide: `runweld human-gate page write|show [TASK_ID]`
-- Read the page revision from `runweld human-gate page show [TASK_ID] --json`. Record explicit acceptance with `runweld human-gate accept [TASK_ID] --page-revision <rev> --by "<Human>" --words "<approval>"` to open Stage 9 (`finish`).
+- Read the page revision from `runweld human-gate page show [TASK_ID] --json`. Record explicit acceptance with `runweld human-gate accept [TASK_ID] --page-revision <rev> --by "<Human>" --words "<approval>"` to open Stage 8 (`finish`).

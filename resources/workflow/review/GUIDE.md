@@ -9,7 +9,7 @@ Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), [CRITERIA.
 
 Start each review and recheck in a fresh **read-only** session. Edit no files and create no commits. Fixes belong to an implementer.
 
-- Cycle 1 initial review runs on **primary**; fix re-reviews and subsequent rounds run on **secondary** (or the `reviewer` role override).
+- Every review and fix re-review runs on the task's resolved `reviewer` executor (`[executors.default]` plus any explicit `[executors.reviewer]` override).
 - Read `<task>/spec.md`, `<task>/plan.md`, relevant `docs/spec/` area files, and the exact commit range assigned (`<base>..HEAD` or `<before_fix>..HEAD`).
 
 ## Classification

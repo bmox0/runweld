@@ -1,13 +1,12 @@
 # Spec
 
-About: Standalone product specifications authored in `<task>/spec.md` and applied to `docs/spec/`.
+About: Optional product specifications authored in `<task>/spec.md`, approved atomically at Iron Gate #1, and applied to `docs/spec/`.
 
-## standalone-spec-stage
+## unified-spec-and-plan-gate
 
-Every task passes through the standalone `spec` stage before `plan`. The task either authors lasting product rule changes (`+`, `~`, `-`) in `<task>/spec.md`, validates them against the base commit's `docs/spec/` with `runweld spec check`, and obtains human approval (`runweld spec approve`), or explicitly records why no product rules change (`runweld spec approve --none --reason "<reason>" --by <name> --words "<approval>"`).
-Why: Separating *what & why* (`spec`) from *how* (`plan`) lets humans settle product contracts before designing implementation phases.
-Done: Start a task, advance to `spec`, draft `<task>/spec.md` with `+ area#rule` (including `About:`, statement, `Why:`, and `Done:`), confirm `runweld spec check` rejects missing `About:` on a new area and accepts a valid draft, and verify `runweld spec apply` refuses before the `review` stage.
-Done: Approve a spec with `runweld spec approve --digest <sha256> --by <name> --words "<approval>"` and verify that editing `<task>/spec.md` after reading invalidates the digest and refuses approval.
+Product rule changes (`+`, `~`, `-`) are authored in `<task>/spec.md` during discovery or `plan` (using `runweld spec start` and `runweld spec check`). If `<task>/spec.md` is absent, a placeholder, or bare `none`, the task carries no spec changes (`spec.none = true`). Otherwise `runweld plan compile`, `runweld plan review`, and `runweld plan approve` automatically validate `<task>/spec.md` against the base commit's `docs/spec/`, refusing invalid drafts. `runweld plan review` binds the live spec digest into `plan_revision`, and `runweld plan approve` (Iron Gate #1) atomically approves `<task>/spec.md` and `<task>/plan.md` together.
+Why: Validating and approving product contracts atomically alongside the implementation plan keeps specs accurate without forcing a separate human gate before planning.
+Done: Draft `<task>/spec.md` with `+ area#rule` (including `About:`, statement, `Why:`, and `Done:`), confirm invalid drafts block `plan compile` and `plan approve`, confirm editing `spec.md` after `plan review` invalidates the revision, and verify `plan approve` atomically approves both `spec.md` and `plan.md` while missing or `none` `spec.md` succeeds cleanly.
 
 ## project-language
 

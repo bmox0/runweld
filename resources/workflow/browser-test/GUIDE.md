@@ -5,7 +5,7 @@ description: Drive a real Chromium browser from the shell via `runweld review ve
 
 # Browser Testing (`runweld review verify browser`)
 
-Runweld bundles a Chromium driver using Playwright and CDP (`workflow/browser-test/tab.mjs`) exposed through `runweld review verify browser <command>`. Use it during Stage 6 (`review`) verification (`runweld help guide verify`) or manual debugging.
+Runweld bundles a Chromium driver using Playwright and CDP (`workflow/browser-test/tab.mjs`) exposed through `runweld review verify browser <command>`. Use it during Stage 5 (`review`) verification (`runweld help guide verify`) or manual debugging.
 
 ## Prerequisites
 

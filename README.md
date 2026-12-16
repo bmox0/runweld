@@ -29,7 +29,7 @@
 
 Runweld is a terminal-first **Agent Factory Management System (AFMS)**. It coordinates coding agents across Git repositories, from agreeing on a feature to merging reviewed commits. It supports **Codex**, **OpenCode**, and **Antigravity**.
 
-Start with `/runweld` (or `$runweld` in clients that use `$`) in your AI terminal and speak naturally — onboard a repository, start or resume a task without memorizing IDs, ask where work is stuck, switch models or profiles, or inspect all projects. Your agent orchestrates everything through the `runweld` CLI, clarifies the goal and can build a throwaway prototype. The **Engine** then drafts a specification and a plan, pausing for your approval after each. Once you approve the plan, it runs independent phases in parallel, checks the results, coordinates review and prepares commits for your acceptance.
+Start with `/runweld` (or `$runweld` in clients that use `$`) in your AI terminal and speak naturally — onboard a repository, start or resume a task without memorizing IDs, ask where work is stuck, switch models or profiles, or inspect all projects. Your agent orchestrates everything through the `runweld` CLI, clarifies the goal and can build a throwaway prototype. The **Engine** then drafts any product rule changes (`spec.md`) together with the implementation plan (`plan.md`, `summary.md`), pausing once at Iron Gate #1 for your approval. Once you approve the plan, it runs independent phases in parallel, checks the results, coordinates review and prepares commits for your acceptance.
 
 Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and evidence across projects. Copy commands from the dashboard and run them in your terminal to make decisions.
 
@@ -63,13 +63,13 @@ Your agent checks the available tools and helps you choose a factory. If the fac
 <details>
 <summary>Direct CLI factory and project setup</summary>
 
-For a new factory and project, choose an installed provider from `runweld tools check` and both model IDs from `runweld tools models <provider>`. The same model can serve both roles. This example uses Codex.
+For a new factory and project, choose an installed provider from `runweld tools check` and a model ID from `runweld tools models <provider>`. Set `[executors.default]` with `--provider` and `--model`, plus optional per-role overrides such as `--planner-model` or `--judge-model`. This example uses Codex.
 
 ```sh
 runweld tools models codex
 runweld factory init personal \
-  --primary-provider codex --primary-model gpt-5.4 \
-  --secondary-provider codex --secondary-model gpt-5.4-mini
+  --provider codex --model gpt-5.4-mini \
+  --planner-model gpt-5.4 --judge-model gpt-5.4
 runweld project onboard --factory personal --check --json
 ```
 
@@ -93,8 +93,8 @@ Describe the goal in your AI terminal. The examples below use `report-search` as
 ```
 
 1. **Clarify the scope.** Your agent records questions, answers and decisions. Resume in a fresh terminal with `/runweld resume report-search`.
-2. **Decide whether to prototype.** Approving a variant or skipping Prototype starts spec drafting by default. For a bug (`--bug`), confirm the reproduction command and failing test patch. That approval goes straight to Spec.
-3. **Review the spec and plan separately.** Once you approve the spec, the Engine prepares `plan.md` and `summary.md`. Run `runweld plan review report-search --json` for the file paths, summary, settings and revision. After reviewing the plan, approve that revision with `runweld approve report-search --revision "<rev>" --by "<name>" --words "<approval>" --detach`.
+2. **Decide whether to prototype.** Approving a variant or skipping Prototype starts plan drafting by default. For a bug (`--bug`), confirm the reproduction command and failing test patch. That approval goes straight to Plan.
+3. **Review the plan and spec at Iron Gate #1.** The Engine prepares `spec.md` (when product rules change), `plan.md`, and `summary.md`. Run `runweld plan review report-search --json` for the file paths, summary, settings and revision. After reviewing them, approve that revision with `runweld approve report-search --revision "<rev>" --by "<name>" --words "<approval>" --detach` — this atomically approves any rule changes, freezes `run.toml`, and opens Build.
 4. **Follow the build.** The Engine runs checks and independent review, then prepares the commits for acceptance at Human Gate. Use `hc ls` and `hc attach --observe <terminal>` to watch a live attempt.
 
 Foreground and detached runs use the same local execution daemon. It starts automatically. With `--detach`, the CLI returns after launch confirmation or an immediate outcome. If startup is unconfirmed, check `runweld next report-search --details` and `runweld task status report-search --details` before retrying.
@@ -169,16 +169,16 @@ Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E s
 <details>
 <summary><strong>Clarify &amp; Prototype</strong> — Your native agent records your answers and can build a prototype. For a bug, it saves a reproduction command and failing test.</summary>
 
-For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, either `runweld approve` or `runweld skip` submits spec drafting to the daemon by default. Bug tasks require reproduction evidence and skip Prototype. [Clarify guide](resources/workflow/clarify/GUIDE.md) · [Prototype guide](resources/workflow/prototype/GUIDE.md)
+For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, either `runweld approve` or `runweld skip` submits plan drafting to the daemon by default. Bug tasks require reproduction evidence and skip Prototype. [Clarify guide](resources/workflow/clarify/GUIDE.md) · [Prototype guide](resources/workflow/prototype/GUIDE.md)
 
 [![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](assets/diagrams/stages/clarify-and-prototype.png)](assets/diagrams/stages/clarify-and-prototype.png)
 
 </details>
 
 <details>
-<summary><strong>Spec &amp; Plan</strong> — The Engine drafts the spec and then the plan. Review and approve each in your terminal.</summary>
+<summary><strong>Plan (Iron Gate #1)</strong> — The Engine drafts optional product rule changes (<code>spec.md</code>) and the implementation plan. Review and approve once in your terminal.</summary>
 
-If no lasting product rules change, confirm the reason at Spec. The plan revision covers the approved spec digest, `plan.md`, `summary.md` and the effective settings in `run.toml`. Approval freezes those settings and opens Build.
+When product rules change, `spec.md` is validated automatically during plan compilation and review. The plan revision binds the validated spec digest, `plan.md`, `summary.md` and the effective settings in `run.toml`. One approval atomically approves the spec, freezes those settings and opens Build.
 
 [![Specification and plan approval before the build](assets/diagrams/stages/spec-and-plan.png)](assets/diagrams/stages/spec-and-plan.png)
 
@@ -196,7 +196,7 @@ By default, up to three phases run at once in the task worktree. Each has its ow
 <details>
 <summary><strong>Review &amp; Judge</strong> — Checks and independent review come first. A fresh, read-only Judge evaluates the evidence.</summary>
 
-On a normal gate, the verifier runs automated Done cases after review and eligible fixes. On a small gate, all Done cases go to Human Gate for manual testing. The Judge can pass the change, request a feedback round, ask a question or request missing evidence.
+After checks and independent review (plus any eligible fixes), the verifier runs every automated Done case and skips cleanly when all Done cases are manual. The Judge can pass the change, request a feedback round, ask a question or request missing evidence.
 
 [![Code review, fixes and verification lead to a verdict](assets/diagrams/stages/review-and-judge.png)](assets/diagrams/stages/review-and-judge.png)
 
@@ -211,7 +211,7 @@ On a normal gate, the verifier runs automated Done cases after review and eligib
 
 Before Human Gate, the Engine backs up the judged branch, records the lander's commit and compares its tree with the backup. Inspect the landed commit, guide and page revision with `runweld human-gate page show <id> --json`.
 
-- **Request changes.** [Record feedback notes](docs/cli.md#8-human-gate-acceptance-page-notes-acceptance) and start a new round with `runweld build round start <id> --run --detach`.
+- **Request changes.** [Record feedback notes](docs/cli.md#7-human-gate-acceptance-page-notes-acceptance) and start a new round with `runweld build round start <id> --run --detach`.
 - **Accept.** Use the Human Gate page revision and the authorized acceptor's own words in `runweld approve <id> --revision "<rev>" --by "<name>" --words "<approval>"`. After acceptance, run `runweld finish apply <id>`.
 
 The default mode (`ff-only`) merges locally without pushing. For pull requests, set `how = "merge-request"` under `[finish]` in `project.toml` before creating the task. Follow the printed instructions, open the request externally and record its URL with `runweld finish link <url> <id>`. After merging, run `runweld finish confirm <id>`.
@@ -219,7 +219,7 @@ The default mode (`ff-only`) merges locally without pushing. For pull requests, 
 <details>
 <summary>Agent roles and handoffs</summary>
 
-The primary executor handles planning, the first review in cycle 1 and every judgment by default. The secondary handles implementation, fixes, feedback rounds, rechecks, later review cycles, E2E verification, landing and final reporting (`reporter`). Inspect the defaults and role overrides with `runweld task executors <id> --json`.
+Every agent role (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter`) inherits `[executors.default]` unless explicitly overridden in `factory.toml`, `project.toml`, or `<task>/run.toml`. Inspect resolved executors for every role with `runweld task executors <id> --json`.
 
 ![How the planner, implementers, reviewers and other agents share work across stages.](assets/diagrams/stages/roles-and-handoffs.png)
 

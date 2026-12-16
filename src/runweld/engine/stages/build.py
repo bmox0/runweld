@@ -1,4 +1,4 @@
-"""Build stage (Stage 5) orchestration: rounds, parallel phase DAG, and auto-grants."""
+"""Build stage (Stage 4) orchestration: rounds, parallel phase DAG, and auto-grants."""
 
 from __future__ import annotations
 
@@ -98,10 +98,10 @@ def _infer_commits(
 
 
 class BuildStageMixin:
-    """Mixin for Stage 5 (`build`) orchestration."""
+    """Mixin for Stage 4 (`build`) orchestration."""
 
     async def _drive_build_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute one autonomous step in Stage 5 (`build`) using pure IoC structured outputs."""
+        """Execute one autonomous step in Stage 4 (`build`) using pure IoC structured outputs."""
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id

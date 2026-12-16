@@ -53,8 +53,9 @@ async def main() -> None:
             run_cli(
                 [
                     "profile", "add", "codex",
-                    "--primary-provider", "codex", "--primary-model", "gpt-6.2-astra", "--primary-effort", "high",
-                    "--secondary-provider", "codex", "--secondary-model", "gpt-6.2-sol", "--secondary-effort", "high",
+                    "--provider", "codex", "--model", "gpt-6.2-sol", "--effort", "high",
+                    "--planner-model", "gpt-6.2-astra", "--planner-effort", "high",
+                    "--judge-model", "gpt-6.2-astra", "--judge-effort", "high",
                     "--default", "--json",
                 ],
                 cwd=repo, state_dir=sdir, check=True,
@@ -65,8 +66,9 @@ async def main() -> None:
         run_cli(
             [
                 "profile", "add", "agy",
-                "--primary-provider", "agy", "--primary-model", "gemini-3.8-pro",
-                "--secondary-provider", "agy", "--secondary-model", "gemini-3.8-flash",
+                "--provider", "agy", "--model", "gemini-3.8-flash",
+                "--planner-model", "gemini-3.8-pro",
+                "--judge-model", "gemini-3.8-pro",
                 "--json",
             ],
             cwd=repo, state_dir=sdir, check=True,
@@ -84,14 +86,14 @@ async def main() -> None:
         tree_c, tdir_c = Path(t_codex["worktree"]), Path(t_codex["task_dir"])
         ex_show = json.loads(run_cli(["task", "executors", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert ex_show.get("profile") == "codex", ex_show
-        assert ex_show["executors"]["primary"]["provider"] == "codex"
-        assert ex_show["executors"]["primary"]["model"] == "gpt-6.2-astra"
+        assert ex_show["executors"]["default"]["provider"] == "codex"
+        assert ex_show["executors"]["planner"]["model"] == "gpt-6.2-astra"
         assert resolve_role_executor(ex_show, "prototyper")["model"] == "gpt-6.2-sol"
 
         # Switch task profile via `profile use agy prof-task`
         run_cli(["profile", "use", "agy", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True)
         ex_after = json.loads(run_cli(["task", "executors", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-        assert ex_after.get("profile") == "agy" and ex_after["executors"]["secondary"]["model"] == "gemini-3.8-flash", ex_after
+        assert ex_after.get("profile") == "agy" and ex_after["executors"]["default"]["model"] == "gemini-3.8-flash", ex_after
 
         # UI snapshot exposes factory profiles, project profile, and task prototyper role!
         snap, _etag = build_global_snapshot()
@@ -193,10 +195,9 @@ async def main() -> None:
         tree_k, tdir_k = Path(t_cap["worktree"]), Path(t_cap["task_dir"])
         run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
-        run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "spec ok"], cwd=tree_k, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=tree_k, state_dir=sdir, check=True)
         (tdir_k / "plan.md").write_text(
-            "# Cap Demo\n\nGate: normal\n\n## Phases\n\n### Phase 1: Feature\nTerritory: src/cap.py\nWaits: none\n\n## Done\n\n1. Feature works\n",
+            "# Cap Demo\n\n## Phases\n\n### Phase 1: Feature\nTerritory: src/cap.py\nWaits: none\n\n## Done\n\n1. Feature works\n",
             encoding="utf-8",
         )
         (tdir_k / "summary.md").write_text("One phase.\n", encoding="utf-8")
@@ -278,7 +279,13 @@ elif "Judge Brief" in prompt:
             "question": None,
         }
     else:
-        payload = {"verdict": "pass", "report": "All clean after round 2.", "predicted": "pass", "decisions": []}
+        payload = {
+            "verdict": "pass",
+            "report": "All clean after round 2.",
+            "predicted": "pass",
+            "decisions": [],
+            "changes": [{"behavior": "Applied planned feature and polish fixes", "plan_ref": "Phase 1"}],
+        }
 elif "Land Brief" in prompt:
     assert sandbox == "danger-full-access", f"lander must be danger-full-access, got {sandbox!r}"
     payload = {"guide": "# Guide\n\nLooks good.\n", "merge_message": None,

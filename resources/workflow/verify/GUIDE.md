@@ -7,7 +7,7 @@ description: Execute Done scenarios end-to-end against the running application (
 
 Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
 
-Verification runs on **secondary** (or the `verifier` role override) during Stage 6 (`review`) for `normal` gate cycles, testing every automated Done case against the real running system at the exact reviewed HEAD.
+Verification runs on the task's resolved `verifier` executor during Stage 5 (`review`), testing every automated (non-manual) Done case against the real running system at the exact reviewed HEAD (and skipping cleanly when all Done cases are manual).
 
 ## Setup and runtime
 

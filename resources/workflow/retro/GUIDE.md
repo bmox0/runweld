@@ -25,7 +25,7 @@ Classify each actionable takeaway and put it in the right durable place:
   ```sh
   runweld project lesson add --shared --text "<concise rule and why>"
   ```
-- **Product behavior rule:** belongs in `docs/spec/` through a normal task's Stage 3 (`spec`), never edited casually during retro.
+- **Product behavior rule:** belongs in `docs/spec/` through a task's Stage 3 (`plan`, `<task>/spec.md`), never edited casually during retro.
 - **Project environment / architecture rule:** update `<factory>/projects/<slug>/AGENTS.md` or record an ADR (`runweld help guide domain-modeling`).
 
 Keep lessons concise, concrete, and verifiable — avoid vague advice. Because lessons live in your Git-backed factory repository, every future Runweld task and runner automatically receives them in its brief.

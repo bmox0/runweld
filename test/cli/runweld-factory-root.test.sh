@@ -76,8 +76,8 @@ with tempfile.TemporaryDirectory() as td:
     f_init = run_json(
         [
             "factory", "init", "work",
-            "--primary-provider", "codex", "--primary-model", "gpt-5.4",
-            "--secondary-provider", "codex", "--secondary-model", "gpt-5.4-mini",
+            "--provider", "codex", "--model", "gpt-5.4-mini",
+            "--planner-model", "gpt-5.4", "--judge-model", "gpt-5.4",
         ],
         cwd=tmp,
     )

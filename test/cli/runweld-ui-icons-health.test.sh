@@ -106,8 +106,8 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(
         [
             "factory", "init", "personal", str(factory_dir),
-            "--primary-provider", "codex", "--primary-model", "gpt-5.4",
-            "--secondary-provider", "codex", "--secondary-model", "gpt-5.4-mini",
+            "--provider", "codex", "--model", "gpt-5.4-mini",
+            "--planner-model", "gpt-5.4", "--judge-model", "gpt-5.4",
         ],
         cwd=tmp, state_dir=sdir, check=True,
     )

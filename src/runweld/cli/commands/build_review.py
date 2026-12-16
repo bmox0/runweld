@@ -1,4 +1,4 @@
-"""Thin CLI adapters for Stage 5 (build) and Stage 6 (review) commands (Layer 4)."""
+"""Thin CLI adapters for Stage 4 (build) and Stage 5 (review) commands (Layer 4)."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ from runweld.workflow.review import (
 )
 
 # ---------------------------------------------------------------------------
-# Stage 5: build CLI adapters
+# Stage 4: build CLI adapters
 # ---------------------------------------------------------------------------
 
 cmd_build_guide = cli_handler(build_guide)
@@ -107,7 +107,7 @@ cmd_build_round_report = cli_handler(build_round_report)
 cmd_build_round_done = cli_handler(build_round_done)
 
 # ---------------------------------------------------------------------------
-# Stage 6: review CLI adapters
+# Stage 5: review CLI adapters
 # ---------------------------------------------------------------------------
 
 cmd_review_guide = cli_handler(review_guide)

@@ -33,10 +33,11 @@ from runweld.git_ops.verify import has_head_commit, resolve_commit
 from runweld.guides.loader import package_repo_root
 from runweld.state import db
 from runweld.state.schema import (
-    EXECUTOR_ROLES,
+    DEFAULT_EXECUTOR_KEY,
     FINISH_MODES,
     NAMED_AGENT_ROLES,
     initial_task_state,
+    is_legacy_executors,
     require_nonempty,
     require_single_line,
     resolve_role_executor,
@@ -70,9 +71,77 @@ def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str
     return 0
 
 
-def _fmt_executor(ec: dict[str, Any]) -> str:
+def _fmt_executor(ec: dict[str, Any] | None) -> str:
+    if not isinstance(ec, dict):
+        return "(unset)"
     parts = [str(ec[k]) for k in ("provider", "model", "effort") if ec.get(k)]
     return " / ".join(parts) if parts else "(unset)"
+
+
+def _format_executors_summary(run_cfg: dict[str, Any]) -> str:
+    executors = (run_cfg or {}).get("executors") or {}
+    parts: list[str] = []
+    if isinstance(executors.get(DEFAULT_EXECUTOR_KEY), dict) and executors[DEFAULT_EXECUTOR_KEY]:
+        parts.append(f"default={_fmt_executor(executors[DEFAULT_EXECUTOR_KEY])}")
+    for role in NAMED_AGENT_ROLES:
+        if role in executors and isinstance(executors[role], dict) and executors[role]:
+            parts.append(f"{role}={_fmt_executor(resolve_role_executor(run_cfg, role))}")
+    if not parts:
+        parts = [f"{role}={_fmt_executor(resolve_role_executor(run_cfg, role))}" for role in NAMED_AGENT_ROLES]
+    return " · ".join(parts)
+
+
+def _apply_cli_executor_overrides(executors: dict[str, Any], args: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {k: dict(v) for k, v in (executors or {}).items() if isinstance(v, dict)}
+    # Apply [executors.default] overrides
+    d_prov = getattr(args, "provider", None)
+    d_model = getattr(args, "model", None)
+    d_eff = getattr(args, "effort", None)
+    d_no_eff = bool(getattr(args, "no_effort", False))
+    if d_prov or d_model or d_eff or d_no_eff:
+        cur = dict(out.get(DEFAULT_EXECUTOR_KEY) or {})
+        if d_prov:
+            clean_prov = require_single_line(d_prov, "--provider")
+            if clean_prov != cur.get("provider"):
+                if not d_model:
+                    cur.pop("model", None)
+                if not d_eff:
+                    cur.pop("effort", None)
+            cur["provider"] = clean_prov
+        if d_model:
+            cur["model"] = require_single_line(d_model, "--model")
+        if d_no_eff:
+            cur.pop("effort", None)
+        elif d_eff:
+            cur["effort"] = require_single_line(d_eff, "--effort")
+        if cur:
+            out[DEFAULT_EXECUTOR_KEY] = cur
+    # Apply explicit per-role overrides
+    for role in NAMED_AGENT_ROLES:
+        r_prov = getattr(args, f"{role}_provider", None)
+        r_model = getattr(args, f"{role}_model", None)
+        r_eff = getattr(args, f"{role}_effort", None)
+        r_no_eff = bool(getattr(args, f"no_{role}_effort", False))
+        if not (r_prov or r_model or r_eff or r_no_eff):
+            continue
+        cur = dict(out.get(role) or {})
+        if r_prov:
+            clean_prov = require_single_line(r_prov, f"--{role}-provider")
+            if clean_prov != cur.get("provider"):
+                if not r_model:
+                    cur.pop("model", None)
+                if not r_eff:
+                    cur.pop("effort", None)
+            cur["provider"] = clean_prov
+        if r_model:
+            cur["model"] = require_single_line(r_model, f"--{role}-model")
+        if r_no_eff:
+            cur.pop("effort", None)
+        elif r_eff:
+            cur["effort"] = require_single_line(r_eff, f"--{role}-effort")
+        if cur:
+            out[role] = cur
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -136,13 +205,14 @@ def cmd_task_start(args: Any) -> int:
         run_cfg["finish"]["delete_backups"] = args.delete_backups
     if args.delete_branch is not None:
         run_cfg["finish"]["delete_branch"] = args.delete_branch
-    for role in EXECUTOR_ROLES:
-        for field in ("provider", "model", "effort"):
-            val = getattr(args, f"{role}_{field}", None)
-            if val:
-                run_cfg["executors"][role][field] = require_single_line(val, f"--{role}-{field}")
-        if getattr(args, f"no_{role}_effort", False):
-            run_cfg["executors"][role].pop("effort", None)
+    run_cfg["executors"] = _apply_cli_executor_overrides(run_cfg.get("executors") or {}, args)
+    exec_problems = validate_executors(run_cfg["executors"])
+    if exec_problems:
+        raise RunweldError(
+            "bad-run-config",
+            "; ".join(exec_problems),
+            "pass valid --provider/--model or --<role>-provider/--<role>-model flags",
+        )
     run_cfg.pop("route", None)
 
     runtime_cfg = run_cfg.setdefault("runtime", {})
@@ -216,7 +286,7 @@ def cmd_task_start(args: Any) -> int:
             f"  task dir: {task_dir}",
             f"  run file: {run_file} (editable until `runweld plan approve`)",
             *(["  profile: " + run_cfg["profile"]] if run_cfg.get("profile") else []),
-            f"  executors: primary={_fmt_executor(run_cfg['executors']['primary'])} · secondary={_fmt_executor(run_cfg['executors']['secondary'])}",
+            f"  executors: {_format_executors_summary(run_cfg)}",
             *(
                 [
                     f"  auto-run: outcome={run_res.get('outcome')} · state={run_res.get('state') or run_res.get('status')}",
@@ -569,7 +639,13 @@ def _resolve_optional_task_or_project(args: Any) -> tuple[dict[str, Any], str, b
 def cmd_task_config(args: Any) -> int:
     cfg, source, drifted = _resolve_optional_task_or_project(args)
 
-    problems = validate_executors(cfg.get("executors"))
+    executors = cfg.get("executors") or {}
+    if is_legacy_executors(executors) and any(
+        tag in source for tag in ("(approved)", "(completed)", "(cancelled)", "(merged)")
+    ):
+        problems: list[str] = []
+    else:
+        problems = validate_executors(executors)
     if (cfg.get("finish") or {}).get("how") not in FINISH_MODES:
         problems.append("invalid finish.how")
     if args.action == "check":
@@ -587,16 +663,19 @@ def cmd_task_config(args: Any) -> int:
             as_json=args.json,
             lines=[msg],
         )
-    lines = [
-        f"Run config ({source}):",
-        f"  executors.primary: {_fmt_executor(cfg['executors']['primary'])}",
-        f"  executors.secondary: {_fmt_executor(cfg['executors']['secondary'])}",
+    lines = [f"Run config ({source}):"]
+    if isinstance(executors.get(DEFAULT_EXECUTOR_KEY), dict) and executors[DEFAULT_EXECUTOR_KEY]:
+        lines.append(f"  executors.default: {_fmt_executor(executors[DEFAULT_EXECUTOR_KEY])}")
+    for role in NAMED_AGENT_ROLES:
+        if role in executors and isinstance(executors[role], dict) and executors[role]:
+            lines.append(f"  executors.{role}: {_fmt_executor(resolve_role_executor(cfg, role))}")
+    lines.extend([
         f"  checks.phase: {cfg.get('checks', {}).get('phase', [])}",
         f"  checks.full: {cfg.get('checks', {}).get('full', [])}",
         f"  checks.required: {cfg.get('checks', {}).get('required', [])}",
         f"  finish: {cfg.get('finish', {})}",
         f"  runtime: {cfg.get('runtime', {})}",
-    ]
+    ])
     if drifted:
         lines.append("  warning: run.toml modified since plan approval; rerun `runweld plan review` & `plan approve` to apply changes")
     return _emit(
@@ -614,11 +693,14 @@ def cmd_task_executors(args: Any) -> int:
     lines = [f"Executors ({source}):"]
     if cfg.get("profile"):
         lines.append(f"  profile: {cfg['profile']}")
-    for role in EXECUTOR_ROLES:
-        lines.append(f"  {role}: {_fmt_executor(executors[role])}")
+    default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
+    if isinstance(default_ec, dict) and default_ec:
+        lines.append(f"  default: {_fmt_executor(default_ec)}")
+    elif is_legacy_executors(executors):
+        lines.append("  default: (legacy frozen snapshot)")
     for role in NAMED_AGENT_ROLES:
-        if role in executors:
-            lines.append(f"  {role}: {_fmt_executor(resolved_roles[role])} (override)")
+        suffix = " (override)" if (role in executors and isinstance(default_ec, dict) and default_ec) else ""
+        lines.append(f"  {role}: {_fmt_executor(resolved_roles[role])}{suffix}")
     if drifted:
         lines.append("  warning: run.toml modified since plan approval; re-approve plan to apply")
     return _emit(

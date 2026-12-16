@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 python3 -B - <<'PY'
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -8,14 +9,17 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 sys.path.insert(0, str(Path("src").resolve()))
 from runweld.state.store import load_state, read_task_run_toml, resolve_task_ref
 
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     tmp = Path(td)
     sdir = init_state_env(tmp)
     repo = make_repo(tmp)
+    cleanup.callback(stop_test_runtime, repo, sdir)
+    cleanup.callback(run_cli, ["stop", "fix-greet"], cwd=repo, state_dir=sdir, check=False)
+    cleanup.callback(run_cli, ["stop", "feat-search"], cwd=repo, state_dir=sdir, check=False)
     fdir = onboard_repo(repo, state_dir=sdir)
     (fdir / "projects" / "project" / "AGENTS.md").write_text("# Project agent rules\n", encoding="utf-8")
 
@@ -43,15 +47,11 @@ with tempfile.TemporaryDirectory() as td:
     (tdir_a / "spec.md").unlink()
     (tdir_a / "spec.md").symlink_to(spec_draft.name)
     run_cli(["spec", "check"], cwd=tree_a, state_dir=sdir, check=True)
-    result = run_cli(["next", "--json"], cwd=tree_a, state_dir=sdir)
-    assert result.returncode == 0 and any(act.get("checkpoint") == "spec-approval" for act in json.loads(result.stdout)["actions"]), (
-        "D12: a checked linked spec still routes to approval", result.stderr, result.stdout)
-    run_cli(["spec", "approve", "--by", "Oleg", "--words", "Approved spec"], cwd=tree_a, state_dir=sdir, check=True)
 
     run_cli(["plan", "start"], cwd=tree_a, state_dir=sdir, check=True)
     plan_draft = tdir_a / "plan-draft.md"
     plan_draft.write_text(
-        "# Add search\n\nGate: normal\n\n## Phases\n\n### Phase 1: Search\nTerritory: src/search.py\nWaits: none\n\n## Done\n\n1. Search finds matches\n",
+        "# Add search\n\n## Phases\n\n### Phase 1: Search\nTerritory: src/search.py\nWaits: none\n\n## Done\n\n1. Search finds matches\n",
         encoding="utf-8",
     )
     (tdir_a / "plan.md").unlink()
@@ -236,9 +236,8 @@ with tempfile.TemporaryDirectory() as td:
     red = tdir_b / "artifacts" / "red.patch"
     red.write_text("diff\n", encoding="utf-8")
     run_cli(["clarify", "bug", "done", "--result", "wrong greeting", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "confirmed bug"], cwd=tree_b, state_dir=sdir, check=True)
-    run_cli(["spec", "approve", "--none", "--reason", "bugfix", "--by", "Oleg", "--words", "ok"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_b, state_dir=sdir, check=True)
-    (tdir_b / "plan.md").write_text("# Fix greet\n\nGate: small\n\n## Phases\n\n### Phase 1: Fix\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greet returns hello — you check\n", encoding="utf-8")
+    (tdir_b / "plan.md").write_text("# Fix greet\n\n## Phases\n\n### Phase 1: Fix\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greet returns hello — you check\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree_b, state_dir=sdir, check=True)
     (tdir_b / "summary.md").write_text("Fix greet in src/app.py.\n", encoding="utf-8")
     rev_b = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)["revision"]
@@ -276,6 +275,11 @@ with tempfile.TemporaryDirectory() as td:
     assert not (repo / "runweld.lock").exists()
     assert not (repo / ".runweld").exists()
     assert not (repo / "AGENTS.md").exists()
+
+    # Stop background execution daemon started by finish apply/confirm before temp dir cleanup
+    run_cli(["stop", "feat-search"], cwd=repo, state_dir=sdir, check=False)
+    run_cli(["stop", "fix-greet"], cwd=repo, state_dir=sdir, check=False)
+    run_cli(["daemon", "stop"], cwd=repo, state_dir=sdir, check=False)
 
 print("ok")
 PY

@@ -5,17 +5,17 @@ schema_version = 9
 release = "9.2.0"
 # profile = "codex"
 
-[executors.primary]
-provider = "codex"
-model = "gpt-5.4"
-effort = "high"
-
-[executors.secondary]
+[executors.default]
 provider = "codex"
 model = "gpt-5.4-mini"
 effort = "medium"
 
-# Optional per-role overrides (planner, prototyper, implementer, reviewer, verifier, judge, lander, manager):
+# Optional per-role overrides (scout, planner, prototyper, implementer, reviewer, verifier, judge, lander, reporter):
+# [executors.planner]
+# provider = "codex"
+# model = "gpt-5.4"
+# effort = "high"
+#
 # [executors.reviewer]
 # provider = "agy"
 # model = "claude-sonnet-4-6"

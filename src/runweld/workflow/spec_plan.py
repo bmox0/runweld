@@ -1,13 +1,21 @@
-"""Stage 3 (spec — OpenSpec before plan) and Stage 4 (plan — NO plan skip; approve opens build) workflow operations (Layer 2)."""
+"""OpenSpec helpers (`spec`) and Stage 3 (`plan` — unified Iron Gate #1 approving spec + plan + run.toml; Layer 2)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_json, sha256_text
-from runweld.core.schema import require_nonempty, require_single_line, utc_now
+from runweld.core.schema import (
+    DEFAULT_EXECUTOR_KEY,
+    NAMED_AGENT_ROLES,
+    require_nonempty,
+    require_single_line,
+    resolve_role_executor,
+    utc_now,
+)
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import (
     current_checkout_root,
@@ -24,6 +32,7 @@ from runweld.spec.engine import (
     apply_spec_draft,
     check_spec_draft,
     list_specs,
+    parse_spec_draft,
     show_spec,
     verify_approved_spec_digest,
 )
@@ -45,8 +54,37 @@ from runweld.workflow.guards import (
 
 PHASE_HEAD_RE = re.compile(r"^###\s+Phase\s+(\d+)\s*[:—-]\s*(.+)$")
 DONE_ITEM_RE = re.compile(r"^\s*(\d+)\.\s+(.+)$")
-GATE_RE = re.compile(r"^Gate\s*:\s*(small|normal)\b", re.IGNORECASE)
+LEGACY_GATE_RE = re.compile(r"^Gate\s*:\s*.*$", re.IGNORECASE)
 SUMMARY_MAX_WORDS = 350
+_SPEC_PLACEHOLDER_MARKERS = (
+    "<!-- Write `none` if no product rules change",
+    "+ example-area#rule-name",
+)
+
+
+def _is_placeholder_spec(text: str) -> bool:
+    return all(marker in text for marker in _SPEC_PLACEHOLDER_MARKERS)
+
+
+def _validate_task_spec(tree: Path, spec_file: Path, base: str) -> dict[str, Any]:
+    """Validate optional `<task>/spec.md` for unified Iron Gate #1 (`plan compile|review|approve`).
+
+    - Missing `spec.md` -> `none = True`, `digest = "none"`.
+    - Untouched template placeholder or bare `none` -> `none = True`, `digest = sha256_text(text)`.
+    - Any other content -> `check_spec_draft(tree, spec_file, base)` MUST pass.
+    """
+    if not spec_file.is_file():
+        return {"none": True, "digest": "none", "exists": False, "entry_count": 0}
+    text = spec_file.read_text(encoding="utf-8")
+    if _is_placeholder_spec(text) or text.strip().lower() == "none":
+        return {"none": True, "digest": sha256_text(text), "exists": True, "entry_count": 0}
+    checked = check_spec_draft(tree, spec_file, base)
+    return {
+        "none": bool(checked["none"]),
+        "digest": checked["digest"],
+        "exists": True,
+        "entry_count": int(checked["entry_count"]),
+    }
 
 
 def _resolve_spec_checkout(args: Any) -> Path:
@@ -64,7 +102,7 @@ def _resolve_spec_checkout(args: Any) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Stage 3: spec {list|show|start|check|approve|apply|guide}
+# OpenSpec helpers: spec {list|show|start|check|apply|guide}
 # ---------------------------------------------------------------------------
 
 def spec_guide(_args: Any = None) -> WorkflowResult:
@@ -105,7 +143,7 @@ def spec_start(args: Any) -> WorkflowResult:
     tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
     with mutate_state(task_ref) as st:
-        require_stage(st, "spec")
+        require_stage(st, "clarify", "prototype", "plan", "spec")
         if not spec_file.exists():
             atomic_write_text(spec_file, SPEC_DRAFT_TEMPLATE.format(title=st["goal"]))
         st["spec"]["status"] = "active"
@@ -114,7 +152,7 @@ def spec_start(args: Any) -> WorkflowResult:
         data={"id": tid, "spec_file": str(spec_file), "status": "active"},
         lines=[
             f"Spec draft ready at {spec_file}",
-            f"Edit it to define *what & why*, then run `runweld spec check {tid}`.",
+            f"Edit it to define *what & why*, then run `runweld spec check {tid}` (or compile with `runweld plan compile {tid}`).",
         ],
     )
 
@@ -126,11 +164,14 @@ def spec_check(args: Any) -> WorkflowResult:
     tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
     with mutate_state(task_ref) as st:
-        require_stage(st, "spec", "plan")
+        require_stage(st, "clarify", "prototype", "plan", "spec")
         tree = task_worktree_path(task_ref, st)
         base_arg = getattr(args, "base", None)
         base = resolve_commit(tree, base_arg) if base_arg else st["base"]
-        checked = check_spec_draft(tree, spec_file, base)
+        if not spec_file.is_file():
+            checked = check_spec_draft(tree, spec_file, base)
+        else:
+            checked = _validate_task_spec(tree, spec_file, base)
         st["spec"]["checked_digest"] = checked["digest"]
         st["spec"]["none"] = checked["none"]
         if st["spec"]["status"] in ("pending", "active"):
@@ -142,58 +183,7 @@ def spec_check(args: Any) -> WorkflowResult:
         lines=[
             f"Spec check passed for `{tid}` ({summary_txt}).",
             f"Digest: {checked['digest'][:12]}",
-            f"Next: present spec to the human and run `runweld spec approve {tid} --by \"<Human>\" --words \"<approval>\"`.",
-        ],
-    )
-
-
-def spec_approve(args: Any) -> WorkflowResult:
-    task_ref = resolve_task(args)
-    require_registered(task_ref.project)
-    tid = task_ref.task_id
-    tdir = task_ref.task_dir
-    by = require_single_line(args.by, "--by")
-    words = require_nonempty(args.words, "--words")
-    spec_file = tdir / "spec.md"
-
-    with mutate_state(task_ref) as st:
-        require_stage(st, "spec", "plan")
-        tree = task_worktree_path(task_ref, st)
-        if getattr(args, "none", False):
-            reason = require_nonempty(getattr(args, "reason", None) or "", "--reason (required with --none)")
-            if not spec_file.exists():
-                atomic_write_text(spec_file, f"# {st['goal']}\n\n## Why\n{reason}\n\n## Spec\nnone\n")
-            digest = sha256_text(spec_file.read_text(encoding="utf-8"))
-            st["spec"]["none"] = True
-            st["spec"]["none_reason"] = reason
-            st["spec"]["checked_digest"] = digest
-        else:
-            checked = check_spec_draft(tree, spec_file, st["base"])
-            digest = checked["digest"]
-            expected_digest = getattr(args, "digest", None)
-            if expected_digest and expected_digest != digest:
-                raise RunweldError(
-                    "spec-stale",
-                    f"spec digest mismatch: got {expected_digest!r}, current is {digest!r} (spec.md changed)",
-                    f"re-read `spec.md`, run `runweld spec check {tid}`, and approve the current version",
-                )
-            st["spec"]["none"] = checked["none"]
-            st["spec"]["checked_digest"] = digest
-
-        st["spec"]["status"] = "approved"
-        st["spec"]["approved"] = {"digest": digest, "by": by, "words": words, "at": utc_now()}
-        if st["stage"] == "plan":
-            st["plan"]["compiled_digest"] = None
-            st["plan"]["approved"] = None
-            if st["plan"].get("status") == "compiled":
-                st["plan"]["status"] = "active"
-        transition(st, "plan", action="spec.approve", detail=f"approved by {by}")
-
-    return WorkflowResult(
-        data={"id": tid, "stage": "plan", "spec": st["spec"]},
-        lines=[
-            f"Spec approved for `{tid}` by {by}.",
-            f"Next stage: `plan` (`runweld plan start {tid}`).",
+            f"Next: compile and review the plan via `runweld plan compile {tid}` and `runweld plan review {tid}`.",
         ],
     )
 
@@ -208,11 +198,15 @@ def spec_apply(args: Any) -> WorkflowResult:
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
         if not st["spec"].get("approved"):
-            raise RunweldError("spec-unapproved", "spec has not been approved", "approve spec first")
+            raise RunweldError("spec-unapproved", "spec has not been approved", f"run `runweld plan approve {tid}` first")
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         verify_approved_spec_digest(st, spec_file)
-        res = apply_spec_draft(tree, spec_file, st["base"], st["folder"])
+        res = (
+            {"applied": False, "none": True, "files": []}
+            if st["spec"].get("none")
+            else apply_spec_draft(tree, spec_file, st["base"], st["folder"])
+        )
         if res["applied"]:
             git("add", "docs/spec", cwd=tree)
             diff_cached = git("diff", "--cached", "--name-only", cwd=tree).stdout.strip()
@@ -230,12 +224,10 @@ def spec_apply(args: Any) -> WorkflowResult:
 
 
 # ---------------------------------------------------------------------------
-# Stage 4: plan {start|compile|review|approve|base|guide} (NO plan skip!)
+# Stage 3: plan {start|compile|review|approve|base|guide} (Iron Gate #1 — NO skip!)
 # ---------------------------------------------------------------------------
 
 PLAN_TEMPLATE = """# {title}
-
-Gate: normal
 
 ## Phases
 
@@ -243,7 +235,7 @@ Gate: normal
 Territory: src/
 Waits: none
 
-Describe what Phase 1 builds to satisfy the approved spec.
+Describe what Phase 1 builds to satisfy the spec and goal.
 
 ## Done
 
@@ -254,7 +246,6 @@ Describe what Phase 1 builds to satisfy the approved spec.
 def parse_plan_markdown(text: str) -> dict[str, Any]:
     lines = text.splitlines()
     title = ""
-    gate_level = "normal"
     phases: list[dict[str, Any]] = []
     done_cases: list[dict[str, Any]] = []
     problems: list[str] = []
@@ -272,9 +263,8 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
         if raw.startswith("# ") and not title:
             title = raw[2:].strip()
             continue
-        gm = GATE_RE.match(raw.strip())
-        if gm:
-            gate_level = gm.group(1).lower()
+        if LEGACY_GATE_RE.match(raw.strip()):
+            # Gracefully ignore legacy `Gate: small|normal` lines without failing.
             continue
         if raw.startswith("## "):
             section = raw[3:].strip().lower()
@@ -401,23 +391,41 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
             "plan validation failed:\n  - " + "\n  - ".join(problems),
             "fix plan.md and rerun `runweld plan compile`",
         )
-    return {"title": title, "gate_level": gate_level, "phases": phases, "done_cases": done_cases}
+    return {"title": title, "phases": phases, "done_cases": done_cases}
 
 
 def _fmt_exec(ec: dict[str, Any]) -> str:
-    parts = [ec["provider"], ec["model"]]
+    parts = [str(ec.get("provider") or ""), str(ec.get("model") or "")]
     if ec.get("effort"):
-        parts.append(ec["effort"])
-    return " / ".join(parts)
+        parts.append(str(ec["effort"]))
+    return " / ".join(p for p in parts if p) or "-"
 
 
-def _compute_revision(state: dict[str, Any], plan_text: str, summary_text: str, *, run_cfg: dict[str, Any] | None = None) -> str:
+def _format_executor_lines(run_cfg: dict[str, Any], *, prefix: str = "  ") -> list[str]:
+    executors = (run_cfg or {}).get("executors") or {}
+    lines: list[str] = []
+    default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
+    if isinstance(default_ec, dict) and default_ec:
+        lines.append(f"{prefix}default:   {_fmt_exec(default_ec)}")
+    for role in NAMED_AGENT_ROLES:
+        if role in executors and isinstance(executors[role], dict) and executors[role]:
+            resolved = resolve_role_executor(run_cfg, role)
+            lines.append(f"{prefix}{role + ':':<11}{_fmt_exec(resolved)}")
+    if not lines:
+        for role in NAMED_AGENT_ROLES:
+            resolved = resolve_role_executor(run_cfg, role)
+            if resolved:
+                lines.append(f"{prefix}{role + ':':<11}{_fmt_exec(resolved)}")
+    return lines
+
+
+def _compute_revision(spec_digest: str, plan_text: str, summary_text: str, *, run_cfg: dict[str, Any]) -> str:
     return sha256_json(
         {
-            "spec_digest": (state["spec"].get("approved") or {}).get("digest"),
+            "spec_digest": spec_digest,
             "plan": sha256_text(plan_text),
             "summary": sha256_text(summary_text),
-            "run": run_cfg if run_cfg is not None else state["run"],
+            "run": run_cfg,
         }
     )[:16]
 
@@ -427,28 +435,43 @@ def compute_live_plan_revision(task_dir: Path, state: dict[str, Any], *, direct:
     compiled = (state.get("plan") or {}).get("compiled_digest")
     if not compiled:
         return None
+    spec_file = task_dir / "spec.md"
     plan_file = task_dir / "plan.md"
     summary_file = task_dir / "summary.md"
     try:
         if direct:
             plan_text = read_direct_bytes(plan_file).decode("utf-8")
             summary_text = read_direct_bytes(summary_file).decode("utf-8").strip()
+            spec_text: str | None = read_direct_bytes(spec_file).decode("utf-8") if spec_file.exists() else None
         else:
             if not plan_file.is_file() or not summary_file.is_file():
                 return None
             plan_text = plan_file.read_text(encoding="utf-8")
             summary_text = summary_file.read_text(encoding="utf-8").strip()
+            spec_text = spec_file.read_text(encoding="utf-8") if spec_file.is_file() else None
     except (OSError, UnicodeError):
         return None
     if sha256_text(plan_text) != compiled:
         return None
     if not summary_text or len(summary_text.split()) > SUMMARY_MAX_WORDS:
         return None
+    if spec_text is None:
+        spec_digest = "none"
+    else:
+        if not _is_placeholder_spec(spec_text) and spec_text.strip().lower() != "none":
+            if parse_spec_draft(spec_text)["problems"]:
+                return None
+        spec_digest = sha256_text(spec_text)
     try:
-        live_run, _run_path = read_task_run_toml(task_dir, fallback=state.get("run"), direct=direct)
+        live_run, _run_path = read_task_run_toml(
+            task_dir,
+            fallback=state.get("run"),
+            direct=direct,
+            allow_legacy_fallback=bool((state.get("plan") or {}).get("approved")),
+        )
     except (RunweldError, OSError, UnicodeError):
         return None
-    return _compute_revision(state, plan_text, summary_text, run_cfg=live_run)
+    return _compute_revision(spec_digest, plan_text, summary_text, run_cfg=live_run)
 
 
 def _validate_summary(summary_file: Path) -> str:
@@ -487,9 +510,9 @@ def plan_start(args: Any) -> WorkflowResult:
     plan_file = tdir / "plan.md"
     summary_file = tdir / "summary.md"
     with mutate_state(task_ref) as st:
-        require_stage(st, "plan")
-        if not st["spec"].get("approved"):
-            raise RunweldError("spec-unapproved", "spec must be approved before planning", f"run `runweld spec approve {tid}`")
+        require_stage(st, "plan", "spec")
+        if st["stage"] == "spec":
+            transition(st, "plan", action="plan.migrate", detail="migrated legacy spec stage to unified plan stage")
         if not plan_file.exists():
             atomic_write_text(plan_file, PLAN_TEMPLATE.format(title=st["goal"]))
         st["plan"]["status"] = "active"
@@ -499,7 +522,7 @@ def plan_start(args: Any) -> WorkflowResult:
         lines=[
             f"Plan draft ready at {plan_file}",
             f"Summary path: {summary_file}",
-            f"Next: edit plan.md, then run `runweld plan compile {tid}`.",
+            f"Next: edit plan.md (and optional spec.md if product rules change), then run `runweld plan compile {tid}`.",
         ],
     )
 
@@ -510,17 +533,26 @@ def plan_compile(args: Any) -> WorkflowResult:
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     plan_file = tdir / "plan.md"
+    spec_file = tdir / "spec.md"
     if not plan_file.is_file():
         raise RunweldError("no-plan", f"{plan_file} does not exist", f"run `runweld plan start {tid}` first")
     text = plan_file.read_text(encoding="utf-8")
     parsed = parse_plan_markdown(text)
 
     with mutate_state(task_ref) as st:
-        # Allowed in `plan` (or during `build` for controlled plan revision, NEVER `merged`!)
-        require_stage(st, "plan", "build")
-        if not st["spec"].get("approved"):
-            raise RunweldError("spec-unapproved", "spec must be approved before compiling plan", f"run `runweld spec approve {tid}`")
-        verify_approved_spec_digest(st, tdir / "spec.md")
+        # Allowed in `plan` (or legacy `spec`, or during `build` for controlled plan revision, NEVER `merged`!)
+        require_stage(st, "plan", "build", "spec")
+        if st["stage"] == "spec":
+            transition(st, "plan", action="plan.migrate", detail="migrated legacy spec stage to unified plan stage")
+        tree = task_worktree_path(task_ref, st)
+        spec_info = _validate_task_spec(tree, spec_file, st["base"])
+        if st["stage"] == "build" and st["spec"].get("applied_commit"):
+            verify_approved_spec_digest(st, spec_file)
+        st["spec"]["checked_digest"] = spec_info["digest"]
+        st["spec"]["none"] = spec_info["none"]
+        if st["spec"].get("status") in ("pending", "active", None):
+            st["spec"]["status"] = "checked"
+
         # Preserve existing phase statuses/grants/reports when recompiling
         prev_phases = {p["n"]: p for p in st["plan"].get("phases", [])}
         merged_phases = []
@@ -540,25 +572,27 @@ def plan_compile(args: Any) -> WorkflowResult:
                 )
 
         st["plan"]["title"] = parsed["title"]
-        st["plan"]["gate_level"] = parsed["gate_level"]
         st["plan"]["phases"] = merged_phases
         st["plan"]["done_cases"] = parsed["done_cases"]
         st["plan"]["compiled_digest"] = sha256_text(text)
         st["plan"]["status"] = "compiled"
-        record_history(st, "plan.compile", f"phases={len(merged_phases)} gate={parsed['gate_level']}")
+        record_history(st, "plan.compile", f"phases={len(merged_phases)} spec_none={spec_info['none']}")
 
+    spec_summary = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s)"
     return WorkflowResult(
         data={
             "id": tid,
             "title": parsed["title"],
-            "gate_level": parsed["gate_level"],
             "phases": len(merged_phases),
             "done_cases": len(parsed["done_cases"]),
             "digest": st["plan"]["compiled_digest"],
+            "spec_none": spec_info["none"],
+            "spec_digest": spec_info["digest"],
+            "spec_entries": spec_info["entry_count"],
         },
         lines=[
             f"Compiled plan for `{tid}`: {parsed['title']}",
-            f"  gate: {parsed['gate_level']} · phases: {len(merged_phases)} · done cases: {len(parsed['done_cases'])}",
+            f"  spec: {spec_summary} · phases: {len(merged_phases)} · done cases: {len(parsed['done_cases'])}",
             f"Next: write summary.md and run `runweld plan review {tid}`.",
         ],
     )
@@ -570,8 +604,12 @@ def plan_review(args: Any) -> WorkflowResult:
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
-    require_stage(st, "plan", "build")
-    verify_approved_spec_digest(st, tdir / "spec.md")
+    require_stage(st, "plan", "build", "spec")
+    tree = task_worktree_path(task_ref, st)
+    spec_file = tdir / "spec.md"
+    spec_info = _validate_task_spec(tree, spec_file, st["base"])
+    if st["stage"] == "build" and st["spec"].get("applied_commit"):
+        verify_approved_spec_digest(st, spec_file)
     if not st["plan"].get("compiled_digest"):
         raise RunweldError("not-compiled", "plan has not been compiled yet", f"run `runweld plan compile {tid}` first")
     plan_text = (tdir / "plan.md").read_text(encoding="utf-8")
@@ -579,23 +617,25 @@ def plan_review(args: Any) -> WorkflowResult:
         raise RunweldError("plan-stale", "plan.md changed after compile", f"rerun `runweld plan compile {tid}`")
     summary_text = _validate_summary(tdir / "summary.md")
     live_run, run_path = read_task_run_toml(tdir, fallback=st["run"])
-    rev = _compute_revision(st, plan_text, summary_text, run_cfg=live_run)
-    prim = _fmt_exec(live_run["executors"]["primary"])
-    sec = _fmt_exec(live_run["executors"]["secondary"])
+    rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
     fin = live_run["finish"]
+    spec_label = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s) ({spec_info['digest'][:12]})"
 
     payload = {
         "id": tid,
         "revision": rev,
         "spec_file": str(tdir / "spec.md"),
+        "spec_none": spec_info["none"],
+        "spec_digest": spec_info["digest"],
+        "spec_entries": spec_info["entry_count"],
         "plan_file": str(tdir / "plan.md"),
         "summary_file": str(tdir / "summary.md"),
         "run_file": str(run_path or (tdir / TASK_RUN_FILENAME)),
         "summary": summary_text,
         "executors": live_run["executors"],
+        "roles": {role: resolve_role_executor(live_run, role) for role in NAMED_AGENT_ROLES},
         "checks": live_run["checks"],
         "finish": fin,
-        "gate_level": st["plan"]["gate_level"],
         "phases": len(st["plan"]["phases"]),
         "done_cases": len(st["plan"]["done_cases"]),
         "approve_command": f"runweld plan approve {tid} --revision {rev} --by \"<Human>\" --words \"<approval>\"",
@@ -604,21 +644,21 @@ def plan_review(args: Any) -> WorkflowResult:
         data=payload,
         lines=[
             f"Plan review for `{tid}` (revision `{rev}`)",
+            f"  spec:      {spec_label}",
             f"  run file:  {run_path or (tdir / TASK_RUN_FILENAME)}",
-            f"  primary:   {prim}",
-            f"  secondary: {sec}",
+            *_format_executor_lines(live_run, prefix="  "),
             f"  checks:    phase={live_run['checks'].get('phase', [])} · required={live_run['checks'].get('required', [])}",
             f"  finish:    {fin['how']} -> {fin['target']} (delete_backups={fin.get('delete_backups', True)}, delete_branch={fin.get('delete_branch', True)})",
             "---",
             summary_text,
             "---",
-            f"Approve and open Build: runweld plan approve {tid} --revision {rev} --by \"<Human>\" --words \"<approval>\"",
+            f"Approve spec+plan and open Build: runweld plan approve {tid} --revision {rev} --by \"<Human>\" --words \"<approval>\"",
         ],
     )
 
 
 def plan_approve(args: Any) -> WorkflowResult:
-    """Record explicit human approval of the plan AND immediately open `build` (1 human stop!)."""
+    """Iron Gate #1: atomically validate & approve spec.md + plan.md + run.toml and immediately open `build`."""
     task_ref = resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -631,10 +671,12 @@ def plan_approve(args: Any) -> WorkflowResult:
         raise RunweldError("no-authority", "--acceptor requires --authority", "provide --authority explaining the delegation")
 
     with mutate_state(task_ref) as st:
-        require_stage(st, "plan", "build")
-        if not st["spec"].get("approved"):
-            raise RunweldError("spec-unapproved", "spec must be approved before plan approval", f"run `runweld spec approve {tid}`")
-        verify_approved_spec_digest(st, tdir / "spec.md")
+        require_stage(st, "plan", "build", "spec")
+        tree = task_worktree_path(task_ref, st)
+        spec_file = tdir / "spec.md"
+        spec_info = _validate_task_spec(tree, spec_file, st["base"])
+        if st["stage"] == "build" and st["spec"].get("applied_commit"):
+            verify_approved_spec_digest(st, spec_file)
         if not st["plan"].get("compiled_digest"):
             raise RunweldError("not-compiled", "plan must be compiled before approval", f"run `runweld plan compile {tid}`")
         plan_text = (tdir / "plan.md").read_text(encoding="utf-8")
@@ -642,13 +684,27 @@ def plan_approve(args: Any) -> WorkflowResult:
             raise RunweldError("plan-stale", "plan.md changed since compile", f"rerun `runweld plan compile {tid}` and `runweld plan review {tid}`")
         summary_text = _validate_summary(tdir / "summary.md")
         live_run, _run_path = read_task_run_toml(tdir, fallback=st["run"])
-        expected_rev = _compute_revision(st, plan_text, summary_text, run_cfg=live_run)
+        expected_rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
         if args.revision != expected_rev:
             raise RunweldError(
                 "review-stale",
-                f"revision mismatch: got {args.revision!r}, current is {expected_rev!r} (plan, summary, or run.toml changed)",
+                f"revision mismatch: got {args.revision!r}, current is {expected_rev!r} (spec, plan, summary, or run.toml changed)",
                 f"rerun `runweld plan review {tid}` and approve the current revision",
             )
+
+        now = utc_now()
+        # Atomically approve spec alongside plan at Iron Gate #1
+        st["spec"]["none"] = spec_info["none"]
+        if spec_info["none"] and not st["spec"].get("none_reason"):
+            st["spec"]["none_reason"] = "No lasting product rules change"
+        st["spec"]["checked_digest"] = spec_info["digest"]
+        st["spec"]["status"] = "approved"
+        st["spec"]["approved"] = {
+            "digest": spec_info["digest"],
+            "by": by,
+            "words": words,
+            "at": now,
+        }
 
         # Freeze validated run.toml snapshot into SQLite state on approval
         st["run"] = live_run
@@ -661,17 +717,25 @@ def plan_approve(args: Any) -> WorkflowResult:
             "words": words,
             "acceptor": require_single_line(acceptor, "--acceptor") if acceptor else by,
             "authority": require_nonempty(authority, "--authority") if authority else None,
-            "at": utc_now(),
+            "at": now,
+        }
+        ps = st.get("planner_session") if isinstance(st.get("planner_session"), dict) else {}
+        st["planner_session"] = {
+            "stage": "build",
+            "session_id": "",
+            "handoff_cursor_msg_id": int(ps.get("handoff_cursor_msg_id") or 0),
+            "handoff_count": int(ps.get("handoff_count") or 0),
+            "reset_count": int(ps.get("reset_count") or 0) + 1,
+            "last_message_request_id": "",
+            "last_completed_request_id": "",
         }
         transition(st, "build", action="plan.approve", detail=f"rev={expected_rev} by {by}")
-        prim = _fmt_exec(live_run["executors"]["primary"])
-        sec = _fmt_exec(live_run["executors"]["secondary"])
+        exec_lines = _format_executor_lines(live_run, prefix="  ")
 
     lines = [
-        f"Plan & run.toml approved and frozen for `{tid}` (revision `{expected_rev}`) by {by}.",
-        f"  primary:   {prim} (default for planning, initial cycle-1 review and judgment)",
-        f"  secondary: {sec} (default for implementation, fixes, rechecks, later reviews, verification and landing)",
-        f"Build is now open (`stage = build`).",
+        f"Spec, plan & run.toml approved and frozen for `{tid}` (revision `{expected_rev}`) by {by}.",
+        *exec_lines,
+        "Build is now open (`stage = build`).",
         f"Next: run `runweld run {tid}` (autonomous execution requires running local hc) or `runweld next {tid}`.",
     ]
 
@@ -681,9 +745,217 @@ def plan_approve(args: Any) -> WorkflowResult:
             "stage": "build",
             "revision": expected_rev,
             "executors": live_run["executors"],
+            "spec": st["spec"],
             "approved": st["plan"]["approved"],
         },
         lines=lines,
+    )
+
+
+def _read_external_file(raw_path: str, flag: str) -> tuple[Path, str]:
+    clean = require_single_line(raw_path, flag)
+    p = Path(clean).expanduser()
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    resolved = p.resolve()
+    if not resolved.is_file():
+        raise RunweldError(
+            "missing-file",
+            f"{flag} file {raw_path!r} does not exist or is not a regular file",
+            f"pass an existing file path to {flag}",
+        )
+    try:
+        text = resolved.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RunweldError(
+            "unreadable-file",
+            f"could not read {flag} file {raw_path!r}: {exc}",
+            f"check file permissions and UTF-8 encoding for {raw_path!r}",
+        ) from exc
+    return resolved, text
+
+
+def _synthesize_plan_summary(parsed: dict[str, Any], *, spec_info: dict[str, Any]) -> str:
+    phases = parsed["phases"]
+    done_cases = parsed["done_cases"]
+    auto_cnt = sum(1 for c in done_cases if not c.get("manual"))
+    manual_cnt = len(done_cases) - auto_cnt
+    spec_line = "none" if spec_info.get("none") else f"{spec_info.get('entry_count', 0)} product rule change(s)"
+    lines = [
+        f"# {parsed['title']}",
+        "",
+        (
+            f"Imported plan with {len(phases)} phase(s) and {len(done_cases)} Done scenario(s) "
+            f"({auto_cnt} automated, {manual_cnt} manual). Spec changes: {spec_line}."
+        ),
+        "",
+        "## Phases",
+    ]
+    for ph in phases:
+        waits = ", ".join(f"P{w}" for w in ph["waits"]) if ph["waits"] else "none"
+        terr = ", ".join(ph["territory"][:3]) + (" ..." if len(ph["territory"]) > 3 else "")
+        lines.append(f"- **Phase {ph['n']}:** {ph['title']} (`{terr}`; waits: {waits})")
+    text = "\n".join(lines).strip()
+    tokens = text.split()
+    if len(tokens) > SUMMARY_MAX_WORDS:
+        text = " ".join(tokens[: SUMMARY_MAX_WORDS - 1]) + "…"
+    return text + "\n"
+
+
+def _require_bug_evidence_for_import(st: dict[str, Any], tid: str) -> None:
+    if not st.get("bug") or st.get("stage") != "clarify":
+        return
+    bug = (st.get("discovery") or {}).get("bug") or {}
+    cmd = str(bug.get("command") or "").strip()
+    art = str(bug.get("artifact") or "").strip()
+    if not cmd or not art or not Path(art).is_file():
+        raise RunweldError(
+            "missing-bug-evidence",
+            "bug tasks in `clarify` require verified reproduction command and existing red-test artifact before `plan import`",
+            f"reproduce the bug and record it with `runweld clarify bug done {tid} --result ... --command ... --artifact ... --by ... --words ...` first",
+        )
+
+
+def plan_import(args: Any) -> WorkflowResult:
+    """Validate and import an external plan.md (and optional spec.md / summary.md) directly to Iron Gate #1."""
+    task_ref = resolve_task(args)
+    require_registered(task_ref.project)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
+
+    # Validate state, bug guard, source files, spec, plan DAG, summary, and run.toml BEFORE mutating anything!
+    st0 = load_state(task_ref)
+    require_stage(st0, "clarify", "prototype", "plan", "spec")
+    _require_bug_evidence_for_import(st0, tid)
+    tree = task_worktree_path(task_ref, st0)
+
+    plan_src_path, plan_text = _read_external_file(args.plan, "--plan")
+    parsed = parse_plan_markdown(plan_text)
+
+    raw_spec = getattr(args, "spec", None)
+    if raw_spec is not None:
+        spec_src_path, spec_text = _read_external_file(raw_spec, "--spec")
+        spec_info = _validate_task_spec(tree, spec_src_path, st0["base"])
+    else:
+        spec_text = f"# {parsed['title']}\n\n## Why\nImported external plan.\n\n## Spec\nnone\n"
+        spec_info = {"none": True, "digest": sha256_text(spec_text), "exists": True, "entry_count": 0}
+
+    raw_summary = getattr(args, "summary", None)
+    if raw_summary is not None:
+        summary_src_path, summary_raw_text = _read_external_file(raw_summary, "--summary")
+        summary_text = summary_raw_text.strip()
+        if not summary_text:
+            raise RunweldError("empty-summary", f"{summary_src_path} is empty", "write the plan summary")
+        words = len(summary_text.split())
+        if words > SUMMARY_MAX_WORDS:
+            raise RunweldError(
+                "summary-too-long",
+                f"plan summary has {words} words (limit {SUMMARY_MAX_WORDS})",
+                f"trim `{summary_src_path}` to {SUMMARY_MAX_WORDS} words or fewer",
+            )
+    else:
+        summary_text = _synthesize_plan_summary(parsed, spec_info=spec_info).strip()
+
+    live_run, run_path = read_task_run_toml(tdir, fallback=st0["run"])
+
+    # All pre-lock validations passed — re-validate under lock BEFORE writing any task file!
+    with mutate_state(task_ref) as st:
+        require_stage(st, "clarify", "prototype", "plan", "spec")
+        _require_bug_evidence_for_import(st, tid)
+
+        tree_live = task_worktree_path(task_ref, st)
+        live_run, run_path = read_task_run_toml(tdir, fallback=st["run"])
+        if raw_spec is not None:
+            with tempfile.TemporaryDirectory(prefix="runweld-import-spec-") as tmp_spec_dir:
+                tmp_spec = Path(tmp_spec_dir) / "spec.md"
+                tmp_spec.write_text(spec_text, encoding="utf-8")
+                spec_info = _validate_task_spec(tree_live, tmp_spec, st["base"])
+        else:
+            spec_info = {"none": True, "digest": sha256_text(spec_text), "exists": True, "entry_count": 0}
+
+        atomic_write_text(tdir / "plan.md", plan_text)
+        atomic_write_text(tdir / "summary.md", summary_text + "\n")
+        atomic_write_text(tdir / "spec.md", spec_text)
+
+        if not st["bug"]:
+            cl = st["discovery"]["clarify"]
+            if cl["status"] in ("pending", "active"):
+                cl["status"] = "skipped"
+                cl["reason"] = "imported external plan"
+                cl["skipped_by"] = "external-plan"
+                cl["skipped_words"] = "imported external plan"
+                cl["questions"] = []
+            pr = st["discovery"]["prototype"]
+            if pr["status"] in ("pending", "active"):
+                pr["status"] = "skipped"
+                pr["reason"] = "imported external plan"
+                pr["skipped_by"] = "external-plan"
+                pr["skipped_words"] = "imported external plan"
+                pr["questions"] = []
+        elif st["stage"] == "clarify":
+            bug = st["discovery"]["bug"]
+            bug["questions"] = []
+            if bug["status"] in ("pending", "active"):
+                bug["status"] = "done"
+                if not bug.get("result"):
+                    bug["result"] = "Bug reproduced before external plan import"
+
+        if st["stage"] != "plan":
+            transition(st, "plan", action="plan.import", detail=f"imported from {plan_src_path.name}")
+        else:
+            record_history(st, "plan.import", f"imported from {plan_src_path.name}")
+
+        st["spec"]["checked_digest"] = spec_info["digest"]
+        st["spec"]["none"] = spec_info["none"]
+        st["spec"]["status"] = "checked"
+        st["spec"]["approved"] = None
+        if spec_info["none"]:
+            if not st["spec"].get("none_reason"):
+                st["spec"]["none_reason"] = "No lasting product rules change (imported external plan)"
+        else:
+            st["spec"]["none_reason"] = None
+
+        st["plan"]["title"] = parsed["title"]
+        st["plan"]["phases"] = parsed["phases"]
+        st["plan"]["done_cases"] = parsed["done_cases"]
+        st["plan"]["compiled_digest"] = sha256_text(plan_text)
+        st["plan"]["status"] = "compiled"
+
+        ps = st.get("planner_session") if isinstance(st.get("planner_session"), dict) else {}
+        st["planner_session"] = {
+            "stage": "plan",
+            "session_id": "",
+            "handoff_cursor_msg_id": int(ps.get("handoff_cursor_msg_id") or 0),
+            "handoff_count": int(ps.get("handoff_count") or 0),
+            "reset_count": int(ps.get("reset_count") or 0) + 1,
+            "last_message_request_id": "",
+            "last_completed_request_id": "",
+        }
+
+    rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
+    spec_label = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s)"
+    approve_cmd = f'runweld plan approve {tid} --revision {rev} --by "<Human>" --words "<approval>"'
+    return WorkflowResult(
+        data={
+            "id": tid,
+            "stage": "plan",
+            "revision": rev,
+            "title": parsed["title"],
+            "phases": len(parsed["phases"]),
+            "done_cases": len(parsed["done_cases"]),
+            "spec_none": spec_info["none"],
+            "spec_digest": spec_info["digest"],
+            "plan_file": str(tdir / "plan.md"),
+            "spec_file": str(tdir / "spec.md"),
+            "summary_file": str(tdir / "summary.md"),
+            "run_file": str(run_path or (tdir / TASK_RUN_FILENAME)),
+            "approve_command": approve_cmd,
+        },
+        lines=[
+            f"Imported external plan for `{tid}`: {parsed['title']} (revision `{rev}`)",
+            f"  spec: {spec_label} · phases: {len(parsed['phases'])} · done cases: {len(parsed['done_cases'])}",
+            f"Parked at Iron Gate #1 (`stage = plan`). Approve with: {approve_cmd}",
+        ],
     )
 
 
@@ -694,7 +966,7 @@ def plan_base(args: Any) -> WorkflowResult:
     note = getattr(args, "note", None)
     with mutate_state(task_ref) as st:
         # Strictly disallowed once finished/merged/closed!
-        require_stage(st, "plan", "build", "review")
+        require_stage(st, "plan", "build", "review", "spec")
         tree = task_worktree_path(task_ref, st)
         new_base = resolve_commit(tree, args.ref)
         old_base = st["base"]

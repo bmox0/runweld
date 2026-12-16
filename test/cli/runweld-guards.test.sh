@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path("src").resolve()))
 sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from runweld.state.schema import NOTE_CAUSES, STAGES
-from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
-# 1. Exact 26-branch tree (17 base + 9 stages) and zero removed/legacy commands
+# 1. Exact 26-branch tree (17 base + OpenSpec `spec` helpers + 8 stages) and zero removed/legacy commands
 parser = build_parser()
 expected_l1 = {
     "help", "factory", "project", "next", "task", "profile", "ui", "daemon", "run", "stop", "tools",
@@ -20,8 +20,10 @@ expected_l1 = {
     "clarify", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }
 assert set(parser.subcommand_map.keys()) == expected_l1, set(parser.subcommand_map.keys())
+assert "approve" not in parser.subcommand_map["spec"].subcommand_map
 assert "grill" not in parser.subcommand_map
-assert STAGES[0] == "clarify" and "grill" not in STAGES
+assert STAGES == ("clarify", "prototype", "plan", "build", "review", "judge", "human-gate", "finish")
+assert "grill" not in STAGES and "spec" not in STAGES
 assert "clarify-miss" in NOTE_CAUSES and "grill-miss" not in NOTE_CAUSES
 assert "session" not in parser.subcommand_map
 assert "admin" not in parser.subcommand_map
@@ -84,7 +86,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # Stage guards refuse out-of-stage calls
     for cmd in (
-        ["spec", "start"], ["spec", "apply"], ["plan", "start"], ["build", "start"],
+        ["spec", "apply"], ["plan", "start"], ["build", "start"],
         ["build", "decision", "--question", "q", "--from", "s", "--answer", "a", "--why", "w", "--cost", "c"],
         ["human-gate", "note", "add", "--text", "hi", "--cause", "bug"],
         ["review", "start"], ["judge", "land", "backup"], ["finish", "apply"],
@@ -109,10 +111,9 @@ with tempfile.TemporaryDirectory() as td:
     proto.write_text("<p>v1</p>\n", encoding="utf-8")
     run_cli(["prototype", "done", "--result", "Picked v1", "--artifact", str(proto), "--by", "Oleg", "--words", "approved prototype"], cwd=tree, state_dir=sdir, check=True)
 
-    # Spec stage -> Plan stage -> editable run.toml binding -> single-session build + optional handoff + territory & grant enforcement
+    # Prototype -> Plan stage -> editable run.toml binding -> single-session build + optional handoff + territory & grant enforcement
     run_toml = tdir / "run.toml"
     assert run_toml.is_file(), "task start must create editable <task>/run.toml"
-    run_cli(["spec", "approve", "--none", "--reason", "Internal", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree, state_dir=sdir, check=True)
 
     # Bundled resources/workflow/plan/references/example.md compiles cleanly end-to-end
@@ -122,7 +123,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # Plan cycle detection (P1 -> P2 -> P1) MUST fail with bad-plan and report the cycle chain
     (tdir / "plan.md").write_text(
-        "# Cyclic\n\nGate: normal\n\n## Phases\n\n### Phase 1: One\nTerritory: src/a.py\nWaits: 2\n\n### Phase 2: Two\nTerritory: src/b.py\nWaits: 1\n\n## Done\n\n1. Works\n",
+        "# Cyclic\n\n## Phases\n\n### Phase 1: One\nTerritory: src/a.py\nWaits: 2\n\n### Phase 2: Two\nTerritory: src/b.py\nWaits: 1\n\n## Done\n\n1. Works\n",
         encoding="utf-8",
     )
     cyc_res = run_cli(["plan", "compile"], cwd=tree, state_dir=sdir)
@@ -130,14 +131,14 @@ with tempfile.TemporaryDirectory() as td:
 
     # Transitive territory dependency + backticks around Territory paths MUST compile cleanly
     (tdir / "plan.md").write_text(
-        "# Transitive\n\nGate: normal\n\n## Phases\n\n### Phase 1: First\nTerritory: `src/shared/`\nWaits: none\n\n### Phase 2: Mid\nTerritory: src/mid/\nWaits: 1\n\n### Phase 3: Last\nTerritory: `src/shared/`\nWaits: 2\n\n## Done\n\n1. Works\n",
+        "# Transitive\n\n## Phases\n\n### Phase 1: First\nTerritory: `src/shared/`\nWaits: none\n\n### Phase 2: Mid\nTerritory: src/mid/\nWaits: 1\n\n### Phase 3: Last\nTerritory: `src/shared/`\nWaits: 2\n\n## Done\n\n1. Works\n",
         encoding="utf-8",
     )
     trans_out = json.loads(run_cli(["plan", "compile", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
     assert trans_out["phases"] == 3
 
     (tdir / "plan.md").write_text(
-        "# Guard tests\n\nGate: normal\n\n## Phases\n\n### Phase 1: App\nTerritory: src/app.py\nWaits: none\n\n### Phase 2: Extra\nTerritory: src/extra.py\nWaits: 1\n\n## Done\n\n1. Works\n",
+        "# Guard tests\n\n## Phases\n\n### Phase 1: App\nTerritory: src/app.py\nWaits: none\n\n### Phase 2: Extra\nTerritory: src/extra.py\nWaits: 1\n\n## Done\n\n1. Works\n",
         encoding="utf-8",
     )
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
@@ -149,14 +150,14 @@ with tempfile.TemporaryDirectory() as td:
     assert stale.returncode != 0 and "review-stale" in stale.stderr
     # Live `task executors` reflects edited run.toml before approval
     ex_live = json.loads(run_cli(["task", "executors", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_live["executors"]["secondary"]["model"] == "gpt-5-custom"
+    assert ex_live["executors"]["default"]["model"] == "gpt-5-custom"
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
     assert rev != rev1
     run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
     # Post-approval edits to run.toml do NOT silently alter frozen executors and are flagged as drifted
     run_toml.write_text(run_toml.read_text(encoding="utf-8").replace('model = "gpt-5-custom"', 'model = "gpt-5-drifted"'), encoding="utf-8")
     ex_frozen = json.loads(run_cli(["task", "executors", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_frozen["executors"]["secondary"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
+    assert ex_frozen["executors"]["default"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
 
     # Single-session build works without any terminal-multiplexer handoff (even if HERDR env vars are present)
     env_with_herdr = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p1"}
@@ -198,7 +199,7 @@ with tempfile.TemporaryDirectory() as td:
     assert nxt_cancel_json["worktree"] and nxt_cancel_json["task_dir"] and nxt_cancel_json["branch"]
     assert nxt_cancel_json["actions"] == []
 
-    # Spec drift detection & recovery
+    # Spec drift detection & recovery (unified plan Iron Gate #1 + post-approval spec drift)
     beta = json.loads(run_cli(["task", "start", "beta", "--goal", "Spec drift tests", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree_b, tdir_b = Path(beta["worktree"]), Path(beta["task_dir"])
     run_cli(["clarify", "skip", "--by", "Oleg", "--words", "Testing spec drift"], cwd=tree_b, state_dir=sdir, check=True)
@@ -209,31 +210,27 @@ with tempfile.TemporaryDirectory() as td:
     )
     (tdir_b / "spec.md").write_text(spec_v1, encoding="utf-8")
     run_cli(["spec", "check"], cwd=tree_b, state_dir=sdir, check=True)
-    run_cli(["spec", "approve", "--by", "Oleg", "--words", "Approved v1"], cwd=tree_b, state_dir=sdir, check=True)
 
     run_cli(["plan", "start"], cwd=tree_b, state_dir=sdir, check=True)
     (tdir_b / "plan.md").write_text(
-        "# Spec drift tests\n\nGate: small\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Works — you check\n",
+        "# Spec drift tests\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Works — you check\n",
         encoding="utf-8",
     )
     (tdir_b / "summary.md").write_text("Single phase.\n", encoding="utf-8")
+    run_cli(["plan", "compile"], cwd=tree_b, state_dir=sdir, check=True)
+    rev_b1 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)["revision"]
 
+    # Editing spec.md after plan review invalidates the reviewed revision hash
     spec_v2 = (
         "# Alpha Rules\n\n## Why\nConsistent behavior.\n\n## Spec\n+ core#rule1\nAbout: Core rules\nMust return hello.\nWhy: Friendlier API.\nDone: greet() returns hello.\n"
     )
     (tdir_b / "spec.md").write_text(spec_v2, encoding="utf-8")
-    for cmd in (
-        ["plan", "compile"],
-        ["plan", "review"],
-        ["plan", "approve", "--revision", "deadbeef", "--by", "Oleg", "--words", "ok"],
-    ):
-        dr = run_cli(cmd, cwd=tree_b, state_dir=sdir)
-        assert dr.returncode != 0 and "spec-drifted" in dr.stderr, f"expected spec-drifted for {cmd}: {dr.stderr}"
+    dr = run_cli(["plan", "approve", "--revision", rev_b1, "--by", "Oleg", "--words", "ok"], cwd=tree_b, state_dir=sdir)
+    assert dr.returncode != 0 and "review-stale" in dr.stderr, f"expected review-stale: {dr.stderr}"
 
-    run_cli(["spec", "check"], cwd=tree_b, state_dir=sdir, check=True)
-    run_cli(["spec", "approve", "--by", "Oleg", "--words", "Approved v2"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["plan", "compile"], cwd=tree_b, state_dir=sdir, check=True)
     rev_b = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)["revision"]
+    assert rev_b != rev_b1
     run_cli(["plan", "approve", "--revision", rev_b, "--by", "Oleg", "--words", "Go"], cwd=tree_b, state_dir=sdir, check=True)
 
     run_cli(["build", "phase", "start", "1"], cwd=tree_b, state_dir=sdir, check=True)
@@ -264,7 +261,7 @@ with tempfile.TemporaryDirectory() as td:
     sa_drift = run_cli(["spec", "apply"], cwd=tree_b, state_dir=sdir)
     assert sa_drift.returncode != 0 and "spec-drifted" in sa_drift.stderr, sa_drift.stderr
 
-    # Bug clarify flow: refuses skip (`clarify skip` and `skip`), preserves Q&A, advances straight to `spec`
+    # Bug clarify flow: refuses skip (`clarify skip` and `skip`), preserves Q&A, advances straight to `plan`
     bug_t = json.loads(run_cli(["task", "start", "bug-clarify", "--bug", "--goal", "Fix null crash", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree_bug, tdir_bug = Path(bug_t["worktree"]), Path(bug_t["task_dir"])
     assert bug_t["stage"] == "clarify"
@@ -305,13 +302,14 @@ with tempfile.TemporaryDirectory() as td:
             cwd=tree_bug, state_dir=sdir, check=True,
         ).stdout
     )
-    assert bug_done["stage"] == "spec", bug_done
+    assert bug_done["stage"] == "plan", bug_done
 
     # Global `runweld next` & `runweld task list` work from outside any git repo
     g_next = json.loads(run_cli(["next", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
     assert g_next["scope"] == "global" and any(t["id"] == "beta" for t in g_next["tasks"])
     g_list = json.loads(run_cli(["task", "list", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
     assert any(t["id"] == "beta" and t["project"] == "work/project" for t in g_list)
+    stop_test_runtime(repo, sdir)
 
 print("ok")
 PY

@@ -62,7 +62,7 @@ with ExitStack() as cleanup:
             st["stage"] = "review"
             st["run"]["checks"] = {"full": ["true"], "required": ["true"]}
             st["review"]["cycles"] = [{
-                "id": 1, "round": None, "gate_level": "small", "head": head,
+                "id": 1, "round": None, "head": head,
                 "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
             }]
         at(ref, "review", "checks", "record", "--cmd", "true", "--exit", "0")
@@ -261,24 +261,28 @@ with ExitStack() as cleanup:
     at(draft, "clarify", "skip", "--by", "Operator", "--words", "Skip discovery")
     at(draft, "prototype", "skip", "--by", "Operator", "--words", "Skip prototype")
     runner = tmp / "fake-codex"
-    runner.write_text("""#!/usr/bin/env python3
+    runner.write_text(f"""#!/usr/bin/env python3
 import json
+from pathlib import Path
 import sys
 sys.stdin.read()
-text = json.dumps({"reply": "Spec prepared", "stage_action": "ready", "no_spec_changes": True})
-print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "id": "m1", "text": text}}))
-print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}))
+tdir = Path({str(draft.task_dir)!r})
+(tdir / "plan.md").write_text("# Resume Draft\\n\\n## Phases\\n\\n### Phase 1: App\\nTerritory: src/app.py\\nWaits: none\\n\\n## Done\\n\\n1. Works — you check\\n", encoding="utf-8")
+(tdir / "summary.md").write_text("Implement resume draft.\\n", encoding="utf-8")
+text = json.dumps({{"reply": "Plan prepared", "stage_action": "ready"}})
+print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "id": "m1", "text": text}}}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 1, "output_tokens": 1}}}}))
 """, encoding="utf-8")
     runner.chmod(0o700)
     flags = ["--runner-bin", f"codex={runner}"]
-    attempt = db.insert_attempt(draft.pk, stage="spec", subkey="draft-spec", role="planner", provider="codex")
+    attempt = db.insert_attempt(draft.pk, stage="plan", subkey="draft-plan", role="planner", provider="codex")
     assert run(draft, *flags, ok=False)["outcome"] == "failed"
     assert [a["id"] for a in db.list_attempts(draft.pk)] == [attempt["id"]]
     resumed = run(draft, "--clear-blocker", *flags)
-    assert (resumed["stage"], resumed["checkpoint"]) == ("spec", "spec-approval"), resumed
+    assert (resumed["stage"], resumed["checkpoint"]) == ("plan", "plan-approval"), resumed
     assert [a["status"] for a in db.list_attempts(draft.pk)] == ["stopped", "done"]
     cli("daemon", "stop")
-    assert run(draft, *flags)["checkpoint"] == "spec-approval"
+    assert run(draft, *flags)["checkpoint"] == "plan-approval"
     assert len(db.list_attempts(draft.pk)) == 2
 
 print("ok")

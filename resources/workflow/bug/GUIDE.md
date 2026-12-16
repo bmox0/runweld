@@ -20,14 +20,14 @@ Persist findings, open questions, and human answers immediately via `runweld cla
 
 ## 2. Confirm with the human
 
-Present the reproduction command, red-test artifact path, and evidenced root cause to the human. Bug tasks cannot skip Stage 1 (they skip Stage 2 `prototype` automatically and advance straight to Stage 3 `spec`).
+Present the reproduction command, red-test artifact path, and evidenced root cause to the human. Bug tasks cannot skip Stage 1 (they skip Stage 2 `prototype` automatically and advance straight to Stage 3 `plan`).
 
-- **Unified CLI (recommended via `/runweld` — writes `handoff.md` and launches the supervised Engine to draft `spec.md`):**
+- **Unified CLI (recommended via `/runweld` — writes `handoff.md` and launches the supervised Engine to draft optional `spec.md`, `plan.md`, and `summary.md`):**
   `runweld approve [TASK_ID] --command "<cmd>" --artifact <path> --by "<Human>" --words "<confirmation>" --detach`
 - **Direct stage CLI:**
   `runweld clarify bug done [TASK_ID] --result "<root cause>" --command "<cmd>" --artifact <path> --by "<Human>" --words "<confirmation>"`
 
-## 3. Carry evidence into Spec and Plan
+## 3. Carry evidence into Plan
 
-- In Stage 3 (`spec`), record any lasting product rule or invariant (`--none` if the bug simply violated an existing rule).
-- In Stage 4 (`plan`), have Phase 1 apply the red patch, observe it fail, and fix the root cause (avoid workarounds or arbitrary sleeps — see [condition-based-waiting.md](references/condition-based-waiting.md) and [defense-in-depth.md](references/defense-in-depth.md)).
+- In Stage 3 (`plan`), record any lasting product rule or invariant in `<task>/spec.md` (or write `none` / omit it if the bug simply violated an existing rule).
+- Have Phase 1 apply the red patch, observe it fail, and fix the root cause (avoid workarounds or arbitrary sleeps — see [condition-based-waiting.md](references/condition-based-waiting.md) and [defense-in-depth.md](references/defense-in-depth.md)).

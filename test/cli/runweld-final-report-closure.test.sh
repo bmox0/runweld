@@ -31,7 +31,7 @@ from runweld.core.final_report import (
 )
 from runweld.state import db, store
 from runweld.workflow.report import DURABLE_TASK_FILES, prune_expired_ephemeral_files
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
 PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n"
@@ -72,7 +72,6 @@ def advance_to_finish(
     tref = store.resolve_task_ref(repo, task_id=task_id)
     run_cli(["clarify", "skip", task_id, "--by", "alice", "--words", "skip", "--reason", "clear"], cwd=repo, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", task_id, "--by", "alice", "--words", "skip", "--reason", "cli"], cwd=repo, state_dir=sdir, check=True)
-    run_cli(["spec", "approve", task_id, "--none", "--by", "alice", "--words", "none", "--reason", "fixture"], cwd=repo, state_dir=sdir, check=True)
 
     # Write a prototype HTML file to verify it is excluded from final report screenshots.
     proto_dir = tref.task_dir / "artifacts" / "prototypes"
@@ -82,7 +81,6 @@ def advance_to_finish(
     # Plan with 2 Done cases
     plan_text = """# Plan: Fixture
 
-Gate: normal
 Clarify: skipped
 Prototype: skipped
 
@@ -412,7 +410,6 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
             {
                 "id": 1,
                 "round": None,
-                "gate_level": "normal",
                 "head": "1111111111111111111111111111111111111111",
                 "checks": [
                     {"cmd": "scripts/check", "exit_code": 0, "head": "1111111111111111111111111111111111111111", "at": "2026-12-16T09:10:00Z"},
@@ -427,7 +424,6 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
             {
                 "id": 2,
                 "round": 1,
-                "gate_level": "normal",
                 "head": "2222222222222222222222222222222222222222",
                 "checks": [],
                 "results": [],
@@ -506,7 +502,6 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
             {
                 "id": 1,
                 "round": None,
-                "gate_level": "normal",
                 "head": head_ib,
                 "checks": [
                     {"cmd": "scripts/check", "exit_code": 1, "head": head_ib, "at": "2026-12-16T10:00:00Z"},
@@ -638,6 +633,8 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     assert not (tref_can.task_dir / "logs").exists()
     assert (tref_can.task_dir / "report.md").is_file()
     assert (tref_can.task_dir / FINAL_REPORT_FILENAME).is_file()
+
+    stop_test_runtime(repo, sdir)
 
 print("ok")
 PY

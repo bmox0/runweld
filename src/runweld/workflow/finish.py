@@ -1,4 +1,4 @@
-"""Stage 9 domain logic (`finish`: merge / PR integration, report writing, and worktree cleanup — Layer 2)."""
+"""Stage 8 domain logic (`finish`: merge / PR integration, report writing, and worktree cleanup — Layer 2)."""
 
 from __future__ import annotations
 

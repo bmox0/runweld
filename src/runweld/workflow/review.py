@@ -1,4 +1,4 @@
-"""Stage 6 (review) workflow logic: checks, code review, verification, and fix loops (Layer 2)."""
+"""Stage 5 (review) workflow logic: checks, code review, verification, and fix loops (Layer 2)."""
 
 from __future__ import annotations
 
@@ -17,11 +17,9 @@ from runweld.core.schema import (
 from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge
 from runweld.git_ops.verify import (
-    changed_files_range,
     git,
     head_sha,
     is_ancestor,
-    path_inside_roots,
     require_clean_tree,
     require_on_branch,
     resolve_commit,
@@ -152,7 +150,7 @@ def require_cycle_evidence_ready(
     *,
     allow_e2e_exception: bool = False,
 ) -> tuple[dict[str, Any], str]:
-    """Require checks, review, and (for normal gate) verify evidence to be complete on current HEAD."""
+    """Require checks, review, and (for automated Done cases) verify evidence to be complete on current HEAD."""
     cycle = _current_cycle(st)
     if _open_fix(cycle):
         raise RunweldError(
@@ -176,7 +174,7 @@ def require_cycle_evidence_ready(
             f"review `{exp_assign}` ({exp_range}) is not completed",
             f"run `runweld review complete {st['id']} --assignment {exp_assign} --range {exp_range}`",
         )
-    if cycle["gate_level"] == "normal" and not allow_e2e_exception:
+    if not allow_e2e_exception:
         auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
         recorded_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
         missing_cases = [n for n in auto_cases if n not in recorded_cases]
@@ -216,7 +214,7 @@ def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: s
 
 
 # ---------------------------------------------------------------------------
-# Stage 6: review {start|checks record|brief|finding|complete|verify|fix|guide}
+# Stage 5: review {start|checks record|brief|finding|complete|verify|fix|guide}
 # ---------------------------------------------------------------------------
 
 
@@ -227,7 +225,7 @@ def review_guide(_args: Any = None) -> WorkflowResult:
 
 
 def review_start(args: Any) -> WorkflowResult:
-    """Transition build -> review: apply approved spec, compute gate level, open review cycle."""
+    """Transition build -> review: apply approved spec and open review cycle."""
     task_ref = resolve_task(args)
     require_registered(task_ref.project)
     tid = task_ref.task_id
@@ -257,25 +255,10 @@ def review_start(args: Any) -> WorkflowResult:
             st["spec"]["applied_commit"] = head_sha(tree)
             st["spec"]["status"] = "applied"
 
-        # Auto-promote small gate -> normal if diff touches paths outside phase territories (excluding docs/spec/)
-        gate_level = st["plan"]["gate_level"]
-        promoted_paths: list[str] = []
-        if gate_level == "small":
-            all_territories = [p for ph in st["plan"]["phases"] for p in (*ph["territory"], *ph.get("grants", []))]
-            for changed in changed_files_range(tree, st["base"], "HEAD"):
-                if path_inside_roots(changed, ["docs/spec"]):
-                    continue
-                if not path_inside_roots(changed, all_territories):
-                    promoted_paths.append(changed)
-            if promoted_paths:
-                gate_level = "normal"
-
         cycle_id = len(st["review"]["cycles"]) + 1
         cycle = {
             "id": cycle_id,
             "round": None,
-            "gate_level": gate_level,
-            "promoted_paths": promoted_paths,
             "head": head_sha(tree),
             "checks": [],
             "reviews": [],
@@ -285,14 +268,12 @@ def review_start(args: Any) -> WorkflowResult:
             "at": utc_now(),
         }
         st["review"]["cycles"].append(cycle)
-        transition(st, "review", action="review.start", detail=f"cycle={cycle_id} gate={gate_level}")
+        transition(st, "review", action="review.start", detail=f"cycle={cycle_id}")
 
     lines = [
-        f"Opened review cycle {cycle_id} for `{tid}` (gate: {gate_level}, HEAD: {cycle['head'][:12]}).",
-        f"Run checks, reviewer, and verify in parallel — see `runweld next {tid}`.",
+        f"Opened review cycle {cycle_id} for `{tid}` (HEAD: {cycle['head'][:12]}).",
+        f"Run checks, reviewer, and verify — see `runweld next {tid}`.",
     ]
-    if promoted_paths:
-        lines.append(f"Auto-promoted gate small -> normal due to outside-territory paths: {', '.join(promoted_paths)}")
     return WorkflowResult(data=cycle, lines=lines)
 
 
@@ -352,10 +333,7 @@ def review_brief(args: Any) -> WorkflowResult:
     tree = task_worktree_path(task_ref, st)
     cur_head = head_sha(tree)
     assignment, commit_range = _review_assignment(st, cycle, cur_head, tree=tree)
-    # First review defaults to primary executor; follow-up reviews default to secondary (unless reviewer role overridden)
-    is_initial = cycle["id"] == 1 and not [f for f in cycle["fixes"] if f["status"] == "done"]
-    tier = "primary" if is_initial else "secondary"
-    ec = resolve_role_executor(st["run"], "reviewer", cycle_id=cycle["id"], is_initial_review=is_initial)
+    ec = resolve_role_executor(st["run"], "reviewer")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = [*project_knowledge_lines(knowledge), *prior_cycle_review_notes(st, cycle)]
     brief_path = tdir / "briefs" / f"reviewer-{assignment}.md"
@@ -363,7 +341,6 @@ def review_brief(args: Any) -> WorkflowResult:
         "reviewer",
         task_id=tid,
         assignment=assignment,
-        tier=tier,
         executor=fmt_exec(ec),
         worktree=str(tree),
         branch=st["branch"],
@@ -384,12 +361,11 @@ def review_brief(args: Any) -> WorkflowResult:
             "id": tid,
             "assignment": assignment,
             "range": commit_range,
-            "tier": tier,
             "executor": ec,
             "brief": str(brief_path),
             "project_knowledge": project_knowledge_summary(knowledge),
         },
-        lines=[f"Wrote reviewer brief ({tier}): {brief_path}"],
+        lines=[f"Wrote reviewer brief (reviewer): {brief_path}"],
     )
 
 
@@ -483,7 +459,7 @@ def review_verify_brief(args: Any) -> WorkflowResult:
     if isinstance(verify_note, str) and verify_note.strip():
         knowledge_lines.append(f"- **Incremental verify note:** {verify_note.strip()}")
 
-    auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]] if cycle["gate_level"] == "normal" else []
+    auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]]
     if args.cases:
         wanted = {int(x) for x in args.cases.split(",") if x.strip()}
         valid_ids = {c["n"] for c in st["plan"]["done_cases"]}
@@ -595,7 +571,7 @@ def review_verify_browser(args: Any) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Stage 6b: review fix {start|brief|report|done}
+# Stage 5b: review fix {start|brief|report|done}
 # ---------------------------------------------------------------------------
 
 

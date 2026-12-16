@@ -104,8 +104,9 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(
         [
             "factory", "init", "work", str(factory_dir),
-            "--primary-provider", "agy", "--primary-model", "gemini-3.8-pro", "--primary-effort", "high",
-            "--secondary-provider", "opencode", "--secondary-model", "deepseek/v3",
+            "--provider", "opencode", "--model", "deepseek/v3",
+            "--planner-provider", "agy", "--planner-model", "gemini-3.8-pro", "--planner-effort", "high",
+            "--judge-provider", "agy", "--judge-model", "gemini-3.8-pro", "--judge-effort", "high",
         ],
         cwd=tmp, state_dir=sdir, check=True,
     )
@@ -148,7 +149,8 @@ with tempfile.TemporaryDirectory() as td:
     # 3. Read-only factory & project config APIs (including checks.build)
     f0 = api_get_factory_config("work")
     assert f0["name"] == "work" and f0["path"]
-    assert f0["config"]["executors"]["primary"]["provider"] == "agy"
+    assert f0["config"]["executors"]["default"]["provider"] == "opencode"
+    assert f0["config"]["executors"]["planner"]["provider"] == "agy"
 
     p0 = api_get_project_config("work/app")
     assert p0["project"] == "work/app" and p0["path"] and p0["config_path"]
@@ -196,10 +198,9 @@ with tempfile.TemporaryDirectory() as td:
     tdir_u = Path(created["task_dir"])
     run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree_u, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree_u, state_dir=sdir, check=True)
-    run_cli(["spec", "approve", "--none", "--reason", "ui test", "--by", "Oleg", "--words", "ok"], cwd=tree_u, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_u, state_dir=sdir, check=True)
     (tdir_u / "plan.md").write_text(
-        "# UI Demo\n\nGate: small\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Works — you check\n",
+        "# UI Demo\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Works — you check\n",
         encoding="utf-8",
     )
     (tdir_u / "summary.md").write_text("Single phase.\n", encoding="utf-8")
@@ -213,21 +214,21 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(
         [
             "project", "onboard", "--factory", "bare",
-            "--primary-provider", "codex", "--primary-model", "gpt-5.4", "--primary-effort", "high",
-            "--secondary-provider", "codex", "--secondary-model", "gpt-5.4-mini", "--secondary-effort", "medium",
+            "--provider", "codex", "--model", "gpt-5.4-mini", "--effort", "medium",
+            "--planner-provider", "codex", "--planner-model", "gpt-5.4", "--planner-effort", "high",
         ],
         cwd=repo2, state_dir=sdir, check=True,
     )
     p2_cfg = api_get_project_config("bare/app2")
-    assert p2_cfg["raw"]["executors"]["primary"]["model"] == "gpt-5.4"
-    assert p2_cfg["raw"]["executors"]["secondary"]["model"] == "gpt-5.4-mini"
+    assert p2_cfg["raw"]["executors"]["default"]["model"] == "gpt-5.4-mini"
+    assert p2_cfg["raw"]["executors"]["planner"]["model"] == "gpt-5.4"
 
     snap, _etag = build_global_snapshot()
     assert snap.get("read_only") is True
     work_fac = next(f for f in snap["factories"] if f["name"] == "work")
     assert work_fac["executors_configured"] is True
-    assert work_fac["executors"]["primary"]["provider"] == "agy"
-    assert work_fac["executors"]["secondary"]["provider"] == "opencode"
+    assert work_fac["executors"]["default"]["provider"] == "opencode"
+    assert work_fac["executors"]["planner"]["provider"] == "agy"
     bare_fac = next(f for f in snap["factories"] if f["name"] == "bare")
     assert bare_fac["executors_configured"] is False
     ui_task = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "ui-demo")

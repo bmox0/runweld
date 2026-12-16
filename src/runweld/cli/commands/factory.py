@@ -29,12 +29,14 @@ from runweld.git_ops.verify import git_remote_url, project_root, require_project
 from runweld.state import db
 from runweld.state.schema import (
     ALL_EXECUTOR_KEYS,
-    EXECUTOR_ROLES,
+    DEFAULT_EXECUTOR_KEY,
     FINISH_MODES,
+    NAMED_AGENT_ROLES,
     SCHEMA_VERSION,
     WORKSPACE_MODES,
     require_nonempty,
     require_single_line,
+    resolve_role_executor,
     validate_env_files,
     validate_executors,
     validate_workspace_mode,
@@ -51,11 +53,26 @@ def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str
     return 0
 
 
-def _fmt_executor(ec: dict[str, Any]) -> str:
-    parts = [ec["provider"], ec["model"]]
-    if ec.get("effort"):
-        parts.append(ec["effort"])
-    return " / ".join(parts)
+def _fmt_executor(ec: dict[str, Any] | None) -> str:
+    if not isinstance(ec, dict):
+        return "-"
+    parts = [str(ec[k]) for k in ("provider", "model", "effort") if ec.get(k)]
+    return " / ".join(parts) if parts else "-"
+
+
+def _fmt_executor_lines(cfg_or_execs: dict[str, Any], *, prefix: str = "  ") -> list[str]:
+    executors = cfg_or_execs.get("executors") if "executors" in cfg_or_execs else cfg_or_execs
+    if not isinstance(executors, dict):
+        return []
+    wrap = {"executors": executors}
+    lines: list[str] = []
+    default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
+    if isinstance(default_ec, dict) and default_ec:
+        lines.append(f"{prefix}default:   {_fmt_executor(default_ec)}")
+    for role in NAMED_AGENT_ROLES:
+        if role in executors and isinstance(executors[role], dict) and executors[role]:
+            lines.append(f"{prefix}{role + ':':<11}{_fmt_executor(resolve_role_executor(wrap, role))}")
+    return lines
 
 
 def _discover_checks(checkout: Path) -> dict[str, list[str]]:
@@ -105,25 +122,43 @@ def _resolve_target_factory(factory_name: str | None) -> FactoryRef:
 def _extract_executors(args: Any, prev: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     prev_map = prev or {}
     out: dict[str, dict[str, Any]] = {}
-    for role in EXECUTOR_ROLES:
-        p = prev_map.get(role) if isinstance(prev_map.get(role), dict) else {}
-        prov = getattr(args, f"{role}_provider", None) or p.get("provider")
-        model = getattr(args, f"{role}_model", None) or p.get("model")
-        eff = getattr(args, f"{role}_effort", None)
-        no_eff = getattr(args, f"no_{role}_effort", False)
-        entry: dict[str, Any] = {}
+
+    def _merge_one(role_key: str, prov: str | None, model: str | None, eff: str | None, no_eff: bool, flag_prefix: str) -> None:
+        p = dict(prev_map.get(role_key)) if isinstance(prev_map.get(role_key), dict) else {}
         if prov:
-            entry["provider"] = require_single_line(prov, f"--{role}-provider")
+            clean_prov = require_single_line(prov, f"{flag_prefix}provider")
+            if clean_prov != p.get("provider"):
+                if not model:
+                    p.pop("model", None)
+                if not eff:
+                    p.pop("effort", None)
+            p["provider"] = clean_prov
         if model:
-            entry["model"] = require_single_line(model, f"--{role}-model")
+            p["model"] = require_single_line(model, f"{flag_prefix}model")
         if no_eff:
-            pass
+            p.pop("effort", None)
         elif eff:
-            entry["effort"] = require_single_line(eff, f"--{role}-effort")
-        elif p.get("effort"):
-            entry["effort"] = p["effort"]
-        if entry:
-            out[role] = entry
+            p["effort"] = require_single_line(eff, f"{flag_prefix}effort")
+        if p:
+            out[role_key] = p
+
+    _merge_one(
+        DEFAULT_EXECUTOR_KEY,
+        getattr(args, "provider", None),
+        getattr(args, "model", None),
+        getattr(args, "effort", None),
+        bool(getattr(args, "no_effort", False)),
+        "--",
+    )
+    for role in NAMED_AGENT_ROLES:
+        _merge_one(
+            role,
+            getattr(args, f"{role}_provider", None),
+            getattr(args, f"{role}_model", None),
+            getattr(args, f"{role}_effort", None),
+            bool(getattr(args, f"no_{role}_effort", False)),
+            f"--{role}-",
+        )
     return out
 
 
@@ -228,6 +263,14 @@ def cmd_factory_init(args: Any) -> int:
 
     existing_cfg = read_factory_config(fref, required=False) or {}
     executors = _extract_executors(args, existing_cfg.get("executors"))
+    if executors:
+        exec_problems = validate_executors(executors)
+        if exec_problems:
+            raise RunweldError(
+                "incomplete-executors",
+                "; ".join(exec_problems),
+                "pass --provider/--model (and optional --<role>-provider/--<role>-model) or explicit provider/model for every role",
+            )
     cleanup = existing_cfg.get("cleanup") or {"retention_days": DEFAULT_RETENTION_DAYS}
 
     cfg: dict[str, Any] = {
@@ -269,10 +312,7 @@ def cmd_factory_init(args: Any) -> int:
     if git_info is not None:
         r_note = f" (origin={git_info['remote']})" if git_info.get("remote") else ""
         lines.append(f"  git:      initialized{r_note}")
-    if executors.get("primary") and executors.get("secondary"):
-        lines.append(
-            f"  defaults: primary={_fmt_executor(executors['primary'])} · secondary={_fmt_executor(executors['secondary'])}"
-        )
+    lines.extend(_fmt_executor_lines(executors, prefix="  "))
     return _emit(payload, as_json=args.json, lines=lines)
 
 
@@ -473,7 +513,7 @@ def cmd_project_onboard(args: Any) -> int:
             pass
 
     if args.check:
-        merged_execs = {**base_factory_execs, **(existing_pcfg.get("executors") or {})}
+        merged_execs = factory_config._merge_executors(base_factory_execs, existing_pcfg.get("executors") or {})
         pending: list[str] = []
         if existing_link is None:
             pending.append("local checkout link")
@@ -503,19 +543,13 @@ def cmd_project_onboard(args: Any) -> int:
 
     explicit_execs = _extract_executors(args, existing_pcfg.get("executors"))
     # Merge with factory defaults to validate completeness
-    merged_execs: dict[str, Any] = {}
-    for role in EXECUTOR_ROLES:
-        base_r = base_factory_execs.get(role) or {}
-        over_r = explicit_execs.get(role) or {}
-        comb = {**base_r, **over_r}
-        if comb:
-            merged_execs[role] = comb
+    merged_execs = factory_config._merge_executors(base_factory_execs, explicit_execs)
     problems = validate_executors(merged_execs)
     if problems:
         raise RunweldError(
             "incomplete-executors",
             "; ".join(problems),
-            "set default executors in `factory.toml` or pass --primary-provider/--primary-model/--secondary-provider/--secondary-model",
+            "set default executors in `factory.toml` or pass --provider/--model (or explicit --<role>-provider/--<role>-model for every role)",
         )
 
     prev_checks = existing_pcfg.get("checks") or {}
@@ -605,8 +639,7 @@ def cmd_project_onboard(args: Any) -> int:
             f"Onboarded {pref.key} (CLI {__version__}, zero files written to target repo)",
             f"  checkout:  {checkout}",
             f"  config:    {cfg_path}",
-            f"  primary:   {_fmt_executor(effective['executors']['primary'])}",
-            f"  secondary: {_fmt_executor(effective['executors']['secondary'])}",
+            *_fmt_executor_lines(effective, prefix="  "),
         ],
     )
 
@@ -726,8 +759,7 @@ def cmd_project_show(args: Any) -> int:
     if effective:
         if effective.get("profile"):
             lines.append(f"Profile:  {effective['profile']}")
-        lines.append(f"Primary:  {_fmt_executor(effective['executors']['primary'])}")
-        lines.append(f"Secondary:{' '}{_fmt_executor(effective['executors']['secondary'])}")
+        lines.extend(_fmt_executor_lines(effective, prefix=""))
     return _emit(payload, as_json=args.json, lines=lines)
 
 
@@ -806,7 +838,7 @@ def cmd_project_schema(args: Any) -> int:
         "schema_version": SCHEMA_VERSION,
         "runweld_version": __version__,
         "inheritance": [
-            "1. <factory>/factory.toml: default [executors.primary], [executors.secondary], optional [profiles.*], [pipeline], [cleanup]",
+            "1. <factory>/factory.toml: [executors.default] and optional [executors.<role>], optional [profiles.*], [pipeline], [cleanup]",
             "2. <factory>/projects/<slug>/project.toml: project overrides for [executors.*], profile, [checks], [runtime], [finish]",
             "3. <task>/run.toml: per-task copy generated by `runweld task start` (editable until `runweld plan approve` freezes it into SQLite)",
         ],
@@ -817,9 +849,8 @@ def cmd_project_schema(args: Any) -> int:
                     "schema_version": "integer (9)",
                     "name": "lowercase factory slug",
                     "default_profile": "optional profile name from [profiles.<name>]",
-                    "executors.primary": "{provider, model, effort?} — planning, first review, judge",
-                    "executors.secondary": "{provider, model, effort?} — implementation, verification, fixes, rounds, landing",
-                    "executors.<role>": f"optional per-role overrides ({', '.join(ALL_EXECUTOR_KEYS)})",
+                    "executors.default": "{provider, model, effort?} — fallback executor for all roles without an explicit override",
+                    "executors.<role>": f"optional explicit role overrides ({', '.join(NAMED_AGENT_ROLES)}); required for every role if [executors.default] is omitted",
                     "pipeline.max_auto_rounds": "integer >= 0 (default 1); cap on automatic judge-requested fix rounds",
                     "cleanup.retention_days": "integer >= 0 (default 30); ephemeral artifact retention",
                 },
@@ -837,12 +868,12 @@ def cmd_project_schema(args: Any) -> int:
                         "full": {
                             "type": "list[str]",
                             "flag": "--full-check CMD (repeatable)",
-                            "semantics": "Full verification commands run automatically by the Engine during Stage 6 (`review`).",
+                            "semantics": "Full verification commands run automatically by the Engine during Stage 5 (`review`).",
                         },
                         "required": {
                             "type": "list[str]",
                             "flag": "--required-check CMD (repeatable) | --no-required-checks",
-                            "semantics": "Subset of commands that MUST exit 0 on current HEAD before Stage 7 (`judge`) can pass.",
+                            "semantics": "Subset of commands that MUST exit 0 on current HEAD before Stage 6 (`judge`) can pass.",
                         },
                         "build": {
                             "type": "str (optional)",
