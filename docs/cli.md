@@ -292,12 +292,15 @@ The first substantive verdict requires `--engine` and `--predicted`. For a guide
 - `runweld human-gate accept [TASK_ID] --by WHO --words TEXT [--page-revision REV]` — bind the authorized acceptor's consent to the clean landed HEAD and published guide, opening `finish`. Supply the reviewed `--page-revision` to reject changes since inspection. The equivalent unified command uses `--revision`.
 - `runweld human-gate guide`
 
-### 9. `finish` (Integration & cleanup)
+### 9. `finish` (Integration, cleanup & final report)
 
-- `runweld finish apply [TASK_ID]` — execute local `ff-only` or `no-ff` merge and cleanup, or display PR/MR push instructions for `merge-request`
+- `runweld finish apply [TASK_ID]` — execute local `ff-only` or `no-ff` merge, cleanup, synchronous `report.md` and asynchronous `final-report.json` generation, or display PR/MR push instructions for `merge-request`
 - `runweld finish link <URL> [TASK_ID]` — record an opened external PR/MR URL
-- `runweld finish confirm [TASK_ID]` — confirm external PR/MR merge and perform cleanup
-- `runweld finish cleanup [TASK_ID]` — retry worktree cleanup after resolving preserved unknown ignored files
+- `runweld finish confirm [TASK_ID]` — confirm external PR/MR merge, perform cleanup, and queue asynchronous `final-report.json` generation
+- `runweld finish cleanup [TASK_ID]` — retry worktree cleanup after resolving preserved unknown ignored files (refreshes recorded cleanup status without scheduling another reporter)
+- `runweld finish report [TASK_ID] [--runner-bin NAME=PATH]` — request or retry asynchronous final report generation for any closed task (`merged`, `completed`, or `cancelled`) without reopening or re-integrating
+- `runweld finish report schema [--json]` — print the versioned offline `final-report.json` contract
+- `runweld finish report check [TASK_ID] [--stdin] [--json]` — strictly validate `<task>/final-report.json` (or a candidate draft on stdin) without mutating task state
 - `runweld finish guide`
 
 ---

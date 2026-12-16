@@ -214,6 +214,15 @@ def dispatch_permit(task_ref: TaskRef) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def report_dispatch_permit() -> Iterator[None]:
+    with _dispatch_control(shared=True):
+        daemon = _read(_daemon_record())
+        if not daemon.get("accepting", True) or _live_pid(daemon) is None:
+            raise DaemonPaused
+        yield
+
+
 def daemon_status() -> dict[str, Any]:
     pid = _live_pid(_read(_daemon_record()))
     return {"running": pid is not None, "pid": pid, "log_path": str(state_dir() / "run-daemon.log")}
@@ -456,6 +465,62 @@ def run_supervised(
         **_base_result(task_ref, detach=False, pid=pid), "ok": False, "outcome": outcome,
         "state": display["state"], "error": error, "next_action": display["next_action"],
     }
+
+
+def wake_final_report_daemon(
+    task_ref: TaskRef,
+    *,
+    generation_id: str = "",
+    runner_bins: dict[str, str] | None = None,
+    hc_bin: str | None = None,
+) -> bool:
+    """Start or wake the execution daemon to reconcile a pending final report without waiting.
+
+    Never raises or blocks closure on reporting/daemon failures.
+    """
+    binaries = dict(runner_bins or {})
+    for name in DEFAULT_REGISTRY.list_names():
+        runner = DEFAULT_REGISTRY.get(name)
+        if name not in binaries and runner and (binary := resolve_binary(runner.binary)):
+            binaries[name] = str(Path(binary).absolute())
+    host = find_hc(hc_bin)
+    try:
+        start_daemon()
+    except (OSError, RunweldError) as exc:
+        if generation_id:
+            with suppress(Exception):
+                from runweld.engine.final_report import _fail_report
+                from runweld.workflow.final_report import task_forbidden_roots
+
+                st = load_state(task_ref)
+                _fail_report(
+                    task_ref,
+                    generation_id,
+                    f"Could not start Runweld daemon: {exc}",
+                    forbidden_roots=task_forbidden_roots(task_ref, st),
+                )
+        return False
+
+    control = _read(_daemon_record())
+    port = control.get("port")
+    auth = control.get("auth")
+    if not port or not auth:
+        return False
+    payload = {
+        "project": task_ref.project.key,
+        "task_id": task_ref.task_id,
+        "generation_id": generation_id,
+        "runner_bins": binaries,
+        "hc_bin": str(Path(host).absolute()) if host else None,
+        "env": dict(os.environ),
+    }
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=2.0) as sock:
+            _send(sock, {"token": auth, "final_report": payload})
+            _receive(sock)
+        return True
+    except (OSError, ValueError, KeyError):
+        return False
 
 
 def launch_detached_run(
@@ -716,6 +781,87 @@ def _stop_pass() -> None:
             continue
 
 
+def _launch_report_driver(
+    task_ref: TaskRef,
+    generation_id: str,
+    *,
+    runner_bins: dict[str, str],
+    hc_bin: str | None,
+    env: dict[str, str],
+) -> subprocess.Popen[bytes]:
+    run_env = {**env, "RUNWELD_STATE_DIR": str(state_dir()), "RUNWELD_REPORT_DRIVER": "1"}
+    run_env.pop("RUNWELD_HERDR_TERMINAL", None)
+    run_env.pop("RUNWELD_SUPERVISOR_REQUEST", None)
+    if hc_bin:
+        run_env["RUNWELD_HC_BIN"] = hc_bin
+    log_path = task_ref.task_dir / "logs" / "final-report.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    parent, child = socket.socketpair()
+    with parent, child, log_path.open("ab") as log:
+        proc = subprocess.Popen(
+            [*_PYTHON_ENTRY, "final-report", str(child.fileno())],
+            cwd=state_dir(),
+            env=run_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            pass_fds=(child.fileno(),),
+            start_new_session=True,
+        )
+        _send(
+            parent,
+            {
+                "project": task_ref.project.key,
+                "task_id": task_ref.task_id,
+                "generation_id": generation_id,
+                "runner_bins": runner_bins,
+                "hc_bin": hc_bin,
+            },
+        )
+    return proc
+
+
+def _reconcile_final_reports(
+    tasks_by_pk: dict[int, tuple[TaskRef, dict[str, Any]]],
+    forwarded_reports: dict[tuple[int, str], dict[str, Any]],
+    report_children: dict[int, subprocess.Popen[bytes]],
+) -> None:
+    from runweld.engine.final_report import live_report_driver_pid
+
+    for meta in db.list_pending_final_reports():
+        task_pk = int(meta["task_pk"])
+        gen_id = str(meta.get("generation_id") or "")
+        if not gen_id:
+            continue
+        pair = tasks_by_pk.get(task_pk)
+        if pair is None:
+            continue
+        tref, st = pair
+        if not tref.task_dir.is_dir() or st.get("status") not in ("merged", "completed", "cancelled"):
+            continue
+        if live_report_driver_pid(tref) is not None:
+            continue
+        hint = forwarded_reports.pop((task_pk, gen_id), None) or {}
+        saved_hints = _read(tref.task_dir / ".final-report-hints.json")
+        runner_bins = hint.get("runner_bins") or saved_hints.get("runner_bins") or {}
+        hc_bin = hint.get("hc_bin") or saved_hints.get("hc_bin") or os.environ.get("RUNWELD_HC_BIN")
+        env = hint.get("env") or _runtime_env()
+        try:
+            with _dispatch_control(shared=True):
+                if not _read(_daemon_record()).get("accepting", True):
+                    return
+                child = _launch_report_driver(
+                    tref,
+                    gen_id,
+                    runner_bins=runner_bins,
+                    hc_bin=hc_bin,
+                    env=env,
+                )
+                report_children[child.pid] = child
+        except (OSError, RunweldError):
+            traceback.print_exc()
+
+
 def _serve_daemon() -> None:
     root = state_dir()
     with (root / "run-daemon.lock").open("a") as lock, socket.socket(socket.AF_INET) as server:
@@ -740,7 +886,9 @@ def _serve_daemon() -> None:
         _write(meta, {"pid": os.getpid(), "token": db.process_start_token(os.getpid()),
                       "port": server.getsockname()[1], "auth": token})
         forwarded: dict[tuple[int, str], dict[str, str]] = {}
+        forwarded_reports: dict[tuple[int, str], dict[str, Any]] = {}
         children: dict[int, subprocess.Popen[bytes]] = {}
+        report_children: dict[int, subprocess.Popen[bytes]] = {}
         cleaned: set[int] = set()
         cursor = [0]
         notices = cleanup = stops = None
@@ -757,14 +905,43 @@ def _serve_daemon() -> None:
                         try:
                             message = _receive(client)
                             if not stopping and secrets.compare_digest(message.get("token", ""), token):
-                                request = message["request"]
-                                tref = resolve_task_ref(project_slug=request["project"], task_id=request["task_id"])
-                                _send(client, _submit(tref, request, forwarded))
+                                if "final_report" in message:
+                                    req_fr = message["final_report"]
+                                    tref = resolve_task_ref(project_slug=req_fr["project"], task_id=req_fr["task_id"])
+                                    hc_cand = req_fr.get("hc_bin")
+                                    if _is_executable_path(hc_cand) and hc_cand != os.environ.get("RUNWELD_HC_BIN"):
+                                        os.environ["RUNWELD_HC_BIN"] = hc_cand
+                                        _save_daemon_binaries()
+                                    gen_id = str(req_fr.get("generation_id") or "")
+                                    if not gen_id:
+                                        cur_meta = db.get_final_report_meta(tref.pk)
+                                        gen_id = str((cur_meta or {}).get("generation_id") or "")
+                                    rbins = req_fr.get("runner_bins") if isinstance(req_fr.get("runner_bins"), dict) else {}
+                                    if gen_id:
+                                        forwarded_reports[(tref.pk, gen_id)] = {
+                                            "env": req_fr.get("env") if isinstance(req_fr.get("env"), dict) else _runtime_env(),
+                                            "runner_bins": rbins,
+                                            "hc_bin": hc_cand if _is_executable_path(hc_cand) else None,
+                                        }
+                                        with suppress(OSError):
+                                            _write(
+                                                tref.task_dir / ".final-report-hints.json",
+                                                {
+                                                    "runner_bins": rbins,
+                                                    "hc_bin": hc_cand if _is_executable_path(hc_cand) else None,
+                                                },
+                                            )
+                                    _send(client, {"ok": True})
+                                else:
+                                    request = message["request"]
+                                    tref = resolve_task_ref(project_slug=request["project"], task_id=request["task_id"])
+                                    _send(client, _submit(tref, request, forwarded))
                         except (OSError, ValueError, KeyError, TypeError, RecursionError, RunweldError):
                             pass
                 if stopping:
                     break
                 children = {pid: child for pid, child in children.items() if child.poll() is None}
+                report_children = {pid: child for pid, child in report_children.items() if child.poll() is None}
                 maintain = time.monotonic() >= next_maintenance
                 if maintain:
                     next_maintenance = time.monotonic() + 3
@@ -777,7 +954,9 @@ def _serve_daemon() -> None:
                     if stops is None or not stops.is_alive():
                         stops = threading.Thread(target=_stop_pass, daemon=True)
                         stops.start()
-                for tref, st in db.list_tasks():
+                all_tasks = db.list_tasks()
+                tasks_by_pk = {tref.pk: (tref, st) for tref, st in all_tasks}
+                for tref, st in all_tasks:
                     if not tref.task_dir.is_dir():
                         continue
                     if stopping or not _read(meta).get("accepting", True):
@@ -786,6 +965,11 @@ def _serve_daemon() -> None:
                         _reconcile(tref, st, forwarded, children)
                     except BlockingIOError:
                         continue
+                    except Exception:
+                        traceback.print_exc()
+                if not stopping and _read(meta).get("accepting", True):
+                    try:
+                        _reconcile_final_reports(tasks_by_pk, forwarded_reports, report_children)
                     except Exception:
                         traceback.print_exc()
         finally:
@@ -1013,6 +1197,23 @@ def _main() -> None:
     if mode == "check":
         task_ref = resolve_task_ref(project_slug=sys.argv[5], task_id=sys.argv[6]) if len(sys.argv) > 5 else None
         _shell_check_main(int(sys.argv[2]), sys.argv[3], sys.argv[4], task_ref)
+        return
+    if mode == "final-report":
+        with socket.socket(fileno=int(sys.argv[2])) as client:
+            with client.makefile("rb") as handle:
+                line = handle.readline()
+            if not line:
+                return
+            req_fr = json.loads(line)
+        tref = resolve_task_ref(project_slug=req_fr["project"], task_id=req_fr["task_id"])
+        from runweld.engine.final_report import drive_final_report
+
+        drive_final_report(
+            tref,
+            str(req_fr["generation_id"]),
+            runner_bins=req_fr.get("runner_bins") or {},
+            hc_bin=req_fr.get("hc_bin"),
+        )
         return
     with socket.socket(fileno=int(sys.argv[2])) as client:
         with client.makefile("rb") as handle:

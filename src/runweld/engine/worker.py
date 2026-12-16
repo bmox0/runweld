@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, fields
 from hashlib import sha256
@@ -132,6 +132,7 @@ def _private_request_stat(info: os.stat_result) -> bool:
 
 def _reserve(
     directory: Path, name: str, task_ref: TaskRef, attempt: dict[str, Any], req: RunRequest, host: dict[str, Any],
+    *, extra_payload: dict[str, Any] | None = None,
 ) -> bool:
     if (
         attempt.get("recovered") or attempt.get("owner_pid") != os.getpid() or not attempt.get("owner_start_token")
@@ -149,7 +150,10 @@ def _reserve(
         return False
 
     request = {f.name: getattr(req, f.name) for f in fields(req) if f.name not in _LOCAL_REQUEST_FIELDS}
-    env = clean_subprocess_env(req.env)
+    if req.no_tools:
+        env = {str(k): str(v) for k, v in (req.env or {}).items() if not str(k).startswith("HERDR_")}
+    else:
+        env = clean_subprocess_env(req.env)
     for key in _HC_TERMINAL_ENV:
         env.pop(key, None)
     local_env = read_local_secrets(task_ref.project).get("env") or {}
@@ -173,7 +177,14 @@ def _reserve(
         "task_uid": task_ref.full_id,
         "attempt_id": attempt["id"],
     })
-    _write_json(directory / ".request.json", {"request": request, "env": env, "secrets": sorted(secret_values, key=len, reverse=True)})
+    req_payload: dict[str, Any] = {
+        "request": request,
+        "env": env,
+        "secrets": sorted(secret_values, key=len, reverse=True),
+    }
+    if extra_payload:
+        req_payload["extra"] = extra_payload
+    _write_json(directory / ".request.json", req_payload)
     return True
 
 
@@ -218,6 +229,12 @@ def _follow_events(path: Path, offset: int, on_event: EventCallback | None) -> i
 
 
 def _launch_worker(task_ref: TaskRef, hc_bin: str, args: list[str]) -> None:
+    if os.environ.get("RUNWELD_REPORT_DRIVER") == "1":
+        from runweld.engine.supervisor import report_dispatch_permit
+
+        with report_dispatch_permit():
+            _run_bin(hc_bin, args, timeout=_START_SECONDS)
+        return
     if not os.environ.get("RUNWELD_SUPERVISOR_REQUEST"):
         _run_bin(hc_bin, args, timeout=_START_SECONDS)
         return
@@ -230,6 +247,9 @@ def _launch_worker(task_ref: TaskRef, hc_bin: str, args: list[str]) -> None:
 
 async def run_worker(
     task_ref: TaskRef, attempt: dict[str, Any], req: RunRequest, on_event: EventCallback | None,
+    *,
+    on_confirmed: Callable[[], None] | None = None,
+    extra_payload: dict[str, Any] | None = None,
 ) -> RunResult:
     """Launch or reattach to the worker reserved for this attempt ID."""
     attempt_id = int(attempt["id"])
@@ -254,7 +274,7 @@ async def run_worker(
                 elif not (directory.exists() or directory.is_symlink()):
                     if req.cancel_event is not None and req.cancel_event.is_set():
                         return RunResult(ok=False, stopped=True, error="Stopped")
-                    launch = _reserve(directory, name, task_ref, attempt, req, status)
+                    launch = _reserve(directory, name, task_ref, attempt, req, status, extra_payload=extra_payload)
         reservation = await _load_reservation(directory, task_ref, attempt, req)
         if launch:
             args = [
@@ -264,7 +284,7 @@ async def run_worker(
             ]
             # A lost launch reply leaves the same reservation discoverable by name.
             await asyncio.to_thread(_launch_worker, task_ref, hc_bin, args)
-        return await _watch_worker(directory, reservation, result_path, hc_bin, attempt, req, on_event)
+        return await _watch_worker(directory, reservation, result_path, hc_bin, attempt, req, on_event, on_confirmed=on_confirmed)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise _worker_error(directory, f"could not read or write worker evidence ({type(exc).__name__})") from exc
     finally:
@@ -337,6 +357,7 @@ def _decode_result(directory: Path, reservation: dict[str, Any], raw: dict[str, 
         raise _worker_error(directory, "saved result has no matching worker identity")
     raw.pop("identity")
     head = raw.pop("output_head")
+    raw.pop("self_check", None)
     raw["usage"] = RunUsage(**raw["usage"])
     return RunResult(**raw), head
 
@@ -360,11 +381,13 @@ def saved_worker_result(
 async def _watch_worker(
     directory: Path, reservation: dict[str, Any], result_path: Path, hc_bin: str | None,
     attempt: dict[str, Any], req: RunRequest, on_event: EventCallback | None,
+    *, on_confirmed: Callable[[], None] | None = None,
 ) -> RunResult:
     address = reservation["name"]
     deadline = time.monotonic() + _START_SECONDS
     offset = 0
     launched = False
+    confirmed_notified = False
     reported_spawn = False
     next_probe = 0.0
     heartbeat = directory / "heartbeat"
@@ -404,6 +427,9 @@ async def _watch_worker(
                     raise _worker_error(directory, "terminal process identity changed")
                 address = terminal["address"]
                 launched = True
+                if on_confirmed is not None and not confirmed_notified:
+                    confirmed_notified = True
+                    on_confirmed()
             elif launched or (terminal and terminal["state"] == "finished"):
                 if result_path.is_file():
                     continue
@@ -723,6 +749,92 @@ def _redact(value: Any, secret_values: list[str]) -> Any:
     return value
 
 
+async def _run_report_self_check(
+    text: str,
+    spec: dict[str, Any],
+    *,
+    cwd: Path,
+) -> dict[str, Any]:
+    """Mediate the reporter's read-only `finish report check <id> --stdin` self-check on the assembled draft."""
+    from runweld.core.final_report import assemble_final_report
+    from runweld.core.schema import utc_now
+    from runweld.core.structured import extract_json_object
+    from runweld.state import db as state_db
+
+    narrative = extract_json_object(text)
+    if narrative is None:
+        return {"ok": False, "errors": ["reporter response did not contain a valid JSON object"]}
+
+    task_pk = int(spec["task_pk"])
+    task_id = str(spec["task_id"])
+    project = str(spec["project"])
+    revision = int(spec.get("revision") or 1)
+    bin_runweld = str(spec["bin_runweld"])
+    forbidden_roots = list(spec.get("forbidden_roots") or [])
+
+    rec = state_db.get_final_report_record(task_pk)
+    if rec is None or not isinstance(rec.get("recorded_facts"), dict):
+        return {"ok": False, "errors": ["recorded facts are unavailable for self-check"]}
+    candidates = state_db.list_final_report_candidates(task_pk, include_data=True)
+
+    try:
+        draft = assemble_final_report(
+            task_id=task_id,
+            project=project,
+            recorded_facts=rec["recorded_facts"],
+            candidates=candidates,
+            narrative=narrative,
+            status="ready",
+            revision=revision,
+            mode="agent",
+            generated_at=utc_now(),
+            error=None,
+            forbidden_roots=forbidden_roots,
+        )
+    except RunweldError as exc:
+        return {"ok": False, "errors": [str(exc.message)]}
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            bin_runweld,
+            "finish",
+            "report",
+            "check",
+            task_id,
+            "--project",
+            project,
+            "--stdin",
+            "--json",
+            cwd=str(cwd),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=clean_subprocess_env(),
+            start_new_session=True,
+        )
+        out_b, err_b = await asyncio.wait_for(
+            proc.communicate(json.dumps(draft, ensure_ascii=False).encode("utf-8")),
+            timeout=20.0,
+        )
+    except (OSError, asyncio.TimeoutError) as exc:
+        return {"ok": False, "errors": [f"mediated self-check failed to execute ({type(exc).__name__})"]}
+
+    stdout_text = out_b.decode("utf-8", "replace").strip()
+    try:
+        parsed = json.loads(stdout_text) if stdout_text else {}
+    except json.JSONDecodeError:
+        parsed = {}
+    if isinstance(parsed, dict) and isinstance(parsed.get("errors"), list):
+        return {
+            "ok": bool(proc.returncode == 0 and parsed.get("ok") is True and not parsed["errors"]),
+            "errors": [str(e) for e in parsed["errors"] if str(e).strip()],
+        }
+    if proc.returncode == 0:
+        return {"ok": True, "errors": []}
+    err_detail = err_b.decode("utf-8", "replace").strip() or stdout_text or f"exit code {proc.returncode}"
+    return {"ok": False, "errors": [err_detail[:400]]}
+
+
 async def _run_provider(directory: Path) -> None:
     if not _private_directory(directory):
         raise ValueError("worker directory is not private")
@@ -811,6 +923,15 @@ async def _run_provider(directory: Path) -> None:
         output_head = ""
         with suppress(RunweldError, OSError):
             output_head = head_sha(req.cwd)
+        self_check: dict[str, Any] | None = None
+        extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
+        sc_spec = extra.get("report_self_check") if isinstance(extra.get("report_self_check"), dict) else None
+        if result.ok and sc_spec is not None:
+            self_check = await _run_report_self_check(result.text, sc_spec, cwd=directory)
+            if self_check.get("ok"):
+                print("Reporter self-check passed.", flush=True)
+            else:
+                print("Reporter self-check found validation issues.", flush=True)
         raw = asdict(result)
         if _contains_secret(result.error, secret_values):
             raw["error"] = "Provider error contained a configured credential"
@@ -818,7 +939,10 @@ async def _run_provider(directory: Path) -> None:
             raw.update(ok=False, text="", error="Provider result contained a configured credential")
         if _contains_secret(result.session_id, secret_values):
             raw["session_id"] = ""
-        _write_json(directory / "result.json", {**raw, "output_head": output_head, "identity": _result_identity(reservation)})
+        result_record: dict[str, Any] = {**raw, "output_head": output_head, "identity": _result_identity(reservation)}
+        if self_check is not None:
+            result_record["self_check"] = self_check
+        _write_json(directory / "result.json", result_record)
         outcome = "completed" if raw["ok"] else ("stopped" if result.stopped else "failed")
         print(f"Runweld worker {outcome}. Result saved.", flush=True)
     finally:

@@ -16,9 +16,11 @@ Done: Run `runweld project onboard --factory <name> --check --json` in an unlink
 
 ## executor-profiles-and-roles
 
-Runweld resolves executors across two base tiers (`primary` and `secondary`) plus 8 optional per-role overrides (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`). Named profiles live under `[profiles.<name>]` in `factory.toml` and are managed via `runweld profile list|add|use` or selected per task via `task start --profile <name>`. Every executor specifies an opaque `provider`, `model`, and optional `effort`; overriding a role's `provider` without `model` never leaks the fallback tier's model.
-Why: Teams can switch model stacks cleanly across factories, projects, or individual tasks and specialize roles (such as reviewer or judge) without editing code.
-Done: Define two profiles in `factory.toml`, apply one at project scope and override a role (such as `reviewer`), and verify `runweld task executors [TASK_ID]` resolves each role deterministically without cross-provider model leakage.
+Runweld resolves two base tiers (`primary` and `secondary`) and nine optional role overrides (`planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `manager`, `reporter`). Named profiles live under `[profiles.<name>]` in `factory.toml`. Operators manage them with `runweld profile list|add|use` or select one with `task start --profile <name>`. Each executor has an opaque provider and model and optional effort. Changing a role's provider without specifying a model clears the inherited model.
+The reporter defaults to secondary. `[executors.reporter]` follows the usual factory, project and task precedence. Dispatch and retry use the task's resolved settings, respecting a frozen configuration.
+Why: Teams can choose a separate reporting model while existing profiles and tasks keep working without configuration changes.
+Done: Define two profiles, select one at project scope and override the reviewer. Verify `runweld task executors <id>` resolves all nine roles, with reporter on the selected secondary and no model leakage across providers.
+Done: Override reporter at factory, project and task scope in turn. Verify each takes precedence, then freeze the task and change the factory. The report and its retry use the frozen task override.
 
 ## approval-freezes-run
 

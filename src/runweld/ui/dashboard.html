@@ -995,9 +995,292 @@
     .notif-detail { font-size: 12px; color: var(--muted); line-height: 1.4; }
     .notif-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
+    /* Final Report in Finish (Desktop Variant B + Mobile M1 Clean Reader) */
+    .fr-sec-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      margin-bottom: 11px;
+    }
+    .fr-sec-tag {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 9px; border-radius: 6px;
+      font-family: var(--mono); font-size: 11px; font-weight: 700;
+      letter-spacing: 0.04em; text-transform: uppercase;
+      color: var(--ac);
+      background: color-mix(in oklch, var(--ac) 14%, var(--b2));
+      border: 1px solid color-mix(in oklch, var(--ac) 26%, transparent);
+    }
+    .tag-warn {
+      background: color-mix(in oklch, var(--ac) 16%, var(--b2));
+      border-color: color-mix(in oklch, var(--ac) 42%, transparent);
+      color: var(--ac);
+    }
+    .fr-card {
+      background: var(--b1);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px 18px;
+      min-width: 0;
+    }
+    .fr-card-soft {
+      background: var(--b2);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 11px 13px;
+      min-width: 0;
+    }
+    .fr-limit-item {
+      background: var(--b2);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--ac);
+      border-radius: 0 10px 10px 0;
+      padding: 10px 13px;
+      font-size: 13px; line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .fr-goal-quote {
+      background: var(--b2);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--bl);
+      border-radius: 0 10px 10px 0;
+      padding: 10px 13px;
+      font-size: 13.5px; line-height: 1.52;
+      overflow-wrap: anywhere;
+    }
+    .fr-shot-missing {
+      padding: 11px 13px; display: flex; flex-direction: column; gap: 5px;
+      border: 1px dashed color-mix(in oklch, var(--ac) 45%, var(--line));
+      border-left: 3px solid var(--ac);
+      border-radius: 0 10px 10px 0;
+      background: color-mix(in oklch, var(--ac) 6%, var(--b2));
+      overflow-wrap: anywhere;
+    }
+    @keyframes frPulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+    .fr-dot-live {
+      width: 8px; height: 8px; border-radius: 99px; background: var(--bl);
+      display: inline-block; animation: frPulse 1.3s ease-in-out infinite;
+    }
+    .fr-skel {
+      height: 12px; border-radius: 6px; background: var(--b3);
+      animation: frPulse 1.6s ease-in-out infinite;
+    }
+    .fr-banner {
+      border-radius: 14px; padding: 14px 16px; border: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 9px; min-width: 0;
+    }
+    .fr-banner.ok { background: color-mix(in oklch, var(--ok) 9%, var(--b1)); border-color: color-mix(in oklch, var(--ok) 36%, var(--line)); }
+    .fr-banner.warn { background: color-mix(in oklch, var(--ac) 10%, var(--b1)); border-color: color-mix(in oklch, var(--ac) 38%, var(--line)); }
+    .fr-banner.danger { background: color-mix(in oklch, var(--del) 10%, var(--b1)); border-color: color-mix(in oklch, var(--del) 40%, var(--line)); }
+    .fr-banner.info { background: color-mix(in oklch, var(--bl) 10%, var(--b1)); border-color: color-mix(in oklch, var(--bl) 38%, var(--line)); }
+    .fr-cmd-box {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 10px; border-radius: 9px;
+      background: var(--b2); border: 1px solid var(--line);
+      font-family: var(--mono); font-size: 11.5px; word-break: break-all;
+    }
+    .fr-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px 11px; border-radius: 8px; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--line-strong); background: var(--b3); color: var(--c);
+      white-space: nowrap; text-decoration: none; transition: background .12s, color .12s;
+    }
+    .fr-btn:hover { background: var(--b4); }
+    .fr-btn-bl { background: color-mix(in oklch, var(--bl) 16%, var(--b2)); border-color: color-mix(in oklch, var(--bl) 44%, transparent); color: var(--bl); }
+    .fr-btn-ac { background: color-mix(in oklch, var(--ac) 18%, var(--b2)); border-color: color-mix(in oklch, var(--ac) 45%, transparent); color: var(--ac); }
+    .fr-btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
+    .fr-btn-ghost:hover { background: var(--b3); color: var(--c); }
+    .fr-int-row {
+      display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+      font-size: 12px; color: var(--muted);
+    }
+    .fr-int-row > strong { white-space: nowrap; color: var(--muted); }
+    .fr-change-list { display: flex; flex-direction: column; gap: 9px; list-style: none; margin: 0; padding: 0; }
+    .fr-change-list li { position: relative; padding-left: 16px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+    .fr-change-list li::before {
+      content: ""; position: absolute; left: 0; top: 9px;
+      width: 6px; height: 6px; border-radius: 99px; background: var(--ok);
+    }
+    .fr-commit-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 7px;
+      background: var(--b2); border: 1px solid var(--line);
+      font-family: var(--mono); font-size: 11.5px; color: var(--bl);
+      text-decoration: none; white-space: nowrap;
+      transition: border-color .12s, background .12s;
+    }
+    .fr-commit-pill:hover { border-color: var(--bl); background: var(--b3); }
+    .fr-desk .commit-row {
+      padding: 8px 10px; border-radius: 9px;
+      background: var(--b2); border: 1px solid var(--line);
+      font-size: 12px; transition: border-color .12s, background .12s;
+    }
+    .fr-desk .commit-row:hover { border-color: var(--bl); background: var(--b3); }
+    .fr-check-row {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+      padding: 9px 11px; border-radius: 9px;
+      background: var(--b2); border: 1px solid var(--line);
+      font-size: 12.5px; min-width: 0;
+    }
+    .fr-check-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+    .fr-check-detail { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .fr-stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .fr-stat-tile {
+      padding: 9px 11px; border-radius: 9px;
+      background: var(--b2); border: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 2px; min-width: 0;
+    }
+    .fr-stat-k { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); font-weight: 700; }
+    .fr-stat-v { font-size: 13.5px; font-weight: 700; font-family: var(--mono); color: var(--c); overflow-wrap: anywhere; }
+    .fr-stat-sub { font-size: 11px; color: var(--muted); }
+    .fr-m-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 9px; }
+    .fr-m-strip-cell {
+      padding: 8px 9px; border-radius: 10px;
+      background: var(--b2); border: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 1px; min-width: 0;
+    }
+    .fr-m-strip-k { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); font-weight: 700; }
+    .fr-m-strip-v { font-size: 13px; font-weight: 700; font-family: var(--mono); color: var(--c); overflow-wrap: anywhere; }
+
+    /* Desktop Variant B */
+    .fr-desk {
+      width: 100%; max-width: 1180px; margin: 0 auto;
+      display: grid; grid-template-columns: minmax(0, 1fr) 365px;
+      gap: 18px; align-items: start; padding-bottom: 18px;
+    }
+    .fr-desk-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .fr-desk-rail { position: sticky; top: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .fr-desk-rail .fr-card { padding: 14px 15px; }
+    .fr-title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; overflow-wrap: anywhere; }
+    .fr-lead { font-size: 15px; line-height: 1.65; color: var(--c); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .fr-shot-row {
+      display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 13px;
+      padding: 10px; border-radius: 11px; background: var(--b2); border: 1px solid var(--line);
+      align-items: center;
+    }
+    .fr-shot-thumb {
+      position: relative; width: 100%; aspect-ratio: 16 / 10;
+      border-radius: 8px; overflow: hidden; background: var(--b3); display: block;
+    }
+    .fr-shot-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .18s; }
+    .fr-shot-thumb:hover img { transform: scale(1.02); }
+    .fr-shot-zoom-hint {
+      position: absolute; right: 7px; bottom: 7px;
+      padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+      background: rgb(0 0 0 / .72); color: #fff; border: 1px solid rgb(255 255 255 / .18);
+    }
+
+    /* Mobile M1 Clean Reader */
+    .fr-mobile {
+      display: none; flex-direction: column; width: 100%; min-width: 0;
+      background: var(--b1); border: 1px solid var(--line); border-radius: 14px;
+      overflow: hidden;
+    }
+    .fr-m-hero {
+      padding: 16px 16px 15px; border-bottom: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 11px; min-width: 0;
+    }
+    .fr-m-hero.ok { background: linear-gradient(180deg, color-mix(in oklch, var(--ok) 10%, var(--b1)), var(--b1)); }
+    .fr-m-hero.info { background: linear-gradient(180deg, color-mix(in oklch, var(--bl) 11%, var(--b1)), var(--b1)); }
+    .fr-m-hero.danger { background: linear-gradient(180deg, color-mix(in oklch, var(--del) 11%, var(--b1)), var(--b1)); }
+    .fr-m-hero.warn { background: linear-gradient(180deg, color-mix(in oklch, var(--ac) 12%, var(--b1)), var(--b1)); }
+    .fr-m-title { font-size: 20px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.24; color: var(--c); overflow-wrap: anywhere; }
+    .fr-m-lead { font-size: 15px; line-height: 1.62; color: var(--c); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .fr-m-sub { font-size: 13px; line-height: 1.48; color: var(--muted); overflow-wrap: anywhere; }
+    .fr-m-hero-int {
+      padding: 11px 12px; border-radius: 11px;
+      background: color-mix(in oklch, var(--b2) 86%, var(--b1));
+      border: 1px solid var(--line); min-width: 0;
+    }
+    .fr-m-sec {
+      padding: 18px 16px; border-bottom: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 11px; min-width: 0;
+    }
+    .fr-m-sec:last-child { border-bottom: 0; padding-bottom: 28px; }
+    .fr-m-sec .fr-sec-head { margin-bottom: 0; }
+    .fr-m-carousel {
+      display: flex; gap: 10px;
+      overflow-x: auto; scroll-snap-type: x mandatory;
+      margin: 0 -16px; padding: 0 16px 6px;
+      scrollbar-width: none;
+    }
+    .fr-m-carousel::-webkit-scrollbar { display: none; }
+    .fr-m-slide {
+      flex: 0 0 88%; min-width: 0; scroll-snap-align: start;
+      border-radius: 13px; overflow: hidden;
+      background: var(--b2); border: 1px solid var(--line);
+      display: flex; flex-direction: column;
+    }
+    .fr-m-slide-img { position: relative; width: 100%; aspect-ratio: 16 / 10; background: var(--b3); display: block; }
+    .fr-m-slide-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .fr-m-slide-count {
+      position: absolute; left: 8px; top: 8px;
+      padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; font-family: var(--mono);
+      background: rgb(0 0 0 / .72); color: #fff;
+    }
+    .fr-m-slide-cap { padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+    .fr-m-list { display: flex; flex-direction: column; min-width: 0; }
+    .fr-m-row {
+      padding: 11px 0; border-bottom: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 4px; min-width: 0;
+    }
+    .fr-m-row:first-child { padding-top: 2px; }
+    .fr-m-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+    .fr-m-row-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }
+    .fr-m-commit-btn {
+      width: 100%; text-align: left;
+      padding: 10px 0; border-bottom: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 4px; min-width: 0;
+    }
+    .fr-m-commit-btn:last-child { border-bottom: 0; }
+    .fr-m-cmd {
+      padding: 10px 12px; border-radius: 10px;
+      background: var(--b2); border: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .fr-m-cmd code { font-size: 12px; word-break: break-all; color: var(--c); }
+
+    /* Fullscreen Screenshot Zoom Viewer */
+    .fr-lightbox-backdrop {
+      position: fixed; inset: 0; z-index: 120;
+      background: var(--backdrop); backdrop-filter: blur(6px);
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .fr-lightbox-box {
+      width: min(940px, 100%); max-height: 92vh;
+      background: var(--b1); border: 1px solid var(--line-strong); border-radius: 16px;
+      display: flex; flex-direction: column; overflow: hidden;
+      box-shadow: 0 24px 60px var(--shadow);
+    }
+    .fr-lightbox-head {
+      padding: 11px 14px; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .fr-lightbox-stage {
+      flex: 1; min-height: 240px; overflow: auto;
+      display: flex; align-items: center; justify-content: center;
+      padding: 16px; background: var(--b2);
+    }
+    .fr-lightbox-stage img {
+      max-width: 100%; border-radius: 10px; border: 1px solid var(--line);
+      transition: transform .15s ease; transform-origin: center center;
+    }
+    .fr-lightbox-foot {
+      padding: 11px 14px; border-top: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+
     @media (max-width: 960px) {
       .work-pane { padding: 12px 14px 0; overflow-y: auto; }
       .stage-scroll { overflow: visible; }
+      .fr-desk { grid-template-columns: minmax(0, 1fr); }
+      .fr-desk-rail { position: static; }
+    }
+    @media (max-width: 760px) {
+      .fr-desk { display: none; }
+      .fr-mobile { display: flex; }
+      .work-pane { padding: 10px 10px 18px; overflow-x: hidden; }
+      .stage-card.stage-plain > .stage-card-body { overflow: visible; }
+      .task-head-sub { white-space: normal; }
     }
     @media (max-width: 720px) {
       .task-dialog.wide { width: 100vw; }
@@ -3775,6 +4058,544 @@
             <!-- STAGE: Finish (Strictly Read-Only) -->
             <section v-else-if="viewedStage === 'finish'" class="stage-card stage-plain">
               <div class="stage-card-body">
+                <!-- Final Report & Pre-Merge Finish View (Desktop Variant B + Mobile M1) -->
+                <template v-if="showFinalReportFinishView">
+                  <!-- DESKTOP: Approved Variant B -->
+                  <div class="fr-desk">
+                    <div class="fr-desk-main">
+                      <!-- Clean Status Banner -->
+                      <div class="fr-banner" :class="frBannerClass">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                          <span v-for="(b, idx) in frHeaderBadges" :key="'dhb-' + idx" class="tag" :class="b.cls">
+                            <span v-if="b.live" class="fr-dot-live"></span>{{ b.label }}
+                          </span>
+                          <span v-if="task.human_gate?.acceptance && frLifecycle !== 'cancelled'" class="tag tag-muted">Accepted by {{ task.human_gate.acceptance.by }}</span>
+                          <span v-if="frTimestamp" class="mono ink-faint" style="font-size:11.5px;margin-left:auto;">{{ formatTime(frTimestamp) }}</span>
+                        </div>
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                          <div class="fr-title">{{ frTitle }}</div>
+                          <div v-if="frLifecycle === 'ready'" style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <button v-if="retroReportFile" type="button" class="fr-btn" @click="openRetroReport()">Technical report (Retro)</button>
+                            <button type="button" class="fr-btn fr-btn-ghost" @click="copyCommand('runweld finish report check ' + task.id, 'Check command')">{{ copyLabel('runweld finish report check ' + task.id) }} check cmd</button>
+                          </div>
+                        </div>
+                        <p v-if="frLifecycle === 'generating'" style="font-size:13px;color:var(--muted);">
+                          Closure is recorded. The read-only <code>reporter</code> worker is assembling the narrative asynchronously from durable snapshots.
+                        </p>
+                        <template v-else-if="frLifecycle === 'failed'">
+                          <p style="font-size:13px;">
+                            <strong>Reporter failed:</strong> {{ frErrorMessage }}
+                          </p>
+                          <div class="fr-cmd-box">
+                            <span>runweld finish report {{ task.id }}</span>
+                            <button type="button" class="fr-btn fr-btn-ac" @click="copyCommand('runweld finish report ' + task.id, 'Retry command')">{{ copyLabel('runweld finish report ' + task.id) }} retry</button>
+                          </div>
+                        </template>
+                        <template v-else-if="frLifecycle === 'premerge'">
+                          <p style="font-size:13px;color:var(--muted);">
+                            Entering Finish does not publish a Final Report yet. Confirm the merge to run cleanup and start the asynchronous <code>reporter</code>.
+                          </p>
+                          <div class="fr-cmd-box">
+                            <span>{{ frPremergeCommand }}</span>
+                            <button type="button" class="fr-btn fr-btn-bl" @click="copyCommand(frPremergeCommand, 'Integration command')">{{ copyLabel(frPremergeCommand) }} command</button>
+                          </div>
+                        </template>
+                        <template v-else-if="frLifecycle === 'cancelled'">
+                          <p v-if="frIntegration.by || frIntegration.reason" style="font-size:13px;">
+                            Cancelled<template v-if="frIntegration.by"> by <strong>{{ frIntegration.by }}</strong></template><template v-if="frIntegration.reason">: {{ frIntegration.reason }}</template>
+                          </p>
+                          <div class="fr-cmd-box">
+                            <span>runweld finish report {{ task.id }}</span>
+                            <button type="button" class="fr-btn fr-btn-bl" @click="copyCommand('runweld finish report ' + task.id, 'Optional narrative command')">{{ copyLabel('runweld finish report ' + task.id) }} optional narrative</button>
+                          </div>
+                        </template>
+                        <p v-if="finalReportError && !activeFinalReport" style="font-size:12.5px;color:var(--del);">{{ finalReportError }}</p>
+                      </div>
+
+                      <!-- 1+2. Summary & Original Goal -->
+                      <section class="fr-card">
+                        <div class="fr-sec-head"><span class="fr-sec-tag">Summary &amp; Original Goal</span></div>
+                        <p v-if="frReady && frSections.summary?.text" class="fr-lead" style="margin-bottom:12px;">{{ frSections.summary.text }}</p>
+                        <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+                          <div class="fr-skel" style="width:94%;"></div>
+                          <div class="fr-skel" style="width:72%;"></div>
+                          <p class="ink-faint" style="font-size:12px;">Async reporter is assembling Summary…</p>
+                        </div>
+                        <p v-else class="fr-m-sub" style="margin-bottom:10px;">{{ frPlaceholderText('Summary') }}</p>
+                        <div class="fr-goal-quote" style="margin-top:10px;">
+                          <div class="ink-faint mono" style="font-size:10.5px;margin-bottom:3px;">ORIGINAL GOAL</div>
+                          <p>{{ frGoalOriginal }}</p>
+                          <p v-if="frReady && frSections.goal?.scope_note" class="ink-muted" style="font-size:12px;margin-top:6px;">
+                            <strong>Scope note:</strong> {{ frSections.goal.scope_note }}
+                          </p>
+                        </div>
+                      </section>
+
+                      <!-- 3. What Changed -->
+                      <section class="fr-card">
+                        <div class="fr-sec-head"><span class="fr-sec-tag">What Changed</span></div>
+                        <template v-if="frReady && frSections.changes">
+                          <ul v-if="frChangeLines.length > 1" class="fr-change-list">
+                            <li v-for="(line, idx) in frChangeLines" :key="'dch-' + idx">{{ line }}</li>
+                          </ul>
+                          <p v-else-if="frSections.changes.narrative" class="fr-lead" style="font-size:14px;">{{ frSections.changes.narrative }}</p>
+                        </template>
+                        <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;">
+                          <div class="fr-skel" style="width:90%;"></div>
+                          <div class="fr-skel" style="width:68%;"></div>
+                        </div>
+                        <p v-else class="fr-m-sub">{{ frPlaceholderText('What Changed') }}</p>
+
+                        <div v-if="frCommits.length" style="display:flex;flex-direction:column;gap:6px;margin-top:12px;">
+                          <button v-for="c in frCommits" :key="'dc-' + c.sha" type="button" class="commit-row" @click="inspectCommit(c.sha)">
+                            <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                              <span v-if="c.phase_id != null" class="tag tag-mono">P{{ c.phase_id }}</span>
+                              <span class="commit-sha">{{ shortSha(c.sha) }}</span>
+                              <span v-if="commitStat(c.sha)" class="commit-counts mono" style="font-size:11px;flex:none;">
+                                <span class="diff-add">+{{ commitStat(c.sha).added }}</span>
+                                <span class="diff-delete">−{{ commitStat(c.sha).removed }}</span>
+                              </span>
+                              <span class="ink-muted truncate" style="font-size:12px;">{{ c.subject }}</span>
+                            </span>
+                            <span class="ink-faint" style="flex:none;">Diff →</span>
+                          </button>
+                        </div>
+                        <p v-else-if="frReady" class="ink-muted" style="font-size:12.5px;margin-top:10px;">No commits recorded.</p>
+                      </section>
+
+                      <!-- 4. Relevant Screenshots -->
+                      <section class="fr-card">
+                        <div class="fr-sec-head">
+                          <span class="fr-sec-tag">Relevant Screenshots</span>
+                          <span v-if="frReady && frScreenshotSummaryLabel" class="tag tag-muted">{{ frScreenshotSummaryLabel }}</span>
+                        </div>
+                        <template v-if="frReady">
+                          <div v-if="frScreenshots.length" style="display:flex;flex-direction:column;gap:10px;">
+                            <template v-for="(shot, idx) in frScreenshots" :key="'ds-' + shot.id + '-' + idx">
+                              <div v-if="shot.status === 'available' && safeReportImageSrc(shot)" class="fr-shot-row">
+                                <button type="button" class="fr-shot-thumb" :aria-label="'Zoom screenshot ' + shot.name" @click="openReportLightbox(shot)">
+                                  <img :src="safeReportImageSrc(shot)" :alt="shot.caption || shot.name" />
+                                  <span class="fr-shot-zoom-hint">Zoom</span>
+                                </button>
+                                <div style="display:flex;flex-direction:column;gap:5px;min-width:0;">
+                                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                    <span v-if="shot.source_case" class="tag tag-mono">Case #{{ shot.source_case }}</span>
+                                    <span class="mono ink-faint" style="font-size:11px;">{{ shot.mime_type }} · {{ formatReportBytes(shot.size_bytes) }}</span>
+                                  </div>
+                                  <p style="font-size:13px;line-height:1.5;">{{ shot.caption }}</p>
+                                  <span class="mono ink-faint" style="font-size:11px;">{{ shot.name }}<template v-if="shot.sha256"> · sha256 {{ shortSha(shot.sha256) }}</template></span>
+                                </div>
+                              </div>
+                              <div v-else class="fr-shot-missing">
+                                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                  <span class="tag tag-warn">Attachment Unavailable</span>
+                                  <span class="mono ink-faint" style="font-size:11px;">{{ shot.name }}</span>
+                                </div>
+                                <p v-if="shot.caption" style="font-size:12.8px;">{{ shot.caption }}</p>
+                                <p class="ink-muted" style="font-size:11.8px;">{{ shot.unavailable_reason || 'Screenshot bytes are unavailable.' }}</p>
+                              </div>
+                            </template>
+                          </div>
+                          <p v-else class="fr-m-sub">{{ frSections.screenshots?.note || 'No screenshots recorded for this task.' }}</p>
+                        </template>
+                        <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;">
+                          <div class="fr-skel" style="width:88%;"></div>
+                          <div class="fr-skel" style="width:62%;"></div>
+                        </div>
+                        <p v-else class="fr-m-sub">{{ frPlaceholderText('Relevant Screenshots') }}</p>
+                      </section>
+
+                      <!-- 5. Key Decisions & Follow-up Rounds -->
+                      <section class="fr-card">
+                        <div class="fr-sec-head"><span class="fr-sec-tag">Key Decisions &amp; Follow-up Rounds</span></div>
+                        <p v-if="frReady && frSections.decisions_and_rounds?.narrative" class="fr-m-sub" style="margin-bottom:10px;color:var(--c);">{{ frSections.decisions_and_rounds.narrative }}</p>
+                        <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;">
+                          <div class="fr-skel" style="width:92%;"></div>
+                          <div class="fr-skel" style="width:65%;"></div>
+                        </div>
+                        <div v-if="frDecisions.length || frRounds.length" style="display:flex;flex-direction:column;gap:8px;">
+                          <div v-for="(d, idx) in frDecisions" :key="'dd-' + idx" class="fr-card-soft" style="display:flex;flex-direction:column;gap:4px;">
+                            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                              <span v-if="d.source" class="tag tag-bl">{{ d.source }}</span>
+                              <strong style="font-size:13px;">{{ d.question }}</strong>
+                            </div>
+                            <p style="font-size:12.5px;">{{ d.answer }}</p>
+                            <p v-if="d.why" class="ink-muted" style="font-size:12px;">{{ d.why }}</p>
+                          </div>
+                          <div v-for="r in frRounds" :key="'dr-' + r.id" class="fr-card-soft" style="display:flex;flex-direction:column;gap:4px;">
+                            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                              <span class="tag tag-lit tag-mono">Round {{ r.id }}</span>
+                              <span class="tag tag-muted">{{ r.source }}</span>
+                              <span class="tag" :class="statusClass(r.status)">{{ statusLabel(r.status) }}</span>
+                            </div>
+                            <p class="ink-muted" style="font-size:12.5px;">{{ r.summary }}</p>
+                          </div>
+                        </div>
+                        <p v-else-if="frReady && !frSections.decisions_and_rounds?.narrative" class="fr-m-sub">No decisions or follow-up rounds recorded.</p>
+                      </section>
+
+                      <!-- 6. Remaining Limitations -->
+                      <section class="fr-card">
+                        <div class="fr-sec-head"><span class="fr-sec-tag">Remaining Limitations</span></div>
+                        <template v-if="frReady">
+                          <div v-if="frLimitations.length" style="display:flex;flex-direction:column;gap:8px;">
+                            <div v-for="(lim, idx) in frLimitations" :key="'dl-' + idx" class="fr-limit-item">
+                              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px;">
+                                <strong>{{ lim.title }}</strong>
+                                <span v-if="lim.kind" class="tag tag-muted">{{ statusLabel(lim.kind) }}</span>
+                              </div>
+                              <div>{{ lim.detail }}</div>
+                            </div>
+                          </div>
+                          <p v-else class="fr-m-sub">{{ frSections.limitations?.summary || 'No remaining limitations recorded.' }}</p>
+                        </template>
+                        <div v-else-if="frLimitations.length" style="display:flex;flex-direction:column;gap:8px;">
+                          <div v-for="(lim, idx) in frLimitations" :key="'dlf-' + idx" class="fr-limit-item">
+                            <strong>{{ lim.title }}</strong>: {{ lim.detail }}
+                          </div>
+                        </div>
+                        <p v-else class="fr-m-sub">{{ frPlaceholderText('Remaining Limitations') }}</p>
+                      </section>
+                    </div>
+
+                    <!-- DESKTOP STICKY RIGHT RAIL: Integration Outcome -> Run Statistics -> Checks & Done Cases -->
+                    <aside class="fr-desk-rail">
+                      <section class="fr-card">
+                        <div class="fr-sec-head"><span class="fr-sec-tag">Integration Outcome</span></div>
+                        <div style="display:flex;flex-direction:column;gap:7px;font-size:12.8px;">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="tag" :class="frIntegrationBadge.cls">{{ frIntegrationBadge.label }}</span>
+                            <span v-if="frIntegration.mode && frIntegration.target" class="tag tag-mono">{{ frIntegration.mode }} → {{ frIntegration.target }}</span>
+                            <span v-else-if="frIntegration.stage && frIntegration.outcome !== 'merged'" class="tag tag-muted">stage: {{ frIntegration.stage }}</span>
+                            <button v-if="frIntegration.merge_sha" type="button" class="fr-commit-pill" @click="inspectCommit(frIntegration.merge_sha)">{{ shortSha(frIntegration.merge_sha) }} ↗</button>
+                          </div>
+                          <div v-if="frIntegration.by || frIntegration.reason">
+                            <strong v-if="frIntegration.by">{{ frIntegration.by }}:</strong> {{ frIntegration.reason }}
+                          </div>
+                          <div v-if="frIntegration.branch" class="fr-int-row"><strong>Branch:</strong> <code>{{ frIntegration.branch }}</code></div>
+                          <div class="fr-int-row"><strong>Cleanup:</strong> <span>{{ frCleanupLabel }}</span></div>
+                          <div v-if="frIntegration.request_url" class="fr-int-row">
+                            <strong>PR / MR:</strong>
+                            <a v-if="safeWebUrl(frIntegration.request_url)" class="fr-commit-pill" :href="frIntegration.request_url" :title="frIntegration.request_url" target="_blank" rel="noopener noreferrer">Link ↗</a>
+                            <span v-else class="fr-commit-pill" :title="frIntegration.request_url">Link ↗</span>
+                          </div>
+                          <div v-if="frIntegration.outcome === 'merged' && !frIntegration.merge_sha" class="ink-faint" style="font-size:11.5px;">Merge SHA not recorded.</div>
+                        </div>
+                      </section>
+
+                      <section class="fr-card">
+                        <div class="fr-sec-head"><span class="fr-sec-tag">Run Statistics</span></div>
+                        <div class="fr-stat-grid">
+                          <div class="fr-stat-tile">
+                            <span class="fr-stat-k">Agent Time</span>
+                            <span class="fr-stat-v">{{ formatReportDuration(frStats.agent_seconds) }}</span>
+                            <span class="fr-stat-sub">Wall {{ formatReportDuration(frStats.elapsed_seconds) }}</span>
+                          </div>
+                          <div class="fr-stat-tile">
+                            <span class="fr-stat-k">Token Split</span>
+                            <span class="fr-stat-v">{{ formatCompactTokens(frStats.tokens?.input) }} / {{ formatCompactTokens(frStats.tokens?.output) }}</span>
+                            <span class="fr-stat-sub">Cached {{ formatCompactTokens(frStats.tokens?.cached) }}</span>
+                          </div>
+                          <div class="fr-stat-tile">
+                            <span class="fr-stat-k">Phases / Rounds</span>
+                            <span class="fr-stat-v">{{ frStats.counts?.phases ?? 0 }} · {{ frStats.counts?.rounds ?? 0 }}R</span>
+                            <span class="fr-stat-sub">{{ frStats.counts?.cycles ?? 0 }} cycles · {{ frStats.counts?.attempts ?? 0 }} attempts</span>
+                          </div>
+                          <div class="fr-stat-tile">
+                            <span class="fr-stat-k">Inline Blobs</span>
+                            <span class="fr-stat-v">{{ frAvailableScreenshots.length }} · {{ formatReportBytes(frInlineBytesTotal) }}</span>
+                            <span class="fr-stat-sub">Embedded in JSON</span>
+                          </div>
+                        </div>
+                        <div v-if="(frStats.models || []).length" style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;">
+                          <span v-for="(m, idx) in frStats.models" :key="'dm-' + idx" class="tag tag-mono">{{ m }}</span>
+                        </div>
+                        <div v-if="retroReportFile" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                          <span class="ink-faint" style="font-size:11.5px;">Preserved for Retro</span>
+                          <button type="button" class="fr-btn" @click="openRetroReport()">Open report.md →</button>
+                        </div>
+                      </section>
+
+                      <section class="fr-card">
+                        <div class="fr-sec-head"><span class="fr-sec-tag">Checks &amp; Done Cases</span></div>
+                        <div v-if="frCheckStatusBadges.length" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:9px;">
+                          <span v-for="(b, idx) in frCheckStatusBadges" :key="'dcsb-' + idx" class="tag" :class="b.cls">{{ b.label }}</span>
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:10px;">
+                          <div v-if="frCommands.length">
+                            <div class="ink-faint mono" style="font-size:10.5px;margin-bottom:6px;">COMMANDS (FULL / REQUIRED)</div>
+                            <div style="display:flex;flex-direction:column;gap:6px;">
+                              <div v-for="(c, idx) in frCommands" :key="'dcmd-' + idx" class="fr-check-row">
+                                <div class="fr-check-main">
+                                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                    <code style="font-size:12px;">{{ c.command }}</code>
+                                    <span class="tag tag-muted">{{ frCommandScope(c) }}</span>
+                                  </div>
+                                  <span v-if="c.detail" class="fr-check-detail">{{ c.detail }}</span>
+                                </div>
+                                <span class="tag" :class="frCheckBadgeClass(c.status)">{{ frCheckBadgeLabel(c.status) }}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <div v-if="frDoneCases.length">
+                            <div class="ink-faint mono" style="font-size:10.5px;margin-bottom:6px;">VERIFICATION DONE CASES</div>
+                            <div style="display:flex;flex-direction:column;gap:6px;">
+                              <div v-for="v in frDoneCases" :key="'ddc-' + v.id" class="fr-check-row">
+                                <div class="fr-check-main">
+                                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                    <span class="mono ink-faint" style="font-size:11px;">#{{ v.id }}</span>
+                                    <span>{{ v.label }}</span>
+                                    <span v-if="v.attachment_unavailable" class="tag tag-warn">ATTACHMENT UNAVAILABLE</span>
+                                  </div>
+                                  <span v-if="v.detail" class="fr-check-detail">{{ v.detail }}</span>
+                                  <span v-if="v.attachment_unavailable && v.attachment_note" class="fr-check-detail">{{ v.attachment_note }}</span>
+                                </div>
+                                <span class="tag" :class="frCheckBadgeClass(v.status)">{{ frCheckBadgeLabel(v.status) }}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <p v-if="!frCommands.length && !frDoneCases.length" class="fr-m-sub">No checks or verification cases recorded.</p>
+                        </div>
+                      </section>
+                    </aside>
+                  </div>
+
+                  <!-- MOBILE: Settled M1 Clean Reader (<= 760px) -->
+                  <div class="fr-mobile">
+                    <!-- Hero with clean badges + full integration details directly inside (no Integration tag) -->
+                    <div class="fr-m-hero" :class="frBannerClass">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span v-for="(b, idx) in frHeaderBadges" :key="'mhb-' + idx" class="tag" :class="b.cls">
+                          <span v-if="b.live" class="fr-dot-live"></span>{{ b.label }}
+                        </span>
+                        <span v-if="frTimestamp" class="mono ink-faint" style="font-size:11px;margin-left:auto;">{{ formatTime(frTimestamp) }}</span>
+                      </div>
+                      <h2 class="fr-m-title">{{ frTitle }}</h2>
+                      <template v-if="frLifecycle === 'failed'">
+                        <p class="fr-m-sub">{{ frErrorMessage }}</p>
+                        <div class="fr-m-cmd">
+                          <code>runweld finish report {{ task.id }}</code>
+                          <button type="button" class="fr-btn fr-btn-ac" @click="copyCommand('runweld finish report ' + task.id, 'Retry command')">{{ copyLabel('runweld finish report ' + task.id) }} retry command</button>
+                        </div>
+                      </template>
+                      <p v-else-if="frLifecycle === 'generating'" class="fr-m-sub">
+                        Closure recorded. Read-only <code>reporter</code> is assembling prose and screenshots asynchronously.
+                      </p>
+                      <template v-else-if="frLifecycle === 'premerge'">
+                        <p class="fr-m-sub">Final Report publishes once the merge is confirmed.</p>
+                        <div class="fr-m-cmd">
+                          <code>{{ frPremergeCommand }}</code>
+                          <button type="button" class="fr-btn fr-btn-bl" @click="copyCommand(frPremergeCommand, 'Integration command')">{{ copyLabel(frPremergeCommand) }} command</button>
+                        </div>
+                      </template>
+                      <div class="fr-m-hero-int">
+                        <div style="display:flex;flex-direction:column;gap:7px;font-size:12.8px;">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="tag" :class="frIntegrationBadge.cls">{{ frIntegrationBadge.label }}</span>
+                            <span v-if="frIntegration.mode && frIntegration.target" class="tag tag-mono">{{ frIntegration.mode }} → {{ frIntegration.target }}</span>
+                            <span v-else-if="frIntegration.stage && frIntegration.outcome !== 'merged'" class="tag tag-muted">stage: {{ frIntegration.stage }}</span>
+                            <button v-if="frIntegration.merge_sha" type="button" class="fr-commit-pill" @click="inspectCommit(frIntegration.merge_sha)">{{ shortSha(frIntegration.merge_sha) }} ↗</button>
+                          </div>
+                          <div v-if="frIntegration.by || frIntegration.reason">
+                            <strong v-if="frIntegration.by">{{ frIntegration.by }}:</strong> {{ frIntegration.reason }}
+                          </div>
+                          <div v-if="frIntegration.branch" class="fr-int-row"><strong>Branch:</strong> <code>{{ frIntegration.branch }}</code></div>
+                          <div class="fr-int-row"><strong>Cleanup:</strong> <span>{{ frCleanupLabel }}</span></div>
+                          <div v-if="frIntegration.request_url" class="fr-int-row">
+                            <strong>PR / MR:</strong>
+                            <a v-if="safeWebUrl(frIntegration.request_url)" class="fr-commit-pill" :href="frIntegration.request_url" :title="frIntegration.request_url" target="_blank" rel="noopener noreferrer">Link ↗</a>
+                            <span v-else class="fr-commit-pill" :title="frIntegration.request_url">Link ↗</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 1. Summary -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Summary</span></div>
+                      <p v-if="frReady && frSections.summary?.text" class="fr-m-lead">{{ frSections.summary.text }}</p>
+                      <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;">
+                        <div class="fr-skel" style="width:94%;"></div>
+                        <div class="fr-skel" style="width:72%;"></div>
+                      </div>
+                      <p v-else class="fr-m-sub">{{ frPlaceholderText('Summary') }}</p>
+                    </section>
+
+                    <!-- 2. Original Goal -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Original Goal</span></div>
+                      <div class="fr-goal-quote">{{ frGoalOriginal }}</div>
+                      <p v-if="frReady && frSections.goal?.scope_note" class="fr-m-sub">
+                        <strong>Scope note:</strong> {{ frSections.goal.scope_note }}
+                      </p>
+                    </section>
+
+                    <!-- 3. What Changed -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">What Changed</span></div>
+                      <template v-if="frReady && frSections.changes">
+                        <ul v-if="frChangeLines.length > 1" class="fr-change-list">
+                          <li v-for="(line, idx) in frChangeLines" :key="'mch-' + idx">{{ line }}</li>
+                        </ul>
+                        <p v-else-if="frSections.changes.narrative" class="fr-m-lead" style="font-size:13.8px;">{{ frSections.changes.narrative }}</p>
+                      </template>
+                      <p v-else class="fr-m-sub">{{ frPlaceholderText('What Changed') }}</p>
+                      <div v-if="frCommits.length" class="fr-m-list">
+                        <button v-for="c in frCommits" :key="'mc-' + c.sha" type="button" class="fr-m-commit-btn" @click="inspectCommit(c.sha)">
+                          <div class="fr-m-row-top">
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                              <span class="mono" style="color:var(--bl);font-size:12.5px;font-weight:600;">{{ shortSha(c.sha) }}</span>
+                              <span v-if="c.phase_id != null" class="tag tag-mono">P{{ c.phase_id }}</span>
+                              <span v-if="commitStat(c.sha)" class="mono" style="font-size:11.5px;">
+                                <span class="diff-add">+{{ commitStat(c.sha).added }}</span>
+                                <span class="diff-delete">−{{ commitStat(c.sha).removed }}</span>
+                              </span>
+                            </div>
+                            <span class="ink-faint" style="font-size:12px;">Diff ›</span>
+                          </div>
+                          <span class="fr-m-sub" style="color:var(--c);">{{ c.subject }}</span>
+                        </button>
+                      </div>
+                    </section>
+
+                    <!-- 4. Relevant Screenshots (full column width swipe, no Swipe hint) -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Relevant Screenshots</span></div>
+                      <template v-if="frReady">
+                        <div v-if="frAvailableScreenshots.length" class="fr-m-carousel">
+                          <article v-for="(shot, i) in frAvailableScreenshots" :key="'ms-' + shot.id + '-' + i" class="fr-m-slide">
+                            <button type="button" class="fr-m-slide-img" :aria-label="'Zoom screenshot ' + shot.name" @click="openReportLightbox(shot)">
+                              <img :src="safeReportImageSrc(shot)" :alt="shot.caption || shot.name" />
+                              <span class="fr-m-slide-count">{{ i + 1 }} / {{ frAvailableScreenshots.length }}</span>
+                              <span class="fr-shot-zoom-hint">Tap to zoom</span>
+                            </button>
+                            <div class="fr-m-slide-cap">
+                              <p style="font-size:13.5px;line-height:1.45;">{{ shot.caption }}</p>
+                              <span class="mono ink-faint" style="font-size:11px;">
+                                <template v-if="shot.source_case">Case #{{ shot.source_case }} · </template>{{ formatReportBytes(shot.size_bytes) }}
+                              </span>
+                            </div>
+                          </article>
+                        </div>
+                        <div v-for="(shot, idx) in frUnavailableScreenshots" :key="'msu-' + shot.id + '-' + idx" class="fr-shot-missing">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="tag tag-warn">Attachment Unavailable</span>
+                            <span class="mono ink-faint" style="font-size:11px;">{{ shot.name }}</span>
+                          </div>
+                          <p class="fr-m-sub">{{ shot.unavailable_reason || 'Screenshot bytes are unavailable.' }}</p>
+                        </div>
+                        <p v-if="!frScreenshots.length" class="fr-m-sub">{{ frSections.screenshots?.note || 'No screenshots recorded for this task.' }}</p>
+                      </template>
+                      <p v-else class="fr-m-sub">{{ frPlaceholderText('Relevant Screenshots') }}</p>
+                    </section>
+
+                    <!-- 5. Checks & Done Cases -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Checks &amp; Done Cases</span></div>
+                      <div v-if="frCommands.length || frDoneCases.length" class="fr-m-list">
+                        <div v-for="(c, idx) in frCommands" :key="'mcmd-' + idx" class="fr-m-row">
+                          <div class="fr-m-row-top">
+                            <code style="font-size:12.5px;font-weight:600;">{{ c.command }}</code>
+                            <span class="tag" :class="frCheckBadgeClass(c.status)">{{ frCheckBadgeLabel(c.status) }}</span>
+                          </div>
+                          <span v-if="c.detail" class="fr-m-sub">{{ c.detail }}</span>
+                        </div>
+                        <div v-for="v in frDoneCases" :key="'mdc-' + v.id" class="fr-m-row">
+                          <div class="fr-m-row-top">
+                            <span style="font-size:13.5px;font-weight:500;"><span class="mono ink-faint">#{{ v.id }}</span> {{ v.label }}</span>
+                            <span class="tag" :class="frCheckBadgeClass(v.status)">{{ frCheckBadgeLabel(v.status) }}</span>
+                          </div>
+                          <div v-if="v.attachment_unavailable"><span class="tag tag-warn">ATTACHMENT UNAVAILABLE</span></div>
+                          <span v-if="v.detail" class="fr-m-sub">{{ v.detail }}</span>
+                        </div>
+                      </div>
+                      <p v-else class="fr-m-sub">No checks or verification cases recorded.</p>
+                    </section>
+
+                    <!-- 6. Key Decisions & Follow-up Rounds -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Key Decisions &amp; Follow-up Rounds</span></div>
+                      <p v-if="frReady && frSections.decisions_and_rounds?.narrative" class="fr-m-sub" style="color:var(--c);">{{ frSections.decisions_and_rounds.narrative }}</p>
+                      <div v-if="frDecisions.length || frRounds.length" class="fr-m-list">
+                        <div v-for="(d, idx) in frDecisions" :key="'md-' + idx" class="fr-m-row">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span v-if="d.source" class="tag tag-bl">{{ d.source }}</span>
+                            <strong style="font-size:13.5px;">{{ d.question }}</strong>
+                          </div>
+                          <p class="fr-m-sub" style="color:var(--c);">{{ d.answer }}</p>
+                          <p v-if="d.why" class="fr-m-sub">{{ d.why }}</p>
+                        </div>
+                        <div v-for="r in frRounds" :key="'mr-' + r.id" class="fr-m-row">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="tag tag-lit tag-mono">Round {{ r.id }}</span>
+                            <span class="tag" :class="statusClass(r.status)">{{ statusLabel(r.status) }}</span>
+                          </div>
+                          <p class="fr-m-sub">{{ r.summary }}</p>
+                        </div>
+                      </div>
+                      <p v-else-if="!frSections.decisions_and_rounds?.narrative" class="fr-m-sub">No decisions or follow-up rounds recorded.</p>
+                    </section>
+
+                    <!-- 7. Remaining Limitations -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Remaining Limitations</span></div>
+                      <div v-if="frLimitations.length" style="display:flex;flex-direction:column;gap:8px;">
+                        <div v-for="(lim, idx) in frLimitations" :key="'ml-' + idx" class="fr-limit-item">
+                          <strong>{{ lim.title }}</strong>: {{ lim.detail }}
+                        </div>
+                      </div>
+                      <p v-else class="fr-m-sub">{{ frSections.limitations?.summary || 'No remaining limitations recorded.' }}</p>
+                    </section>
+
+                    <!-- 8. Run Statistics (starts with Duration, Checks, Tokens cards + includes Retro link) -->
+                    <section class="fr-m-sec">
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Run Statistics</span></div>
+                      <div class="fr-m-strip">
+                        <div class="fr-m-strip-cell">
+                          <span class="fr-m-strip-k">Duration</span>
+                          <span class="fr-m-strip-v">{{ formatReportDuration(frStats.elapsed_seconds) }}</span>
+                        </div>
+                        <div class="fr-m-strip-cell">
+                          <span class="fr-m-strip-k">Checks</span>
+                          <span class="fr-m-strip-v" :style="{ color: frChecksSummaryColor }">{{ frChecksSummaryValue }}</span>
+                        </div>
+                        <div class="fr-m-strip-cell">
+                          <span class="fr-m-strip-k">Tokens</span>
+                          <span class="fr-m-strip-v">{{ formatCompactTokens(frStats.tokens?.total) }}</span>
+                        </div>
+                      </div>
+                      <div class="fr-stat-grid">
+                        <div class="fr-stat-tile">
+                          <span class="fr-stat-k">Agent Time</span>
+                          <span class="fr-stat-v">{{ formatReportDuration(frStats.agent_seconds) }}</span>
+                          <span class="fr-stat-sub">Wall {{ formatReportDuration(frStats.elapsed_seconds) }}</span>
+                        </div>
+                        <div class="fr-stat-tile">
+                          <span class="fr-stat-k">Token Split</span>
+                          <span class="fr-stat-v">{{ formatCompactTokens(frStats.tokens?.input) }} / {{ formatCompactTokens(frStats.tokens?.output) }}</span>
+                          <span class="fr-stat-sub">Cached {{ formatCompactTokens(frStats.tokens?.cached) }}</span>
+                        </div>
+                        <div class="fr-stat-tile">
+                          <span class="fr-stat-k">Phases / Rounds</span>
+                          <span class="fr-stat-v">{{ frStats.counts?.phases ?? 0 }} · {{ frStats.counts?.rounds ?? 0 }}R</span>
+                          <span class="fr-stat-sub">{{ frStats.counts?.cycles ?? 0 }} cycles · {{ frStats.counts?.attempts ?? 0 }} attempts</span>
+                        </div>
+                        <div class="fr-stat-tile">
+                          <span class="fr-stat-k">Inline Blobs</span>
+                          <span class="fr-stat-v">{{ frAvailableScreenshots.length }} · {{ formatReportBytes(frInlineBytesTotal) }}</span>
+                          <span class="fr-stat-sub">Embedded in JSON</span>
+                        </div>
+                      </div>
+                      <div v-if="(frStats.models || []).length" style="display:flex;gap:5px;flex-wrap:wrap;">
+                        <span v-for="(m, idx) in frStats.models" :key="'mm-' + idx" class="tag tag-mono">{{ m }}</span>
+                      </div>
+                      <button v-if="retroReportFile" type="button" class="fr-btn" style="margin-top:6px;width:100%;" @click="openRetroReport()">Open Technical report (Retro) →</button>
+                    </section>
+                  </div>
+                </template>
+
+                <!-- Legacy Finish View (when no Final Report exists and not awaiting merge confirmation) -->
+                <template v-else>
                 <div class="finish-status-card" :class="taskState(task) === 'cancelled' ? 'danger' : (taskState(task) !== 'completed' ? 'warn' : '')">
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <span class="tag" :class="taskBadge(task)">{{ taskStatusLabel(task) }}</span>
@@ -3978,6 +4799,11 @@
                     <li v-for="path in task.finish.cleanup_pending" :key="path"><code>{{ path }}</code></li>
                   </ul>
                 </div>
+                <div v-if="retroReportFile" class="plain-section-card" style="flex-direction:row;align-items:center;justify-content:space-between;">
+                  <span class="ink-muted" style="font-size:12.5px;">Technical report preserved for Retro</span>
+                  <button type="button" class="btn btn-xs" @click="openRetroReport()">Open report.md →</button>
+                </div>
+                </template>
               </div>
             </section>
           </div>
@@ -4018,6 +4844,31 @@
             <history-list v-else :events="task.history"></history-list>
           </template>
         </dialog>
+
+        <!-- Fullscreen Screenshot Zoom Viewer for Final Report -->
+        <div v-if="reportLightbox" class="fr-lightbox-backdrop" role="dialog" aria-modal="true" aria-label="Screenshot viewer" @click.self="closeReportLightbox()">
+          <div class="fr-lightbox-box">
+            <div class="fr-lightbox-head">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <strong class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;">{{ reportLightbox.name }}</strong>
+                <span class="tag tag-mono">{{ reportLightbox.mime_type }} · {{ formatReportBytes(reportLightbox.size_bytes) }} · inline blob</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button type="button" class="fr-btn" aria-label="Zoom out" @click="reportLightboxZoomOut()">−</button>
+                <button type="button" class="fr-btn" @click="reportLightboxZoomFit()">Fit</button>
+                <button type="button" class="fr-btn" aria-label="Zoom in" @click="reportLightboxZoomIn()">+</button>
+                <button type="button" class="fr-btn" @click="closeReportLightbox()">Close</button>
+              </div>
+            </div>
+            <div class="fr-lightbox-stage">
+              <img :src="safeReportImageSrc(reportLightbox)" :alt="reportLightbox.caption || reportLightbox.name" :style="{ transform: 'scale(' + reportLightboxZoom + ')' }" />
+            </div>
+            <div class="fr-lightbox-foot">
+              <span>{{ reportLightbox.caption }}</span>
+              <span v-if="reportLightbox.sha256" class="mono ink-faint" style="font-size:11px;">sha256: {{ shortSha(reportLightbox.sha256) }}</span>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -5311,6 +6162,7 @@
       { key: 'judge', label: 'Judge', hint: 'Fresh verdict and land gate', fallback: 'primary' },
       { key: 'lander', label: 'Lander', hint: 'Branch integration & cleanup', fallback: 'secondary' },
       { key: 'manager', label: 'Manager', hint: 'Read-only run summaries', fallback: 'secondary' },
+      { key: 'reporter', label: 'Reporter', hint: 'Read-only final report narrative', fallback: 'secondary' },
     ];
     const FACTORY_ROOT_HINT_CMD = 'runweld factory root <path>';
     const SETTINGS_TABS = [
@@ -5810,7 +6662,12 @@
         );
         const taskStages = computed(() => STAGES.flatMap(stage => stage.id !== 'rounds' ? [stage]
           : task.value?.rounds_count ? [{ ...stage, count: task.value.rounds_count }] : []));
-        const viewedStage = computed(() => selectedStage.value || task.value?.stage);
+        function defaultStageForTask(t) {
+          if (!t) return null;
+          if (t.status !== 'active' && t.final_report) return 'finish';
+          return t.stage || null;
+        }
+        const viewedStage = computed(() => selectedStage.value || defaultStageForTask(task.value));
         const currentViewState = computed(() => task.value && stageState(task.value, viewedStage.value));
         const stageHome = computed(() => ({
           clarify: task.value?.bug ? 'Reproduction' : 'Interview',
@@ -6377,7 +7234,8 @@
         }
         function onGlobalKeydown(e) {
           if (e.key === 'Escape') {
-            if (projectCrumbMenuOpen.value) projectCrumbMenuOpen.value = false;
+            if (reportLightbox.value) closeReportLightbox();
+            else if (projectCrumbMenuOpen.value) projectCrumbMenuOpen.value = false;
             else if (activeModal.value) closeModal();
             else if (popoverPinned.value) hidePhasePopover(true);
           }
@@ -6430,7 +7288,7 @@
             archiveTouched.value = false;
             showArchive.value = activeTasks.value.length === 0 && archiveTasks.value.length > 0;
           }
-          selectedStage.value = task.value?.stage || null;
+          selectedStage.value = defaultStageForTask(task.value);
           selectedPhase.value = null;
           selectedRound.value = null;
           selectedPrototypeId.value = '';
@@ -6527,7 +7385,7 @@
           if (skipped.includes(id)) return 'skipped';
           if (t.status === 'merged') return 'done';
           if (id === t.stage) return t.status === 'active' ? (t.needs_human ? 'human' : 'current') : 'closed';
-          if (id === 'finish' && t.status !== 'active' && t.outcome) return 'closed';
+          if (id === 'finish' && t.status !== 'active' && (t.outcome || t.final_report)) return 'closed';
           if (id === 'rounds') {
             const lastRound = hist.find(h => h.action === 'build.round.start' || h.action === 'build.round.done');
             return t.stage === 'build' && t.status === 'active' && lastRound?.action === 'build.round.start' ? 'current' : 'done';
@@ -6776,6 +7634,464 @@
           }
         }
 
+        // Final Report lazy loading, cache, stale-response discarding, and view model
+        const ALLOWED_REPORT_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+        const BASE64_SAFE_RE = /^[A-Za-z0-9+/=\s]+$/;
+        const finalReportCache = ref({});
+        const finalReportLoading = ref(false);
+        const finalReportError = ref('');
+        let finalReportReqSeq = 0;
+
+        const reportLightbox = ref(null);
+        const reportLightboxZoom = ref(1);
+
+        function finalReportMetaKey(t) {
+          const meta = t?.final_report;
+          if (!meta || typeof meta !== 'object') return '';
+          return [
+            t.uid || t.id || '',
+            meta.status || '',
+            meta.revision ?? '',
+            meta.updated_at || '',
+            meta.generated_at || '',
+            meta.available ? '1' : '0',
+          ].join('|');
+        }
+
+        function safeReportImageSrc(shot) {
+          if (!shot || shot.status !== 'available') return '';
+          const mime = String(shot.mime_type || '').toLowerCase();
+          if (!ALLOWED_REPORT_IMAGE_MIMES.has(mime)) return '';
+          const raw = shot.data_base64;
+          if (typeof raw !== 'string' || !raw.trim() || !BASE64_SAFE_RE.test(raw)) return '';
+          const cleaned = raw.replace(/\s+/g, '');
+          if (!cleaned) return '';
+          return 'data:' + mime + ';base64,' + cleaned;
+        }
+
+        function openReportLightbox(shot) {
+          if (!safeReportImageSrc(shot)) return;
+          reportLightboxZoom.value = 1;
+          reportLightbox.value = shot;
+        }
+        function closeReportLightbox() {
+          reportLightbox.value = null;
+          reportLightboxZoom.value = 1;
+        }
+        function reportLightboxZoomIn() {
+          reportLightboxZoom.value = Math.min(2.5, Number((reportLightboxZoom.value + 0.25).toFixed(2)));
+        }
+        function reportLightboxZoomOut() {
+          reportLightboxZoom.value = Math.max(0.5, Number((reportLightboxZoom.value - 0.25).toFixed(2)));
+        }
+        function reportLightboxZoomFit() {
+          reportLightboxZoom.value = 1;
+        }
+
+        async function loadSelectedFinalReport() {
+          const t = task.value;
+          if (!t || viewedStage.value !== 'finish') return;
+          const meta = t.final_report;
+          if (!meta || !meta.available) {
+            finalReportLoading.value = false;
+            finalReportError.value = '';
+            return;
+          }
+          const uid = t.uid || t.id;
+          const key = finalReportMetaKey(t);
+          if (finalReportCache.value[uid]?.key === key) {
+            finalReportLoading.value = false;
+            finalReportError.value = '';
+            return;
+          }
+          const seq = ++finalReportReqSeq;
+          finalReportLoading.value = true;
+          finalReportError.value = '';
+          try {
+            const params = new URLSearchParams({ project: t.project_key || '', task: t.id || '' });
+            const res = await fetch('/api/task/final-report?' + params.toString(), { cache: 'no-store' });
+            const payload = await res.json().catch(() => null);
+            if (seq !== finalReportReqSeq) return;
+            const cur = task.value;
+            if (!cur || (cur.uid || cur.id) !== uid || finalReportMetaKey(cur) !== key) return;
+            if (!res.ok || !payload || typeof payload !== 'object') {
+              finalReportError.value = (payload && payload.message) || 'Could not load final report.';
+              return;
+            }
+            finalReportCache.value = { ...finalReportCache.value, [uid]: { key, data: payload } };
+          } catch (_err) {
+            if (seq !== finalReportReqSeq) return;
+            finalReportError.value = 'Could not load final report.';
+          } finally {
+            if (seq === finalReportReqSeq) finalReportLoading.value = false;
+          }
+        }
+
+        watch(
+          () => [task.value?.uid || task.value?.id || '', viewedStage.value || '', finalReportMetaKey(task.value)],
+          () => { void loadSelectedFinalReport(); },
+          { immediate: true },
+        );
+
+        const activeFinalReport = computed(() => {
+          const t = task.value;
+          if (!t) return null;
+          const uid = t.uid || t.id;
+          const entry = finalReportCache.value[uid];
+          if (!entry || !entry.data) return null;
+          if (entry.data.task_id && entry.data.task_id !== t.id) return null;
+          return entry.data;
+        });
+
+        const retroReportFile = computed(() => {
+          const files = task.value?.evidence?.finish || [];
+          return files.find(f => f && f.name === 'report.md' && f.available) || null;
+        });
+
+        function openRetroReport() {
+          if (retroReportFile.value) {
+            openEvidenceModal(retroReportFile.value, 'Technical report (Retro) · report.md');
+          }
+        }
+
+        const finishIsPremerge = computed(() => {
+          const t = task.value;
+          if (!t || t.final_report) return false;
+          return t.status === 'active' && t.stage === 'finish';
+        });
+
+        const showFinalReportFinishView = computed(() => {
+          const t = task.value;
+          if (!t) return false;
+          return Boolean(t.final_report) || finishIsPremerge.value;
+        });
+
+        const frLifecycle = computed(() => {
+          const t = task.value;
+          if (!t) return 'legacy';
+          const meta = t.final_report;
+          if (!meta) return finishIsPremerge.value ? 'premerge' : 'legacy';
+          if (meta.status === 'pending' || meta.status === 'running') return 'generating';
+          if (meta.status === 'failed') return 'failed';
+          if (meta.status === 'ready') {
+            const integOutcome = activeFinalReport.value?.recorded_facts?.integration?.outcome || t.status;
+            if (integOutcome === 'cancelled' || t.status === 'cancelled') return 'cancelled';
+            return 'ready';
+          }
+          return 'generating';
+        });
+
+        const frReady = computed(() => {
+          const doc = activeFinalReport.value;
+          return Boolean(doc && doc.status === 'ready' && Array.isArray(doc.sections) && doc.sections.length === 9);
+        });
+
+        const frSections = computed(() => {
+          const doc = activeFinalReport.value;
+          if (!doc || !Array.isArray(doc.sections)) return {};
+          const byId = {};
+          for (const sec of doc.sections) {
+            if (sec && sec.id) byId[sec.id] = sec;
+          }
+          return byId;
+        });
+
+        const frFacts = computed(() => activeFinalReport.value?.recorded_facts || {});
+
+        const frBannerClass = computed(() => {
+          const lc = frLifecycle.value;
+          if (lc === 'ready') return 'ok';
+          if (lc === 'generating') return 'info';
+          if (lc === 'premerge') return 'warn';
+          return 'danger';
+        });
+
+        const frHeaderBadges = computed(() => {
+          const t = task.value;
+          const lc = frLifecycle.value;
+          const outcome = frIntegration.value.outcome;
+          if (lc === 'premerge') return [{ label: 'Awaiting Merge Confirmation', cls: 'tag-warn' }];
+          const isCancelled = lc === 'cancelled' || outcome === 'cancelled' || t?.status === 'cancelled';
+          const badges = isCancelled
+            ? [{ label: 'Cancelled', cls: 'tag-del' }]
+            : [{ label: outcome === 'merged' || t?.status === 'merged' ? 'Merged' : 'Completed', cls: 'tag-ok' }];
+          if (lc === 'generating') {
+            const st = t?.final_report?.status;
+            badges.push({ label: st === 'pending' ? 'Pending' : 'Generating', cls: 'tag-bl', live: st === 'running' });
+          } else if (lc === 'failed') {
+            badges.push({ label: 'Report Failed', cls: 'tag-del' });
+          }
+          return badges;
+        });
+
+        const frTitle = computed(() => {
+          const t = task.value;
+          return t?.plan?.title || frFacts.value?.goal || t?.goal || t?.id || '';
+        });
+
+        const frTimestamp = computed(() => {
+          const doc = activeFinalReport.value;
+          const meta = task.value?.final_report;
+          return doc?.generated_at || meta?.generated_at || frIntegration.value.at || task.value?.finish?.merged_at || task.value?.outcome?.at || '';
+        });
+
+        const frErrorMessage = computed(() => {
+          return activeFinalReport.value?.error || task.value?.final_report?.error || 'Reporter failed to generate the report. Recorded facts remain preserved.';
+        });
+
+        const frPremergeCommand = computed(() => {
+          const t = task.value;
+          if (!t) return '';
+          if (t.finish?.request_url) return 'runweld finish confirm ' + t.id;
+          return t.next_command || ('runweld finish apply ' + t.id);
+        });
+
+        const frGoalOriginal = computed(() => {
+          return frSections.value.goal?.original || frFacts.value.goal || task.value?.goal || '';
+        });
+
+        const frChangeLines = computed(() => {
+          const raw = frSections.value.changes?.narrative || '';
+          return raw.split(/\r?\n/).map(s => s.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
+        });
+
+        const frPhases = computed(() => {
+          if (Array.isArray(frSections.value.changes?.phases)) return frSections.value.changes.phases;
+          if (Array.isArray(frFacts.value.phases)) return frFacts.value.phases;
+          return (task.value?.plan?.phases || []).map(p => ({
+            id: p.n,
+            title: p.title,
+            status: p.status || 'waiting',
+            summary: p.report?.became || null,
+            commits: p.report?.commits || [],
+          }));
+        });
+
+        const frCommits = computed(() => {
+          if (Array.isArray(frSections.value.changes?.commits)) return frSections.value.changes.commits;
+          if (Array.isArray(frFacts.value.commits)) return frFacts.value.commits;
+          return (allTaskCommits.value || []).map(c => ({
+            sha: c.sha,
+            subject: commitStat(c.sha)?.subject || c.label || c.sha,
+            phase_id: null,
+          }));
+        });
+
+        const frScreenshots = computed(() => {
+          const items = frSections.value.screenshots?.items;
+          return Array.isArray(items) ? items : [];
+        });
+
+        const frAvailableScreenshots = computed(() => {
+          return frScreenshots.value.filter(s => s && s.status === 'available' && Boolean(safeReportImageSrc(s)));
+        });
+
+        const frUnavailableScreenshots = computed(() => {
+          return frScreenshots.value.filter(s => !s || s.status !== 'available' || !safeReportImageSrc(s));
+        });
+
+        const frInlineBytesTotal = computed(() => {
+          return frAvailableScreenshots.value.reduce((acc, s) => acc + (Number(s.size_bytes) || 0), 0);
+        });
+
+        const frScreenshotSummaryLabel = computed(() => {
+          const av = frAvailableScreenshots.value.length;
+          const un = frUnavailableScreenshots.value.length;
+          if (!av && !un) return '';
+          const parts = [];
+          if (av) parts.push(av + (av === 1 ? ' inline blob' : ' inline blobs'));
+          if (un) parts.push(un + ' unavailable');
+          return parts.join(' · ');
+        });
+
+        const frDecisions = computed(() => {
+          if (Array.isArray(frSections.value.decisions_and_rounds?.decisions)) return frSections.value.decisions_and_rounds.decisions;
+          if (Array.isArray(frFacts.value.decisions)) return frFacts.value.decisions;
+          return [];
+        });
+
+        const frRounds = computed(() => {
+          if (Array.isArray(frSections.value.decisions_and_rounds?.rounds)) return frSections.value.decisions_and_rounds.rounds;
+          if (Array.isArray(frFacts.value.rounds)) return frFacts.value.rounds;
+          return [];
+        });
+
+        const frLimitations = computed(() => {
+          if (Array.isArray(frSections.value.limitations?.items)) return frSections.value.limitations.items;
+          if (Array.isArray(frFacts.value.limitations)) return frFacts.value.limitations;
+          return [];
+        });
+
+        const frCommands = computed(() => {
+          if (Array.isArray(frSections.value.checks?.commands)) return frSections.value.checks.commands;
+          if (Array.isArray(frFacts.value.commands)) return frFacts.value.commands;
+          return [];
+        });
+
+        const frDoneCases = computed(() => {
+          if (Array.isArray(frSections.value.checks?.done_cases)) return frSections.value.checks.done_cases;
+          if (Array.isArray(frFacts.value.done_cases)) return frFacts.value.done_cases;
+          return [];
+        });
+
+        const frIntegration = computed(() => {
+          const sec = frSections.value.integration || frFacts.value.integration;
+          if (sec && typeof sec === 'object') return sec;
+          const t = task.value || {};
+          const fin = t.finish || {};
+          const lc = landedCommit.value || {};
+          const outcome = t.status === 'merged' ? 'merged' : (t.status === 'cancelled' ? 'cancelled' : (t.status === 'completed' ? 'completed' : 'awaiting_confirm'));
+          return {
+            outcome,
+            at: fin.merged_at || t.outcome?.at || null,
+            stage: t.stage || 'finish',
+            mode: lc.how || null,
+            target: lc.target || null,
+            branch: t.branch || null,
+            merge_sha: fin.merged_commit || lc.sha || null,
+            merge_sha_known: Boolean(fin.merged_commit || lc.sha),
+            request_url: fin.request_url || null,
+            cleanup_status: (fin.cleanup_pending || []).length ? 'pending' : (fin.merged_at ? 'completed' : 'not_applicable'),
+            cleanup_pending: fin.cleanup_pending || [],
+            by: t.outcome?.by || null,
+            reason: t.outcome?.reason || null,
+          };
+        });
+
+        const frIntegrationBadge = computed(() => {
+          const o = frIntegration.value.outcome;
+          if (o === 'merged') return { label: 'Merged', cls: 'tag-ok' };
+          if (o === 'completed') return { label: 'Completed', cls: 'tag-ok' };
+          if (o === 'cancelled') return { label: 'Cancelled', cls: 'tag-del' };
+          return { label: 'Awaiting confirm', cls: 'tag-warn' };
+        });
+
+        const frCleanupLabel = computed(() => {
+          const integ = frIntegration.value;
+          const st = integ.cleanup_status;
+          if (st === 'completed') return 'Clean (worktree & branch removed)';
+          if (st === 'pending') {
+            const n = (integ.cleanup_pending || []).length;
+            return n ? ('Pending (' + n + ' item' + (n === 1 ? '' : 's') + ')') : 'Pending';
+          }
+          if (st === 'not_applicable') return 'Not applicable';
+          return 'Unknown';
+        });
+
+        const frStats = computed(() => {
+          const sec = frSections.value.stats || frFacts.value.stats;
+          if (sec && typeof sec === 'object') return sec;
+          const tot = task.value?.totals || {};
+          return {
+            elapsed_seconds: null,
+            agent_seconds: Number(tot.agent_seconds || 0),
+            tokens: {
+              input: Number(tot.input_tokens || 0),
+              cached: Number(tot.cached_tokens || 0),
+              output: Number(tot.output_tokens || 0),
+              total: Number(tot.total_tokens || 0),
+            },
+            counts: {
+              phases: (task.value?.plan?.phases || []).length,
+              cycles: Number(task.value?.review?.cycles_count || 0),
+              rounds: Number(task.value?.rounds_count || 0),
+              attempts: Number(tot.runs_count || 0),
+            },
+            models: [],
+          };
+        });
+
+        const frCheckStatusBadges = computed(() => {
+          const cmds = frCommands.value;
+          const cases = frDoneCases.value;
+          const badges = [];
+          const reqPassed = cmds.filter(c => c.in_required && c.status === 'passed').length;
+          const anyPassed = cmds.filter(c => c.status === 'passed').length;
+          const failed = cmds.filter(c => c.status === 'failed').length + cases.filter(v => v.status === 'failed').length;
+          const notRun = cmds.filter(c => c.status === 'not_run').length + cases.filter(v => v.status === 'not_run').length;
+          const notReached = cases.filter(v => v.status === 'not_reached').length;
+          if (reqPassed > 0) badges.push({ label: reqPassed + ' req PASS', cls: 'tag-ok' });
+          else if (anyPassed > 0) badges.push({ label: anyPassed + ' PASS', cls: 'tag-ok' });
+          if (failed > 0) badges.push({ label: failed + ' FAIL', cls: 'tag-del' });
+          if (notRun > 0) badges.push({ label: notRun + ' NOT RUN', cls: 'tag-muted' });
+          if (notReached > 0) badges.push({ label: notReached + ' NOT REACHED', cls: 'tag-warn' });
+          return badges;
+        });
+
+        const frChecksSummaryValue = computed(() => {
+          const cmds = frCommands.value;
+          if (!cmds.length) return '—';
+          const passed = cmds.filter(c => c.status === 'passed').length;
+          const failed = cmds.filter(c => c.status === 'failed').length;
+          if (failed) return passed + '/' + cmds.length + ' FAIL';
+          return passed + '/' + cmds.length + ' PASS';
+        });
+
+        const frChecksSummaryColor = computed(() => {
+          const cmds = frCommands.value;
+          if (!cmds.length) return 'var(--muted)';
+          if (cmds.some(c => c.status === 'failed')) return 'var(--del)';
+          if (cmds.every(c => c.status === 'passed')) return 'var(--ok)';
+          return 'var(--c)';
+        });
+
+        function frPlaceholderText(label) {
+          const lc = frLifecycle.value;
+          if (lc === 'generating') return 'Async reporter is assembling ' + label + '…';
+          if (lc === 'failed') return 'Unavailable after reporter failure. Recorded facts stay intact; retry with `runweld finish report ' + (task.value?.id || '') + '`.';
+          if (lc === 'premerge') return 'Will be assembled automatically by reporter after merge is confirmed.';
+          return 'No narrative recorded for ' + label + '.';
+        }
+
+        function frCommandScope(c) {
+          if (c.in_required && c.in_full) return 'required · full';
+          if (c.in_required) return 'required';
+          if (c.in_full) return 'full';
+          return 'check';
+        }
+
+        function frCheckBadgeClass(status) {
+          if (status === 'passed') return 'tag-ok';
+          if (status === 'failed') return 'tag-del';
+          if (status === 'not_reached') return 'tag-warn';
+          return 'tag-muted';
+        }
+
+        function frCheckBadgeLabel(status) {
+          if (status === 'passed') return 'PASS';
+          if (status === 'failed') return 'FAIL';
+          if (status === 'not_run') return 'NOT RUN';
+          if (status === 'not_reached') return 'NOT REACHED';
+          return String(status || '—').toUpperCase();
+        }
+
+        function formatReportDuration(sec) {
+          if (sec == null || !Number.isFinite(Number(sec))) return '—';
+          const total = Math.max(0, Math.round(Number(sec)));
+          const h = Math.floor(total / 3600);
+          const m = Math.floor((total % 3600) / 60);
+          const s = total % 60;
+          if (h > 0) return h + 'h ' + m + 'm';
+          if (m > 0) return m + 'm ' + s + 's';
+          return s + 's';
+        }
+
+        function formatCompactTokens(n) {
+          if (n == null || !Number.isFinite(Number(n))) return '0';
+          const v = Number(n);
+          if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
+          if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
+          return String(Math.round(v));
+        }
+
+        function formatReportBytes(b) {
+          const n = Number(b || 0);
+          if (!Number.isFinite(n) || n <= 0) return '0 B';
+          if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+          if (n >= 1024) return Math.round(n / 1024) + ' KB';
+          return n + ' B';
+        }
+
         watch(() => [activePage.value, selectedProjectKey.value, statusFilter.value, projectFilter.value, projectViewMode.value, settingsTab.value, factoryTab.value], () => {
           overviewScrolled.value = false;
           settingsScrolled.value = false;
@@ -6829,6 +8145,18 @@
           timeZone, timeHourCycle, setTimeZone, setTimeHourCycle, timeZoneOptions, systemTimeZone,
           statusLabel, phaseCheckLabel, statusClass, checkStatus, shortSha, safeWebUrl,
           copyCommand, copyCmd, copyLabel, copyResult,
+          activeFinalReport, finalReportLoading, finalReportError, loadSelectedFinalReport,
+          retroReportFile, openRetroReport, showFinalReportFinishView,
+          frLifecycle, frReady, frSections, frFacts, frBannerClass, frHeaderBadges,
+          frTitle, frTimestamp, frErrorMessage, frPremergeCommand, frGoalOriginal,
+          frChangeLines, frPhases, frCommits, frScreenshots, frAvailableScreenshots, frUnavailableScreenshots,
+          frInlineBytesTotal, frScreenshotSummaryLabel, frDecisions, frRounds, frLimitations,
+          frCommands, frDoneCases, frIntegration, frIntegrationBadge, frCleanupLabel,
+          frStats, frCheckStatusBadges, frChecksSummaryValue, frChecksSummaryColor, frPlaceholderText,
+          frCommandScope, frCheckBadgeClass, frCheckBadgeLabel,
+          formatReportDuration, formatCompactTokens, formatReportBytes,
+          safeReportImageSrc, reportLightbox, reportLightboxZoom,
+          openReportLightbox, closeReportLightbox, reportLightboxZoomIn, reportLightboxZoomOut, reportLightboxZoomFit,
         };
       }
     }).mount('#app');

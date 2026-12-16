@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
+from runweld.core.final_report import FINAL_REPORT_FILENAME
 from runweld.core.models import TaskRef
 from runweld.state import db
 from runweld.core.io import atomic_write_text
@@ -22,6 +23,7 @@ DURABLE_TASK_FILES = (
     "notes.md",
     "handoff.md",
     "report.md",
+    FINAL_REPORT_FILENAME,
 )
 DURABLE_TASK_DIRS = ("artifacts", "prototype")
 _SCREENSHOT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})

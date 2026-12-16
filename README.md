@@ -219,7 +219,7 @@ The default mode (`ff-only`) merges locally without pushing. For pull requests, 
 <details>
 <summary>Agent roles and handoffs</summary>
 
-The primary executor handles planning, the first review in cycle 1 and every judgment by default. The secondary handles implementation, fixes, feedback rounds, rechecks, later review cycles, E2E verification and landing. Inspect the defaults and role overrides with `runweld task executors <id> --json`.
+The primary executor handles planning, the first review in cycle 1 and every judgment by default. The secondary handles implementation, fixes, feedback rounds, rechecks, later review cycles, E2E verification, landing and final reporting (`reporter`). Inspect the defaults and role overrides with `runweld task executors <id> --json`.
 
 ![How the planner, implementers, reviewers and other agents share work across stages.](assets/diagrams/stages/roles-and-handoffs.png)
 

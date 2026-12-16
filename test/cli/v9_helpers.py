@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BIN_RUNWELD = REPO_ROOT / "bin" / "runweld"
 os.environ["RUNWELD_HC_BIN"] = str(Path(__file__).with_name("fake_hc.py").resolve())
 os.environ["RUNWELD_HERDR_BIN"] = str(Path(__file__).with_name("disabled-herdr").resolve())
+os.environ.pop("RUNWELD_SUPERVISOR_REQUEST", None)
 
 
 def clean_env(extra: dict[str, str] | None = None, *, state_dir: Path | None = None) -> dict[str, str]:
@@ -24,7 +25,7 @@ def clean_env(extra: dict[str, str] | None = None, *, state_dir: Path | None = N
     }
     env.pop("PYTHONPATH", None)
     for k in list(env):
-        if k.startswith("HERDR_"):
+        if k.startswith("HERDR_") or k == "RUNWELD_SUPERVISOR_REQUEST":
             env.pop(k, None)
     if state_dir is not None:
         env["RUNWELD_STATE_DIR"] = str(state_dir)

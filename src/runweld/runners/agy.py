@@ -393,8 +393,9 @@ class AgyRunner(BaseRunner):
             return RunResult(ok=False, error=f"`{req.binary_override or self.binary}` not found in PATH")
 
         args = [exe, "acp", "--disable-telemetry"]
-        for d in req.add_dirs:
-            args.extend(["--add-dir", str(d)])
+        if not req.no_tools:
+            for d in req.add_dirs:
+                args.extend(["--add-dir", str(d)])
 
         env = clean_subprocess_env(req.env)
         try:
@@ -496,7 +497,10 @@ class AgyRunner(BaseRunner):
                     elif method == "session/request_permission" and "id" in msg:
                         tcall = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
                         tid = str(tcall.get("toolCallId") or "")
-                        if req.read_only:
+                        if req.no_tools:
+                            tname = str(tcall.get("name") or "tool")
+                            ok_perm, reason = False, f"tool `{tname}` disabled in no-tools reporting mode"
+                        elif req.read_only:
                             ok_perm, reason = _is_readonly_allowed(tcall)
                         else:
                             ok_perm, reason = True, ""
@@ -533,11 +537,11 @@ class AgyRunner(BaseRunner):
                     timeout=30.0,
                 )
                 available_models: list[str] = []
-                if session_id:
+                if session_id and not req.no_tools:
                     res = await rpc.request("session/resume", {"sessionId": session_id, "cwd": str(req.cwd), "mcpServers": []}, timeout=30.0)
                 else:
                     new_params: dict[str, Any] = {"cwd": str(req.cwd), "mcpServers": []}
-                    if req.add_dirs:
+                    if req.add_dirs and not req.no_tools:
                         new_params["additionalDirectories"] = list(req.add_dirs)
                     if req.system_prompt:
                         new_params["_meta"] = {"antigravity": {"systemPrompt": {"append": req.system_prompt}}}
@@ -563,7 +567,9 @@ class AgyRunner(BaseRunner):
                         raise
 
                 prompt_text = req.prompt
-                if req.read_only:
+                if req.no_tools:
+                    prompt_text += "\n\nRead-only no-tools mode: all tool calls, shell commands, and repository probes are disabled."
+                elif req.read_only:
                     prompt_text += "\n\nRead-only mode: file edits and mutating commands are blocked."
                 p_res = await rpc.request(
                     "session/prompt",

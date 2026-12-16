@@ -36,7 +36,7 @@ NOTE_CAUSES = (
     "task",
 )
 EXECUTOR_ROLES = ("primary", "secondary")
-NAMED_AGENT_ROLES = ("planner", "prototyper", "implementer", "reviewer", "verifier", "judge", "lander", "manager")
+NAMED_AGENT_ROLES = ("planner", "prototyper", "implementer", "reviewer", "verifier", "judge", "lander", "manager", "reporter")
 ALL_EXECUTOR_KEYS = (*EXECUTOR_ROLES, *NAMED_AGENT_ROLES)
 WORKSPACE_MODES = ("worktree", "branch")
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")

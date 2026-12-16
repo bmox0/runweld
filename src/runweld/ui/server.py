@@ -26,7 +26,13 @@ from runweld.ui.api import (
     api_get_tools,
 )
 from runweld.ui.daemon import clear_daemon_meta, daemon_status, start_daemon, stop_daemon, write_daemon_meta
-from runweld.ui.evidence import IMAGE_TYPES, index_evidence, load_ui_task, read_commit_patch
+from runweld.ui.evidence import (
+    IMAGE_TYPES,
+    index_evidence,
+    load_ui_task,
+    read_commit_patch,
+    read_task_final_report,
+)
 from runweld.ui.icons import discover_project_icon
 from runweld.ui.snapshot import build_global_snapshot
 
@@ -190,7 +196,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     raise FileNotFoundError
                 project_key = params["project"][0] if "project" in params and len(params["project"]) == 1 else None
                 task_ref = _resolve_api_task(project_key, task_id)
-                patch = read_commit_patch(task_ref.project.checkout, load_ui_task(task_ref), sha)
+                patch = read_commit_patch(task_ref.project.checkout, load_ui_task(task_ref), sha, task_ref=task_ref)
             except (AttributeError, KeyError, OSError, RunweldError, TypeError, ValueError):
                 self._send_json(
                     HTTPStatus.NOT_FOUND,
@@ -202,6 +208,24 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             if view == "download":
                 headers["Content-Disposition"] = f'attachment; filename="{sha}.patch"'
             self._send_bytes(HTTPStatus.OK, patch, "text/plain; charset=utf-8", headers)
+
+        def _send_final_report(self, query: str) -> None:
+            try:
+                params = parse_qs(query, max_num_fields=4)
+                task_id, = params["task"]
+                if not task_id or "/" in task_id or "\\" in task_id or ".." in task_id or "\0" in task_id:
+                    raise FileNotFoundError
+                project_key = params["project"][0] if "project" in params and len(params["project"]) == 1 else None
+                task_ref = _resolve_api_task(project_key, task_id)
+                payload = read_task_final_report(task_ref)
+            except (KeyError, FileNotFoundError, OSError, RunweldError, ValueError):
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "unavailable-final-report", "message": "This final report is unavailable."},
+                    {"X-Content-Type-Options": "nosniff"},
+                )
+                return
+            self._send_json(HTTPStatus.OK, payload, {"X-Content-Type-Options": "nosniff"})
 
         def _handle_read(self) -> None:
             if not self._check_host():
@@ -321,6 +345,10 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
 
             if path == "/api/commit":
                 self._send_commit(url.query)
+                return
+
+            if path == "/api/task/final-report":
+                self._send_final_report(url.query)
                 return
 
             if path == "/healthz":

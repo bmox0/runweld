@@ -29,7 +29,7 @@ with `runweld profile add|use`) and optional project or role overrides in
 `project.toml` or `<task>/run.toml`. Planning, the initial review in cycle 1
 (including a small gate) and every judge use primary by default. Prototyping,
 implementation, E2E verification, fixes, rounds, landing, manager turns,
-rechecks and subsequent review cycles use secondary unless overridden by role. Provider and model names are
+rechecks, subsequent review cycles and final reporting (`reporter`) use secondary unless overridden by role. Provider and model names are
 opaque identifiers and effort is optional. Read resolved executors from
 `runweld task executors [TASK_ID]`. Apply the selected settings explicitly to
 each dispatch. [SESSIONS.md](resources/references/SESSIONS.md) holds the shared handoff and

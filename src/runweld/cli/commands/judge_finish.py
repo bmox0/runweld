@@ -17,6 +17,9 @@ from runweld.workflow.finish import (
     finish_confirm,
     finish_guide,
     finish_link,
+    finish_report,
+    finish_report_check,
+    finish_report_schema,
 )
 from runweld.workflow.human_gate import (
     _write_notes_md,
@@ -119,14 +122,76 @@ cmd_human_gate_note_drop = cli_handler(human_gate_note_drop)
 cmd_human_gate_accept = cli_handler(human_gate_accept)
 
 # ---------------------------------------------------------------------------
-# Stage 9: finish {apply|link|confirm|cleanup|guide}
+# Stage 9: finish {apply|link|confirm|cleanup|report|guide}
 # ---------------------------------------------------------------------------
 
+def _wake_report_if_pending(
+    args: Any,
+    payload: Any,
+    *,
+    task_ref: Any = None,
+    runner_bins: dict[str, str] | None = None,
+) -> None:
+    if not isinstance(payload, dict):
+        return
+    fr = payload.get("final_report") if isinstance(payload.get("final_report"), dict) else payload
+    if fr.get("status") not in ("pending", "running"):
+        return
+    gen_id = str(fr.get("generation_id") or "")
+    if not gen_id:
+        return
+    from runweld.engine.supervisor import wake_final_report_daemon
+
+    if task_ref is None:
+        proj = payload.get("project")
+        tid = payload.get("id")
+        if isinstance(proj, str) and "/" in proj and isinstance(tid, str) and tid:
+            from runweld.state.store import resolve_task_ref
+
+            fname, slug = proj.split("/", 1)
+            task_ref = resolve_task_ref(factory_name=fname, project_slug=slug, task_id=tid)
+        else:
+            task_ref = resolve_task(args)
+    wake_final_report_daemon(task_ref, generation_id=gen_id, runner_bins=runner_bins)
+
+
 cmd_finish_guide = cli_handler(finish_guide)
-cmd_finish_apply = cli_handler(finish_apply)
+
+
+def cmd_finish_apply(args: Any) -> int:
+    task_ref = resolve_task(args)
+    res = finish_apply(args)
+    if isinstance(res.data, dict) and (res.data.get("final_report") or {}).get("status") == "pending":
+        _wake_report_if_pending(args, res.data, task_ref=task_ref)
+    return emit_workflow_result(res, as_json=bool(getattr(args, "json", False)))
+
+
 cmd_finish_link = cli_handler(finish_link)
-cmd_finish_confirm = cli_handler(finish_confirm)
+
+
+def cmd_finish_confirm(args: Any) -> int:
+    task_ref = resolve_task(args)
+    res = finish_confirm(args)
+    if isinstance(res.data, dict) and (res.data.get("final_report") or {}).get("status") == "pending":
+        _wake_report_if_pending(args, res.data, task_ref=task_ref)
+    return emit_workflow_result(res, as_json=bool(getattr(args, "json", False)))
+
+
 cmd_finish_cleanup = cli_handler(finish_cleanup)
+
+
+def cmd_finish_report(args: Any) -> int:
+    action = getattr(args, "action_or_id", None)
+    runner_bins: dict[str, str] = {}
+    for item in getattr(args, "runner_bin", None) or []:
+        if "=" not in item:
+            raise RunweldError("bad-runner-bin", f"expected NAME=PATH, got {item!r}")
+        k, v = item.split("=", 1)
+        runner_bins[k.strip().lower()] = v.strip()
+    res = finish_report(args)
+    if action not in ("schema", "check") and isinstance(res.data, dict):
+        _wake_report_if_pending(args, res.data, runner_bins=runner_bins or None)
+    return emit_workflow_result(res, as_json=bool(getattr(args, "json", False)))
 
 __all__ = [
     "MAX_CONSECUTIVE_JUDGE_ROUNDS",
@@ -144,6 +209,10 @@ __all__ = [
     "cmd_finish_confirm",
     "cmd_finish_guide",
     "cmd_finish_link",
+    "cmd_finish_report",
+    "finish_report",
+    "finish_report_check",
+    "finish_report_schema",
     "cmd_human_gate_accept",
     "cmd_human_gate_guide",
     "cmd_human_gate_note_add",

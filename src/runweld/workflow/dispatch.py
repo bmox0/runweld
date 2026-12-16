@@ -621,6 +621,16 @@ def register_stage_subparsers(
     _add_json(p_fn_cl)
     p_fn_cl.set_defaults(handler=_bind("finish.cleanup", finish.finish_cleanup))
 
+    p_fn_rp = s_fn.add_parser("report", help="inspect schema, validate, or generate a portable final report")
+    p_fn_rp.add_argument("action_or_id", nargs="?", metavar="ACTION|TASK_ID", help="`schema`, `check`, or a closed task ID")
+    p_fn_rp.add_argument("target_id", nargs="?", metavar="TASK_ID", help="task ID for `check`")
+    p_fn_rp.add_argument("-f", "--factory", default=None, help="factory name")
+    p_fn_rp.add_argument("-p", "--project", default=None, help="project slug or factory/slug")
+    p_fn_rp.add_argument("--stdin", action="store_true", help="read candidate final report JSON from stdin for `check`")
+    p_fn_rp.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    _add_json(p_fn_rp)
+    p_fn_rp.set_defaults(handler=_bind("finish.report", finish.finish_report))
+
     p_fn_gd = s_fn.add_parser("guide", help="print finish guide")
     p_fn_gd.set_defaults(handler=_bind("finish.guide", finish.finish_guide))
 

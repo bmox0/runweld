@@ -184,7 +184,11 @@ with tempfile.TemporaryDirectory() as td:
             ["task", "start", "feat-closed", "--goal", "Completed early", "--json"],
             cwd=repo, state_dir=sdir, check=True,
         )
-        run_cli(["task", "complete", "feat-closed", "--by", "Oleg", "--reason", "Done"], cwd=repo, state_dir=sdir, check=True)
+        run_cli(
+            ["task", "complete", "feat-closed", "--by", "Oleg", "--reason", "Done"],
+            cwd=repo, state_dir=sdir, env={"RUNWELD_HC_BIN": "/nonexistent-hc"}, check=True,
+        )
+        run_cli(["daemon", "stop"], cwd=repo, state_dir=sdir, check=False)
 
         # Also start a task in the second project (`personal/other-app`)
         run_cli(["task", "start", "other-task", "--goal", "Second project task", "--json"], cwd=repo2, state_dir=sdir, check=True)

@@ -644,8 +644,17 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
 
     # Reset back to accepted HEAD -> `finish confirm` succeeds cleanly!
     git(tree9, "reset", "--hard", sha9)
-    fin9 = json.loads(run_cli(["finish", "confirm", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)
+    fin9 = json.loads(
+        run_cli(
+            ["finish", "confirm", "--json"],
+            cwd=tree9,
+            state_dir=sdir9,
+            env={"RUNWELD_HC_BIN": "/nonexistent-hc"},
+            check=True,
+        ).stdout
+    )
     assert fin9["status"] == "merged"
+    run_cli(["daemon", "stop"], cwd=repo9, state_dir=sdir9, check=False)
 
     # ------------------------------------------------------------------
     # 10. `runweld update` refreshes already-installed managed skills and

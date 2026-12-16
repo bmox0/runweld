@@ -34,4 +34,14 @@ If unrecognized ignored files exist in the worktree, Runweld preserves them and 
 runweld finish cleanup [TASK_ID]
 ```
 
+## Final report
+
+Confirmed closure writes `<task>/report.md` and initializes `<task>/final-report.json`. Confirmed merges and `task complete` queue asynchronous `reporter` generation without blocking closure; `task cancel` publishes a deterministic ready report. Inspect or retry reports offline and independently of cleanup:
+
+```sh
+runweld finish report schema --json
+runweld finish report check [TASK_ID]
+runweld finish report [TASK_ID]
+```
+
 After finish, capture lasting engineering lessons via `runweld project lesson add --text "..."` (see `runweld help guide retro`).

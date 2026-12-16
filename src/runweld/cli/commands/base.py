@@ -71,10 +71,8 @@ def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str
 
 
 def _fmt_executor(ec: dict[str, Any]) -> str:
-    parts = [ec["provider"], ec["model"]]
-    if ec.get("effort"):
-        parts.append(ec["effort"])
-    return " / ".join(parts)
+    parts = [str(ec[k]) for k in ("provider", "model", "effort") if ec.get(k)]
+    return " / ".join(parts) if parts else "(unset)"
 
 
 # ---------------------------------------------------------------------------
@@ -437,49 +435,21 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
     if stopped["still_alive"]:
         raise RunweldError("stop-unconfirmed", "could not confirm that the task's execution stopped")
 
-    final_state: dict[str, Any] = {}
-    with mutate_state(tref) as st:
-        if st["status"] == outcome_kind:
-            outcome = st["outcome"]
-        elif st["status"] != "active":
-            raise RunweldError(
-                "already-closed",
-                f"task `{tref.task_id}` is already `{st['status']}`",
-                "a closed or merged task cannot change outcome",
-            )
-        else:
-            outcome = {
-                "kind": outcome_kind,
-                "stage": st["stage"],
-                "by": by,
-                "reason": reason,
-                "at": utc_now(),
-            }
-            st["status"] = outcome_kind
-            st["outcome"] = outcome
-            record_history(st, f"task.{outcome_kind}", f"by {by}: {reason}")
-        final_state = json.loads(json.dumps(st))
+    from runweld.workflow.finish import close_task_early
 
-    from runweld.engine.report import prune_expired_ephemeral_files, write_task_report
+    payload = close_task_early(tref, outcome_kind=outcome_kind, by=by, reason=reason)
+    fr = payload.get("final_report") if isinstance(payload.get("final_report"), dict) else {}
+    if fr.get("status") == "pending" and fr.get("generation_id"):
+        from runweld.engine.supervisor import wake_final_report_daemon
 
-    report_path = write_task_report(tref, final_state)
-    pruned = prune_expired_ephemeral_files(
-        retention_days=factory_retention_days(tref.project.factory),
-    )
-
+        wake_final_report_daemon(tref, generation_id=str(fr["generation_id"]))
+    outcome = payload["outcome"]
     return _emit(
-        {
-            "project": tref.project.key,
-            "id": tref.task_id,
-            "status": outcome_kind,
-            "outcome": outcome,
-            "report": str(report_path),
-            "pruned": pruned,
-        },
+        payload,
         as_json=args.json,
         lines=[
             f"Task `{tref.task_id}` marked `{outcome_kind}` at stage `{outcome['stage']}`.",
-            f"Report: {report_path}",
+            f"Report: {payload['report']}",
         ],
     )
 

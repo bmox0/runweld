@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 from runweld import __version__
+from runweld.core.final_report import FINAL_REPORT_FILENAME
 from runweld.core.io import read_direct_bytes, sha256_json, sha256_text
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
@@ -319,7 +320,27 @@ def _compute_attempt_totals(attempts: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
+def _final_report_summary(task_dir: Path, meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(meta, dict):
+        return None
+    report_path = task_dir / FINAL_REPORT_FILENAME
+    try:
+        available = is_direct_path(report_path) and report_path.is_file()
+    except OSError:
+        available = False
+    return {
+        "status": str(meta.get("status") or ""),
+        "revision": int(meta.get("revision") or 0),
+        "mode": meta.get("mode"),
+        "generated_at": meta.get("generated_at"),
+        "error": meta.get("error"),
+        "requested_at": meta.get("requested_at"),
+        "updated_at": meta.get("updated_at"),
+        "available": available,
+    }
+
+
+def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     task_dir = task_ref.task_dir
     st = load_ui_task(task_ref)
     tree = task_worktree_path(task_ref, st)
@@ -504,6 +525,7 @@ def _summarize_task(task_ref: TaskRef) -> dict[str, Any]:
         },
         "human_gate": hg_payload,
         "finish": finish_payload,
+        "final_report": _final_report_summary(task_dir, final_report_meta),
         "landed_commit": landed_commit,
         "commit_stats": commit_stats,
         "history": history,
@@ -576,12 +598,13 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
         )
     projects_payload: list[dict[str, Any]] = []
     needs_human_payload: list[dict[str, Any]] = []
+    final_report_meta_by_pk = db.list_final_report_meta()
 
     for pref in linked_projects_all:
         tasks: list[dict[str, Any]] = []
         for tref, _st in db.list_tasks(project_id=pref.id):
             try:
-                summary = _summarize_task(tref)
+                summary = _summarize_task(tref, final_report_meta=final_report_meta_by_pk.get(tref.pk))
             except (RunweldError, UnicodeError):
                 continue
             tasks.append(summary)

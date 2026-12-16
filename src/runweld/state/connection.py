@@ -124,6 +124,35 @@ CREATE TABLE IF NOT EXISTS task_messages (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS task_final_reports (
+    task_pk INTEGER PRIMARY KEY REFERENCES tasks(pk) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    mode TEXT,
+    generated_at TEXT,
+    error TEXT,
+    generation_id TEXT NOT NULL DEFAULT '',
+    requested_at TEXT,
+    attempt_id INTEGER,
+    recorded_facts_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_final_report_candidates (
+    task_pk INTEGER NOT NULL REFERENCES tasks(pk) ON DELETE CASCADE,
+    candidate_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    source_case TEXT,
+    unavailable_reason TEXT,
+    mime_type TEXT,
+    size_bytes INTEGER,
+    sha256 TEXT,
+    data_blob BLOB,
+    PRIMARY KEY (task_pk, candidate_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_projects_factory ON projects(factory_name);
 CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
@@ -131,6 +160,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_active_port ON tasks(port) WHERE status = '
 CREATE INDEX IF NOT EXISTS idx_task_events_task_pk ON task_events(task_pk, id);
 CREATE INDEX IF NOT EXISTS idx_task_attempts_task_pk ON task_attempts(task_pk, id);
 CREATE INDEX IF NOT EXISTS idx_task_messages_task_pk ON task_messages(task_pk, id);
+CREATE INDEX IF NOT EXISTS idx_task_final_reports_status ON task_final_reports(status);
+CREATE INDEX IF NOT EXISTS idx_task_final_report_candidates_seq ON task_final_report_candidates(task_pk, seq);
 """
 
 
@@ -296,6 +327,9 @@ def db_fingerprint(*, db_file: Path | None = None) -> dict[str, Any]:
         t_row = conn.execute("SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS m FROM tasks").fetchone()
         a_row = conn.execute("SELECT COUNT(*) AS c, COALESCE(MAX(id), 0) AS m FROM task_attempts").fetchone()
         m_row = conn.execute("SELECT COUNT(*) AS c, COALESCE(MAX(id), 0) AS m FROM task_messages").fetchone()
+        fr_row = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS m, COALESCE(SUM(revision), 0) AS r FROM task_final_reports"
+        ).fetchone()
     return {
         "factories": int(f_count),
         "projects": int(p_row["c"]),
@@ -306,6 +340,9 @@ def db_fingerprint(*, db_file: Path | None = None) -> dict[str, Any]:
         "attempts_max": int(a_row["m"]),
         "messages": int(m_row["c"]),
         "messages_max": int(m_row["m"]),
+        "final_reports": int(fr_row["c"]),
+        "final_reports_max": str(fr_row["m"]),
+        "final_reports_rev": int(fr_row["r"]),
     }
 
 

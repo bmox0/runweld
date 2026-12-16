@@ -264,7 +264,7 @@ Execute from the target Git repository root (or anywhere when setting up factori
   runweld approve <id> --revision <human_gate_revision> --by "<Human>" --words "<human words>"
   runweld finish apply <id>
   ```
-  For `finish.how = "merge-request"`, follow the printed PR/MR steps, then run `runweld finish link <url> <id>` and `runweld finish confirm <id>` once merged. If leftover ignored files keep cleanup pending, run `runweld finish cleanup <id>`.
+  For `finish.how = "merge-request"`, follow the printed PR/MR steps, then run `runweld finish link <url> <id>` and `runweld finish confirm <id>` once merged. If leftover ignored files keep cleanup pending, run `runweld finish cleanup <id>`. To validate or regenerate the portable final report for any closed task, run `runweld finish report check <id>` or `runweld finish report <id>` (`runweld finish report schema --json` prints the offline contract).
 - **If the human requests changes:** record each item via `runweld human-gate note add <id> --text "..." --cause <cause>`, then start a detached feedback round:
   ```sh
   runweld build round start <id> --run --detach
@@ -284,7 +284,7 @@ When the human asks to inspect or change models, profiles, checks, round limits,
    - **Current task** (`<task>/run.toml`) — affects only this task.
 4. **Apply via CLI or documented TOML:**
    - Named profiles: `runweld profile add <name> ...` and `runweld profile use <name> [--factory | --project | <TASK_ID>]`.
-   - Per-role overrides (`[executors.reviewer]`, `[executors.judge]`, `[executors.implementer]`, `[executors.planner]`, `[executors.verifier]`, `[executors.lander]`, `[executors.manager]`, `[executors.prototyper]`) or declarative settings (`[pipeline]`, `[cleanup]`, `[checks]`, `[runtime]`, `[finish]`): check `runweld project schema --json`, edit only the targeted keys in the documented TOML file while preserving all other settings.
+   - Per-role overrides (`[executors.reviewer]`, `[executors.judge]`, `[executors.implementer]`, `[executors.planner]`, `[executors.verifier]`, `[executors.lander]`, `[executors.manager]`, `[executors.prototyper]`, `[executors.reporter]`) or declarative settings (`[pipeline]`, `[cleanup]`, `[checks]`, `[runtime]`, `[finish]`): check `runweld project schema --json`, edit only the targeted keys in the documented TOML file while preserving all other settings.
 5. **Validate and verify:**
    - Run `runweld project validate --json` (for factory/project) or `runweld task config check [ID] --json` (for task), then `runweld task executors [ID] --json`.
 6. **Explain scope and freeze effects clearly:**

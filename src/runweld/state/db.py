@@ -47,6 +47,15 @@ from runweld.state.process import (
     stop_external_task_processes,
     stop_task_processes,
 )
+from runweld.state.repos.final_reports import (
+    get_final_report_meta,
+    get_final_report_record,
+    list_final_report_candidates,
+    list_final_report_meta,
+    list_pending_final_reports,
+    save_final_report_candidates,
+    upsert_final_report_record,
+)
 from runweld.state.repos.registry import (
     _PROJECT_SELECT,
     _row_to_factory,
@@ -116,6 +125,8 @@ __all__ = [
     "finish_attempt",
     "get_factories_root",
     "get_factory",
+    "get_final_report_meta",
+    "get_final_report_record",
     "get_project_by_checkout",
     "get_project_by_key",
     "get_setting",
@@ -128,9 +139,12 @@ __all__ = [
     "insert_task",
     "list_attempts",
     "list_factories",
+    "list_final_report_candidates",
+    "list_final_report_meta",
     "list_live_running_task_uids",
     "list_live_session_task_uids",
     "list_messages",
+    "list_pending_final_reports",
     "list_projects",
     "list_tasks",
     "load_task_state",
@@ -146,6 +160,7 @@ __all__ = [
     "register_project",
     "release_task_lease",
     "remove_factory",
+    "save_final_report_candidates",
     "set_factories_root",
     "set_setting",
     "stop_external_task_processes",
@@ -155,5 +170,6 @@ __all__ = [
     "unlink_project",
     "update_attempt_process",
     "update_task_lease_worker",
+    "upsert_final_report_record",
     "utc_now",
 ]

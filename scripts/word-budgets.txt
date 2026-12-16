@@ -5,6 +5,7 @@
 
 resources/agents/implementer.md 482
 resources/agents/judge.md 100
+resources/agents/reporter.md 115
 resources/agents/reviewer.md 100
 resources/references/CODEX.md 400
 resources/references/SESSIONS.md 650
@@ -30,7 +31,7 @@ resources/workflow/domain-modeling/GUIDE.md 650
 resources/workflow/domain-modeling/references/ADR-FORMAT.md 450
 resources/workflow/domain-modeling/references/CONTEXT-FORMAT.md 350
 resources/workflow/epic/GUIDE.md 300
-resources/workflow/finish/GUIDE.md 280
+resources/workflow/finish/GUIDE.md 330
 resources/workflow/handoff/GUIDE.md 450
 resources/workflow/land/GUIDE.md 390
 resources/workflow/plan/GUIDE.md 1095

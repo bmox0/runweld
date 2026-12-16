@@ -28,17 +28,17 @@ from runweld.runners.base import (
 
 
 def codex_args(req: RunRequest, *, last_file: Path, effort: str | None) -> list[str]:
-    if req.read_only:
+    if req.read_only or req.no_tools:
         sandbox = "read-only"
     elif req.full_access:
         sandbox = "danger-full-access"
     else:
         sandbox = "workspace-write"
-    if req.resume_session:
+    if req.resume_session and not req.no_tools:
         args = ["-a", "never", "exec", "resume", "--json", "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
     else:
         args = ["-a", "never", "exec", "--json", "--skip-git-repo-check", "--color", "never", "-C", str(req.cwd), "-s", sandbox]
-        if not req.persist_session:
+        if not req.persist_session or req.no_tools:
             args.append("--ephemeral")
     if sandbox == "workspace-write":
         args.extend(["-c", "sandbox_workspace_write.network_access=true"])
@@ -49,7 +49,7 @@ def codex_args(req: RunRequest, *, last_file: Path, effort: str | None) -> list[
     if effort:
         args.extend(["-c", f'model_reasoning_effort="{effort}"'])
     args.extend(["-o", str(last_file)])
-    if req.resume_session:
+    if req.resume_session and not req.no_tools:
         args.extend(["--", req.resume_session])
     args.append("-")
     return args

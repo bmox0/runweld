@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 from typing import Any
 
+from runweld.core.final_report import FINAL_REPORT_FILENAME
 from runweld.errors import RunweldError
 from runweld.factory.models import TaskRef
 from runweld.state.schema import STAGES
@@ -53,7 +55,13 @@ def _git_read(project: Path, *args: str) -> bytes:
     return proc.stdout
 
 
-def read_commit_patch(project: Path, state: dict[str, Any], sha: str) -> bytes:
+def read_commit_patch(
+    project: Path,
+    state: dict[str, Any],
+    sha: str,
+    *,
+    task_ref: TaskRef | None = None,
+) -> bytes:
     if not OBJECT_ID.fullmatch(sha):
         raise FileNotFoundError
     records = [*((state.get("plan") or {}).get("phases") or []), *(state.get("rounds") or [])]
@@ -65,6 +73,9 @@ def read_commit_patch(project: Path, state: dict[str, Any], sha: str) -> bytes:
         for recorded in ((record.get("report") or {}).get("commits") or [])
         if isinstance(recorded, str)
     ]
+    applied_commit = (state.get("spec") or {}).get("applied_commit")
+    if isinstance(applied_commit, str):
+        allowed.append(applied_commit)
     land = (state.get("judge") or {}).get("land") or {}
     verified_head = (land.get("verified") or {}).get("head")
     if isinstance(verified_head, str):
@@ -78,6 +89,25 @@ def read_commit_patch(project: Path, state: dict[str, Any], sha: str) -> bytes:
     merged_commit = (state.get("finish") or {}).get("merged_commit")
     if isinstance(merged_commit, str):
         allowed.append(merged_commit)
+    if task_ref is not None:
+        try:
+            report_doc = read_task_final_report(task_ref)
+        except (FileNotFoundError, OSError):
+            report_doc = None
+        if isinstance(report_doc, dict):
+            for sec in report_doc.get("sections") or []:
+                if isinstance(sec, dict) and sec.get("id") == "changes":
+                    for entry in sec.get("commits") or []:
+                        if isinstance(entry, dict) and isinstance(entry.get("sha"), str):
+                            allowed.append(entry["sha"])
+            rec_facts = report_doc.get("recorded_facts")
+            if isinstance(rec_facts, dict):
+                for entry in rec_facts.get("commits") or []:
+                    if isinstance(entry, dict) and isinstance(entry.get("sha"), str):
+                        allowed.append(entry["sha"])
+                integ = rec_facts.get("integration")
+                if isinstance(integ, dict) and isinstance(integ.get("merge_sha"), str):
+                    allowed.append(integ["merge_sha"])
     if not any(sha.lower() == recorded.lower() for recorded in allowed):
         raise FileNotFoundError
 
@@ -118,6 +148,25 @@ def load_ui_task(task_ref: TaskRef) -> dict[str, Any]:
     if not is_direct_path(task_ref.task_dir):
         raise RunweldError("unavailable-task", "The task directory is unavailable.")
     return load_state(task_ref)
+
+
+def read_task_final_report(task_ref: TaskRef) -> dict[str, Any]:
+    """Read `<task>/final-report.json` via direct symlink-safe open and verify task scoping."""
+    if not is_direct_path(task_ref.task_dir):
+        raise FileNotFoundError
+    report_path = task_ref.task_dir / FINAL_REPORT_FILENAME
+    if not is_direct_path(report_path):
+        raise FileNotFoundError
+    raw = read_direct_bytes(report_path)
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise FileNotFoundError from exc
+    if not isinstance(doc, dict):
+        raise FileNotFoundError
+    if doc.get("task_id") != task_ref.task_id or doc.get("project") != task_ref.project.key:
+        raise FileNotFoundError
+    return doc
 
 
 def _available(path: Path) -> bool:
@@ -252,7 +301,7 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
         if not is_direct_path(directory):
             continue
         for path in sorted(directory.rglob("*")):
-            if path in capture_paths or path in (prototype, bug) or not _available(path):
+            if path.name == FINAL_REPORT_FILENAME or path in capture_paths or path in (prototype, bug) or not _available(path):
                 continue
             if directory == briefs:
                 stage = BRIEF_STAGES.get(path.name.split("-", 1)[0], "build")

@@ -482,6 +482,15 @@ def load_effective_project_config(
 
     requested_profile = profile_override or pcfg.get("profile") or fcfg.get("default_profile")
     active_profile, base_execs = resolve_profile_executors(fcfg, requested_profile)
+    if active_profile is not None:
+        fac_execs = fcfg.get("executors") or {}
+        fac_named_overlay = {
+            role: fac_execs[role]
+            for role in NAMED_AGENT_ROLES
+            if role in fac_execs and role not in base_execs
+        }
+        if fac_named_overlay:
+            base_execs = _merge_executors(base_execs, fac_named_overlay)
 
     proj_execs = pcfg.get("executors") or {}
     if profile_override:

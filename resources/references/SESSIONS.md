@@ -4,10 +4,10 @@ Task rules, checks, and defaults come from the linked factory repository (`facto
 
 ## Roles and executors
 
-Runweld splits work across two default tiers and eight named agent roles:
+Runweld splits work across two default tiers and nine named agent roles:
 
 - **Primary** — planning (`planner`), initial cycle-1 code review (`reviewer`), and every judgment (`judge`).
-- **Secondary** — prototyping (`prototyper`), implementation (`implementer`), fixes, feedback rounds, re-reviews, end-to-end verification (`verifier`), commit landing (`lander`), and read-only inspection (`manager`).
+- **Secondary** — prototyping (`prototyper`), implementation (`implementer`), fixes, feedback rounds, re-reviews, end-to-end verification (`verifier`), commit landing (`lander`), read-only inspection (`manager`), and final reporting (`reporter`).
 
 Inspect active assignments with `runweld task executors [TASK_ID]` and query real available models via `runweld tools models <provider>`. Manage reusable presets with `runweld profile list|add|use`, or configure per-role overrides in `factory.toml`, `project.toml`, or `<task>/run.toml`.
 

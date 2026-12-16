@@ -634,6 +634,9 @@ Examples:
         overrides={
             "build.round.start": build_review.cmd_build_round_start,
             "judge.answer": judge_finish.cmd_judge_answer,
+            "finish.apply": judge_finish.cmd_finish_apply,
+            "finish.confirm": judge_finish.cmd_finish_confirm,
+            "finish.report": judge_finish.cmd_finish_report,
         },
     )
 

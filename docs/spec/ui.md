@@ -55,3 +55,26 @@ Done: Open a recorded commit, switch between Unified, Split, and Source views, j
 All dashboard-owned UI chrome, navigation, badges, controls, tooltips, accessibility labels, empty states, and error messages are written in English, while project-authored goals, notes, files, recorded messages, commands, commit subjects, and patches are rendered verbatim in their recorded language.
 Why: One consistent English control surface pairs cleanly with repositories and teams working in any language.
 Done: Verify `dashboard.html` contains zero non-English UI strings while a task with non-English goals, notes, and commit messages renders its recorded text verbatim.
+
+## final-report-access
+
+`GET /api/state` exposes only lightweight `final_report` metadata per task, sufficient to detect status and content changes. Never include report bodies, candidate bytes or base64 images in polling or generic artifact previews. Finish loads the selected task's full report lazily via read-only `GET /api/task/final-report`. Scope the response to that task. Reads never trigger generation.
+Why: Dashboard polling should remain small even when archived reports contain many images.
+Done: Poll with two image-heavy reports, then open one in Finish. Verify only that task's report loads, unchanged polls do not refetch it and a new ready revision refreshes the selection. Reject writes and cross-task file access.
+
+## finish-report
+
+Finish shows actual integration and cleanup independently of report progress, including on tasks closed at earlier stages. Before confirmation show the outstanding integration step. Show pending, running or failed status honestly, with the cause and a copyable `runweld finish report <id>` for retry on failure. Keep existing evidence accessible when a report is absent.
+A ready Final Report is the primary Finish view. Render the nine sections safely with English controls and verbatim report text. Available screenshots open a dismissible fullscreen zoom viewer. Unavailable ones show their reason. Recorded SHAs open the existing commit drawer. The Technical report (Retro) link opens `report.md`.
+Why: Operators can inspect the outcome, evidence and technical details without leaving the read-only dashboard or mistaking a reporting failure for a failed merge.
+Done: Inspect a linked PR, a running report, a failed report and an older task without JSON. Verify accurate states and that copying retry only changes the clipboard. Open an early cancellation from Archive and read its report without changing its stage.
+Done: Open and dismiss an image, inspect a missing capture, follow a commit SHA and open Retro. Verify each returns to the same task and report text cannot execute markup.
+
+## finish-layout
+
+Both layouts use unnumbered pill headings and a clean header without redundant Final Report or Deterministic tags. The Merged badge omits the target branch. Integration details carry the branch and mode.
+On phones use a single reading column with full integration details directly in the header, without an Integration tag. Follow with Summary, Original Goal, What Changed, Relevant Screenshots, Checks & Done Cases, Key Decisions & Follow-up Rounds, Remaining Limitations and Run Statistics, in that order. Screenshots swipe at full column width without a Swipe hint. Run Statistics starts with Duration, Checks and Tokens cards and includes the Retro link.
+On desktop group Summary & Original Goal, What Changed, Relevant Screenshots, Key Decisions & Follow-up Rounds and Remaining Limitations in the main column. A sticky right rail shows Integration Outcome, Run Statistics and Checks & Done Cases, in that order. Thick left accents have square left corners and 10 px right corners.
+Why: Phone readers need the outcome immediately and a continuous reading order. Desktop readers can keep facts alongside the narrative.
+Done: At 390 px in light and dark themes verify the header, section order, swipe and zoom, and that metric cards appear only inside Run Statistics. Verify no page-wide horizontal scrolling.
+Done: At desktop width in both themes verify the combined heading, rail order, sharp left edge of limitations, clean badge and accessible Retro link.

@@ -55,6 +55,7 @@ class RunRequest:
     model: str | None = None
     effort: str | None = None
     read_only: bool = False
+    no_tools: bool = False
     full_access: bool = False
     add_dirs: list[str] = field(default_factory=list)
     resume_session: str | None = None

@@ -44,6 +44,38 @@ def read_direct_bytes(path: Path) -> bytes:
         return file.read()
 
 
+def read_direct_bytes_bounded(path: Path, *, max_bytes: int) -> bytes:
+    """Read a regular file without following any symlinks, failing fast if size exceeds `max_bytes`."""
+    if max_bytes < 0:
+        raise ValueError("max_bytes must be >= 0")
+    fd = _open_direct_file(str(path), os.O_RDONLY)
+    try:
+        st = os.fstat(fd)
+        if st.st_size > max_bytes:
+            raise RunweldError(
+                "file-too-large",
+                f"file exceeds maximum size of {max_bytes} bytes ({st.st_size} bytes)",
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    chunks: list[bytes] = []
+    total = 0
+    with os.fdopen(fd, "rb") as handle:
+        while True:
+            chunk = handle.read(min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise RunweldError(
+                    "file-too-large",
+                    f"file exceeds maximum size of {max_bytes} bytes",
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def read_task_text(path: Path, *, direct: bool = False) -> str:
     with open(path, encoding="utf-8", opener=_open_direct_file if direct else None) as file:
         return file.read()

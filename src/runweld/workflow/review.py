@@ -505,7 +505,9 @@ def review_verify_brief(args: Any) -> WorkflowResult:
         knowledge_block="\n".join(knowledge_lines),
         output_instructions=(
             f"- **Record result:** `runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} "
-            f"--case N --outcome passed|failed|not-reached --capture PATH`"
+            f"--case N --outcome passed|failed|not-reached --capture PATH`\n"
+            f"- **Standalone final images:** save any additional final-version PNG/JPEG/WebP screenshots (<= 3 MiB, no symlinks) "
+            f"under `{tdir / 'artifacts' / 'final' / cur_head}/` (repo-relative convention: `artifacts/final/{cur_head}/`)."
         ),
         cases_block="\n".join(case_lines),
     )

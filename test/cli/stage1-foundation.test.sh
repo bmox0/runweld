@@ -34,6 +34,7 @@ for expected in (
     "planner.md",
     "manager.md",
     "lander.md",
+    "reporter.md",
     "handoff.md",
 ):
     assert expected in templates, f"missing template {expected}"

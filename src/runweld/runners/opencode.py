@@ -43,7 +43,21 @@ READ_ONLY_BASH: dict[str, str] = {
 }
 
 
-def opencode_config_json(read_only: bool) -> str | None:
+def opencode_config_json(read_only: bool, *, no_tools: bool = False) -> str | None:
+    if no_tools:
+        return json.dumps(
+            {
+                "permission": {
+                    "*": "deny",
+                    "edit": "deny",
+                    "bash": {"*": "deny"},
+                    "read": "deny",
+                    "glob": "deny",
+                    "grep": "deny",
+                    "webfetch": "deny",
+                }
+            }
+        )
     if not read_only:
         return None
     return json.dumps({"permission": {"edit": "deny", "bash": READ_ONLY_BASH}})
@@ -56,7 +70,7 @@ def opencode_args(req: RunRequest, *, major: int = 1) -> list[str]:
         args = ["run", "--format", "json", "--auto", "--dir", str(req.cwd)]
     if req.model:
         args.extend(["-m", req.model.strip()])
-    if req.resume_session:
+    if req.resume_session and not req.no_tools:
         args.extend(["-s", req.resume_session])
     return args
 
@@ -181,7 +195,7 @@ class OpencodeRunner(BaseRunner):
 
         env = clean_subprocess_env(req.env)
         env["PWD"] = str(req.cwd)
-        cfg_json = opencode_config_json(req.read_only)
+        cfg_json = opencode_config_json(req.read_only, no_tools=req.no_tools)
         if cfg_json:
             env["OPENCODE_CONFIG_CONTENT"] = cfg_json
         else:
