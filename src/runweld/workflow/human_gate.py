@@ -1,4 +1,4 @@
-"""Stage 8 domain logic (`human-gate`: review page, feedback notes, and acceptance — Layer 2)."""
+"""Stage 7 domain logic (`human-gate`: review page, feedback notes, and acceptance — Layer 2)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,11 @@ from typing import Any
 
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_json, sha256_text
 from runweld.core.schema import NOTE_CAUSES, require_nonempty, require_single_line, utc_now
+from runweld.core.structured import (
+    dedupe_judge_changes,
+    unplanned_accepted_changes,
+    unplanned_blocking_changes,
+)
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import head_sha, require_clean_tree, require_on_branch
 from runweld.guides.loader import load_stage_guide
@@ -171,6 +176,44 @@ def human_gate_page_write(args: Any) -> WorkflowResult:
             deferred = "\n".join(["## Deferred judge feedback", "", *review_details])
             if deferred not in guide_text:
                 guide_text += "\n\n" + deferred
+        unplanned_lines: list[str] = []
+        seen_unplanned_lines: set[str] = set()
+
+        def _add_unplanned_line(line: str) -> None:
+            if line not in seen_unplanned_lines:
+                seen_unplanned_lines.add(line)
+                unplanned_lines.append(line)
+
+        for ch in dedupe_judge_changes(unplanned_accepted_changes(verdict.get("changes"))):
+            behavior = str(ch.get("behavior") or "").strip()
+            why = str(ch.get("why") or "").strip()
+            if behavior:
+                _add_unplanned_line(f"- {behavior}" + (f" — {why}" if why else ""))
+        raw_override_unplanned = list((verdict.get("round_override") or {}).get("unplanned_changes") or [])
+        if verdict.get("stopped"):
+            raw_override_unplanned.extend(unplanned_blocking_changes(verdict.get("changes")))
+        override_unplanned = dedupe_judge_changes(raw_override_unplanned)
+        for ch in override_unplanned:
+            behavior = str(ch.get("behavior") or "").strip()
+            if not behavior:
+                continue
+            if verdict.get("round_override"):
+                deferral = (
+                    f"deferred by human override: {verdict['report']}"
+                    if verdict.get("report")
+                    else "deferred by human override"
+                )
+            elif verdict.get("stopped"):
+                deferral = str(verdict.get("stop_reason") or "stopped after consecutive judge rounds")
+            else:
+                deferral = "unmapped change"
+            why = str(ch.get("why") or "").strip()
+            reason = f"{deferral} (judge note: {why})" if why else deferral
+            _add_unplanned_line(f"- {behavior} — {reason}")
+        if unplanned_lines:
+            unplanned_section = "\n".join(["## Unplanned changes noted by Judge", "", *unplanned_lines])
+            if unplanned_section not in guide_text:
+                guide_text += "\n\n" + unplanned_section
         if diff_note := land_v.get("diff_accepted_note"):
             exception = f"## Accepted landing difference\n\n{diff_note}"
             if exception not in guide_text:

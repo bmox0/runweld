@@ -247,6 +247,26 @@ def _render_verdict_lines(verdict: dict[str, Any]) -> list[str]:
             action = dec.get("action") or "-"
             reason = dec.get("reason") or ""
             lines.append(f"    - `{did}` -> `{action}`" + (f": {reason}" if reason else ""))
+    raw_changes = verdict.get("changes") if isinstance(verdict.get("changes"), list) else []
+    change_lines: list[str] = []
+    for ch in raw_changes:
+        if not isinstance(ch, dict):
+            continue
+        behavior = str(ch.get("behavior") or "").strip()
+        if not behavior:
+            continue
+        plan_ref = str(ch.get("plan_ref") or "").strip()
+        if plan_ref:
+            ref_tag = f"`{plan_ref}`"
+        elif ch.get("unplanned_ok") is True:
+            why = str(ch.get("why") or "").strip()
+            ref_tag = "`unplanned-ok`" + (f" ({why})" if why else "")
+        else:
+            ref_tag = "`unplanned`"
+        change_lines.append(f"    - {behavior} — {ref_tag}")
+    if change_lines:
+        lines.append("  - **Changes:**")
+        lines.extend(change_lines)
     return lines
 
 
@@ -329,7 +349,6 @@ def render_task_report(
         )
 
     plan_parts = [
-        f"gate=`{plan.get('gate_level') or 'normal'}`",
         f"phases={len(phases)}",
         f"done_cases={len(done_cases)}",
     ]
@@ -387,12 +406,13 @@ def render_task_report(
         matched_verdict_indices: set[int] = set()
         for cycle in cycles:
             cid = cycle.get("id")
-            c_meta = [f"gate=`{cycle.get('gate_level') or 'normal'}`"]
+            c_meta: list[str] = []
             if cycle.get("head"):
                 c_meta.append(f"head=`{_short_sha(cycle['head'])}`")
             if cycle.get("round") is not None:
                 c_meta.append(f"round=R{cycle['round']}")
-            lines.append(f"### Cycle {cid} ({', '.join(c_meta)})")
+            c_suffix = f" ({', '.join(c_meta)})" if c_meta else ""
+            lines.append(f"### Cycle {cid}{c_suffix}")
             lines.append("")
 
             checks = cycle.get("checks") if isinstance(cycle.get("checks"), list) else []

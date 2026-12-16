@@ -1794,17 +1794,17 @@
                   </div>
                   <div class="settings-row">
                     <div>
-                      <div class="settings-row-label">Primary executor</div>
-                      <div class="settings-row-desc">Planning, coordination, first review, and judge.</div>
+                      <div class="settings-row-label">Default executor</div>
+                      <div class="settings-row-desc">Fallback executor for all roles without an explicit override.</div>
                     </div>
-                    <span class="tag tag-mono">{{ formatProfileExecutor(factoryData.executors?.primary) }}</span>
+                    <span class="tag tag-mono">{{ formatProfileExecutor(factoryData.executors?.default) }}</span>
                   </div>
                   <div class="settings-row">
                     <div>
-                      <div class="settings-row-label">Secondary executor</div>
-                      <div class="settings-row-desc">Implementation, verification, fixes, rounds, and landing.</div>
+                      <div class="settings-row-label">Role overrides</div>
+                      <div class="settings-row-desc">Explicit per-role tables in <code>factory.toml</code>.</div>
                     </div>
-                    <span class="tag tag-mono">{{ formatProfileExecutor(factoryData.executors?.secondary) }}</span>
+                    <span class="tag tag-mono">{{ formatProfileOverrides(factoryData.executors) }}</span>
                   </div>
                 </div>
               </section>
@@ -1819,8 +1819,8 @@
                     <thead>
                       <tr>
                         <th style="width:22%">Profile</th>
-                        <th style="width:28%">Primary</th>
-                        <th style="width:28%">Secondary</th>
+                        <th style="width:28%">Default</th>
+                        <th style="width:28%">Role overrides</th>
                         <th style="width:22%;text-align:right;">Terminal command</th>
                       </tr>
                     </thead>
@@ -1830,8 +1830,8 @@
                           <span class="mono" style="font-weight:650;">{{ pname }}</span>
                           <span v-if="factoryData.default_profile === pname" class="tag tag-ac" style="margin-left:7px;">Default</span>
                         </td>
-                        <td class="mono" style="font-size:12px;">{{ formatProfileExecutor(factoryData.profiles[pname]?.primary) }}</td>
-                        <td class="mono" style="font-size:12px;">{{ formatProfileExecutor(factoryData.profiles[pname]?.secondary) }}</td>
+                        <td class="mono" style="font-size:12px;">{{ formatProfileExecutor(factoryData.profiles[pname]?.default) }}</td>
+                        <td class="mono" style="font-size:12px;">{{ formatProfileOverrides(factoryData.profiles[pname]) }}</td>
                         <td style="text-align:right;">
                           <button type="button" class="btn btn-xs" @click="copyCommand('runweld profile use ' + pname + ' --factory ' + settingsFactoryName, 'Command')">
                             Copy use command
@@ -1872,7 +1872,7 @@
                 <div class="settings-sec-head">
                   <div>
                     <h2 class="settings-sec-title">Role assignments &amp; overrides</h2>
-                    <div class="settings-sec-meta">{{ executorRoles.length }} workflow roles resolved from {{ settingsFactoryName }}/factory.toml</div>
+                    <div class="settings-sec-meta">Default + {{ executorRoles.length - 1 }} workflow roles resolved from {{ settingsFactoryName }}/factory.toml</div>
                   </div>
                 </div>
                 <div class="settings-card">
@@ -1892,7 +1892,7 @@
                           <span style="font-weight:650;">{{ r.label }}</span>
                           <div style="font-size:11px;color:var(--muted);">{{ r.hint }}</div>
                         </td>
-                        <td><span class="tag" :class="factoryRoleSource(r) === 'Factory' ? 'tag-ac' : ''">{{ factoryRoleSource(r) }}</span></td>
+                        <td><span class="tag" :class="factoryRoleSource(r) === 'Factory override' ? 'tag-ac' : ''">{{ factoryRoleSource(r) }}</span></td>
                         <td>{{ effectiveFactoryRole(r).provider || '—' }}</td>
                         <td class="mono" style="font-size:12px;">{{ effectiveFactoryRole(r).model || '—' }}</td>
                         <td><span class="tag tag-mono">{{ effectiveFactoryRole(r).effort || 'default' }}</span></td>
@@ -2202,12 +2202,8 @@
                     </span>
                   </div>
                   <div class="settings-row">
-                    <div><div class="settings-row-label">Primary</div></div>
-                    <span class="tag tag-mono">{{ formatProfileExecutor(projectEffectiveExecutors.primary) }}</span>
-                  </div>
-                  <div class="settings-row">
-                    <div><div class="settings-row-label">Secondary</div></div>
-                    <span class="tag tag-mono">{{ formatProfileExecutor(projectEffectiveExecutors.secondary) }}</span>
+                    <div><div class="settings-row-label">Default</div></div>
+                    <span class="tag tag-mono">{{ formatProfileExecutor(projectEffectiveExecutors.default) }}</span>
                   </div>
                 </div>
               </section>
@@ -2239,12 +2235,12 @@
                         </td>
                         <td>
                           <span class="tag" :class="isProjectRoleOverridden(r.key) ? 'tag-ac' : ''">
-                            {{ isProjectRoleOverridden(r.key) ? 'Project override' : 'Inherited' }}
+                            {{ isProjectRoleOverridden(r.key) ? 'Project override' : (r.isDefault ? 'Default' : 'Inherited') }}
                           </span>
                         </td>
-                        <td>{{ projectEffectiveExecutors[r.key]?.provider || '—' }}</td>
-                        <td class="mono" style="font-size:12px;">{{ projectEffectiveExecutors[r.key]?.model || '—' }}</td>
-                        <td><span class="tag tag-mono">{{ projectEffectiveExecutors[r.key]?.effort || 'default' }}</span></td>
+                        <td>{{ effectiveProjectRole(r).provider || '—' }}</td>
+                        <td class="mono" style="font-size:12px;">{{ effectiveProjectRole(r).model || '—' }}</td>
+                        <td><span class="tag tag-mono">{{ effectiveProjectRole(r).effort || 'default' }}</span></td>
                       </tr>
                     </tbody>
                   </table>
@@ -3305,14 +3301,14 @@
             </div>
           </section>
 
-          <!-- 3. Stretched 10-Stage Pill Timeline -->
+          <!-- 3. Stretched 8-Stage Pill Timeline -->
           <nav class="stage-timeline scroll-thin" aria-label="Task stages">
             <template v-for="(stage, idx) in taskStages" :key="stage.id">
               <span v-if="idx > 0" class="stage-arrow" aria-hidden="true">›</span>
               <button type="button" class="stage-step"
                 :class="[stageState(task, stage.id), { selected: viewedStage === stage.id }]"
                 :aria-pressed="viewedStage === stage.id"
-                :aria-current="task.stage === stage.id ? 'step' : null"
+                :aria-current="normalizeStageId(task.stage) === stage.id ? 'step' : null"
                 :title="stage.label + ' · ' + stageStateLabel[stageState(task, stage.id)]"
                 @click="onStageClick(stage.id)">
                 <svg v-if="stageState(task, stage.id) === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
@@ -3375,7 +3371,7 @@
               <h2>{{ stageLabel(viewedStage) }} {{ currentViewState === 'skipped' ? 'was skipped' : 'has not started' }}</h2>
               <p class="ink-muted">{{ currentViewState === 'skipped' ? 'This stage was skipped for this task.' : 'This stage has not started yet.' }}</p>
               <div v-if="currentViewState === 'skipped' && task.discovery?.[viewedStage]?.reason" class="md-text" v-html="renderMarkdown(task.discovery[viewedStage].reason)"></div>
-              <button v-if="task.stage !== viewedStage" type="button" class="btn btn-sm" @click="onStageClick(task.stage)">Go to active stage ({{ stageLabel(task.stage) }}) →</button>
+              <button v-if="normalizeStageId(task.stage) !== viewedStage" type="button" class="btn btn-sm" @click="onStageClick(normalizeStageId(task.stage))">Go to active stage ({{ stageLabel(task.stage) }}) →</button>
             </section>
 
             <!-- STAGE: Clarify -->
@@ -3450,33 +3446,22 @@
               </div>
             </section>
 
-            <!-- STAGE: Spec -->
-            <section v-else-if="viewedStage === 'spec'" class="stage-card">
-              <document-view v-if="specFile" :key="(task.uid || task.id) + ':spec'"
-                :project-key="task.project_key" :task-id="task.id" :item="specFile" title="Specification"
-                :status="task.spec?.status || 'draft'"
-                :version="documentVersion(specFile)" :refresh="evidenceRefresh" @copy="copyCommand" :copy-result="copyResult">
-              </document-view>
-              <div v-else class="stage-card-body">
-                <div class="empty-state-card" style="min-height:200px;">
-                  <p class="ink-muted">No specification document recorded yet.</p>
-                </div>
-              </div>
-            </section>
-
-            <!-- STAGE: Plan -->
+            <!-- STAGE: Plan (includes optional Spec under Iron Gate #1) -->
             <section v-else-if="viewedStage === 'plan'" class="stage-card">
               <document-view v-if="activePlanFile" :key="(task.uid || task.id) + ':' + activePlanFile.id"
-                :project-key="task.project_key" :task-id="task.id" :item="activePlanFile" title="Plan" :hide-copy="false"
+                :project-key="task.project_key" :task-id="task.id" :item="activePlanFile"
+                :title="planDocMode === 'spec' ? 'Specification' : 'Plan'"
+                :status="planDocMode === 'spec' ? (task.spec?.status || 'draft') : ''"
+                :hide-copy="false"
                 :version="documentVersion(activePlanFile)" :refresh="evidenceRefresh" @copy="copyCommand" :copy-result="copyResult">
                 <template #meta>
-                  <span v-if="task.plan?.gate_level" class="tag">{{ statusLabel(task.plan.gate_level) }} gate</span>
                   <span v-if="task.plan?.review_revision" class="tag tag-mono">rev {{ task.plan.review_revision.slice(0, 8) }}</span>
                 </template>
                 <template #actions>
                   <div class="segmented" role="group" aria-label="Plan view">
                     <button type="button" class="seg-btn" :class="{ active: planDocMode === 'full' }" @click="planDocMode = 'full'">Full</button>
                     <button type="button" class="seg-btn" :class="{ active: planDocMode === 'summary' }" @click="planDocMode = 'summary'">Summary</button>
+                    <button v-if="specFile" type="button" class="seg-btn" :class="{ active: planDocMode === 'spec' }" @click="planDocMode = 'spec'">Spec</button>
                     <button v-if="manifest" type="button" class="seg-btn" :class="{ active: planDocMode === 'config' }" @click="planDocMode = 'config'">Run config</button>
                   </div>
                 </template>
@@ -3506,7 +3491,7 @@
                   <div class="phase-meta-item">
                     <div class="kv-label">Executor</div>
                     <div class="phase-meta-val">
-                      <span class="tag tag-mono">{{ activePhaseDagNode?.executor || task.executors?.secondary || '—' }}</span>
+                      <span class="tag tag-mono">{{ activePhaseDagNode?.executor || task.executors?.implementer || task.executors?.default || '—' }}</span>
                     </div>
                   </div>
                   <div class="phase-meta-item">
@@ -3800,7 +3785,7 @@
                 <div v-if="currentViewState === 'prior'" class="prior-cycle-banner" role="status">
                   <span style="font-weight:700;">↺</span>
                   <span>Showing previous cycle's output — <strong>{{ stageLabel(task.stage) }}</strong> is currently active.</span>
-                  <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(task.stage)">Go to {{ stageLabel(task.stage) }} →</button>
+                  <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(normalizeStageId(task.stage))">Go to {{ stageLabel(task.stage) }} →</button>
                 </div>
 
                 <div v-if="task.judge?.pending_question" class="finish-status-card warn">
@@ -3823,6 +3808,9 @@
                     <span class="tag" :class="statusClass(verdict.kind)">{{ statusLabel(verdict.kind) }}</span>
                     <span v-if="verdict.cycle" class="tag tag-mono">Cycle {{ verdict.cycle }}</span>
                     <span v-if="verdictModelLabel(verdict)" class="tag tag-mono">{{ verdictModelLabel(verdict) }}</span>
+                    <span v-if="verdictChangeStats(verdict).mapped" class="tag tag-ok">{{ verdictChangeStats(verdict).mapped }} mapped</span>
+                    <span v-if="verdictChangeStats(verdict).unplannedOk" class="tag tag-wn">{{ verdictChangeStats(verdict).unplannedOk }} unplanned ok</span>
+                    <span v-if="verdictChangeStats(verdict).unplannedBlocking" class="tag tag-del">{{ verdictChangeStats(verdict).unplannedBlocking }} unplanned</span>
                     <span v-if="verdict.at" class="mono ink-faint" style="font-size:11px;margin-left:auto;">{{ formatTime(verdict.at) }}</span>
                   </div>
                   <div v-if="verdict.report && (idx > 0 || !judgeReportFile || judgeReportFile.available === false)" class="md-text" style="font-size:13px;" v-html="renderMarkdown(verdict.report)"></div>
@@ -3831,6 +3819,18 @@
                   <ul v-if="verdict.decisions?.length" style="margin-top:4px;padding-left:18px;font-size:12.5px;color:var(--muted);">
                     <li v-for="d in verdict.decisions" :key="d.id"><code>{{ d.id }}</code> · {{ statusLabel(d.action) }} — <span class="md-text" style="display:inline;" v-html="renderMarkdown(d.reason)"></span></li>
                   </ul>
+                  <div v-if="verdict.changes?.length" style="margin-top:6px;">
+                    <span class="field-label">Behavior changes ({{ verdict.changes.length }})</span>
+                    <ul style="margin-top:4px;padding-left:18px;font-size:12.5px;color:var(--muted);">
+                      <li v-for="(c, cIdx) in verdict.changes" :key="cIdx">
+                        <span>{{ c.behavior }}</span>
+                        <span v-if="typeof c.plan_ref === 'string' && c.plan_ref.trim()" class="tag tag-mono" style="margin-left:6px;">{{ c.plan_ref.trim() }}</span>
+                        <span v-else-if="c.unplanned_ok === true" class="tag tag-wn" style="margin-left:6px;">unplanned ok</span>
+                        <span v-else class="tag tag-del" style="margin-left:6px;">unplanned</span>
+                        <span v-if="!(typeof c.plan_ref === 'string' && c.plan_ref.trim()) && typeof c.why === 'string' && c.why.trim()" class="ink-faint"> — {{ c.why.trim() }}</span>
+                      </li>
+                    </ul>
+                  </div>
                   <div v-if="task.rounds_count && verdict.kind === 'round'">
                     <button type="button" class="text-link" style="font-size:12px;" @click="onStageClick('rounds')">View rounds →</button>
                   </div>
@@ -3892,7 +3892,7 @@
                 <div class="phase-meta-grid">
                   <div class="phase-meta-item">
                     <div class="kv-label">Executor</div>
-                    <div class="phase-meta-val"><span class="tag tag-mono">{{ activeRoundDagNode?.executor || task.executors?.secondary || '—' }}</span></div>
+                    <div class="phase-meta-val"><span class="tag tag-mono">{{ activeRoundDagNode?.executor || task.executors?.implementer || task.executors?.default || '—' }}</span></div>
                   </div>
                   <div class="phase-meta-item">
                     <div class="kv-label">Timeline</div>
@@ -3968,7 +3968,7 @@
                 <div v-if="currentViewState === 'prior'" class="prior-cycle-banner" role="status">
                   <span style="font-weight:700;">↺</span>
                   <span>Showing previous cycle's output — <strong>{{ stageLabel(task.stage) }}</strong> is currently active.</span>
-                  <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(task.stage)">Go to {{ stageLabel(task.stage) }} →</button>
+                  <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(normalizeStageId(task.stage))">Go to {{ stageLabel(task.stage) }} →</button>
                 </div>
 
                 <div v-if="task.judge?.latest_verdict" class="finish-status-card" :class="{ warn: task.judge.latest_verdict.kind !== 'pass' }">
@@ -5030,7 +5030,6 @@
     const STAGES = [
       { id: 'clarify', label: 'Clarify' },
       { id: 'prototype', label: 'Prototype' },
-      { id: 'spec', label: 'Spec' },
       { id: 'plan', label: 'Plan' },
       { id: 'build', label: 'Build' },
       { id: 'review', label: 'Review' },
@@ -5039,6 +5038,7 @@
       { id: 'human-gate', label: 'Human Gate' },
       { id: 'finish', label: 'Finish' },
     ];
+    const normalizeStageId = (id) => id === 'spec' ? 'plan' : id;
     const stageStateLabel = {
       done: 'Completed', prior: 'Prior cycle', human: 'Waiting on you', current: 'In progress',
       upcoming: 'Upcoming', skipped: 'Skipped', closed: 'Closed',
@@ -5051,8 +5051,7 @@
       'clarify-confirm': 'Confirm discovery',
       'prototype-questions': 'Prototype questions',
       'prototype-choice': 'Choose a prototype',
-      'spec-approval': 'Approve the specification',
-      'plan-approval': 'Approve the plan',
+      'plan-approval': 'Approve spec & plan',
       'build-blocker': 'Build blocked',
       'max-auto-rounds': 'Auto-round limit reached',
       'judge-question': 'Answer the judge',
@@ -5060,7 +5059,7 @@
       'human-acceptance': 'Accept the work',
       'mr-merge': 'Confirm the merge',
     };
-    const stageLabel = (id) => STAGES.find(s => s.id === id)?.label || 'Unknown stage';
+    const stageLabel = (id) => STAGES.find(s => s.id === normalizeStageId(id))?.label || 'Unknown stage';
     const checkpointLabel = (t) => checkpointLabels[t?.checkpoint || t?.checkpoint_label] || stageLabel(t?.stage);
 
     function shellQuote(value) {
@@ -5308,7 +5307,7 @@
       'plan.md': 'plan:full',
       'summary.md': 'plan:summary',
       'run.toml': 'plan:config',
-      'spec.md': 'stage:spec',
+      'spec.md': 'plan:spec',
       'guide.md': 'stage:human-gate',
       'judge.md': 'stage:judge',
     };
@@ -6152,17 +6151,16 @@
     }
 
     const EXECUTOR_ROLES = [
-      { key: 'primary', label: 'Primary', hint: 'Planning, coordination, judge', fallback: 'primary' },
-      { key: 'secondary', label: 'Secondary', hint: 'Implementation, review, fixes', fallback: 'secondary' },
-      { key: 'planner', label: 'Planner', hint: 'Clarify, spec, plan', fallback: 'primary' },
-      { key: 'prototyper', label: 'Prototyper', hint: 'Interactive UI prototypes', fallback: 'secondary' },
-      { key: 'implementer', label: 'Implementer', hint: 'Build phases and fix cycles', fallback: 'secondary' },
-      { key: 'reviewer', label: 'Reviewer', hint: 'Code review and defect audit', fallback: 'secondary' },
-      { key: 'verifier', label: 'Verifier', hint: 'Done-case E2E verification', fallback: 'secondary' },
-      { key: 'judge', label: 'Judge', hint: 'Fresh verdict and land gate', fallback: 'primary' },
-      { key: 'lander', label: 'Lander', hint: 'Branch integration & cleanup', fallback: 'secondary' },
-      { key: 'manager', label: 'Manager', hint: 'Read-only run summaries', fallback: 'secondary' },
-      { key: 'reporter', label: 'Reporter', hint: 'Read-only final report narrative', fallback: 'secondary' },
+      { key: 'default', label: 'Default', hint: 'Fallback for roles without an explicit override', isDefault: true },
+      { key: 'scout', label: 'Scout', hint: 'Read-only codebase exploration', isDefault: false },
+      { key: 'planner', label: 'Planner', hint: 'Clarify, spec, and plan drafting', isDefault: false },
+      { key: 'prototyper', label: 'Prototyper', hint: 'Interactive UI prototypes', isDefault: false },
+      { key: 'implementer', label: 'Implementer', hint: 'Build phases, rounds, and fix cycles', isDefault: false },
+      { key: 'reviewer', label: 'Reviewer', hint: 'Code review and defect audit', isDefault: false },
+      { key: 'verifier', label: 'Verifier', hint: 'Done-case E2E verification', isDefault: false },
+      { key: 'judge', label: 'Judge', hint: 'Fresh verdict and land gate', isDefault: false },
+      { key: 'lander', label: 'Lander', hint: 'Branch integration & review guide', isDefault: false },
+      { key: 'reporter', label: 'Reporter', hint: 'Read-only final report narrative', isDefault: false },
     ];
     const FACTORY_ROOT_HINT_CMD = 'runweld factory root <path>';
     const SETTINGS_TABS = [
@@ -6406,7 +6404,7 @@
         }
         function taskApprovalCommand(t) {
           if (!t) return '';
-          if (t.stage === 'plan' && t.plan?.review_revision) {
+          if (normalizeStageId(t.stage) === 'plan' && t.plan?.review_revision) {
             return `runweld approve ${t.id} --revision ${t.plan.review_revision} --by <your-name> --words "approved"`;
           }
           if (t.stage === 'human-gate' && t.human_gate?.page?.revision) {
@@ -6665,7 +6663,7 @@
         function defaultStageForTask(t) {
           if (!t) return null;
           if (t.status !== 'active' && t.final_report) return 'finish';
-          return t.stage || null;
+          return normalizeStageId(t.stage) || null;
         }
         const viewedStage = computed(() => selectedStage.value || defaultStageForTask(task.value));
         const currentViewState = computed(() => task.value && stageState(task.value, viewedStage.value));
@@ -6677,7 +6675,7 @@
         const stageFiles = computed(() => {
           const files = task.value?.evidence?.[viewedStage.value] || [];
           if (viewedStage.value === 'plan') {
-            const order = ['plan:summary.md', 'plan:plan.md', 'plan:run.toml'];
+            const order = ['plan:spec.md', 'plan:summary.md', 'plan:plan.md', 'plan:run.toml'];
             const rank = (file) => order.includes(file.id) ? order.indexOf(file.id) : order.length;
             return [...files].sort((a, b) => rank(a) - rank(b));
           }
@@ -6756,10 +6754,16 @@
         });
         const manifest = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:run.toml'));
         const manifestStatus = computed(() => task.value?.plan?.approved ? 'frozen' : 'editable');
-        const specFile = computed(() => task.value?.evidence?.spec?.find(file => file.id === 'spec:spec.md') || task.value?.evidence?.spec?.[0] || null);
+        const specFile = computed(() =>
+          task.value?.evidence?.plan?.find(file => file.id === 'plan:spec.md')
+          || task.value?.evidence?.spec?.find(file => file.id === 'spec:spec.md')
+          || task.value?.evidence?.spec?.[0]
+          || null
+        );
         const planFullFile = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:plan.md') || null);
         const planSummaryFile = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:summary.md') || null);
         const activePlanFile = computed(() => {
+          if (planDocMode.value === 'spec') return specFile.value || planFullFile.value || planSummaryFile.value;
           if (planDocMode.value === 'config') return manifest.value || planFullFile.value || planSummaryFile.value;
           if (planDocMode.value === 'summary') return planSummaryFile.value || planFullFile.value;
           return planFullFile.value || planSummaryFile.value;
@@ -6796,8 +6800,8 @@
           task.value?.rounds || [],
           task.value?.history || [],
           task.value?.attempts || [],
-          task.value?.executors?.secondary || '',
-          task.value?.roles?.implementer || task.value?.executors_raw?.secondary || null
+          task.value?.executors?.implementer || task.value?.executors?.default || '',
+          task.value?.roles?.implementer || task.value?.executors_raw?.default || null
         ));
         const activePhaseDagNode = computed(() => compactDag.value.nodes.find(n => n.kind === 'phase' && n.n === activePhaseObj.value?.n) || null);
         const activeRoundDagNode = computed(() => compactDag.value.nodes.find(n => n.kind === 'round' && n.n === activeRoundObj.value?.n) || null);
@@ -6861,6 +6865,20 @@
             return [roleExec.model, roleExec.effort].filter(Boolean).join(' · ');
           }
           return verdict.engine || '';
+        }
+        function verdictChangeStats(verdict) {
+          const list = Array.isArray(verdict?.changes) ? verdict.changes : [];
+          let mapped = 0;
+          let unplannedOk = 0;
+          let unplannedBlocking = 0;
+          for (const c of list) {
+            if (!c || typeof c !== 'object') continue;
+            const ref = typeof c.plan_ref === 'string' ? c.plan_ref.trim() : '';
+            if (ref) mapped++;
+            else if (c.unplanned_ok === true) unplannedOk++;
+            else unplannedBlocking++;
+          }
+          return { total: mapped + unplannedOk + unplannedBlocking, mapped, unplannedOk, unplannedBlocking };
         }
         const activeLandAttempt = computed(() => {
           const attempts = task.value?.attempts || [];
@@ -6951,8 +6969,9 @@
             closePanel();
             if (nav === 'plan:full') { planDocMode.value = 'full'; onStageClick('plan'); }
             else if (nav === 'plan:summary') { planDocMode.value = 'summary'; onStageClick('plan'); }
+            else if (nav === 'plan:spec') { planDocMode.value = 'spec'; onStageClick('plan'); }
             else if (nav === 'plan:config') { planDocMode.value = 'config'; onStageClick('plan'); }
-            else if (nav.startsWith('stage:')) onStageClick(nav.slice(6));
+            else if (nav.startsWith('stage:')) onStageClick(normalizeStageId(nav.slice(6)));
             return;
           }
           const evId = el.getAttribute?.('data-rw-evidence');
@@ -6986,15 +7005,59 @@
           if (!ex || typeof ex !== 'object') return '—';
           return [ex.provider, ex.model, ex.effort].filter(Boolean).join(' · ') || '—';
         }
+        function resolveRoleExec(execMap, roleObj) {
+          const map = (execMap && typeof execMap === 'object') ? execMap : {};
+          const legacyTier = (roleObj?.key === 'planner' || roleObj?.key === 'judge')
+            ? (map.primary || map.secondary)
+            : (map.secondary || map.primary);
+          const rawDefault = map.default || legacyTier || {};
+          if (roleObj?.isDefault) {
+            const def = map.default || map.secondary || map.primary || {};
+            return {
+              provider: def.provider || '',
+              model: def.model || '',
+              effort: def.effort || '',
+            };
+          }
+          const base = {
+            provider: rawDefault.provider || '',
+            model: rawDefault.model || '',
+            effort: rawDefault.effort || '',
+          };
+          const ov = map[roleObj?.key];
+          if (ov && typeof ov === 'object' && (ov.provider || ov.model || ov.effort)) {
+            if (ov.provider && ov.provider !== base.provider) {
+              base.provider = ov.provider;
+              base.model = '';
+              base.effort = '';
+            }
+            if (ov.model) base.model = ov.model;
+            if (ov.effort) base.effort = ov.effort;
+          }
+          return base;
+        }
+        function formatProfileOverrides(execMap) {
+          if (!execMap || typeof execMap !== 'object') return 'None';
+          const roleKeys = EXECUTOR_ROLES.filter(r => !r.isDefault).map(r => r.key);
+          const overridden = roleKeys.filter(k => {
+            const v = execMap[k];
+            return Boolean(v && typeof v === 'object' && (v.provider || v.model || v.effort));
+          });
+          if (!overridden.length) return 'None';
+          if (overridden.length === roleKeys.length && !execMap.default) return 'All ' + roleKeys.length + ' roles';
+          return overridden.join(', ');
+        }
         function factoryRoleSource(r) {
+          if (r.isDefault) return 'Default';
           const cur = factoryData.value.executors?.[r.key];
-          if (cur && (cur.provider || cur.model || cur.effort)) return 'Factory';
-          return 'Fallback (' + r.fallback + ')';
+          if (cur && (cur.provider || cur.model || cur.effort)) return 'Factory override';
+          return 'Inherited (default)';
         }
         function effectiveFactoryRole(r) {
-          const cur = factoryData.value.executors?.[r.key];
-          if (cur && (cur.provider || cur.model || cur.effort)) return cur;
-          return factoryData.value.executors?.[r.fallback] || { provider: '', model: '', effort: '' };
+          return resolveRoleExec(factoryData.value.executors, r);
+        }
+        function effectiveProjectRole(r) {
+          return resolveRoleExec(projectEffectiveExecutors.value, r);
         }
         function isProjectRoleOverridden(roleKey) {
           const v = projectRawExecutors.value?.[roleKey];
@@ -7002,7 +7065,7 @@
         }
         const projectOverridesSummary = computed(() => {
           const names = EXECUTOR_ROLES.filter(r => isProjectRoleOverridden(r.key)).map(r => r.label);
-          return names.length ? 'Overridden in project.toml: ' + names.join(', ') : 'All ' + EXECUTOR_ROLES.length + ' roles inherit defaults from the factory.';
+          return names.length ? 'Overridden in project.toml: ' + names.join(', ') : 'All roles inherit executors from the factory.';
         });
 
         function rememberSelection() {
@@ -7162,7 +7225,7 @@
                   selectedTaskUid.value = task.value.uid;
                   history.replaceState(null, '', taskHref(task.value.project_key, task.value.id));
                 }
-                selectedStage.value ??= task.value?.stage;
+                selectedStage.value ??= defaultStageForTask(task.value);
                 rememberSelection();
                 if (focusedGroup && !showArtifactGroups.value) {
                   nextTick(() => {
@@ -7380,22 +7443,23 @@
         }
 
         function stageState(t, id) {
+          const curStage = normalizeStageId(t?.stage);
           const skipped = t?.skipped_stages || [];
           const hist = t?.history || [];
           if (skipped.includes(id)) return 'skipped';
           if (t.status === 'merged') return 'done';
-          if (id === t.stage) return t.status === 'active' ? (t.needs_human ? 'human' : 'current') : 'closed';
+          if (id === curStage) return t.status === 'active' ? (t.needs_human ? 'human' : 'current') : 'closed';
           if (id === 'finish' && t.status !== 'active' && (t.outcome || t.final_report)) return 'closed';
           if (id === 'rounds') {
             const lastRound = hist.find(h => h.action === 'build.round.start' || h.action === 'build.round.done');
-            return t.stage === 'build' && t.status === 'active' && lastRound?.action === 'build.round.start' ? 'current' : 'done';
+            return curStage === 'build' && t.status === 'active' && lastRound?.action === 'build.round.start' ? 'current' : 'done';
           }
           const targetIdx = STAGES.findIndex(s => s.id === id);
-          const activeIdx = STAGES.findIndex(s => s.id === t.stage);
+          const activeIdx = STAGES.findIndex(s => s.id === curStage);
           if (targetIdx >= 0 && activeIdx >= 0 && targetIdx < activeIdx) return 'done';
           const isFinishedStatus = t.status === 'completed' || t.status === 'merged';
           if (id === 'human-gate') {
-            if (t.human_gate?.acceptance || t.stage === 'finish') return 'done';
+            if (t.human_gate?.acceptance || curStage === 'finish') return 'done';
             const visited = hist.some(event => event.stage === 'human-gate'
               || event.action === 'judge.land.verify'
               || event.action === 'judge.land.accept-diff') || Boolean(t.human_gate?.page);
@@ -7420,7 +7484,7 @@
           return 'upcoming';
         }
         function onStageClick(id) {
-          selectedStage.value = id;
+          selectedStage.value = normalizeStageId(id);
           historyOpen.value = true;
           rememberSelection();
         }
@@ -8124,9 +8188,9 @@
           openProjectSettings, settingsProjectKey, settingsProjectObj, settingsFactoryName, settingsFactoryObj,
           settingsTabs: SETTINGS_TABS, settingsTab, settingsLoading, inspectorError, executorRoles: EXECUTOR_ROLES,
           projectInspector, projectEffectiveExecutors, envMetadata, knowledgeData, knowledgeRenderMode,
-          isProjectRoleOverridden, projectOverridesSummary,
+          isProjectRoleOverridden, projectOverridesSummary, effectiveProjectRole,
           openFactorySettings, factoryData, factoryTab, factoryProjectsList, factoryDefinedRows, factoryProfileNames,
-          formatProfileExecutor, factoryRoleSource, effectiveFactoryRole,
+          formatProfileExecutor, formatProfileOverrides, factoryRoleSource, effectiveFactoryRole,
           openToolsDrawer, loadTools, toolsList, toolsHealth, toolsLoading, herdrInfo, herdrServerRunning, herdrCoreName,
           renderMarkdown, resolveTaskMarkdownTarget, onMarkdownClick, selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
@@ -8139,8 +8203,8 @@
           documentVersion,
           reviewCycles, reviewCycle, reviewCycleId, latestReviewResults, findingFilter, findingFilters, visibleFindings,
           reviewChecks, checkHistory, reviewCounts, findingFile, captureFile, reviewCaptureFile,
-          verdicts, verdictModelLabel, activeLandAttempt, roundNotes, roundBrief, allTaskCommits, landedCommit, commitStat,
-          pollState, stageState, stageLabel, stageStateLabel, stageSymbol, checkpointLabel,
+          verdicts, verdictModelLabel, verdictChangeStats, activeLandAttempt, roundNotes, roundBrief, allTaskCommits, landedCommit, commitStat,
+          pollState, stageState, stageLabel, stageStateLabel, stageSymbol, checkpointLabel, normalizeStageId,
           onStageClick, formatTime, formatDate, formatElapsed, finishDuration,
           timeZone, timeHourCycle, setTimeZone, setTimeHourCycle, timeZoneOptions, systemTimeZone,
           statusLabel, phaseCheckLabel, statusClass, checkStatus, shortSha, safeWebUrl,

@@ -2,7 +2,6 @@
 
 - **Role:** `judge` (`{{executor}}`)
 - **Worktree:** `{{worktree}}` (branch `{{branch}}`, HEAD `{{head}}`)
-- **Gate level:** {{gate_level}}
 - **Spec file:** `{{spec_file}}`
 - **Plan file:** `{{plan_file}}`
 {{knowledge_block}}
@@ -17,6 +16,7 @@
 
 - Open `defect` and `convention` findings (explicit written project rule violations) are **blocking** — NEVER wave them through as "non-blocking" or pass while they remain unresolved. Order a fix round whenever an open `defect` or `convention` remains unfixed.
 - Only `observation` items are non-blocking.
+- Map every observable behavior change in the diff to its `plan.md` / `spec.md` reference in `changes[]` (required non-empty on `pass`). Any unmapped change (`plan_ref: null`, `unplanned_ok: false`) mechanically converts `pass` to `round`; only set `unplanned_ok: true` with a clear `why` for strictly necessary benign incidental adjustments (surfaced at human review).
 
 {{output_instructions}}
 

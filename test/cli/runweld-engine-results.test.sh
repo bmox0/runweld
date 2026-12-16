@@ -76,7 +76,6 @@ class ResultsTests(unittest.TestCase):
         with mutate_state(self.task) as state:
             state["stage"] = "build"
             state["alloc"]["setup_done"] = True
-            state["plan"]["gate_level"] = "normal"
             state["rounds"] = [{
                 "n": 1, "kind": "conflict", "notes": [], "status": "open",
                 "before_head": self.head, "report": None,
@@ -141,7 +140,7 @@ class ResultsTests(unittest.TestCase):
             state["stage"] = "review"
             state["run"]["checks"] = {"phase": [], "full": [], "required": []}
             state["review"]["cycles"] = [{
-                "id": 1, "gate_level": "small", "head": self.head, "checks": [],
+                "id": 1, "head": self.head, "checks": [],
                 "reviews": [], "findings": [], "results": [], "fixes": [],
             }]
         texts = ["First issue", "Second issue", "Third issue"]

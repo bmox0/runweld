@@ -56,8 +56,8 @@ def setup_project(tmp: Path, *, name: str, required_only_check: str | None = Non
     run_cli(
         [
             "factory", "init", "f", str(fdir),
-            "--primary-provider", "codex", "--primary-model", "gpt-5.4",
-            "--secondary-provider", "codex", "--secondary-model", "gpt-5.4-mini",
+            "--provider", "codex", "--model", "gpt-5.4-mini",
+            "--planner-model", "gpt-5.4", "--judge-model", "gpt-5.4",
         ],
         cwd=repo,
         state_dir=sdir,
@@ -70,7 +70,7 @@ def setup_project(tmp: Path, *, name: str, required_only_check: str | None = Non
     return sdir, fdir, repo
 
 
-def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str = "small", done_line: str = "1. Works"):
+def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | None = None, done_line: str = "1. Works"):
     started = json.loads(
         run_cli(["task", "start", task_id, "--goal", f"Goal for {task_id}", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
     )
@@ -78,10 +78,10 @@ def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str = "
     tdir = Path(started["task_dir"])
     run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree, state_dir=sdir, check=True)
-    run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree, state_dir=sdir, check=True)
+    gate_hdr = f"Gate: {gate}\n\n" if gate else ""
     (tdir / "plan.md").write_text(
-        f"# {task_id}\n\nGate: {gate}\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\nUpdate app.\n\n## Done\n\n{done_line}\n",
+        f"# {task_id}\n\n{gate_hdr}## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\nUpdate app.\n\n## Done\n\n{done_line}\n",
         encoding="utf-8",
     )
     (tdir / "summary.md").write_text("Single phase plan.\n", encoding="utf-8")
@@ -185,7 +185,13 @@ if "Implementer Brief" in prompt:
 elif "Reviewer Brief" in prompt:
     payload = {"findings": [], "summary": "Clean"}
 elif "Judge Brief" in prompt:
-    payload = {"verdict": "pass", "report": "Looks good", "predicted": "pass", "decisions": []}
+    payload = {
+        "verdict": "pass",
+        "report": "Looks good",
+        "predicted": "pass",
+        "decisions": [],
+        "changes": [{"behavior": "Updated VALUE to 2", "plan_ref": "Phase 1"}],
+    }
 elif "Land Brief" in prompt:
     payload = {"guide": "## Review Guide\\n\\nCheck VALUE = 2.\\n"}
 else:
@@ -427,12 +433,14 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     assert p_pass.returncode != 0 and "mandatory-check-failed" in p_pass.stderr
 
     # ------------------------------------------------------------------
-    # 6. Second feedback #4: small -> normal promotion runs E2E verifier!
+    # 6. Uniform Task verification: automated Done cases ALWAYS require
+    #    E2E verifier (no gate_level tiers, legacy Gate: ignored cleanly)!
     # ------------------------------------------------------------------
     sdir6, _fdir6, repo6 = setup_project(tmp, name="promo")
     tref6, tree6, _tdir6 = prepare_compiled_plan(repo6, sdir6, "promo-task", gate="small", done_line="1. CLI prints VALUE=6")
     st6_compiled = load_state(tref6)
-    assert st6_compiled["plan"]["done_cases"][0]["manual"] is False, "Gate: small must not bake manual=True into non-manual Done cases"
+    assert "gate_level" not in st6_compiled["plan"], st6_compiled["plan"]
+    assert st6_compiled["plan"]["done_cases"][0]["manual"] is False, "Legacy Gate: small must be ignored; non-manual Done cases stay automated"
     rev6 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree6, state_dir=sdir6, check=True).stdout)["revision"]
     run_cli(["plan", "approve", "--revision", rev6, "--by", "Oleg", "--words", "go"], cwd=tree6, state_dir=sdir6, check=True)
     run_cli(["build", "phase", "start", "1"], cwd=tree6, state_dir=sdir6, check=True)
@@ -442,16 +450,12 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     sha6_p = git(tree6, "rev-parse", "HEAD")
     run_cli(["build", "phase", "report", "1", "--became", "six", "--commit", sha6_p, "--check", "true", "passed"], cwd=tree6, state_dir=sdir6, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree6, state_dir=sdir6, check=True)
-    # Touch file outside Phase 1 territory -> forces small -> normal auto-promotion
-    (tree6 / "extra.txt").write_text("outside territory\n", encoding="utf-8")
-    git(tree6, "add", "extra.txt")
-    git(tree6, "commit", "-m", "chore: outside territory")
     sha6 = git(tree6, "rev-parse", "HEAD")
     cyc6 = json.loads(run_cli(["review", "start", "--json"], cwd=tree6, state_dir=sdir6, check=True).stdout)
-    assert cyc6["gate_level"] == "normal" and "extra.txt" in cyc6["promoted_paths"]
+    assert "gate_level" not in cyc6 and "promoted_paths" not in cyc6, cyc6
     run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree6, state_dir=sdir6, check=True)
     run_cli(["review", "complete", "--assignment", "cycle-1-initial", "--range", f"{load_state(tref6)['base']}..{sha6}"], cwd=tree6, state_dir=sdir6, check=True)
-    # Judge brief MUST require missing verify result for Done case 1!
+    # Judge brief MUST require missing verify result for automated Done case 1!
     p_jb = run_cli(["judge", "brief"], cwd=tree6, state_dir=sdir6, check=False)
     assert p_jb.returncode != 0 and "verify-missing" in p_jb.stderr
 
@@ -495,7 +499,7 @@ elif "Judge Brief" in prompt:
     elif "Human answer to question:" not in prompt:
         payload = {{"verdict": "question", "report": "Need confirmation", "question": "Keep VALUE=7?", "predicted": "pass", "decisions": []}}
     else:
-        payload = {{"verdict": "pass", "report": "Confirmed with human answer", "decisions": []}}
+        payload = {{"verdict": "pass", "report": "Confirmed with human answer", "decisions": [], "changes": [{{"behavior": "Kept VALUE=7", "plan_ref": "Phase 1"}}]}}
 elif "Land Brief" in prompt:
     payload = {{"guide": "## Review Guide\\n\\nConfirmed VALUE=7.\\n"}}
 else:
@@ -544,13 +548,13 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     chk_json = json.loads(run_cli(["task", "config", "check", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
     assert chk_json["ok"] is True and f"task:{tref7.task_id}" in chk_json["source"], chk_json
     ex_json = json.loads(run_cli(["task", "executors", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
-    assert f"task:{tref7.task_id}" in ex_json["source"] and ex_json["executors"]["primary"]["provider"] == "codex", ex_json
+    assert f"task:{tref7.task_id}" in ex_json["source"] and ex_json["executors"]["default"]["provider"] == "codex", ex_json
 
     # `resources/workflow/run-file/references/example.run.toml` parses cleanly with current schema
     ex_toml = tomllib.loads((REPO_ROOT / "resources" / "workflow" / "run-file" / "references" / "example.run.toml").read_text(encoding="utf-8"))
     norm_ex = _normalize_run_dict(ex_toml)
-    assert norm_ex["executors"]["primary"]["provider"]
-    assert norm_ex["executors"]["secondary"]["provider"]
+    assert norm_ex["executors"]["default"]["provider"]
+    assert norm_ex["executors"]["default"]["model"]
     assert norm_ex["checks"]["required"]
     assert norm_ex["runtime"]["workspace"] in ("worktree", "branch")
 
@@ -586,10 +590,9 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     assert tref9 is not None
     run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
-    run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["plan", "start"], cwd=tree9, state_dir=sdir9, check=True)
     (tdir9 / "plan.md").write_text(
-        "# Plan: MR Guard\n\nGate: small\n\n## Phases\n\n### Phase 1: Update\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Check — you check\n",
+        "# Plan: MR Guard\n\n## Phases\n\n### Phase 1: Update\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Check — you check\n",
         encoding="utf-8",
     )
     run_cli(["plan", "compile"], cwd=tree9, state_dir=sdir9, check=True)

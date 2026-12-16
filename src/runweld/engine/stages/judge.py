@@ -1,8 +1,9 @@
-"""Judge and Land stage (Stage 7) orchestration."""
+"""Judge and Land stage (Stage 6) orchestration."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from runweld.core.io import atomic_write_text
@@ -10,6 +11,7 @@ from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor
 from runweld.core.structured import (
     format_output_schema,
+    unplanned_blocking_changes,
     validate_judge,
     validate_lander,
 )
@@ -30,10 +32,10 @@ from runweld.workflow.review import open_defects_and_failures
 
 
 class JudgeStageMixin:
-    """Mixin for Stage 7 (`judge` + `land`) orchestration."""
+    """Mixin for Stage 6 (`judge` + `land`) orchestration."""
 
     async def _drive_judge_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute Stage 7 (RO `judge` + hybrid `land` with `lander`) and stop cleanly at `human-gate`."""
+        """Execute Stage 6 (RO `judge` + hybrid `land` with `lander`) and stop cleanly at `human-gate`."""
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id
@@ -97,7 +99,6 @@ class JudgeStageMixin:
                 worktree=str(tree),
                 branch=st["branch"],
                 head=cur_head,
-                gate_level=cycle["gate_level"],
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
                 knowledge_block=kn_block,
@@ -134,7 +135,27 @@ class JudgeStageMixin:
             if v_kind == "evidence-owed" and prior_ev_owed >= 2:
                 self._last_errors[task_ref.full_id] = "judge repeatedly requested evidence-owed on the same HEAD"
                 return "failed"
-            v_args = ["judge", "verdict", v_kind, tid, "--report", parsed["report"]]
+            report_text = parsed["report"]
+            notes_list = list(parsed.get("notes") or [])
+            changes_list = list(parsed.get("changes") or []) if v_kind != "evidence-owed" else []
+            downgraded = False
+            if v_kind == "pass":
+                blocking_changes = unplanned_blocking_changes(changes_list)
+                if blocking_changes:
+                    downgraded = True
+                    v_kind = "round"
+                    report_text = (
+                        f"Mechanically downgraded from pass to round due to {len(blocking_changes)} "
+                        f"unplanned behavior change(s). {report_text}"
+                    )
+                    notes_list = [
+                        {
+                            "text": f"Unplanned behavior change outside plan/spec: {ch['behavior']}",
+                            "cause": "off-plan",
+                        }
+                        for ch in blocking_changes
+                    ]
+            v_args = ["judge", "verdict", v_kind, tid, "--report", report_text]
             if v_kind == "evidence-owed":
                 v_args.extend(["--owed", parsed["owed"]])
                 for c_num in parsed.get("cases") or []:
@@ -147,10 +168,12 @@ class JudgeStageMixin:
                         v_args.extend(["--predicted", parsed["predicted"]])
                 for dec in parsed.get("decisions") or []:
                     v_args.extend(["--decide", dec["id"], dec["action"], dec["reason"]])
+                if changes_list:
+                    v_args.extend(["--changes-json", json.dumps(changes_list, ensure_ascii=False)])
                 if v_kind == "round":
-                    for note in parsed.get("notes") or []:
+                    for note in notes_list:
                         v_args.extend(["--note", note["text"], note["cause"]])
-                    if parsed.get("question"):
+                    if not downgraded and parsed.get("question"):
                         v_args.extend(["--question", parsed["question"]])
                 elif v_kind == "question":
                     v_args.extend(["--question", parsed["question"]])
@@ -207,10 +230,7 @@ class JudgeStageMixin:
         require_merge_message = fin_how != "ff-only"
 
         lander_ec = resolve_role_executor(st["run"], "lander")
-        if cycle["gate_level"] == "small":
-            manual_cases = list(st["plan"].get("done_cases") or [])
-        else:
-            manual_cases = [c for c in (st["plan"].get("done_cases") or []) if c.get("manual")]
+        manual_cases = [c for c in (st["plan"].get("done_cases") or []) if c.get("manual")]
         manual_cases_block = "\n".join(f"- Case #{c['n']}: {c['text']}" for c in manual_cases) or "- None"
         decisions_block = (
             "\n".join(

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from v9_helpers import git_run, make_repo, run_cli
+from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime
 
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import load_effective_project_config, write_project_file
@@ -112,6 +112,7 @@ for raw in sys.stdin:
                 "report": "All checks, re-review, and E2E screenshots passed cleanly.",
                 "predicted": "pass",
                 "decisions": [],
+                "changes": [{"behavior": "Implemented planned feature", "plan_ref": "Phase 1"}],
             }
             reply = "Assessment complete.\n```json\n" + json.dumps(payload) + "\n```"
         elif "Verify Brief" in prompt:
@@ -493,8 +494,9 @@ async def main() -> None:
         run_cli(
             [
                 "factory", "init", "work", str(factory_dir),
-                "--primary-provider", "agy", "--primary-model", "gemini-3.8-pro", "--primary-effort", "high",
-                "--secondary-provider", "opencode", "--secondary-model", "deepseek/v3",
+                "--provider", "opencode", "--model", "deepseek/v3",
+                "--planner-provider", "agy", "--planner-model", "gemini-3.8-pro", "--planner-effort", "high",
+                "--judge-provider", "agy", "--judge-model", "gemini-3.8-pro", "--judge-effort", "high",
             ],
             cwd=tmp, state_dir=sdir, check=True,
         )
@@ -557,11 +559,10 @@ async def main() -> None:
             encoding="utf-8",
         )
         run_cli(["spec", "check"], cwd=tree, state_dir=sdir, check=True)
-        run_cli(["spec", "approve", "--by", "Oleg", "--words", "ok"], cwd=tree, state_dir=sdir, check=True)
 
         run_cli(["plan", "start"], cwd=tree, state_dir=sdir, check=True)
         (tdir / "plan.md").write_text(
-            "# Parallel Demo\n\nGate: normal\n\n## Phases\n\n"
+            "# Parallel Demo\n\n## Phases\n\n"
             "### Phase 1: Module A\nTerritory: src/a.py\nWaits: none\n\n"
             "### Phase 2: Module B\nTerritory: src/b.py\nWaits: none\n\n"
             "## Done\n\n1. Modules A and B import cleanly\n",
@@ -623,11 +624,9 @@ async def main() -> None:
         b_tree, b_tdir = Path(b_started["worktree"]), Path(b_started["task_dir"])
         run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=b_tree, state_dir=sdir, check=True)
-        run_cli(["spec", "start"], cwd=b_tree, state_dir=sdir, check=True)
-        run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "ok"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=b_tree, state_dir=sdir, check=True)
         (b_tdir / "plan.md").write_text(
-            "# Blocked Demo\n\nGate: small\n\n## Phases\n\n"
+            "# Blocked Demo\n\n## Phases\n\n"
             "### Phase 1: Module C\nTerritory: src/c.py\nWaits: none\n\n"
             "## Done\n\n1. Module C exists — you check\n",
             encoding="utf-8",
@@ -643,7 +642,10 @@ async def main() -> None:
         assert (b_tree / "src" / "c.py").is_file() and (b_tree / "shared.py").is_file()
         _, b_st_after = db.get_task(pref.id, "blocked-demo")
         assert "shared.py" in (b_st_after["plan"]["phases"][0].get("grants") or []), b_st_after["plan"]["phases"][0]
-        granted_attempts = [a for a in db.list_attempts(b_tref.pk) if a["subkey"] == "phase-1"]
+        # Manual-only plan (all Done cases marked `— you check`) MUST skip E2E verifier cleanly!
+        b_attempts = db.list_attempts(b_tref.pk)
+        assert not any(a["role"] == "verifier" for a in b_attempts), b_attempts
+        granted_attempts = [a for a in b_attempts if a["subkey"] == "phase-1"]
         assert len(granted_attempts) == 2 and granted_attempts[0]["session_id"] == granted_attempts[1]["session_id"], granted_attempts
 
         # Genuine product `question` blocker MUST pause and emit task.blocked!
@@ -653,11 +655,9 @@ async def main() -> None:
         q_tree, q_tdir = Path(q_started["worktree"]), Path(q_started["task_dir"])
         run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=q_tree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=q_tree, state_dir=sdir, check=True)
-        run_cli(["spec", "start"], cwd=q_tree, state_dir=sdir, check=True)
-        run_cli(["spec", "approve", "--none", "--reason", "internal", "--by", "Oleg", "--words", "ok"], cwd=q_tree, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=q_tree, state_dir=sdir, check=True)
         (q_tdir / "plan.md").write_text(
-            "# Question Demo\n\nGate: small\n\n## Phases\n\n"
+            "# Question Demo\n\n## Phases\n\n"
             "### Phase 1: Module Q\nTerritory: src/q.py\nWaits: none\n\n"
             "## Done\n\n1. Module Q exists — you check\n",
             encoding="utf-8",
@@ -795,6 +795,7 @@ async def main() -> None:
         dep_res = clone_worktree_deps(cow_src, cow_dst)
         assert dep_res["cloned"] == ["node_modules"] and dep_res["all_cloned"] is True and dep_res["lockfiles_match"] is True, dep_res
         assert (cow_dst / "node_modules" / "pkg" / "index.js").is_file()
+        stop_test_runtime(repo, sdir)
 
 asyncio.run(main())
 print("ok")

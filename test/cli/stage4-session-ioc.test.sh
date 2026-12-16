@@ -11,7 +11,7 @@ import re
 import subprocess
 import tempfile
 
-from v9_helpers import make_repo, run_cli
+from v9_helpers import make_repo, run_cli, stop_test_runtime
 from runweld.factory.config import load_effective_project_config, write_project_file
 from runweld.state import db
 
@@ -87,68 +87,48 @@ for raw in sys.stdin:
                 "report": "Checks and review passed cleanly.",
                 "predicted": "pass",
                 "decisions": [],
+                "changes": [{"behavior": "Added greeting module", "plan_ref": "Phase 1"}],
             }
             reply = "```json\n" + json.dumps(payload) + "\n```"
         elif "failed validation" in prompt:
-            # Repair turn for either invalid spec.md or cyclic plan.md!
-            if "spec check failed" in prompt:
-                (tdir / "spec.md").write_text(
-                    "# Greeting Spec\n\n## Why\nProvide a reusable greeting helper.\n\n## Spec\n"
-                    "+ greet#default\nAbout: Greeting\nReturn 'Hello, <name>!' by default.\n"
-                    "Why: Consistent user greeting.\nDone: greet('World') returns 'Hello, World!'.\n",
-                    encoding="utf-8",
-                )
-                payload = {
-                    "reply": "Fixed spec.md and validated format.",
-                    "stage_action": "ready",
-                    "questions": [],
-                    "settled": "Spec ready for approval",
-                }
-            elif "plan compile failed" in prompt:
-                (tdir / "plan.md").write_text(
-                    "# Greeting Plan\n\nGate: small\n\n## Phases\n\n"
-                    "### Phase 1: Greeting module\nTerritory: src/greet.py\nWaits: none\n\n"
-                    "## Done\n\n1. `greet('World')` returns `'Hello, World!'` — you check\n",
-                    encoding="utf-8",
-                )
-                (tdir / "summary.md").write_text("One phase creating src/greet.py.\n", encoding="utf-8")
-                payload = {
-                    "reply": "Fixed DAG cycle in plan.md and wrote summary.md.",
-                    "stage_action": "ready",
-                    "questions": [],
-                    "settled": "Plan compiled cleanly",
-                }
-            else:
-                payload = {"reply": "Repaired.", "stage_action": "continue", "questions": []}
-            reply = "```json\n" + json.dumps(payload) + "\n```"
-        elif "**Current stage:** `spec`" in prompt:
-            assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower()
-            assert "Default Hello" in prompt and "reject uppercase mode" in prompt, "spec stage must receive deterministic handoff.md!"
-            # Intentionally write an INVALID spec.md first (missing Why:) to exercise engine auto-repair!
+            # Repair turn for invalid spec.md or cyclic plan.md!
             (tdir / "spec.md").write_text(
-                "# Greeting Spec\n\n## Why\nProvide greeting.\n\n## Spec\n+ greet#default\nAbout: Greeting\nReturn Hello.\n",
+                "# Greeting Spec\n\n## Why\nProvide a reusable greeting helper.\n\n## Spec\n"
+                "+ greet#default\nAbout: Greeting\nReturn 'Hello, <name>!' by default.\n"
+                "Why: Consistent user greeting.\nDone: greet('World') returns 'Hello, World!'.\n",
                 encoding="utf-8",
             )
+            (tdir / "plan.md").write_text(
+                "# Greeting Plan\n\n## Phases\n\n"
+                "### Phase 1: Greeting module\nTerritory: src/greet.py\nWaits: none\n\n"
+                "## Done\n\n1. `greet('World')` returns `'Hello, World!'` — you check\n",
+                encoding="utf-8",
+            )
+            (tdir / "summary.md").write_text("One phase creating src/greet.py.\n", encoding="utf-8")
             payload = {
-                "reply": "Drafted spec.md.",
+                "reply": "Fixed spec.md and DAG cycle in plan.md and wrote summary.md.",
                 "stage_action": "ready",
                 "questions": [],
-                "settled": "Spec drafted",
+                "settled": "Spec and plan compiled cleanly",
             }
             reply = "```json\n" + json.dumps(payload) + "\n```"
         elif "**Current stage:** `plan`" in prompt:
             assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower()
             assert "Default Hello" in prompt and "reject uppercase mode" in prompt, "plan stage must receive deterministic handoff.md!"
-            # Intentionally write a CYCLIC plan.md first to exercise engine auto-repair!
+            # Intentionally write an INVALID spec.md + CYCLIC plan.md first to exercise engine auto-repair!
+            (tdir / "spec.md").write_text(
+                "# Greeting Spec\n\n## Why\nProvide greeting.\n\n## Spec\n+ greet#default\nAbout: Greeting\nReturn Hello.\n",
+                encoding="utf-8",
+            )
             (tdir / "plan.md").write_text(
-                "# Cyclic Plan\n\nGate: small\n\n## Phases\n\n"
+                "# Cyclic Plan\n\n## Phases\n\n"
                 "### Phase 1: A\nTerritory: src/a.py\nWaits: 2\n\n"
                 "### Phase 2: B\nTerritory: src/b.py\nWaits: 1\n\n"
                 "## Done\n\n1. Works — you check\n",
                 encoding="utf-8",
             )
             payload = {
-                "reply": "Drafted plan.md.",
+                "reply": "Drafted spec.md and plan.md.",
                 "stage_action": "ready",
                 "questions": [],
                 "settled": "Plan drafted",
@@ -257,12 +237,13 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
 
     factory_dir = tmp / "factory"
     repo = make_repo(tmp, "app")
-    cleanup.callback(run_cli, ["daemon", "stop"], cwd=repo, state_dir=sdir, check=True)
+    cleanup.callback(stop_test_runtime, repo, sdir)
     run_cli(
         [
             "factory", "init", "work", str(factory_dir),
-            "--primary-provider", "agy", "--primary-model", "gemini-3.8-pro",
-            "--secondary-provider", "opencode", "--secondary-model", "deepseek/v3",
+            "--provider", "opencode", "--model", "deepseek/v3",
+            "--planner-provider", "agy", "--planner-model", "gemini-3.8-pro",
+            "--judge-provider", "agy", "--judge-model", "gemini-3.8-pro",
         ],
         cwd=tmp, state_dir=sdir, check=True,
     )
@@ -320,41 +301,23 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     assert ap_clarify["handoff"] and ap_clarify["handoff"]["handoff_count"] == 2, ap_clarify
     assert not (tdir / ".agy-session-counter").exists(), "clarify approval handoff must remain deterministic"
 
-    # 4. Skip prototype (--no-auto to exercise explicit `runweld run` on spec below) -> advances to spec!
+    # 4. Skip prototype (--no-auto to exercise explicit `runweld run` on plan below) -> advances directly to plan!
     sk_proto = json.loads(
         run_cli(["skip", "full-ioc", "--reason", "Simple helper", "--no-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert sk_proto["ok"] and sk_proto["skipped_stage"] == "prototype" and sk_proto["stage"] == "spec", sk_proto
+    assert sk_proto["ok"] and sk_proto["skipped_stage"] == "prototype" and sk_proto["stage"] == "plan", sk_proto
 
-    # 5. Engine `spec` drafting via `runweld run` -> fake Agy writes invalid spec.md first -> engine auto-repairs -> spec-approval!
-    r_spec = json.loads(
-        run_cli(["run", "full-ioc", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert r_spec["ok"] and r_spec["outcome"] == "waiting_human" and r_spec["stage"] == "spec", r_spec
-    assert r_spec["checkpoint"] == "spec-approval", r_spec
-    assert "Why:" in (tdir / "spec.md").read_text(encoding="utf-8")
-    resumed_entries = (tdir / ".agy-resumed-log").read_text(encoding="utf-8").splitlines()
-    assert resumed_entries == ["new:agy-s-1", "resume:agy-s-1"], resumed_entries
-
-    # 6. Approve spec (--no-auto) -> deterministic auto-handoff #3 + resets session + advances to plan!
-    ap_spec = json.loads(
-        run_cli(["approve", "full-ioc", "--by", "Oleg", "--words", "spec ok", "--no-auto", "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert ap_spec["ok"] and ap_spec["approved_stage"] == "spec" and ap_spec["stage"] == "plan", ap_spec
-    assert ap_spec["handoff"] and ap_spec["handoff"]["handoff_count"] == 3, ap_spec
-    ho_after_spec = (tdir / "handoff.md").read_text(encoding="utf-8")
-    assert "Default Hello" in ho_after_spec and "reject uppercase mode" in ho_after_spec, ho_after_spec
-
-    # 7. Engine `plan` drafting via `runweld run` -> fake Agy writes cyclic plan.md first -> engine auto-repairs DAG -> plan-approval!
+    # 5. Engine unified `plan` drafting via `runweld run` -> fake Agy writes invalid spec + cyclic plan first -> engine auto-repairs -> plan-approval (Iron Gate #1)!
     r_plan = json.loads(
         run_cli(["run", "full-ioc", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
     assert r_plan["ok"] and r_plan["outcome"] == "waiting_human" and r_plan["stage"] == "plan", r_plan
     assert r_plan["checkpoint"] == "plan-approval" and r_plan.get("revision"), r_plan
     plan_rev = r_plan["revision"]
+    assert "Why:" in (tdir / "spec.md").read_text(encoding="utf-8")
     assert "Phase 1: Greeting module" in (tdir / "plan.md").read_text(encoding="utf-8")
     resumed_entries = (tdir / ".agy-resumed-log").read_text(encoding="utf-8").splitlines()
-    assert resumed_entries[-2:] == ["new:agy-s-2", "resume:agy-s-2"], resumed_entries
+    assert resumed_entries == ["new:agy-s-1", "resume:agy-s-1"], resumed_entries
 
     # 8. Approve plan (revision-bound!) -> drives Implementer (OpenCode) -> Reviewer (Codex RO) -> Judge (Agy RO) -> Lander (OpenCode) -> human-gate!
     ap_plan = json.loads(

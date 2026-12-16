@@ -1,34 +1,34 @@
 # Judge
 
-Stage 7 (`judge`) evaluates complete verification evidence from a fresh, strictly read-only **primary** context. The judge edits no files and never runs land commands directly.
+Stage 6 (`judge`) evaluates complete verification evidence from a fresh, strictly read-only `judge` executor context. The judge edits no files and never runs land commands directly.
 
 ## Inputs
 
 - The approved `<task>/spec.md` and `<task>/plan.md`.
 - Current HEAD check outcomes (`[checks].full` and `[checks].required`).
 - Completed review coverage and every open finding (`defect`, `convention`, `observation`, `unjudged`).
-- End-to-end verification outcomes and captures (for `normal` gate cycles).
+- End-to-end verification outcomes and captures (for every automated Done case).
 - Any human answer to a prior judge question (`runweld judge answer [TASK_ID] --text "..."`).
 
 ## Verdicts
 
 The judge issues exactly one verdict on the current cycle and HEAD:
 
-- **`pass`**: evidence is complete, every mandatory check passed, and every open item has a recorded disposition. Opens [landing](../../land/GUIDE.md).
+- **`pass`**: evidence is complete, every mandatory check passed, every open item has a recorded disposition, and no blocking unplanned behavior changes remain. Opens [landing](../../land/GUIDE.md).
 - **`round`**: requires another implementation round (`--note TEXT CAUSE`, repeatable), optionally combined with `--question "..."` (stored independently so it is preserved across the round).
 - **`question`**: pauses for a human product/design decision (`--question "..."`). After `runweld judge answer`, a fresh judge re-evaluates with the human's answer.
-- **`evidence-owed`**: sends the cycle back to Stage 6 (`review`) for fresh `reviewer` or `verify` evidence (`--owed reviewer|verify [--case N]`).
+- **`evidence-owed`**: sends the cycle back to Stage 5 (`review`) for fresh `reviewer` or `verify` evidence (`--owed reviewer|verify [--case N]`).
 
-The first substantive verdict records `--engine <provider>` and `--predicted pass|round`, writing `<task>/judge.md`.
+The first substantive verdict records `--engine <provider>` and `--predicted pass|round`, writing `<task>/judge.md`. Substantive verdicts may include `--changes-json` mapping each observable behavior change (`behavior`, `plan_ref`, optional `unplanned_ok` and `why`). Unmapped blocking changes (`plan_ref: null`, `unplanned_ok: false`) refuse `pass` in the CLI and mechanically downgrade an autonomous `pass` into a `round` with `off-plan` notes. Justified `unplanned_ok: true` adjustments and unplanned changes deferred by manual override are always surfaced in `<task>/guide.md`.
 
 ## CLI commands
 
 ```sh
 runweld judge brief [TASK_ID] [--note "..."]
 runweld judge answer [TASK_ID] --text "<human answer>"
-runweld judge verdict pass [TASK_ID] --report "..." [--engine <name> --predicted pass|round] [--decide ID let-through|round REASON]
-runweld judge verdict round [TASK_ID] --report "..." --note "text" <cause> [--question "..."]
-runweld judge verdict question [TASK_ID] --report "..." --question "..."
+runweld judge verdict pass [TASK_ID] --report "..." [--engine <name> --predicted pass|round] [--decide ID let-through|round REASON] [--changes-json '[...]']
+runweld judge verdict round [TASK_ID] --report "..." --note "text" <cause> [--question "..."] [--changes-json '[...]']
+runweld judge verdict question [TASK_ID] --report "..." --question "..." [--changes-json '[...]']
 runweld judge verdict evidence-owed [TASK_ID] --owed reviewer|verify [--case N] --report "..."
 ```
 

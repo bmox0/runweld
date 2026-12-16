@@ -47,11 +47,10 @@ class Decisions(unittest.TestCase):
         with mutate_state(self.ref) as state:
             state["stage"] = "review"
             state["alloc"]["setup_done"] = True
-            state["plan"]["gate_level"] = "small"
-            state["run"]["executors"]["secondary"] = {"provider": "codex", "model": "fixture"}
+            state["run"]["executors"]["default"] = {"provider": "codex", "model": "fixture"}
             state["run"]["checks"] = {"phase": [], "full": [], "required": []}
             state["review"]["cycles"] = [{
-                "id": 1, "round": None, "gate_level": "small", "head": self.head,
+                "id": 1, "round": None, "head": self.head,
                 "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
             }]
 

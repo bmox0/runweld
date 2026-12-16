@@ -14,7 +14,7 @@ from runweld import __version__
 from runweld.core.final_report import FINAL_REPORT_FILENAME
 from runweld.core.io import read_direct_bytes, sha256_json, sha256_text
 from runweld.core.models import TaskRef, state_dir
-from runweld.core.schema import NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
+from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
 from runweld.engine.next_router import _route_task
 from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
@@ -340,6 +340,15 @@ def _final_report_summary(task_dir: Path, meta: dict[str, Any] | None) -> dict[s
     }
 
 
+def _normalize_snapshot_verdict(verdict: dict[str, Any]) -> dict[str, Any]:
+    raw_changes = verdict.get("changes")
+    changes = [c for c in raw_changes if isinstance(c, dict)] if isinstance(raw_changes, list) else []
+    return {
+        **verdict,
+        "changes": changes,
+    }
+
+
 def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     task_dir = task_ref.task_dir
     st = load_ui_task(task_ref)
@@ -370,7 +379,8 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
 
     artifacts = {name.replace(".", "_"): _read_optional_text(task_dir / name) for name in DOCUMENTS}
 
-    verdicts = (st.get("judge") or {}).get("verdicts") or []
+    raw_verdicts = (st.get("judge") or {}).get("verdicts") or []
+    verdicts = [_normalize_snapshot_verdict(v) for v in raw_verdicts if isinstance(v, dict)]
     latest_verdict = verdicts[-1] if verdicts else None
     run = st.get("run") or {}
     try:
@@ -380,14 +390,15 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         pass
     executors = run.get("executors") or {}
     checks = run.get("checks") or {}
-    prototyper_exec = resolve_role_executor(run, "prototyper")
+    default_exec = executors.get(DEFAULT_EXECUTOR_KEY)
     resolved_roles = {role: resolve_role_executor(run, role) for role in NAMED_AGENT_ROLES}
-    resolved_roles.setdefault("prototyper", prototyper_exec)
 
     evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
     entries, capture_ids = index_evidence(task_ref, st)
     for item in entries.values():
-        evidence[item.descriptor["stage"]].append(item.descriptor)
+        stage_bucket = "plan" if item.descriptor["stage"] == "spec" else item.descriptor["stage"]
+        if stage_bucket in evidence:
+            evidence[stage_bucket].append(item.descriptor)
     cycles = [
         {
             **cycle,
@@ -407,9 +418,10 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     for index, event in enumerate(history):
         action = event.get("action") or ""
         origin = "rounds" if action.startswith("build.round.") else action.split(".", 1)[0]
-        for stage in dict.fromkeys((origin, event.get("stage"))):
-            if stage in stage_history:
-                stage_history[stage].append(index)
+        for raw_stage in dict.fromkeys((origin, event.get("stage"))):
+            mapped = "plan" if raw_stage == "spec" else raw_stage
+            if mapped in stage_history:
+                stage_history[mapped].append(index)
 
     attempts = db.list_attempts(task_ref.pk)
     totals = _compute_attempt_totals(attempts)
@@ -473,9 +485,8 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "port": (st.get("alloc") or {}).get("port"),
         "profile": run.get("profile"),
         "executors": {
-            "primary": _format_executor(executors.get("primary")),
-            "secondary": _format_executor(executors.get("secondary")),
-            "prototyper": _format_executor(prototyper_exec),
+            DEFAULT_EXECUTOR_KEY: _format_executor(default_exec) if isinstance(default_exec, dict) else "—",
+            **{role: _format_executor(resolved_roles[role]) for role in NAMED_AGENT_ROLES},
         },
         "executors_raw": executors,
         "roles": resolved_roles,
@@ -500,7 +511,6 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "plan": {
             "status": (st.get("plan") or {}).get("status"),
             "title": (st.get("plan") or {}).get("title"),
-            "gate_level": (st.get("plan") or {}).get("gate_level"),
             "revision": (st.get("plan") or {}).get("revision"),
             "review_revision": plan_review_rev,
             "phases": (st.get("plan") or {}).get("phases") or [],

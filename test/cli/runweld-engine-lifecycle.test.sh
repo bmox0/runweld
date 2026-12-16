@@ -88,14 +88,11 @@ if slow_marker and "# Implementer Brief" in prompt:
 
 if "# Handoff Synthesis" in prompt or "**Current stage:** `clarify`" in prompt or "**Current stage:** `prototype`" in prompt:
     raise RuntimeError(f"Removed/non-LLM prompt must not be invoked: {prompt[:200]}")
-elif "**Current stage:** `spec`" in prompt and tdir is not None:
-    assert "Use Hello <name>" in prompt and "Return empty string" in prompt, f"missing clarify Q&A in spec prompt: {prompt[:400]}"
-    (tdir / "spec.md").write_text("# Add greet helper\\n\\n## Why\\nGreet users.\\n\\n## Spec\\nnone\\n", encoding="utf-8")
-    emit({"reply": "No lasting product rules change.", "stage_action": "ready", "questions": [], "no_spec_changes": True, "settled": "Small utility helper"})
 elif "**Current stage:** `plan`" in prompt and tdir is not None:
     assert "Use Hello <name>" in prompt and "Return empty string" in prompt, f"missing clarify Q&A in plan prompt: {prompt[:400]}"
+    (tdir / "spec.md").write_text("# Add greet helper\\n\\n## Why\\nGreet users.\\n\\n## Spec\\nnone\\n", encoding="utf-8")
     (tdir / "plan.md").write_text(
-        "# Add greet helper\\n\\nGate: small\\n\\n## Phases\\n\\n"
+        "# Add greet helper\\n\\n## Phases\\n\\n"
         "### Phase 1: Greet helper\\nTerritory: src/greet.py\\nWaits: none\\n\\n"
         "## Done\\n\\n1. greet works — you check\\n",
         encoding="utf-8",
@@ -171,7 +168,14 @@ elif "# Verify Brief" in prompt and tdir is not None:
     })
 elif "# Judge Brief" in prompt:
     if "feat-cycle2" in prompt:
-        emit({"verdict": "pass", "report": "Cycle 2 incremental verification passed.", "predicted": "pass", "decisions": [], "notes": []})
+        emit({
+            "verdict": "pass",
+            "report": "Cycle 2 incremental verification passed.",
+            "predicted": "pass",
+            "decisions": [],
+            "changes": [{"behavior": "Updated greet helper per feedback round", "plan_ref": "Phase 1"}],
+            "notes": [],
+        })
     elif "Return empty string for blank name" not in prompt:
         emit({
             "verdict": "question",
@@ -182,7 +186,14 @@ elif "# Judge Brief" in prompt:
             "question": "Should greet('') return empty string?",
         })
     else:
-        emit({"verdict": "pass", "report": "Confirmed and verified.", "predicted": "pass", "decisions": [], "notes": []})
+        emit({
+            "verdict": "pass",
+            "report": "Confirmed and verified.",
+            "predicted": "pass",
+            "decisions": [],
+            "changes": [{"behavior": "Implemented greet helper per plan", "plan_ref": "Phase 1"}],
+            "notes": [],
+        })
 elif "# Land Brief" in prompt:
     if "feat-auto" in prompt:
         bm = re.search(r"base `([0-9a-f]+)`", prompt)
@@ -202,14 +213,14 @@ else:
             "init",
             "personal",
             str(fdir),
-            "--primary-provider",
+            "--provider",
             "codex",
-            "--primary-model",
-            "gpt-5",
-            "--secondary-provider",
-            "codex",
-            "--secondary-model",
+            "--model",
             "gpt-5-mini",
+            "--planner-model",
+            "gpt-5",
+            "--judge-model",
+            "gpt-5",
         ],
         cwd=tmp,
         state_dir=sdir,
@@ -386,21 +397,14 @@ else:
     assert run_proto["ok"] and run_proto["outcome"] == "waiting_human" and run_proto["stage"] == "prototype", run_proto
     assert db.list_attempts(tref_auto.pk) == [], "prototype must NOT spawn a nested LLM"
 
-    # Human skips prototype -> Engine AUTOMATICALLY drafts & checks spec and pauses at spec-approval!
+    # Human skips prototype -> Engine AUTOMATICALLY drafts optional spec + compiles plan and pauses at plan-approval (Iron Gate #1) with revision!
     sk_proto = json.loads(
         run_cli(["skip", "feat-auto", "--by", "Oleg", "--words", "no prototype", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
     )
-    assert sk_proto["ok"] and sk_proto["stage"] == "spec", sk_proto
-    assert sk_proto["run"] and sk_proto["run"]["state"] == "waiting" and sk_proto["run"]["checkpoint"] == "spec-approval", sk_proto
-
-    # Human approves spec -> Engine AUTOMATICALLY drafts & compiles plan and pauses at plan-approval with revision!
-    ap_spec = json.loads(
-        run_cli(["approve", "feat-auto", "--by", "Oleg", "--words", "spec ok", *rbins, "--json"], cwd=tree, state_dir=sdir, check=True).stdout
-    )
-    assert ap_spec["ok"] and ap_spec["stage"] == "plan", ap_spec
-    assert ap_spec["run"] and ap_spec["run"]["state"] == "waiting" and ap_spec["run"]["checkpoint"] == "plan-approval", ap_spec
-    plan_rev = ap_spec["run"]["revision"]
-    assert plan_rev, ap_spec
+    assert sk_proto["ok"] and sk_proto["stage"] == "plan", sk_proto
+    assert sk_proto["run"] and sk_proto["run"]["state"] == "waiting" and sk_proto["run"]["checkpoint"] == "plan-approval", sk_proto
+    plan_rev = sk_proto["run"]["revision"]
+    assert plan_rev, sk_proto
     nxt_plan = json.loads(run_cli(["next", "feat-auto", "--details", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
     assert nxt_plan["context"]["plan_revision"] == plan_rev, nxt_plan["context"]
 
@@ -492,10 +496,9 @@ else:
         td_path = Path(created["task_dir"])
         run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tw, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tw, state_dir=sdir, check=True)
-        run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tw, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=tw, state_dir=sdir, check=True)
         (td_path / "plan.md").write_text(
-            f"# {tid}\n\nGate: small\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/\nWaits: none\n\n## Done\n\n1. ok — you check\n",
+            f"# {tid}\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/\nWaits: none\n\n## Done\n\n1. ok — you check\n",
             encoding="utf-8",
         )
         (td_path / "summary.md").write_text("One phase.\n", encoding="utf-8")
@@ -753,10 +756,9 @@ else:
     tref_c2 = resolve_task_ref(task_id="feat-cycle2", cwd=tree_c2)
     run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_c2, state_dir=sdir, check=True)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_c2, state_dir=sdir, check=True)
-    run_cli(["spec", "approve", "--none", "--reason", "test", "--by", "Oleg", "--words", "ok"], cwd=tree_c2, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_c2, state_dir=sdir, check=True)
     (tdir_c2 / "plan.md").write_text(
-        "# Cycle 2 incremental check\n\nGate: normal\n\n## Phases\n\n"
+        "# Cycle 2 incremental check\n\n## Phases\n\n"
         "### Phase 1: Feature\nTerritory: src/, tests/\nWaits: none\n\n"
         "## Done\n\n1. Feature responds cleanly\n",
         encoding="utf-8",

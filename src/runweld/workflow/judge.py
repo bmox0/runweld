@@ -1,7 +1,8 @@
-"""Stage 7 domain logic (`judge`: fresh primary verdicts and hybrid land — Layer 2)."""
+"""Stage 6 domain logic (`judge`: fresh judge verdicts and hybrid land — Layer 2)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,12 @@ from runweld.core.schema import (
     require_single_line,
     resolve_role_executor,
     utc_now,
+)
+from runweld.core.structured import (
+    dedupe_judge_changes,
+    normalize_judge_changes,
+    unplanned_accepted_changes,
+    unplanned_blocking_changes,
 )
 from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge
@@ -121,7 +128,6 @@ def judge_brief(args: Any) -> WorkflowResult:
         worktree=str(tree),
         branch=st["branch"],
         head=cur_head,
-        gate_level=cycle["gate_level"],
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
@@ -130,9 +136,9 @@ def judge_brief(args: Any) -> WorkflowResult:
         items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
         output_instructions=(
             "## Verdict commands\n\n"
-            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round`\n'
-            f'- `runweld judge verdict round {tid} --report "..." --note "text" <cause> [--question "..."]`\n'
-            f'- `runweld judge verdict question {tid} --report "..." --question "..."`\n'
+            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round [--changes-json \'[...]\']`\n'
+            f'- `runweld judge verdict round {tid} --report "..." --note "text" <cause> [--question "..."] [--changes-json \'[...]\']`\n'
+            f'- `runweld judge verdict question {tid} --report "..." --question "..." [--changes-json \'[...]\']`\n'
             f'- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report "..."`'
         ),
         role_guide=load_role_guide("judge").strip(),
@@ -191,6 +197,36 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
     tdir = task_ref.task_dir
     report = require_nonempty(args.report, "--report")
 
+    changes: list[dict[str, Any]] = []
+    raw_changes_json = getattr(args, "changes_json", None) if kind != "evidence-owed" else None
+    if raw_changes_json is not None:
+        try:
+            parsed_changes = json.loads(raw_changes_json)
+        except json.JSONDecodeError as exc:
+            raise RunweldError(
+                "bad-changes",
+                f"--changes-json must be valid JSON: {exc.msg}",
+                "pass a JSON list of {behavior, plan_ref, unplanned_ok?, why?} objects",
+            ) from exc
+        if not isinstance(parsed_changes, list):
+            raise RunweldError(
+                "bad-changes",
+                "--changes-json must be a JSON list of behavior change objects",
+                "pass a JSON list of {behavior, plan_ref, unplanned_ok?, why?} objects",
+            )
+        change_errors: list[str] = []
+        changes = normalize_judge_changes(
+            parsed_changes,
+            required_nonempty=False,
+            errors=change_errors,
+        )
+        if change_errors:
+            raise RunweldError(
+                "bad-changes",
+                f"invalid --changes-json: {'; '.join(change_errors)}",
+                "fix the change objects in --changes-json",
+            )
+
     with mutate_state(task_ref) as st:
         require_stage(st, "review", "judge")
         tree = task_worktree_path(task_ref, st)
@@ -240,6 +276,20 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 "mandatory-check-failed",
                 f"cannot pass while mandatory check(s) failed: {', '.join(failed_req)}",
                 "fix the mandatory check failures and rerun checks",
+            )
+        if kind == "pass" and raw_changes_json is not None and not changes and not round_override:
+            raise RunweldError(
+                "bad-changes",
+                "invalid --changes-json: 'changes' must be a non-empty list when verdict is 'pass'",
+                "enumerate observable behavior changes in --changes-json or omit it for legacy manual pass",
+            )
+        blocking_changes = unplanned_blocking_changes(changes)
+        if kind == "pass" and blocking_changes and not round_override:
+            behaviors = "; ".join(c["behavior"] for c in blocking_changes)
+            raise RunweldError(
+                "unplanned-changes",
+                f"cannot pass with unmapped behavior change(s): {behaviors}",
+                "order a fix round or remove the unplanned change(s)",
             )
 
         substantive = [v for v in st["judge"]["verdicts"] if v["kind"] != "evidence-owed"]
@@ -317,6 +367,16 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                     st["notes"].append(note_obj)
                     added_notes.append(note_obj)
 
+        stored_changes = dedupe_judge_changes(changes)
+        if round_override:
+            prior_changes = round_override.get("changes") or []
+            if raw_changes_json is None:
+                stored_changes = dedupe_judge_changes(prior_changes)
+            else:
+                stored_changes = dedupe_judge_changes(
+                    [*stored_changes, *unplanned_accepted_changes(prior_changes)]
+                )
+
         verdict = {
             "cycle": cycle["id"],
             "head": cur_head,
@@ -325,6 +385,7 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
             "predicted": getattr(args, "predicted", None),
             "engine": getattr(args, "engine", None),
             "decisions": decisions,
+            "changes": stored_changes,
             "notes": [n["n"] for n in added_notes],
             "question": q_text,
             "stopped": stopped,
@@ -339,7 +400,13 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 if note["n"] in round_override.get("notes", []) and note["author"] == "judge" and note["status"] == "open":
                     note["status"] = "superseded"
                     deferred_notes.append(note["n"])
-            verdict["round_override"] = {"notes": deferred_notes, "items": open_items}
+            deferred_unplanned = dedupe_judge_changes(
+                [*unplanned_blocking_changes(round_override.get("changes")), *blocking_changes]
+            )
+            override_payload: dict[str, Any] = {"notes": deferred_notes, "items": open_items}
+            if deferred_unplanned:
+                override_payload["unplanned_changes"] = deferred_unplanned
+            verdict["round_override"] = override_payload
             st["build_blocker"] = None
             _write_notes_md(tdir, st)
         st["judge"]["verdicts"].append(verdict)
@@ -359,7 +426,7 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
 
 
 # ---------------------------------------------------------------------------
-# Stage 7b: Hybrid judge land {backup|record|verify|accept-diff|revert}
+# Stage 6b: Hybrid judge land {backup|record|verify|accept-diff|revert}
 # ---------------------------------------------------------------------------
 
 

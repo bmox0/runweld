@@ -14,6 +14,9 @@ JUDGE_VERDICTS = ("pass", "round", "question", "evidence-owed")
 JUDGE_DECISION_ACTIONS = ("let-through", "round")
 JUDGE_OWED_KINDS = ("reviewer", "verify")
 PLANNER_STAGE_ACTIONS = ("continue", "ready")
+PLANNER_ACTIONS = ("ask_human", "spawn_scouts", "spawn_prototyper", "ready_for_plan_gate")
+PROTOTYPER_KINDS = ("ui", "logic")
+MAX_SCOUTS_PER_BATCH = 3
 SCHEMA_KINDS = (
     "implementer_phase",
     "implementer_fix",
@@ -22,6 +25,8 @@ SCHEMA_KINDS = (
     "verifier",
     "judge",
     "lander",
+    "scout",
+    "prototyper",
     "planner_turn",
     "handoff",
 )
@@ -564,6 +569,115 @@ def validate_verifier(
     }
 
 
+def _has_plan_ref(change: dict[str, Any]) -> bool:
+    ref = change.get("plan_ref")
+    return isinstance(ref, str) and bool(ref.strip())
+
+
+def _judge_change_key(change: dict[str, Any]) -> tuple[str, str | None, bool, str | None]:
+    behavior = str(change.get("behavior") or "").strip()
+    ref_raw = change.get("plan_ref")
+    plan_ref = ref_raw.strip() if isinstance(ref_raw, str) and ref_raw.strip() else None
+    unplanned_ok = False if plan_ref is not None else (change.get("unplanned_ok") is True)
+    why_raw = change.get("why")
+    why = why_raw.strip() if isinstance(why_raw, str) and why_raw.strip() else None
+    return (behavior, plan_ref, unplanned_ok, why)
+
+
+def dedupe_judge_changes(changes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Return a shallow-copied list of change dicts deduplicated in order by normalized fields."""
+    if not changes:
+        return []
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str | None, bool, str | None]] = set()
+    for ch in changes:
+        if not isinstance(ch, dict):
+            continue
+        key = _judge_change_key(ch)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(dict(ch))
+    return deduped
+
+
+def normalize_judge_changes(
+    raw_changes: Any,
+    *,
+    required_nonempty: bool,
+    errors: list[str],
+) -> list[dict[str, Any]]:
+    """Validate and normalize judge behavioral `changes[]` entries (deduplicated in order)."""
+    if raw_changes is None:
+        if required_nonempty:
+            errors.append("'changes' is required and must be a non-empty list of behavior change objects")
+        return []
+    if not isinstance(raw_changes, list):
+        errors.append("'changes' must be a list of behavior change objects")
+        return []
+    if required_nonempty and not raw_changes:
+        errors.append("'changes' must be a non-empty list of behavior change objects")
+        return []
+
+    normalized: list[dict[str, Any]] = []
+    seen: set[tuple[str, str | None, bool, str | None]] = set()
+    for idx, item in enumerate(raw_changes):
+        if not isinstance(item, dict):
+            errors.append(f"changes[{idx}] must be an object")
+            continue
+        behavior = _check_nonempty_str(item.get("behavior"), f"changes[{idx}].behavior", errors)
+        plan_ref = _check_optional_str(item.get("plan_ref"), f"changes[{idx}].plan_ref", errors)
+
+        raw_unplanned_ok = item.get("unplanned_ok")
+        if raw_unplanned_ok is None:
+            unplanned_ok = False
+        elif isinstance(raw_unplanned_ok, bool):
+            unplanned_ok = raw_unplanned_ok
+        else:
+            errors.append(f"changes[{idx}].unplanned_ok must be a boolean (got {raw_unplanned_ok!r})")
+            unplanned_ok = False
+        if plan_ref is not None:
+            unplanned_ok = False
+
+        why = _check_optional_str(item.get("why"), f"changes[{idx}].why", errors)
+        if plan_ref is None and unplanned_ok and not why:
+            errors.append(f"changes[{idx}].why is required and must be non-empty when unplanned_ok is true")
+
+        entry = {
+            "behavior": behavior,
+            "plan_ref": plan_ref,
+            "unplanned_ok": unplanned_ok,
+            "why": why,
+        }
+        key = _judge_change_key(entry)
+        if key not in seen:
+            seen.add(key)
+            normalized.append(entry)
+    return normalized
+
+
+def unplanned_blocking_changes(changes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Return behavioral changes lacking a plan/spec reference and not marked unplanned_ok."""
+    if not changes:
+        return []
+    return [
+        c
+        for c in changes
+        if isinstance(c, dict) and not _has_plan_ref(c) and c.get("unplanned_ok") is not True
+    ]
+
+
+def unplanned_accepted_changes(changes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Return behavioral changes lacking a plan/spec reference and explicitly justified via unplanned_ok."""
+    if not changes:
+        return []
+    return [
+        c
+        for c in changes
+        if isinstance(c, dict) and not _has_plan_ref(c) and c.get("unplanned_ok") is True
+    ]
+
+
 def validate_judge(
     data: Any,
     *,
@@ -679,12 +793,23 @@ def validate_judge(
     if verdict == "question" and not question:
         errors.append("verdict 'question' requires a non-empty 'question' string")
 
+    changes = normalize_judge_changes(
+        data.get("changes"),
+        required_nonempty=(verdict == "pass"),
+        errors=errors,
+    )
+
+    if verdict == "pass":
+        normalized_notes = []
+        question = None
+
     _raise_if_errors(errors, raw_text)
     return {
         "verdict": verdict,
         "report": report,
         "predicted": predicted,
         "decisions": normalized_decisions,
+        "changes": changes,
         "notes": normalized_notes,
         "question": question,
     }
@@ -725,6 +850,83 @@ def validate_lander(
     }
 
 
+def _check_string_list(
+    value: Any,
+    field: str,
+    errors: list[str],
+    *,
+    required: bool = False,
+    single_line: bool = False,
+) -> list[str]:
+    if value is None:
+        if required:
+            errors.append(f"'{field}' is required and must be a list of non-empty strings")
+        return []
+    if not isinstance(value, list):
+        errors.append(f"'{field}' must be a list of non-empty strings")
+        return []
+    cleaned: list[str] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip() or "\0" in item:
+            errors.append(f"{field}[{idx}] must be a non-empty string")
+            continue
+        if single_line and ("\n" in item or "\r" in item):
+            errors.append(f"{field}[{idx}] must be a single-line string")
+            continue
+        cleaned.append(item.strip())
+    return cleaned
+
+
+def _normalize_scout_label(value: Any, field: str, errors: list[str]) -> str:
+    if not isinstance(value, str) or not value.strip() or "\0" in value or "\n" in value or "\r" in value:
+        errors.append(f"'{field}' must be a non-empty single-line string")
+        return ""
+    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+    slug = slug[:40].strip("-")
+    if not slug:
+        errors.append(f"'{field}' must contain alphanumeric characters that normalize to a slug ([a-z0-9-]+)")
+        return ""
+    return slug
+
+
+def validate_scout(data: Any, *, raw_text: str = "") -> dict[str, Any]:
+    """Validate and normalize read-only scout reconnaissance output."""
+    if not isinstance(data, dict):
+        raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
+
+    errors: list[str] = []
+    summary = _check_nonempty_str(data.get("summary"), "summary", errors)
+    findings = _check_string_list(data.get("findings"), "findings", errors, required=True)
+    files = _check_string_list(data.get("files"), "files", errors, required=False, single_line=True)
+    risks = _check_string_list(data.get("risks"), "risks", errors, required=False)
+
+    _raise_if_errors(errors, raw_text)
+    return {
+        "summary": summary,
+        "findings": findings,
+        "files": files,
+        "risks": risks,
+    }
+
+
+def validate_prototyper(data: Any, *, raw_text: str = "") -> dict[str, Any]:
+    """Validate and normalize throwaway prototyper output."""
+    if not isinstance(data, dict):
+        raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
+
+    errors: list[str] = []
+    summary = _check_nonempty_str(data.get("summary"), "summary", errors)
+    artifact = _check_nonempty_str(data.get("artifact"), "artifact", errors, single_line=True)
+    notes = _check_string_list(data.get("notes"), "notes", errors, required=False)
+
+    _raise_if_errors(errors, raw_text)
+    return {
+        "summary": summary,
+        "artifact": artifact,
+        "notes": notes,
+    }
+
+
 def validate_planner_turn(
     data: Any,
     *,
@@ -732,7 +934,7 @@ def validate_planner_turn(
     is_bug: bool = False,
     raw_text: str = "",
 ) -> dict[str, Any]:
-    """Validate and normalize an interactive planner turn response."""
+    """Validate and normalize a reactive planner turn response (backward-compatible with legacy payloads)."""
     _ = (stage, is_bug)
     if not isinstance(data, dict):
         raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
@@ -740,28 +942,141 @@ def validate_planner_turn(
     errors: list[str] = []
     reply = _check_nonempty_str(data.get("reply"), "reply", errors)
 
-    raw_action = data.get("stage_action")
-    if raw_action is None:
+    raw_stage_action = data.get("stage_action")
+    if raw_stage_action is None:
         stage_action = "continue"
-    elif isinstance(raw_action, str) and raw_action.strip() in PLANNER_STAGE_ACTIONS:
-        stage_action = raw_action.strip()
+    elif isinstance(raw_stage_action, str) and raw_stage_action.strip() in PLANNER_STAGE_ACTIONS:
+        stage_action = raw_stage_action.strip()
     else:
         errors.append(
-            f"'stage_action' must be one of {', '.join(PLANNER_STAGE_ACTIONS)} (got {raw_action!r})"
+            f"'stage_action' must be one of {', '.join(PLANNER_STAGE_ACTIONS)} (got {raw_stage_action!r})"
         )
         stage_action = "continue"
 
     raw_questions = data.get("questions")
     questions: list[str] = []
+    question_items: list[dict[str, Any]] = []
     if raw_questions is not None:
         if not isinstance(raw_questions, list):
-            errors.append("'questions' must be a list of non-empty strings")
+            errors.append("'questions' must be a list of non-empty strings or question objects")
         else:
             for idx, item in enumerate(raw_questions):
-                if not isinstance(item, str) or not item.strip() or "\0" in item:
-                    errors.append(f"questions[{idx}] must be a non-empty string")
+                if isinstance(item, str):
+                    if not item.strip() or "\0" in item:
+                        errors.append(f"questions[{idx}] must be a non-empty string")
+                        continue
+                    q_txt = item.strip()
+                    questions.append(q_txt)
+                    question_items.append({"question": q_txt, "context": None, "options": []})
+                elif isinstance(item, dict):
+                    q_txt = _check_nonempty_str(item.get("question"), f"questions[{idx}].question", errors)
+                    q_ctx = _check_optional_str(item.get("context"), f"questions[{idx}].context", errors)
+                    q_opts = _check_string_list(item.get("options"), f"questions[{idx}].options", errors, required=False)
+                    if q_txt:
+                        questions.append(q_txt)
+                        question_items.append({"question": q_txt, "context": q_ctx, "options": q_opts})
+                else:
+                    errors.append(f"questions[{idx}] must be a non-empty string or question object")
+
+    raw_scouts = data.get("scouts")
+    scouts: list[dict[str, str]] = []
+    if raw_scouts is not None:
+        if not isinstance(raw_scouts, list):
+            errors.append("'scouts' must be a list of {label, focus, prompt} objects")
+        else:
+            if len(raw_scouts) > MAX_SCOUTS_PER_BATCH:
+                errors.append(
+                    f"'scouts' may contain at most {MAX_SCOUTS_PER_BATCH} entries per batch (got {len(raw_scouts)})"
+                )
+            seen_labels: set[str] = set()
+            for idx, item in enumerate(raw_scouts):
+                if not isinstance(item, dict):
+                    errors.append(f"scouts[{idx}] must be an object")
                     continue
-                questions.append(item.strip())
+                label = _normalize_scout_label(item.get("label"), f"scouts[{idx}].label", errors)
+                if label:
+                    if label in seen_labels:
+                        errors.append(f"duplicate scout label {label!r} in 'scouts' batch")
+                    seen_labels.add(label)
+                focus = _check_nonempty_str(item.get("focus"), f"scouts[{idx}].focus", errors)
+                s_prompt = _check_nonempty_str(item.get("prompt"), f"scouts[{idx}].prompt", errors)
+                scouts.append({"label": label, "focus": focus, "prompt": s_prompt})
+
+    raw_proto = data.get("prototyper")
+    prototyper: dict[str, Any] | None = None
+    if raw_proto is not None:
+        if not isinstance(raw_proto, dict):
+            errors.append("'prototyper' must be an object with {brief, kind?, artifact_name?}")
+        else:
+            brief = _check_nonempty_str(raw_proto.get("brief"), "prototyper.brief", errors)
+            raw_kind = raw_proto.get("kind")
+            if raw_kind is None or raw_kind == "":
+                p_kind = "ui"
+            elif isinstance(raw_kind, str) and raw_kind.strip() in PROTOTYPER_KINDS:
+                p_kind = raw_kind.strip()
+            else:
+                errors.append(
+                    f"'prototyper.kind' must be one of {', '.join(PROTOTYPER_KINDS)} (got {raw_kind!r})"
+                )
+                p_kind = "ui"
+            artifact_name = _check_optional_str(
+                raw_proto.get("artifact_name"), "prototyper.artifact_name", errors, single_line=True
+            )
+            if artifact_name is not None:
+                if "/" in artifact_name or "\\" in artifact_name or ".." in artifact_name or artifact_name == ".":
+                    errors.append(
+                        f"'prototyper.artifact_name' must be a safe basename without '/' or '..' (got {artifact_name!r})"
+                    )
+            prototyper = {"brief": brief, "kind": p_kind, "artifact_name": artifact_name}
+
+    raw_action = data.get("action")
+    if raw_action is None:
+        if scouts and prototyper is not None:
+            errors.append("cannot specify both 'scouts' and 'prototyper' in the same planner turn")
+            action = "spawn_scouts"
+        elif scouts:
+            action = "spawn_scouts"
+        elif prototyper is not None:
+            action = "spawn_prototyper"
+        elif stage_action == "ready":
+            action = "ready_for_plan_gate"
+        else:
+            action = "ask_human"
+    elif isinstance(raw_action, str) and raw_action.strip() in PLANNER_ACTIONS:
+        action = raw_action.strip()
+    else:
+        errors.append(f"'action' must be one of {', '.join(PLANNER_ACTIONS)} (got {raw_action!r})")
+        action = "ask_human"
+
+    if action == "spawn_scouts":
+        if not scouts:
+            errors.append("action='spawn_scouts' requires a non-empty 'scouts' list")
+        if stage_action == "ready":
+            errors.append("cannot set action='spawn_scouts' with stage_action='ready'")
+        if prototyper is not None:
+            errors.append("cannot set 'prototyper' when action='spawn_scouts'")
+    elif action == "spawn_prototyper":
+        if prototyper is None:
+            errors.append("action='spawn_prototyper' requires a 'prototyper' object")
+        if stage_action == "ready":
+            errors.append("cannot set action='spawn_prototyper' with stage_action='ready'")
+        if scouts:
+            errors.append("cannot set 'scouts' when action='spawn_prototyper'")
+    elif action == "ready_for_plan_gate":
+        stage_action = "ready"
+        if questions:
+            errors.append("cannot set action='ready_for_plan_gate' while open questions remain")
+        if scouts:
+            errors.append("cannot set non-empty 'scouts' when action='ready_for_plan_gate'")
+        if prototyper is not None:
+            errors.append("cannot set 'prototyper' when action='ready_for_plan_gate'")
+    elif action == "ask_human":
+        if stage_action == "ready":
+            errors.append("cannot set action='ask_human' with stage_action='ready'")
+        if scouts:
+            errors.append("cannot set non-empty 'scouts' when action='ask_human'")
+        if prototyper is not None:
+            errors.append("cannot set 'prototyper' when action='ask_human'")
 
     settled = _check_optional_str(data.get("settled"), "settled", errors)
     artifact = _check_optional_str(data.get("artifact"), "artifact", errors)
@@ -776,14 +1091,18 @@ def validate_planner_turn(
         errors.append(f"'no_spec_changes' must be a boolean (got {raw_no_spec!r})")
         no_spec_changes = False
 
-    if stage_action == "ready" and questions:
+    if stage_action == "ready" and questions and action != "ready_for_plan_gate":
         errors.append("cannot set stage_action='ready' while open questions remain")
 
     _raise_if_errors(errors, raw_text)
     return {
         "reply": reply,
+        "action": action,
         "stage_action": stage_action,
         "questions": questions,
+        "question_items": question_items,
+        "scouts": scouts,
+        "prototyper": prototyper,
         "settled": settled,
         "artifact": artifact,
         "repro_command": repro_command,
@@ -978,6 +1297,14 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "decisions": [\n'
             '    {"id": "<open-item-id>", "action": "let-through | round", "reason": "<why>"}\n'
             "  ],\n"
+            '  "changes": [\n'
+            "    {\n"
+            '      "behavior": "<observable behavior change in the diff>",\n'
+            '      "plan_ref": "<exact plan.md or spec.md reference, or null if unplanned>",\n'
+            '      "unplanned_ok": false,\n'
+            '      "why": "<required when plan_ref is null and unplanned_ok is true, else null>"\n'
+            "    }\n"
+            "  ],\n"
             '  "notes": [\n'
             f'    {{"text": "<actionable fix instruction>", "cause": "{causes_str}"}}\n'
             "  ],\n"
@@ -986,6 +1313,9 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "```\n"
             f"{first_req}\n"
             f"{items_req}\n"
+            "- `changes` is REQUIRED and MUST be non-empty for `verdict=\"pass\"`: enumerate every observable behavior change in the diff and cite its exact `plan.md` / `spec.md` reference in `plan_ref`, or `null` if unplanned.\n"
+            "- Any unmapped change (`plan_ref: null`, `unplanned_ok: false`) mechanically converts `pass` into a `round`.\n"
+            "- Only set `unplanned_ok: true` (with a required non-empty `why`) for clearly benign, strictly necessary incidental adjustments; they are always surfaced to the human at `human-gate`.\n"
             "- `notes` MUST be non-empty when `verdict` is `\"round\"`.\n\n"
             "For `evidence-owed` (only when reviewer or verify evidence is genuinely missing/invalid):\n"
             "```json\n"
@@ -1020,52 +1350,86 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "- `commits_shaped` is an optional boolean (default `true`)."
         )
 
+    if kind == "scout":
+        return (
+            "```json\n"
+            "{\n"
+            '  "summary": "<concise summary of what was discovered>",\n'
+            '  "findings": ["<concrete factual finding with path:line reference>"],\n'
+            '  "files": ["path/to/inspected_file.py"],\n'
+            '  "risks": ["<edge case, coupling, or pitfall noticed>"]\n'
+            "}\n"
+            "```\n"
+            "- `summary` is REQUIRED and must be a non-empty string.\n"
+            "- `findings` is REQUIRED and must be a list of non-empty strings (use `[]` only if nothing matched and `summary` explains why).\n"
+            "- `files` and `risks` are optional lists of non-empty strings (use `[]` if none).\n"
+            "- **Read-only mode:** do NOT edit files or create commits."
+        )
+
+    if kind == "prototyper":
+        return (
+            "```json\n"
+            "{\n"
+            '  "summary": "<concise summary of the throwaway prototype created>",\n'
+            '  "artifact": "<filename or relative path inside the task artifacts directory>",\n'
+            '  "notes": ["<optional variant trade-off or interaction note>"]\n'
+            "}\n"
+            "```\n"
+            "- `summary` is REQUIRED and must be a non-empty string.\n"
+            "- `artifact` is REQUIRED and must be a single-line filename or relative path pointing to an existing file strictly inside the task artifacts directory.\n"
+            "- `notes` is an optional list of non-empty strings (`[]` if none).\n"
+            "- Do NOT modify tracked repository files or create Git commits."
+        )
+
     if kind == "planner_turn":
         stage = str(context.get("stage") or "clarify")
         is_bug = bool(context.get("is_bug", False))
         effective_stage = "clarify-bug" if (stage == "clarify-bug" or (stage == "clarify" and is_bug)) else stage
-        actions_str = " | ".join(PLANNER_STAGE_ACTIONS)
+        actions_str = " | ".join(PLANNER_ACTIONS)
+        stage_actions_str = " | ".join(PLANNER_STAGE_ACTIONS)
 
         if effective_stage == "clarify-bug":
             stage_notes = (
                 "- **Current stage (`clarify-bug`):** reproduce the bug cleanly and clarify scope.\n"
                 "- Set `artifact` to the relative or absolute path of the failing red-test or reproduction artifact once created.\n"
                 "- Set `repro_command` to the exact command that reproduces the bug.\n"
-                "- Set `stage_action` to `\"ready\"` only once the bug is reproduced, `questions` is `[]`, and you are ready to move on."
+                "- Use `\"action\": \"ready_for_plan_gate\"` (or `\"stage_action\": \"ready\"`) only once the bug is reproduced with both `repro_command` and an existing `artifact`, and `questions` is `[]`."
             )
         elif effective_stage == "clarify":
             stage_notes = (
-                "- **Current stage (`clarify`):** surface ambiguities in `questions` and summarize agreements in `settled`.\n"
-                "- Set `stage_action` to `\"ready\"` only once discovery is settled and `questions` is `[]`."
+                "- **Current stage (`clarify`):** gather codebase facts with `spawn_scouts` when needed, surface ambiguities in `questions` (`ask_human`), and summarize agreements in `settled`.\n"
+                "- Use `\"action\": \"ready_for_plan_gate\"` (or `\"stage_action\": \"ready\"`) only once discovery is settled and `questions` is `[]`."
             )
         elif effective_stage == "prototype":
             stage_notes = (
-                "- **Current stage (`prototype`):** build or refine the prototype artifact and report its path in `artifact`.\n"
-                "- Set `stage_action` to `\"ready\"` once the prototype artifact is ready and `questions` is `[]`."
-            )
-        elif effective_stage == "spec":
-            stage_notes = (
-                "- **Current stage (`spec`):** write `spec.md` directly on disk (or set `\"no_spec_changes\": true` if no product rules change).\n"
-                "- Validation runs automatically after your turn.\n"
-                "- Set `stage_action` to `\"ready\"` once `spec.md` is ready for human approval (or `no_spec_changes` is `true`) and `questions` is `[]`."
+                "- **Current stage (`prototype`):** request a throwaway preview via `spawn_prototyper` (or refine an existing artifact reported in `artifact`).\n"
+                "- Use `\"action\": \"ready_for_plan_gate\"` (or `\"stage_action\": \"ready\"`) once the prototype direction is settled and `questions` is `[]`."
             )
         elif effective_stage == "plan":
             stage_notes = (
-                "- **Current stage (`plan`):** write `plan.md` and `summary.md` directly on disk.\n"
-                "- Plan compilation runs automatically after your turn.\n"
-                "- Set `stage_action` to `\"ready\"` once `plan.md` and `summary.md` are written and `questions` is `[]`."
+                "- **Current stage (`plan`):** write `spec.md` (if lasting product rules change, or set `\"no_spec_changes\": true`), `plan.md`, and `summary.md` directly on disk.\n"
+                "- You may request `spawn_scouts` or `spawn_prototyper` if codebase facts or a throwaway preview are still needed.\n"
+                "- Spec validation and plan compilation run automatically after your turn.\n"
+                "- Set `\"action\": \"ready_for_plan_gate\"` (and `\"stage_action\": \"ready\"`) once `plan.md` and `summary.md` (and `spec.md` if rules change) are written and `questions` is `[]`."
             )
         else:
             stage_notes = (
-                f"- **Current stage (`{effective_stage}`):** guide the human clearly and set `stage_action` to `\"ready\"` only when no open `questions` remain."
+                f"- **Current stage (`{effective_stage}`):** guide the human clearly and set `action` to `\"ready_for_plan_gate\"` only when no open `questions` remain."
             )
 
         return (
             "```json\n"
             "{\n"
             '  "reply": "<Markdown message shown directly to the human>",\n'
-            f'  "stage_action": "{actions_str}",\n'
-            '  "questions": ["<open question remaining for the human>"],\n'
+            f'  "action": "{actions_str}",\n'
+            f'  "stage_action": "{stage_actions_str}",\n'
+            '  "questions": [\n'
+            '    {"question": "<open question for the human>", "context": "<optional concise proposal or background>", "options": ["<Option A>", "<Option B>"]}\n'
+            "  ],\n"
+            '  "scouts": [\n'
+            '    {"label": "<short-slug>", "focus": "<area to inspect>", "prompt": "<specific read-only investigation question>"}\n'
+            "  ],\n"
+            '  "prototyper": {"brief": "<throwaway prototype brief>", "kind": "ui | logic", "artifact_name": "preview.html"},\n'
             '  "settled": "<concise summary of settled decisions, or null>",\n'
             '  "artifact": "<path to prototype or bug red-test artifact, or null>",\n'
             '  "repro_command": "<command reproducing the bug, or null>",\n'
@@ -1073,8 +1437,9 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "}\n"
             "```\n"
             "- `reply` is REQUIRED and must be a non-empty Markdown string written for the human.\n"
-            "- `stage_action` must be `\"continue\"` (default) or `\"ready\"`. You MUST NOT set `\"stage_action\": \"ready\"` while `questions` is non-empty.\n"
-            "- `questions` is an optional list of non-empty strings (`[]` when none remain).\n"
+            "- `action` selects what happens next: `\"ask_human\"` (pause for human reply), `\"spawn_scouts\"` (run parallel read-only scouts listed in `scouts`), `\"spawn_prototyper\"` (run a throwaway prototyper described in `prototyper`), or `\"ready_for_plan_gate\"` (validate `spec.md` + `plan.md` + `summary.md` and pause at Iron Gate #1).\n"
+            "- `questions` entries may be either structured objects `{question, context?, options?}` or plain strings (`[]` when none remain). Omit `scouts` unless `action` is `\"spawn_scouts\"`, and omit `prototyper` unless `action` is `\"spawn_prototyper\"`.\n"
+            "- `stage_action` defaults to `\"continue\"` and must not be `\"ready\"` while `questions` is non-empty or while spawning scouts/prototyper.\n"
             "- `settled`, `artifact`, and `repro_command` are optional strings or `null`; `no_spec_changes` is an optional boolean (default `false`).\n"
             f"{stage_notes}\n"
             "- **Never self-approve** — wait for explicit human approval."
