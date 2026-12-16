@@ -132,7 +132,7 @@ def _private_request_stat(info: os.stat_result) -> bool:
 
 def _reserve(
     directory: Path, name: str, task_ref: TaskRef, attempt: dict[str, Any], req: RunRequest, host: dict[str, Any],
-    *, extra_payload: dict[str, Any] | None = None,
+    *, extra_payload: dict[str, Any] | None = None, parent: str | None = None,
 ) -> bool:
     if (
         attempt.get("recovered") or attempt.get("owner_pid") != os.getpid() or not attempt.get("owner_start_token")
@@ -165,7 +165,7 @@ def _reserve(
             and not (_NUMERIC_SETTING.search(key) and _NUMBER.fullmatch(value))
         )
     }
-    _write_json(directory / "reservation.json", {
+    reservation_record: dict[str, Any] = {
         "nonce": secrets.token_hex(16),
         "name": name,
         "cwd": str(req.cwd.resolve()),
@@ -174,9 +174,16 @@ def _reserve(
         "core_id": host["core_id"],
         "tab": f"tab-{herdr_terminal_name(task_ref)}",
         "provider": attempt["provider"],
+        "role": str(attempt.get("role") or ""),
+        "subkey": str(attempt.get("subkey") or ""),
+        "model": str(attempt.get("model") or req.model or ""),
+        "effort": str(attempt.get("effort") or req.effort or ""),
         "task_uid": task_ref.full_id,
         "attempt_id": attempt["id"],
-    })
+    }
+    if parent:
+        reservation_record["parent"] = parent
+    _write_json(directory / "reservation.json", reservation_record)
     req_payload: dict[str, Any] = {
         "request": request,
         "env": env,
@@ -195,14 +202,28 @@ def _matching_terminal(
     if terminal is None:
         return None
     labels = terminal.get("labels")
+    parent = reservation.get("parent")
+    if parent:
+        labels_ok = (
+            isinstance(labels, dict)
+            and terminal.get("parent") == parent
+            and labels.get(_LABEL) == reservation["nonce"]
+            and labels.get("runweld.tab") == reservation["tab"]
+            and labels.get("runweld.task") == reservation["task_uid"]
+            and not labels.get("herdr.space")
+        )
+    else:
+        labels_ok = (
+            isinstance(labels, dict)
+            and labels.get(_LABEL) == reservation["nonce"]
+            and labels.get("herdr.space") == HERDR_SPACE
+            and labels.get("herdr.tab") == reservation["tab"]
+        )
     if (
         terminal.get("name") != reservation["name"]
         or terminal.get("argv") != reservation["argv"]
         or terminal.get("cwd") != reservation["cwd"]
-        or not isinstance(labels, dict)
-        or labels.get(_LABEL) != reservation["nonce"]
-        or labels.get("herdr.space") != HERDR_SPACE
-        or labels.get("herdr.tab") != reservation["tab"]
+        or not labels_ok
         or not _TERMINAL_ADDRESS.fullmatch(terminal["address"])
     ):
         raise _worker_error(directory, f"terminal {address} does not match the reservation")
@@ -274,14 +295,46 @@ async def run_worker(
                 elif not (directory.exists() or directory.is_symlink()):
                     if req.cancel_event is not None and req.cancel_event.is_set():
                         return RunResult(ok=False, stopped=True, error="Stopped")
-                    launch = _reserve(directory, name, task_ref, attempt, req, status, extra_payload=extra_payload)
+                    parent_addr: str | None = None
+                    try:
+                        from runweld.engine.task_terminal import ensure_task_terminal
+
+                        parent_addr = await asyncio.to_thread(
+                            ensure_task_terminal,
+                            task_ref,
+                            hc_bin,
+                            core_id=status["core_id"],
+                            machine=status.get("core") or "",
+                            cwd=req.cwd,
+                            stage=str(attempt.get("stage") or ""),
+                            msg=f"Starting {attempt.get('subkey') or attempt.get('role') or 'worker'}",
+                            start_timeout=min(4.0, _START_SECONDS),
+                        )
+                    except (OSError, ValueError, TypeError, KeyError, RunweldError):
+                        parent_addr = None
+                    launch = _reserve(
+                        directory, name, task_ref, attempt, req, status,
+                        extra_payload=extra_payload, parent=parent_addr,
+                    )
         reservation = await _load_reservation(directory, task_ref, attempt, req)
         if launch:
-            args = [
-                "run", "--json", "--bg", "--no-parent", "--name", name, "--cwd", reservation["cwd"],
-                *herdr_labels(task_ref, herdr_terminal_name(task_ref), machine=status["core"]),
-                "--label", f"{_LABEL}={reservation['nonce']}", "--", *reservation["argv"],
-            ]
+            if reservation.get("parent"):
+                args = [
+                    "run", "--json", "--bg",
+                    "--parent", reservation["parent"],
+                    "--no-notify", "--outlive-parent",
+                    "--name", name, "--cwd", reservation["cwd"],
+                    "--label", f"{_LABEL}={reservation['nonce']}",
+                    "--label", f"runweld.task={reservation['task_uid']}",
+                    "--label", f"runweld.tab={reservation['tab']}",
+                    "--", *reservation["argv"],
+                ]
+            else:
+                args = [
+                    "run", "--json", "--bg", "--no-parent", "--name", name, "--cwd", reservation["cwd"],
+                    *herdr_labels(task_ref, herdr_terminal_name(task_ref), machine=status["core"]),
+                    "--label", f"{_LABEL}={reservation['nonce']}", "--", *reservation["argv"],
+                ]
             # A lost launch reply leaves the same reservation discoverable by name.
             await asyncio.to_thread(_launch_worker, task_ref, hc_bin, args)
         return await _watch_worker(directory, reservation, result_path, hc_bin, attempt, req, on_event, on_confirmed=on_confirmed)
@@ -590,10 +643,12 @@ def cleanup_applied_worker(task_ref: TaskRef, attempt_id: int) -> bool:
             result = _read_result(worker_result_path(task_ref, attempt_id), reservation)
             if not result or result.get("ok") is not True:
                 return False
+        parent = reservation.get("parent")
         if (
             reservation["name"] != worker_name(task_ref, attempt_id) or reservation["task_uid"] != task_ref.full_id
             or reservation["attempt_id"] != attempt_id or reservation["tab"] != f"tab-{herdr_terminal_name(task_ref)}"
             or reservation["provider"] != attempt["provider"]
+            or (parent is not None and (not isinstance(parent, str) or not _TERMINAL_ADDRESS.fullmatch(parent)))
             or any(not isinstance(reservation[key], str) or not reservation[key] for key in ("core_id", "nonce", "cwd"))
             or not isinstance(reservation["argv"], list) or not reservation["argv"]
             or not all(isinstance(arg, str) for arg in reservation["argv"])
@@ -648,12 +703,14 @@ def _confirmed_hc_terminal(
         ready = _read_json(directory / "ready.json")
         if not reservation or not ready:
             return None, False
+        parent = reservation.get("parent")
         if (
             reservation.get("name") != worker_name(task_ref, attempt_id)
             or reservation.get("task_uid") != task_ref.full_id
             or reservation.get("attempt_id") != attempt_id
             or reservation.get("tab") != f"tab-{herdr_terminal_name(task_ref)}"
             or reservation.get("provider") != attempt.get("provider")
+            or (parent is not None and (not isinstance(parent, str) or not _TERMINAL_ADDRESS.fullmatch(parent)))
             or any(not isinstance(reservation.get(k), str) or not reservation.get(k) for k in ("core_id", "nonce", "cwd"))
             or not isinstance(reservation.get("argv"), list)
             or not reservation.get("argv")
@@ -881,7 +938,27 @@ async def _run_provider(directory: Path) -> None:
             await asyncio.sleep(_POLL_SECONDS)
     if terminal is None or terminal["state"] != "live" or terminal["pid"] != pid:
         raise ValueError("worker process does not match the terminal")
-    print("Runweld worker started.", flush=True)
+
+    from runweld.engine.terminal_ui import WorkerStreamRenderer, format_worker_title, provider_app_name
+
+    role = str(reservation.get("role") or "")
+    subkey = str(reservation.get("subkey") or "")
+    model = str(reservation.get("model") or payload["request"].get("model") or "")
+    effort = str(reservation.get("effort") or payload["request"].get("effort") or "")
+    provider_name = str(reservation["provider"])
+    renderer = WorkerStreamRenderer(
+        title=format_worker_title(role, subkey, model, effort),
+        app=provider_app_name(provider_name),
+        role=role,
+        subkey=subkey,
+        provider=provider_name,
+        model=model,
+        effort=effort,
+        task_uid=str(reservation.get("task_uid") or ""),
+        cwd=str(reservation["cwd"]),
+    )
+    started_at = time.monotonic()
+    renderer.start()
 
     async def watch() -> None:
         while True:
@@ -892,13 +969,14 @@ async def _run_provider(directory: Path) -> None:
 
     def on_spawn(pid: int, pgid: int) -> None:
         _write_json(directory / "provider.json", {"pid": pid, "pgid": pgid, "token": process_start_token(pid)})
-        print("Provider process started.", flush=True)
+        renderer.provider_started()
 
     req = RunRequest(
         cwd=Path(reservation["cwd"]), cancel_event=cancel, on_spawn=on_spawn, **payload["request"],
     )
-    milestones = {"session": "Provider session ready.", "tool": "Provider is using tools.", "text": "Provider output received."}
     secret_values = payload["secrets"]
+    delta_hold = max(max((len(s) for s in secret_values), default=0) - 1, 6) if secret_values else 0
+    delta_buf: dict[str, str] = {}
     watcher = asyncio.create_task(watch())
     try:
         with (directory / "events.jsonl").open("x", encoding="utf-8", buffering=1) as log:
@@ -907,19 +985,48 @@ async def _run_provider(directory: Path) -> None:
                 "nonce": reservation["nonce"], "address": terminal["address"], "pid": pid, "token": process_start_token(pid),
             })
 
-            def on_event(ev: RunEvent) -> None:
-                data = asdict(ev)
+            def emit_redacted(data: dict[str, Any]) -> None:
                 for key in ("text", "detail", "tool_id", "data"):
                     data[key] = _redact(data[key], secret_values)
                 log.write(json.dumps(data) + "\n")
-                message = milestones.pop(ev.kind, None)
-                if message:
-                    print(message, flush=True)
+                renderer.handle_event(data)
 
-            result = (
-                RunResult(ok=False, stopped=True, error="Stopped") if cancel_path.exists() or cancel.is_set()
-                else await runner.run(req, on_event=on_event)
-            )
+            def flush_deltas(target_kind: str | None = None) -> None:
+                kinds = [target_kind] if target_kind is not None else list(delta_buf)
+                for kind in kinds:
+                    rem = delta_buf.pop(kind, "")
+                    if rem:
+                        emit_redacted(asdict(RunEvent(kind=kind, text=rem, delta=True)))
+
+            def on_event(ev: RunEvent) -> None:
+                if ev.delta and ev.kind in ("text", "thinking") and delta_hold > 0:
+                    for other_kind in list(delta_buf):
+                        if other_kind != ev.kind:
+                            flush_deltas(other_kind)
+                    combined = delta_buf.get(ev.kind, "") + ev.text
+                    if _contains_secret(combined, secret_values):
+                        delta_buf.pop(ev.kind, None)
+                        emit_redacted(asdict(RunEvent(kind=ev.kind, text="[redacted]", delta=True)))
+                        return
+                    if len(combined) <= delta_hold:
+                        delta_buf[ev.kind] = combined
+                        return
+                    safe_prefix = combined[:-delta_hold]
+                    delta_buf[ev.kind] = combined[-delta_hold:]
+                    data = asdict(ev)
+                    data["text"] = safe_prefix
+                    emit_redacted(data)
+                    return
+                flush_deltas()
+                emit_redacted(asdict(ev))
+
+            try:
+                result = (
+                    RunResult(ok=False, stopped=True, error="Stopped") if cancel_path.exists() or cancel.is_set()
+                    else await runner.run(req, on_event=on_event)
+                )
+            finally:
+                flush_deltas()
         output_head = ""
         with suppress(RunweldError, OSError):
             output_head = head_sha(req.cwd)
@@ -929,9 +1036,9 @@ async def _run_provider(directory: Path) -> None:
         if result.ok and sc_spec is not None:
             self_check = await _run_report_self_check(result.text, sc_spec, cwd=directory)
             if self_check.get("ok"):
-                print("Reporter self-check passed.", flush=True)
+                renderer.handle_event({"kind": "status", "text": "Reporter self-check passed."})
             else:
-                print("Reporter self-check found validation issues.", flush=True)
+                renderer.handle_event({"kind": "status", "text": "Reporter self-check found validation issues."})
         raw = asdict(result)
         if _contains_secret(result.error, secret_values):
             raw["error"] = "Provider error contained a configured credential"
@@ -944,7 +1051,13 @@ async def _run_provider(directory: Path) -> None:
             result_record["self_check"] = self_check
         _write_json(directory / "result.json", result_record)
         outcome = "completed" if raw["ok"] else ("stopped" if result.stopped else "failed")
-        print(f"Runweld worker {outcome}. Result saved.", flush=True)
+        safe_detail = "" if outcome == "completed" else str(_redact(raw.get("error") or "", secret_values))
+        renderer.finish(
+            outcome,
+            usage=raw.get("usage"),
+            duration_s=time.monotonic() - started_at,
+            detail=safe_detail,
+        )
     finally:
         watcher.cancel()
 

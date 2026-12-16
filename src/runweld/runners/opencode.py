@@ -90,6 +90,25 @@ def parse_opencode_models_output(text: str) -> list[dict[str, Any]]:
     return models
 
 
+def _describe_opencode_tool(tname: str, state: dict[str, Any]) -> str:
+    """Format an OpenCode tool_use event with meaningful command/path/query detail."""
+    name = (tname or "tool").strip() or "tool"
+    inp = state.get("input") if isinstance(state, dict) else None
+    if not isinstance(inp, dict):
+        inp = {}
+    cmd = inp.get("command")
+    if isinstance(cmd, str) and cmd.strip():
+        return f"{name}: {cmd.strip().splitlines()[0][:140]}"
+    for key in ("filePath", "path", "file_path", "pattern", "query", "url", "description"):
+        val = inp.get(key)
+        if isinstance(val, str) and val.strip():
+            return f"{name}: {val.strip().splitlines()[0][:140]}"
+    title = state.get("title") if isinstance(state, dict) else None
+    if isinstance(title, str) and title.strip():
+        return f"{name}: {title.strip().splitlines()[0][:140]}"
+    return name
+
+
 class OpencodeRunner(BaseRunner):
     name = "opencode"
     binary = "opencode"
@@ -285,7 +304,7 @@ class OpencodeRunner(BaseRunner):
                     tname = str(part.get("tool") or "tool")
                     tid = str(part.get("callID") or part.get("id") or "")
                     st = part.get("state") if isinstance(part.get("state"), dict) else {}
-                    emit(RunEvent(kind="tool", tool_id=tid, text=tname))
+                    emit(RunEvent(kind="tool", tool_id=tid, text=_describe_opencode_tool(tname, st)))
                     status = str(st.get("status") or "")
                     if status in ("completed", "error"):
                         out = str(st.get("error") if status == "error" else st.get("output") or "")

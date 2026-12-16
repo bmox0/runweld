@@ -58,7 +58,7 @@ class CleanupTests(unittest.TestCase):
         state = initial_task_state(
             task_id=name, folder=name, goal="Exercise worker cleanup", bug=False, branch="main",
             base="1" * 40, worktree=str(tree),
-            run_config={"executors": {"primary": executor, "secondary": executor}, "finish": {"how": "ff-only"}},
+            run_config={"executors": {"default": executor}, "finish": {"how": "ff-only"}},
         )
         return db.insert_task(
             self.project, task_id=name, folder=name, task_dir=self.root / name,

@@ -131,8 +131,15 @@ async def saved_result_survives_reattachment(tmp):
     evidence = (path.parent / "events.jsonl").read_text()
     assert "fixture-secret-value" not in evidence and "[redacted]" in evidence, evidence
     assert not (path.parent / ".request.json").exists()
-    terminal_data = (Path(os.environ["RUNWELD_STATE_DIR"]) / "fake-hc" / "t1.json").read_text()
-    assert all(secret not in terminal_data for secret in ("fixture-secret-value", "private prompt"))
+    hc_dir = Path(os.environ["RUNWELD_STATE_DIR"]) / "fake-hc"
+    term_files = sorted(hc_dir.glob("t*.json"))
+    assert term_files
+    for term_file in term_files:
+        terminal_data = term_file.read_text()
+        assert all(secret not in terminal_data for secret in ("fixture-secret-value", "private prompt"))
+    for out_file in sorted(hc_dir.glob("t*.out")):
+        out_data = out_file.read_text()
+        assert all(secret not in out_data for secret in ("fixture-secret-value", "private prompt"))
     assert raw["output_head"] == git_run(["rev-parse", "HEAD"], cwd=task.worktree), raw
     assert raw["session_id"] == "worker-session" and raw["usage"]["cached_tokens"] == 3
     assert await run_worker(task, attempt, req, None) == result
@@ -447,10 +454,18 @@ async def cleanup_waits_for_a_committed_application_and_verified_exit(tmp):
     finally:
         os.environ.pop("RUNWELD_TEST_HC_EXIT_DELAY")
     assert result.ok, result
-    terminal_path = Path(os.environ["RUNWELD_STATE_DIR"]) / "fake-hc" / "t1.json"
+    hc_dir = Path(os.environ["RUNWELD_STATE_DIR"]) / "fake-hc"
+    ready_data = json.loads(worker.worker_result_path(task, attempt["id"]).with_name("ready.json").read_text())
+    terminal_path = hc_dir / f"{ready_data['address']}.json"
     terminal = json.loads(terminal_path.read_text())
-    assert terminal["labels"]["herdr.space"] == "runweld"
-    assert terminal["labels"]["herdr.tab"] == f"tab-{worker.herdr_terminal_name(task)}"
+    parent_addr = terminal.get("parent")
+    assert parent_addr, terminal
+    root_terminal = json.loads((hc_dir / f"{parent_addr}.json").read_text())
+    assert root_terminal["labels"]["herdr.space"] == "runweld"
+    assert root_terminal["labels"]["herdr.tab"] == f"tab-{worker.herdr_terminal_name(task)}"
+    assert "herdr.space" not in terminal["labels"]
+    assert terminal["labels"]["runweld.tab"] == f"tab-{worker.herdr_terminal_name(task)}"
+    assert terminal["labels"]["runweld.task"] == task.full_id
     assert not worker.cleanup_applied_worker(task, attempt["id"]) and terminal_path.exists()
     db.finish_attempt(attempt["id"])
     prepare_applied_column()
@@ -668,18 +683,24 @@ async def hc_autostart_blocked_when_unresolved_running_worker_exists(tmp):
     project = db.register_project("work", "demo", repo)
     task_dir = tmp / "task-guard"
     task_dir.mkdir(parents=True, exist_ok=True)
-    spec_text = "# Spec\n\n## Why\nTest.\n"
+    spec_text = "# Spec\n\n## Why\nTest.\n\n## Spec\nnone\n"
     (task_dir / "spec.md").write_text(spec_text, encoding="utf-8")
+    plan_text = "# Guard Plan\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Works — you check\n"
+    (task_dir / "plan.md").write_text(plan_text, encoding="utf-8")
+    (task_dir / "summary.md").write_text("One phase plan ready for approval.\n", encoding="utf-8")
     head = git_run(["rev-parse", "HEAD"], cwd=repo)
     executor = {"provider": "codex", "model": "fixture"}
     state = initial_task_state(
         task_id="guard-task", folder="guard-task", goal="Verify autostart guard", bug=False,
         branch="main", base=head, worktree=str(repo),
-        run_config={"executors": {"primary": executor, "secondary": executor}, "finish": {"how": "ff-only"}},
+        run_config={"executors": {"default": executor}, "finish": {"how": "ff-only"}},
     )
-    state["stage"] = "spec"
+    state["stage"] = "plan"
     state["spec"]["status"] = "checked"
+    state["spec"]["none"] = True
     state["spec"]["checked_digest"] = sha256_text(spec_text)
+    state["plan"]["status"] = "compiled"
+    state["plan"]["compiled_digest"] = sha256_text(plan_text)
     task = db.insert_task(project, task_id="guard-task", folder="guard-task", task_dir=task_dir, worktree=repo, state=state)
 
     state_file = tmp / "hc-guard-state.json"
@@ -720,8 +741,8 @@ sys.exit(2)
     try:
         # Insert an unresolved running hc worker reservation
         attempt = db.insert_attempt(
-            task.pk, stage="spec", role="planner", subkey="spec-draft", provider="codex", status="running",
-            assignment={"version": 11, "schema": "planner_turn", "scope": "s", "subkey": "spec-draft", "before_head": head},
+            task.pk, stage="plan", role="planner", subkey="plan-draft", provider="codex", status="running",
+            assignment={"version": 11, "schema": "planner_turn", "scope": "s", "subkey": "plan-draft", "before_head": head},
         )
         assert has_unresolved_hc_worker(task) is True
 

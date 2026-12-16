@@ -358,6 +358,7 @@ async def _drive_final_report_async(
     *,
     runner_bins: dict[str, str] | None = None,
     hc_bin: str | None = None,
+    outcome_state: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     st = load_state(task_ref)
     if st.get("status") not in _CLOSED_STATUSES:
@@ -564,6 +565,8 @@ async def _drive_final_report_async(
                             assignment=assignment,
                         )
                 except DaemonPaused:
+                    if outcome_state is not None:
+                        outcome_state["paused"] = True
                     return None
             else:
                 attempt = db.insert_attempt(
@@ -608,6 +611,28 @@ async def _drive_final_report_async(
                 log_handle.flush()
 
         from runweld.engine.supervisor import DaemonPaused, defer_unstarted_dispatch
+        from runweld.engine.task_terminal import append_task_timeline
+        from runweld.engine.terminal_ui import format_worker_title
+        from runweld.engine.worker import cleanup_applied_worker
+
+        reporter_title = format_worker_title(
+            "reporter", subkey, str(attempt.get("model") or model), str(attempt.get("effort") or effort),
+        )
+        append_task_timeline(
+            task_ref,
+            {
+                "kind": "worker.started",
+                "attempt_id": int(attempt["id"]),
+                "stage": "finish",
+                "role": "reporter",
+                "subkey": subkey,
+                "provider": runner.name,
+                "model": str(attempt.get("model") or model),
+                "effort": str(attempt.get("effort") or effort),
+                "title": reporter_title,
+                "msg": f"Running {reporter_title}",
+            },
+        )
 
         try:
             res: RunResult = await run_worker(
@@ -620,6 +645,8 @@ async def _drive_final_report_async(
             )
         except DaemonPaused:
             defer_unstarted_dispatch(int(attempt["id"]))
+            if outcome_state is not None:
+                outcome_state["paused"] = True
             return None
         except RunweldError as exc:
             db.finish_attempt(
@@ -627,6 +654,19 @@ async def _drive_final_report_async(
                 status="failed",
                 error=str(exc.message),
                 recover_stopped=recover_stopped,
+            )
+            append_task_timeline(
+                task_ref,
+                {
+                    "kind": "worker.finished",
+                    "attempt_id": int(attempt["id"]),
+                    "stage": "finish",
+                    "role": "reporter",
+                    "subkey": subkey,
+                    "status": "failed",
+                    "error": str(exc.message),
+                    "msg": f"{subkey} failed",
+                },
             )
             return _fail_report(
                 task_ref,
@@ -648,6 +688,19 @@ async def _drive_final_report_async(
                 cached_tokens=res.usage.cached_tokens,
                 error=res.error or f"reporter {final_att_status}",
                 recover_stopped=recover_stopped,
+            )
+            append_task_timeline(
+                task_ref,
+                {
+                    "kind": "worker.finished",
+                    "attempt_id": int(attempt["id"]),
+                    "stage": "finish",
+                    "role": "reporter",
+                    "subkey": subkey,
+                    "status": final_att_status,
+                    "error": res.error or f"reporter {final_att_status}",
+                    "msg": f"{subkey} {final_att_status}",
+                },
             )
             return _fail_report(
                 task_ref,
@@ -686,6 +739,19 @@ async def _drive_final_report_async(
                 result_json={"text": res.text, "repair_errors": val_errors},
                 recover_stopped=recover_stopped,
             )
+            append_task_timeline(
+                task_ref,
+                {
+                    "kind": "worker.finished",
+                    "attempt_id": int(attempt["id"]),
+                    "stage": "finish",
+                    "role": "reporter",
+                    "subkey": subkey,
+                    "status": "failed",
+                    "error": err_summary,
+                    "msg": f"{subkey} failed",
+                },
+            )
             if turn < _MAX_REPAIR_TURNS:
                 repair_errors = val_errors
                 previous_text = res.text
@@ -711,7 +777,20 @@ async def _drive_final_report_async(
             result_head=generation_id,
             recover_stopped=recover_stopped,
         )
-        return _publish_validated_result(
+        append_task_timeline(
+            task_ref,
+            {
+                "kind": "worker.finished",
+                "attempt_id": int(attempt["id"]),
+                "stage": "finish",
+                "role": "reporter",
+                "subkey": subkey,
+                "status": "done",
+                "summary": "Validated final report narrative",
+                "msg": f"{subkey} done",
+            },
+        )
+        published = _publish_validated_result(
             task_ref,
             generation_id,
             int(attempt["id"]),
@@ -719,6 +798,9 @@ async def _drive_final_report_async(
             candidates=candidates,
             forbidden_roots=forbidden_roots,
         )
+        with suppress(Exception):
+            cleanup_applied_worker(task_ref, int(attempt["id"]))
+        return published
 
     return None
 
@@ -733,13 +815,48 @@ def drive_final_report(
     """Synchronous entry point for one report generation driver process."""
     try:
         with _report_lock(task_ref):
-            return asyncio.run(
-                _drive_final_report_async(
-                    task_ref,
-                    generation_id,
-                    runner_bins=runner_bins,
-                    hc_bin=hc_bin,
+            outcome_state: dict[str, Any] = {"paused": False}
+            res: dict[str, Any] | None = None
+            err_msg = ""
+            try:
+                res = asyncio.run(
+                    _drive_final_report_async(
+                        task_ref,
+                        generation_id,
+                        runner_bins=runner_bins,
+                        hc_bin=hc_bin,
+                        outcome_state=outcome_state,
+                    )
                 )
-            )
+                return res
+            except Exception as exc:
+                err_msg = str(exc) or type(exc).__name__
+                raise
+            finally:
+                if not outcome_state.get("paused"):
+                    with suppress(Exception):
+                        from runweld.engine.task_terminal import close_task_terminal
+
+                        if err_msg:
+                            close_task_terminal(
+                                task_ref,
+                                hc_bin=hc_bin,
+                                final_state="error",
+                                final_msg=err_msg,
+                            )
+                        elif isinstance(res, dict) and res.get("status") == "ready":
+                            close_task_terminal(
+                                task_ref,
+                                hc_bin=hc_bin,
+                                final_state="done",
+                                final_msg="Final report complete",
+                            )
+                        elif isinstance(res, dict) and res.get("status") == "failed":
+                            close_task_terminal(
+                                task_ref,
+                                hc_bin=hc_bin,
+                                final_state="error",
+                                final_msg=str(res.get("error") or "Final report failed"),
+                            )
     except BlockingIOError:
         return None

@@ -1,0 +1,830 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
+import asyncio
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+
+from runweld.engine import task_terminal, terminal_ui, worker
+from runweld.engine.herdr import HERDR_SPACE, hc_get_terminal, herdr_terminal_name
+from runweld.engine.runner import TaskOrchestrator
+from runweld.engine.task_terminal import (
+    append_task_timeline,
+    close_task_terminal,
+    ensure_task_terminal,
+    task_terminal_meta_path,
+    task_terminal_name,
+    task_timeline_path,
+)
+from runweld.engine.terminal_ui import (
+    WorkerStreamRenderer,
+    encode_osc0_title,
+    encode_osc7501,
+    format_worker_title,
+    provider_app_name,
+)
+from runweld.factory.config import write_local_secrets
+from runweld.runners import RunRequest
+from runweld.runners.opencode import OpencodeRunner, _describe_opencode_tool
+from runweld.state import db
+from runweld.state.schema import initial_task_state
+
+
+def _parse_osc7501_all(raw: str) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for m in re.finditer(r"\x1b\]7501;([^\x07\x1b]*)\x1b\\", raw):
+        payload = m.group(1)
+        assert ";" not in payload, f"OSC 7501 MUST NOT use ';' separator: {payload!r}"
+        pairs = dict(item.split("=", 1) for item in payload.split(":"))
+        decoded = dict(pairs)
+        for key in ("title", "msg"):
+            if key in pairs:
+                decoded[key] = base64.b64decode(pairs[key].encode("ascii"), validate=True).decode("utf-8")
+        out.append(decoded)
+    return out
+
+
+class TerminalUiTests(unittest.TestCase):
+    def test_encode_osc7501_wire_format_and_sanitization(self):
+        seq = encode_osc7501(
+            "working",
+            app="codex",
+            title="gpt-5.4 (high) · Phase 3",
+            msg="shell: scripts/test",
+            progress=42,
+            record_id="rec:1\x1b[31m",
+        )
+        self.assertTrue(seq.startswith("\x1b]7501;"))
+        self.assertTrue(seq.endswith("\x1b\\"))
+        payload = seq[len("\x1b]7501;") : -len("\x1b\\")]
+        self.assertNotIn(";", payload)
+        parts = dict(item.split("=", 1) for item in payload.split(":"))
+        self.assertEqual(parts["id"], "rec1")
+        self.assertEqual(parts["state"], "working")
+        self.assertEqual(parts["app"], "codex")
+        self.assertEqual(parts["progress"], "42")
+        self.assertNotIn("kind", parts)
+        self.assertEqual(
+            base64.b64decode(parts["title"].encode("ascii"), validate=True).decode("utf-8"),
+            "gpt-5.4 (high) · Phase 3",
+        )
+        self.assertEqual(
+            base64.b64decode(parts["msg"].encode("ascii"), validate=True).decode("utf-8"),
+            "shell: scripts/test",
+        )
+
+        # kind is emitted ONLY when state == "blocked"
+        non_blocked = _parse_osc7501_all(encode_osc7501("working", kind="question", app="runweld"))[0]
+        self.assertNotIn("kind", non_blocked)
+        blocked = _parse_osc7501_all(encode_osc7501("blocked", kind="question", app="runweld", msg="Need input"))[0]
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertEqual(blocked["kind"], "question")
+        self.assertEqual(blocked["msg"], "Need input")
+
+        # Progress clamping + control char / newline sanitization + length caps
+        clamped_hi = _parse_osc7501_all(encode_osc7501("working", progress=150))[0]
+        clamped_lo = _parse_osc7501_all(encode_osc7501("working", progress=-5))[0]
+        self.assertEqual(clamped_hi["progress"], "100")
+        self.assertEqual(clamped_lo["progress"], "0")
+
+        dirty = _parse_osc7501_all(
+            encode_osc7501(
+                "working",
+                app="codex:bad\x1b\x07\n",
+                title="line1\nline2\x07\x1b[32m" + "x" * 120,
+                msg="msg1\r\nmsg2\x00\x1b[0m" + "y" * 200,
+            )
+        )[0]
+        self.assertEqual(dirty["app"], "codexbad")
+        self.assertNotIn("\n", dirty["title"])
+        self.assertNotIn("\x07", dirty["title"])
+        self.assertLessEqual(len(dirty["title"]), 80)
+        self.assertNotIn("\n", dirty["msg"])
+        self.assertNotIn("\x00", dirty["msg"])
+        self.assertLessEqual(len(dirty["msg"]), 140)
+
+        with self.assertRaises(ValueError):
+            encode_osc7501("bogus-state")
+
+        osc0 = encode_osc0_title("my\x07tab\n\x1b[31mtitle")
+        self.assertEqual(osc0, "\x1b]0;my tab title\x07")
+
+    def test_provider_app_and_worker_title_formatting(self):
+        self.assertEqual(provider_app_name("agy"), "antigravity")
+        self.assertEqual(provider_app_name("antigravity"), "antigravity")
+        self.assertEqual(provider_app_name("codex"), "codex")
+        self.assertEqual(provider_app_name("openai"), "codex")
+        self.assertEqual(provider_app_name("opencode"), "opencode")
+        self.assertEqual(provider_app_name("claude"), "claude")
+        self.assertEqual(provider_app_name("shell"), "runweld")
+        self.assertEqual(provider_app_name("Custom:Provider"), "customprovider")
+
+        self.assertEqual(format_worker_title("implementer", "phase-3", "gpt-5.4", "high"), "gpt-5.4 (high) · Phase 3")
+        self.assertEqual(
+            format_worker_title("implementer", "phase-2-repair-1", "gpt-5.4", "high"),
+            "gpt-5.4 (high) · Phase 2 (repair 1)",
+        )
+        self.assertEqual(format_worker_title("implementer", "round-2", "gpt-5.4", ""), "gpt-5.4 · Round 2")
+        self.assertEqual(format_worker_title("implementer", "fix-c1-2", "gpt-5.4", "medium"), "gpt-5.4 (medium) · Fix 1.2")
+        self.assertEqual(
+            format_worker_title("reviewer", "review-cycle-1-initial", "gemini-4-neon", "high"),
+            "gemini-4-neon (high) · Reviewer · C1",
+        )
+        self.assertEqual(
+            format_worker_title("verifier", "verify-cycle-2", "gpt-5.4", "medium"),
+            "gpt-5.4 (medium) · Verifier · C2",
+        )
+        self.assertEqual(
+            format_worker_title("verifier", "verify-c3", "gpt-5.4", ""),
+            "gpt-5.4 · Verifier · C3",
+        )
+        self.assertEqual(
+            format_worker_title("judge", "judge-cycle-1", "gemini-4-neon", "high"),
+            "gemini-4-neon (high) · Judge · C1",
+        )
+        self.assertEqual(
+            format_worker_title("judge", "judge-c2-v2", "gemini-4-neon", "high"),
+            "gemini-4-neon (high) · Judge · C2",
+        )
+        self.assertEqual(format_worker_title("lander", "land-cycle-1", "gpt-5.4", ""), "gpt-5.4 · Lander · C1")
+        self.assertEqual(format_worker_title("scout", "scout-auth-flow", "gpt-5.4", ""), "gpt-5.4 · Scout · auth flow")
+        self.assertEqual(format_worker_title("planner", "draft-plan", "astra-6.3", "high"), "astra-6.3 (high) · Planner")
+        self.assertEqual(format_worker_title("prototyper", "prototyper", "astra-6.3", ""), "astra-6.3 · Prototyper")
+        self.assertEqual(format_worker_title("reporter", "final-report-abc123", "gpt-5.4", ""), "gpt-5.4 · Reporter")
+
+    def test_worker_stream_renderer_all_events_and_deltas(self):
+        buf = io.StringIO()
+        renderer = WorkerStreamRenderer(
+            title="gpt-5.4 (high) · Phase 1",
+            app="codex",
+            role="implementer",
+            subkey="phase-1",
+            provider="codex",
+            model="gpt-5.4",
+            effort="high",
+            task_uid="work:demo/t1",
+            cwd="/tmp/repo",
+            stream=buf,
+            osc_enabled=True,
+        )
+        renderer.start()
+        renderer.provider_started()
+        renderer.handle_event({"kind": "session", "text": "sess-123"})
+        renderer.handle_event({"kind": "thinking", "text": "Checking ", "delta": True})
+        renderer.handle_event({"kind": "thinking", "text": "module layout", "delta": True})
+        renderer.handle_event({"kind": "tool", "text": "shell: scripts/test", "tool_id": "c1"})
+        long_output = "\n".join(f"line-{i}: " + ("x" * 120) for i in range(20))
+        renderer.handle_event({"kind": "tool_result", "tool_id": "c1", "ok": True, "text": long_output})
+        renderer.handle_event({"kind": "tool_result", "tool_id": "c2", "ok": False, "text": "exit 1"})
+        renderer.handle_event({"kind": "text", "text": "Hello ", "delta": True})
+        renderer.handle_event({"kind": "text", "text": "world!", "delta": True})
+        renderer.handle_event({"kind": "usage", "data": {"input_tokens": 100, "cached_tokens": 25, "output_tokens": 40}})
+        renderer.handle_event({"kind": "status", "text": "Verifying diff"})
+        renderer.handle_event({"kind": "error", "text": "transient warning"})
+        renderer.finish("completed", usage={"input_tokens": 100, "cached_tokens": 25, "output_tokens": 40}, duration_s=1.5)
+
+        out = buf.getvalue()
+        self.assertIn("\x1b]0;gpt-5.4 (high) · Phase 1\x07", out)
+        self.assertIn("Runweld worker started.", out)
+        self.assertIn("Provider process started.", out)
+        self.assertIn("session: sess-123", out)
+        self.assertIn("[thinking] Checking module layout", out)
+        self.assertIn("▸ shell: scripts/test", out)
+        self.assertIn("✓", out)
+        self.assertIn("✕ exit 1", out)
+        self.assertIn("Hello world!\n", out)
+        self.assertIn("tokens: in=100 cached=25 out=40", out)
+        self.assertIn("[error] transient warning", out)
+        self.assertIn("Runweld worker completed. Result saved.", out)
+        # Huge tool output was bounded (line-15 must not appear)
+        self.assertNotIn("line-15:", out)
+
+        records = _parse_osc7501_all(out)
+        states_msgs = [(r["state"], r.get("msg")) for r in records]
+        self.assertIn(("working", "Starting worker"), states_msgs)
+        self.assertIn(("working", "Provider started"), states_msgs)
+        self.assertIn(("working", "Session ready"), states_msgs)
+        self.assertIn(("working", "shell: scripts/test"), states_msgs)
+        self.assertIn(("error", "transient warning"), states_msgs)
+        self.assertEqual(records[-1]["state"], "done")
+        self.assertEqual(records[-1]["app"], "codex")
+        self.assertEqual(records[-1]["title"], "gpt-5.4 (high) · Phase 1")
+
+    def test_worker_stream_renderer_hardening_and_non_delta_events(self):
+        buf = io.StringIO()
+        renderer = WorkerStreamRenderer(
+            title="gpt-5.4 · Review\x9b31m\x85",
+            app="codex=evil\x80",
+            role="reviewer",
+            subkey="review-cycle-1",
+            provider="codex",
+            model="gpt-5.4",
+            stream=buf,
+            osc_enabled=True,
+            record_id="id=1:2\x9f",
+        )
+        renderer.start()
+        # Standalone "\n" thinking delta when not inside a thinking delta must NOT print an empty "[thinking] " line
+        renderer.handle_event({"kind": "thinking", "text": "\n", "delta": True})
+        renderer.handle_event({"kind": "thinking", "text": "   \n", "delta": True})
+        # Non-delta thinking and non-delta text
+        renderer.handle_event({"kind": "thinking", "text": "Non-delta thought\x85line2", "delta": False})
+        renderer.handle_event({"kind": "text", "text": "Full message\x9b32m body", "delta": False})
+        # Non-numeric / bool usage values must NOT raise
+        renderer.handle_event({"kind": "usage", "data": {"input_tokens": "bad", "cached_tokens": True, "output_tokens": None}})
+        renderer.handle_event({"kind": "usage", "data": {"input_tokens": "12", "cached_tokens": "3", "output_tokens": 4}})
+        renderer.finish("failed", detail="failed\x80\x9f detail")
+
+        out = buf.getvalue()
+        self.assertNotIn("[thinking] \x1b[0m\n", out)
+        self.assertNotIn("[thinking] \n", out)
+        self.assertIn("[thinking] Non-delta thought", out)
+        self.assertIn("Full message body\n", out)
+        self.assertIn("tokens: in=12 cached=3 out=4\n", out)
+        self.assertNotIn("\x80", out)
+        self.assertNotIn("\x85", out)
+        self.assertNotIn("\x9b", out)
+        self.assertNotIn("\x9f", out)
+
+        records = _parse_osc7501_all(out)
+        self.assertEqual(records[-1]["state"], "error")
+        self.assertEqual(records[-1]["app"], "codexevil")
+        self.assertEqual(records[-1]["id"], "id12")
+        self.assertNotIn("=", records[-1]["id"])
+        self.assertEqual(records[-1]["msg"], "failed detail")
+
+
+class OpencodeToolEnrichmentTests(unittest.TestCase):
+    def test_describe_opencode_tool_extracts_inputs(self):
+        self.assertEqual(
+            _describe_opencode_tool("bash", {"input": {"command": "scripts/test\nsecond line"}}),
+            "bash: scripts/test",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("read", {"input": {"filePath": "src/runweld/engine/worker.py"}}),
+            "read: src/runweld/engine/worker.py",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("edit", {"input": {"path": "docs/spec/build.md"}}),
+            "edit: docs/spec/build.md",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("view", {"input": {"file_path": "README.md"}}),
+            "view: README.md",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("grep", {"input": {"pattern": "encode_osc7501"}}),
+            "grep: encode_osc7501",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("search", {"input": {"query": "herdr osc 7501"}}),
+            "search: herdr osc 7501",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("webfetch", {"input": {"url": "https://example.invalid/doc"}}),
+            "webfetch: https://example.invalid/doc",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("task", {"input": {"description": "inspect tests"}}),
+            "task: inspect tests",
+        )
+        self.assertEqual(
+            _describe_opencode_tool("custom", {"title": "fallback title"}),
+            "custom: fallback title",
+        )
+        self.assertEqual(_describe_opencode_tool("noop", {}), "noop")
+        # Non-dict state and non-dict input must fall back cleanly
+        self.assertEqual(_describe_opencode_tool("bash", None), "bash")  # type: ignore[arg-type]
+        self.assertEqual(_describe_opencode_tool("bash", "not-a-dict"), "bash")  # type: ignore[arg-type]
+        self.assertEqual(_describe_opencode_tool("bash", 123), "bash")  # type: ignore[arg-type]
+        self.assertEqual(_describe_opencode_tool("read", {"input": "raw-string"}), "read")
+        self.assertEqual(_describe_opencode_tool("read", {"input": [1, 2, 3]}), "read")
+
+    def test_opencode_runner_emits_enriched_tool_events(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fake_oc = tmp / "fake-opencode"
+            fake_oc.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "if '--version' in sys.argv:\n"
+                "    print('opencode 2.1.0'); sys.exit(0)\n"
+                "sys.stdin.read()\n"
+                "print(json.dumps({'type': 'step_start', 'sessionID': 'oc-1'}), flush=True)\n"
+                "print(json.dumps({'type': 'tool_use', 'sessionID': 'oc-1', 'part': {\n"
+                "    'tool': 'bash', 'callID': 't1',\n"
+                "    'state': {'status': 'completed', 'input': {'command': 'pytest -q'}, 'output': '1 passed'}\n"
+                "}}), flush=True)\n"
+                "print(json.dumps({'type': 'tool_use', 'sessionID': 'oc-1', 'part': {\n"
+                "    'tool': 'read', 'callID': 't2',\n"
+                "    'state': {'status': 'completed', 'input': {'filePath': 'src/app.py'}, 'output': 'ok'}\n"
+                "}}), flush=True)\n"
+                "print(json.dumps({'type': 'text', 'sessionID': 'oc-1', 'part': {'text': 'done'}}), flush=True)\n"
+                "print(json.dumps({'type': 'step_finish', 'sessionID': 'oc-1', 'part': {'tokens': {'input': 5, 'output': 2}}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake_oc.chmod(0o755)
+            events = []
+            res = asyncio.run(
+                OpencodeRunner().run(
+                    RunRequest(prompt="go", cwd=tmp, binary_override=str(fake_oc)),
+                    on_event=events.append,
+                )
+            )
+            self.assertTrue(res.ok)
+            tool_texts = [ev.text for ev in events if ev.kind == "tool"]
+            self.assertEqual(tool_texts, ["bash: pytest -q", "read: src/app.py"])
+
+
+class HerdrHierarchyAndTimelineTests(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory(prefix="rw-osc7501-")
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name).resolve()
+        self.state_dir = init_state_env(self.root)
+        self.hc_bin = os.environ["RUNWELD_HC_BIN"]
+        self.repo = make_repo(self.root)
+        onboard_repo(self.repo, state_dir=self.state_dir)
+        run_cli(["task", "start", "obs-demo", "--goal", "Verify Herdr OSC 7501 hierarchy"], cwd=self.repo, state_dir=self.state_dir, check=True)
+        project = db.get_project_by_key("work", "project")
+        self.task, _ = db.get_task(project.id, "obs-demo")
+        self.addCleanup(lambda: close_task_terminal(self.task, force_check_workers=False))
+
+    def _make_fake_codex(self, *, secret: str = "top-secret-token-999", hold_path: Path | None = None) -> Path:
+        exe = self.root / f"fake-codex-{time.time_ns()}"
+        hold_line = (
+            f"while pathlib.Path({str(hold_path)!r}).exists(): time.sleep(0.05)\n" if hold_path else ""
+        )
+        exe.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, pathlib, sys, time\n"
+            "sys.stdin.read()\n"
+            + hold_line
+            + "print(json.dumps({'type': 'thread.started', 'thread_id': 'thr-obs-1'}), flush=True)\n"
+            + "print(json.dumps({'type': 'item.started', 'item': {'id': 'c1', 'type': 'command_execution', 'command': 'scripts/check'}}), flush=True)\n"
+            + "print(json.dumps({'type': 'item.completed', 'item': {'id': 'c1', 'type': 'command_execution', 'command': 'scripts/check', 'exit_code': 0, 'aggregated_output': 'all checks passed'}}), flush=True)\n"
+            + f"print(json.dumps({{'type': 'item.started', 'item': {{'id': 'c2', 'type': 'command_execution', 'command': 'curl -H {secret} https://x'}}}}), flush=True)\n"
+            + "print(json.dumps({'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'Implemented cleanly'}}), flush=True)\n"
+            + "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 50, 'output_tokens': 20, 'cached_input_tokens': 10}}), flush=True)\n",
+            encoding="utf-8",
+        )
+        exe.chmod(0o755)
+        return exe
+
+    def test_fake_hc_rejects_semicolon_and_non_base64_osc7501(self):
+        hc_dir = self.state_dir / "fake-hc"
+        hc_dir.mkdir(parents=True, exist_ok=True)
+        (hc_dir / "t99.json").write_text(
+            json.dumps({"address": "t99", "name": "osc-check", "state": "live", "labels": {}, "cwd": str(self.root), "argv": ["sh"], "pid": os.getpid()}),
+            encoding="utf-8",
+        )
+        # Semicolon-separated and non-base64 title/msg MUST be rejected just like real hc
+        (hc_dir / "t99.out").write_text(
+            "\x1b]7501;state=working;app=codex\x1b\\"
+            "\x1b]7501;state=working:app=codex:title=not valid base64!!!\x1b\\"
+            "\x1b]7501;state=working:app=codex:msg=also not base64!!!\x1b\\"
+            "\x1b]7501;state=working:kind=question:app=codex\x1b\\",
+            encoding="utf-8",
+        )
+        term = hc_get_terminal(self.hc_bin, "t99")
+        self.assertIsNotNone(term)
+        self.assertNotIn("status", term, f"malformed OSC 7501 should be rejected: {term}")
+
+        # Valid colon-base64 OSC 7501 + OSC 0 MUST parse cleanly
+        (hc_dir / "t99.out").write_text(
+            encode_osc0_title("Valid Title")
+            + encode_osc7501("working", app="codex", title="Valid Title", msg="Running check"),
+            encoding="utf-8",
+        )
+        term2 = hc_get_terminal(self.hc_bin, "t99")
+        self.assertEqual(term2["title"], "Valid Title")
+        self.assertEqual(term2["status"]["state"], "working")
+        self.assertEqual(term2["status"]["app"], "codex")
+        self.assertEqual(term2["status"]["title"], "Valid Title")
+        self.assertEqual(term2["status"]["msg"], "Running check")
+        self.assertTrue(term2["status"]["reported"])
+        self.assertEqual(len(term2["records"]), 1)
+
+    def test_three_level_hierarchy_redaction_and_cleanup(self):
+        secret = "super-secret-api-key-98765"
+        write_local_secrets(self.task.project, env={"API_KEY": secret})
+        hold = self.root / "hold-worker"
+        hold.touch()
+        fake_codex = self._make_fake_codex(secret=secret, hold_path=hold)
+
+        attempt = db.insert_attempt(
+            self.task.pk,
+            stage="build",
+            subkey="phase-1",
+            role="implementer",
+            provider="codex",
+            model="gpt-5.4",
+            effort="high",
+            status="running",
+            owner_pid=os.getpid(),
+        )
+        req = RunRequest(
+            prompt="Implement phase 1",
+            cwd=self.task.worktree,
+            model="gpt-5.4",
+            effort="high",
+            binary_override=str(fake_codex),
+            env={"API_KEY": secret},
+        )
+
+        async def run_and_inspect():
+            run_task = asyncio.create_task(worker.run_worker(self.task, attempt, req, None))
+            ready_path = worker.worker_result_path(self.task, attempt["id"]).with_name("ready.json")
+            deadline = time.monotonic() + 10.0
+            while not ready_path.is_file() and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+            self.assertTrue(ready_path.is_file(), "worker did not become ready")
+
+            ready = json.loads(ready_path.read_text(encoding="utf-8"))
+            child_addr = ready["address"]
+            root_meta = json.loads(task_terminal_meta_path(self.task).read_text(encoding="utf-8"))
+            root_addr = root_meta["address"]
+
+            # Inspect live root and child via fake_hc
+            root_term = hc_get_terminal(self.hc_bin, root_addr)
+            child_term = hc_get_terminal(self.hc_bin, child_addr)
+            self.assertIsNotNone(root_term)
+            self.assertIsNotNone(child_term)
+
+            # Level 2 root task terminal assertions
+            self.assertEqual(root_term["labels"]["herdr.space"], HERDR_SPACE)
+            self.assertEqual(root_term["labels"]["herdr.tab"], f"tab-{herdr_terminal_name(self.task)}")
+            self.assertEqual(root_term["labels"]["runweld.task"], self.task.full_id)
+            self.assertEqual(root_term["labels"]["runweld.role"], "orchestrator")
+            self.assertEqual(root_term["title"], self.task.task_id)
+            self.assertEqual(root_term["status"]["app"], "runweld")
+            self.assertEqual(root_term["status"]["title"], self.task.task_id)
+            self.assertTrue(root_term["status"]["reported"])
+
+            # Level 3 child worker terminal assertions
+            self.assertEqual(child_term["parent"], root_addr)
+            self.assertNotIn("herdr.space", child_term["labels"])
+            self.assertNotIn("herdr.tab", child_term["labels"])
+            self.assertEqual(child_term["labels"]["runweld.task"], self.task.full_id)
+            self.assertEqual(child_term["labels"]["runweld.tab"], f"tab-{herdr_terminal_name(self.task)}")
+            self.assertEqual(child_term["title"], "gpt-5.4 (high) · Phase 1")
+            self.assertEqual(child_term["status"]["app"], "codex")
+            self.assertEqual(child_term["status"]["title"], "gpt-5.4 (high) · Phase 1")
+            self.assertTrue(child_term["status"]["reported"])
+
+            # close_task_terminal MUST refuse while live child worker exists!
+            self.assertFalse(close_task_terminal(self.task, final_state="done", final_msg="Premature"))
+            self.assertIsNotNone(hc_get_terminal(self.hc_bin, root_addr))
+
+            # Release worker and wait for completion
+            hold.unlink()
+            res = await run_task
+            self.assertTrue(res.ok, res)
+            return root_addr, child_addr
+
+        root_addr, child_addr = asyncio.run(run_and_inspect())
+
+        # Verify final OSC 7501 & secret redaction in PTY output + OSC 7501 base64 payloads!
+        child_out = (self.state_dir / "fake-hc" / f"{child_addr}.out").read_text(encoding="utf-8")
+        self.assertNotIn(secret, child_out)
+        osc_records = _parse_osc7501_all(child_out)
+        self.assertTrue(osc_records)
+        for rec in osc_records:
+            self.assertNotIn(secret, rec.get("msg", ""))
+            self.assertNotIn(secret, rec.get("title", ""))
+        self.assertEqual(osc_records[-1]["state"], "done")
+        self.assertIn("▸ shell: scripts/check", child_out)
+        self.assertIn("▸ [redacted]", child_out)
+        self.assertIn("Implemented cleanly", child_out)
+
+        child_term_done = hc_get_terminal(self.hc_bin, child_addr)
+        self.assertEqual(child_term_done["status"]["state"], "done")
+        self.assertEqual(child_term_done["status"]["app"], "codex")
+
+        # Parent-nested identity check rejects tampered parent or unexpected herdr.space
+        child_json_path = self.state_dir / "fake-hc" / f"{child_addr}.json"
+        saved_child_json = json.loads(child_json_path.read_text(encoding="utf-8"))
+        db.finish_attempt(attempt["id"], status="done", result_json={"status": "done"})
+        with db.transaction() as conn:
+            conn.execute("UPDATE task_attempts SET applied_at = 'committed' WHERE id = ?", (attempt["id"],))
+        # Wait for fake_hc to write .exit
+        deadline = time.monotonic() + 5.0
+        while not child_json_path.with_suffix(".exit").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        for tamper in (
+            {**saved_child_json, "parent": "t999"},
+            {**saved_child_json, "labels": {**saved_child_json["labels"], "herdr.space": "runweld"}},
+            {**saved_child_json, "labels": {**saved_child_json["labels"], "runweld.tab": "tab-wrong"}},
+        ):
+            child_json_path.write_text(json.dumps(tamper), encoding="utf-8")
+            self.assertFalse(worker.cleanup_applied_worker(self.task, attempt["id"]))
+            self.assertTrue(child_json_path.exists())
+
+        child_json_path.write_text(json.dumps(saved_child_json), encoding="utf-8")
+        # Before child is cleaned, close_task_terminal MUST defer so retained child is never orphaned!
+        self.assertFalse(close_task_terminal(self.task, final_state="done", final_msg="Wait for child"))
+        self.assertIsNotNone(hc_get_terminal(self.hc_bin, root_addr))
+
+        self.assertTrue(worker.cleanup_applied_worker(self.task, attempt["id"]))
+        self.assertIsNone(hc_get_terminal(self.hc_bin, child_addr))
+
+        # Now no live or retained child workers remain -> close_task_terminal cleans up root cleanly!
+        self.assertTrue(close_task_terminal(self.task, final_state="done", final_msg="All done"))
+        self.assertIsNone(hc_get_terminal(self.hc_bin, root_addr))
+        self.assertFalse(task_terminal_meta_path(self.task).exists())
+
+    def test_shell_check_timeline_events_rendered_in_root_terminal(self):
+        secret = "check-secret-value-4242"
+        write_local_secrets(self.task.project, env={"CHECK_SECRET": secret})
+        root_addr = ensure_task_terminal(
+            self.task,
+            self.hc_bin,
+            core_id="fixture",
+            cwd=self.task.worktree,
+            stage="review",
+            msg="Running checks",
+        )
+        self.assertIsNotNone(root_addr)
+        self.assertRegex(task_terminal_name(self.task), r"^[a-z0-9_-]{1,32}$")
+
+        head = git_run(["rev-parse", "HEAD"], cwd=self.task.worktree)
+        with db.mutate_task_state(self.task.pk) as st:
+            st["stage"] = "review"
+            st["review"]["cycles"] = [{"id": 1, "fixes": [], "checks": []}]
+            st["run"]["checks"]["required"] = ["echo check-ok"]
+
+        orch = TaskOrchestrator(owner_kind="cli")
+        ok, _ = db.acquire_task_lease(self.task.pk, owner_pid=os.getpid(), worktree_path=str(self.task.worktree))
+        self.assertTrue(ok)
+        try:
+            res = asyncio.run(
+                orch._run_shell_check(
+                    self.task,
+                    db.load_task_state(self.task.pk),
+                    cycle_id=1,
+                    cmd_str="echo check-ok",
+                    cur_head=head,
+                    cancel_event=asyncio.Event(),
+                )
+            )
+            self.assertEqual(res["exit"], 0)
+        finally:
+            db.release_task_lease(self.task.pk, owner_pid=os.getpid())
+
+        # Also test secret redaction in timeline events
+        append_task_timeline(self.task, {"kind": "status", "msg": f"leaked {secret}"})
+
+        timeline_raw = task_timeline_path(self.task).read_text(encoding="utf-8")
+        self.assertNotIn(secret, timeline_raw)
+        entries = [json.loads(line) for line in timeline_raw.splitlines() if line.strip()]
+        kinds = [e["kind"] for e in entries]
+        self.assertIn("check.started", kinds)
+        self.assertIn("check.finished", kinds)
+
+        # Wait briefly for task_terminal tail loop (0.25s) to render timeline lines to PTY
+        out_path = self.state_dir / "fake-hc" / f"{root_addr}.out"
+        deadline = time.monotonic() + 3.0
+        root_out = ""
+        while time.monotonic() < deadline:
+            root_out = out_path.read_text(encoding="utf-8")
+            if "Check (exit 0): echo check-ok" in root_out and "[redacted]" in root_out:
+                break
+            time.sleep(0.1)
+        self.assertIn("Check: echo check-ok", root_out)
+        self.assertIn("Check (exit 0): echo check-ok", root_out)
+        self.assertNotIn(secret, root_out)
+
+        root_term = hc_get_terminal(self.hc_bin, root_addr)
+        self.assertEqual(root_term["status"]["app"], "runweld")
+        self.assertNotIn(secret, root_term["status"].get("msg", ""))
+
+        self.assertTrue(close_task_terminal(self.task, final_state="done", final_msg="Checks complete"))
+        self.assertIsNone(hc_get_terminal(self.hc_bin, root_addr))
+
+    def test_graceful_standalone_fallback_when_task_terminal_disabled(self):
+        fake_codex = self._make_fake_codex()
+        attempt = db.insert_attempt(
+            self.task.pk,
+            stage="build",
+            subkey="phase-2",
+            role="implementer",
+            provider="codex",
+            model="gpt-5.4",
+            status="running",
+            owner_pid=os.getpid(),
+        )
+        req = RunRequest(prompt="Standalone run", cwd=self.task.worktree, model="gpt-5.4", binary_override=str(fake_codex))
+        with patch.dict(os.environ, {"RUNWELD_DISABLE_TASK_TERMINAL": "1"}):
+            res = asyncio.run(worker.run_worker(self.task, attempt, req, None))
+        self.assertTrue(res.ok, res)
+        ready = json.loads(worker.worker_result_path(self.task, attempt["id"]).with_name("ready.json").read_text())
+        term = hc_get_terminal(self.hc_bin, ready["address"])
+        self.assertNotIn("parent", term)
+        self.assertEqual(term["labels"]["herdr.space"], HERDR_SPACE)
+        self.assertEqual(term["labels"]["herdr.tab"], f"tab-{herdr_terminal_name(self.task)}")
+        self.assertEqual(term["title"], "gpt-5.4 · Phase 2")
+        self.assertEqual(term["status"]["state"], "done")
+
+    def test_parallel_ensure_task_terminal_deduplicates_single_root(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [
+                pool.submit(
+                    ensure_task_terminal,
+                    self.task,
+                    self.hc_bin,
+                    core_id="fixture",
+                    cwd=self.task.worktree,
+                    stage="build",
+                    msg=f"Phase {i}",
+                )
+                for i in range(4)
+            ]
+            addrs = [f.result(timeout=15) for f in futs]
+        self.assertTrue(all(a and a == addrs[0] for a in addrs), addrs)
+        ls_out = json.loads(subprocess.check_output([self.hc_bin, "ls", "--all", "--json"], text=True))
+        roots = [t for t in ls_out["terminals"] if t.get("labels", {}).get("runweld.role") == "orchestrator"]
+        self.assertEqual(len(roots), 1, roots)
+        self.assertEqual(roots[0]["address"], addrs[0])
+        self.assertTrue(close_task_terminal(self.task, final_state="done", final_msg="Done"))
+
+    def test_close_task_terminal_rejects_tampered_identity_without_kill_or_rm(self):
+        root_addr = ensure_task_terminal(
+            self.task,
+            self.hc_bin,
+            core_id="fixture",
+            cwd=self.task.worktree,
+            stage="build",
+            msg="Active",
+        )
+        self.assertIsNotNone(root_addr)
+        hc_dir = self.state_dir / "fake-hc"
+        term_path = hc_dir / f"{root_addr}.json"
+        saved_term = json.loads(term_path.read_text(encoding="utf-8"))
+        rm_calls = hc_dir / "rm.calls"
+        rm_calls.unlink(missing_ok=True)
+
+        # Mismatched core_id
+        with patch.dict(os.environ, {"RUNWELD_TEST_HC_CORE_ID": "foreign-core"}):
+            self.assertFalse(close_task_terminal(self.task, final_state="idle", final_msg="Nope"))
+        # Mismatched nonce, pid, argv, cwd
+        for tampered in (
+            {**saved_term, "labels": {**saved_term["labels"], "runweld.task_nonce": "wrong-nonce"}},
+            {**saved_term, "pid": saved_term["pid"] + 99999},
+            {**saved_term, "argv": ["foreign-cmd"]},
+            {**saved_term, "cwd": "/tmp/foreign-cwd"},
+        ):
+            term_path.write_text(json.dumps(tampered), encoding="utf-8")
+            self.assertFalse(close_task_terminal(self.task, final_state="idle", final_msg="Nope"))
+
+        # Zero hc rm calls and root process is still live
+        self.assertFalse(rm_calls.exists(), "tampered root terminal reached hc rm")
+        term_path.write_text(json.dumps(saved_term), encoding="utf-8")
+        live_term = hc_get_terminal(self.hc_bin, root_addr)
+        self.assertEqual(live_term["state"], "live")
+        self.assertTrue(close_task_terminal(self.task, final_state="done", final_msg="Clean"))
+        self.assertIsNone(hc_get_terminal(self.hc_bin, root_addr))
+
+    def test_prior_run_timeline_does_not_clobber_fresh_root_working_state(self):
+        append_task_timeline(self.task, {"kind": "run.finished", "outcome": "stopped", "state": "idle", "msg": "Old stop"})
+        append_task_timeline(self.task, {"kind": "task.blocked", "reason": "question", "msg": "Old question"})
+
+        root_addr = ensure_task_terminal(
+            self.task,
+            self.hc_bin,
+            core_id="fixture",
+            cwd=self.task.worktree,
+            stage="build",
+            msg="Resuming phase 2",
+        )
+        self.assertIsNotNone(root_addr)
+        time.sleep(0.35)
+        term = hc_get_terminal(self.hc_bin, root_addr)
+        self.assertEqual(term["status"]["state"], "working", term)
+        self.assertEqual(term["status"]["msg"], "Resuming phase 2", term)
+        out = (self.state_dir / "fake-hc" / f"{root_addr}.out").read_text(encoding="utf-8")
+        self.assertIn("Old stop", out)
+        self.assertTrue(close_task_terminal(self.task, final_state="done", final_msg="Finished"))
+
+    def test_secret_redaction_across_root_msgs_pre_truncation_errors_and_split_deltas(self):
+        secret = "ultra-secret-split-token-778899"
+        write_local_secrets(self.task.project, env={"SPLIT_TOKEN": secret, "KEY_SECRET": "kind"})
+
+        # 1. Pre-truncation redaction in append_task_timeline + top-level key preservation
+        long_prefix = "x" * 160
+        append_task_timeline(self.task, {"kind": "check.started", "cmd": f"{long_prefix} {secret}", "msg": f"{long_prefix} {secret}"})
+        lines = [json.loads(ln) for ln in task_timeline_path(self.task).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        self.assertEqual(lines[-1]["kind"], "check.started")
+        self.assertEqual(lines[-1]["cmd"], "[redacted]")
+        self.assertEqual(lines[-1]["msg"], "[redacted]")
+        self.assertNotIn(secret, task_timeline_path(self.task).read_text(encoding="utf-8"))
+
+        # 2. ensure_task_terminal(msg=...) and close_task_terminal(final_msg=...) redact secrets before writing spec.json/stop
+        root_addr = ensure_task_terminal(
+            self.task,
+            self.hc_bin,
+            core_id="fixture",
+            cwd=self.task.worktree,
+            stage="build",
+            msg=f"Starting with {secret}",
+        )
+        self.assertIsNotNone(root_addr)
+        spec_raw = (task_terminal._task_terminal_dir(self.task) / "spec.json").read_text(encoding="utf-8")
+        self.assertNotIn(secret, spec_raw)
+        root_out_path = self.state_dir / "fake-hc" / f"{root_addr}.out"
+        self.assertNotIn(secret, root_out_path.read_text(encoding="utf-8"))
+
+        # 3. Worker result.error redaction in renderer.finish AND split delta=True chunk redaction via fake agy ACP runner
+        fake_agy = self.root / "fake-agy-split"
+        part1 = secret[:14]
+        part2 = secret[14:]
+        fake_agy.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    mid = msg.get('id')\n"
+            "    meth = msg.get('method')\n"
+            "    if meth == 'initialize':\n"
+            "        print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': {'protocolVersion': 1}}), flush=True)\n"
+            "    elif meth == 'session/new':\n"
+            "        print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': {'sessionId': 'agy-s1', 'models': {'availableModels': []}}}), flush=True)\n"
+            "    elif meth == 'session/set_model':\n"
+            "        print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': {}}), flush=True)\n"
+            "    elif meth == 'session/prompt':\n"
+            f"        for chunk in ('Hello prefix ', {part1!r}, {part2!r}, ' trailing ok'):\n"
+            "            print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': chunk}}}}), flush=True)\n"
+            f"        print(json.dumps({{'jsonrpc': '2.0', 'id': mid, 'error': {{'code': -32000, 'message': 'boom with {secret}'}}}}), flush=True)\n"
+            "        break\n",
+            encoding="utf-8",
+        )
+        fake_agy.chmod(0o755)
+        att = db.insert_attempt(
+            self.task.pk,
+            stage="build",
+            subkey="phase-3",
+            role="implementer",
+            provider="agy",
+            model="gemini-4-neon",
+            status="running",
+            owner_pid=os.getpid(),
+        )
+        req = RunRequest(
+            prompt="Run split delta test",
+            cwd=self.task.worktree,
+            model="gemini-4-neon",
+            binary_override=str(fake_agy),
+            env={"SPLIT_TOKEN": secret},
+        )
+        res = asyncio.run(worker.run_worker(self.task, att, req, None))
+        self.assertFalse(res.ok)
+        self.assertNotIn(secret, res.error)
+        wdir = worker.worker_result_path(self.task, att["id"]).parent
+        events_raw = (wdir / "events.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn(secret, events_raw)
+        self.assertNotIn(part1, events_raw)
+        self.assertIn("[redacted]", events_raw)
+        ready = json.loads((wdir / "ready.json").read_text(encoding="utf-8"))
+        child_out = (self.state_dir / "fake-hc" / f"{ready['address']}.out").read_text(encoding="utf-8")
+        self.assertNotIn(secret, child_out)
+        self.assertNotIn(part1, child_out)
+        for rec in _parse_osc7501_all(child_out):
+            self.assertNotIn(secret, rec.get("msg", ""))
+            self.assertNotIn(part1, rec.get("msg", ""))
+
+        # Clean up child, then verify close_task_terminal redacts secret in final_msg before stop/OSC 7501
+        db.finish_attempt(att["id"], status="failed", error="failed")
+        with db.transaction() as conn:
+            conn.execute("UPDATE tasks SET status = 'cancelled' WHERE pk = ?", (self.task.pk,))
+        child_json = self.state_dir / "fake-hc" / f"{ready['address']}.json"
+        deadline = time.monotonic() + 5.0
+        while not child_json.with_suffix(".exit").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(worker.cleanup_applied_worker(self.task, att["id"]))
+
+        # Capture root out right before close deletes it, or verify stop file / root close
+        self.assertTrue(close_task_terminal(self.task, final_state="error", final_msg=f"Crash with {secret}"))
+        self.assertIsNone(hc_get_terminal(self.hc_bin, root_addr))
+        stop_file = task_terminal._task_terminal_dir(self.task) / "stop"
+        if stop_file.is_file():
+            self.assertNotIn(secret, stop_file.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+PY
