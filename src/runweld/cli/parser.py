@@ -312,6 +312,7 @@ Examples:
     p_tst = s_task.add_parser("status", help="show detailed state for a task")
     _add_opt_id(p_tst)
     p_tst.add_argument("--details", action="store_true", help="show phases and breakdown")
+    p_tst.add_argument("--wait", metavar="REQUEST_ID", help="wait for one detached run and return its final result")
     _add_json(p_tst)
     p_tst.set_defaults(handler=base.cmd_task_status)
 

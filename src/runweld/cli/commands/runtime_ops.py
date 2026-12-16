@@ -155,17 +155,18 @@ def _run_options(args: Any) -> dict[str, Any]:
     }
 
 
-def _fmt_workers_line(workers: Any) -> list[str]:
-    if not isinstance(workers, list) or not workers:
-        return []
+def _fmt_run_lines(run: dict[str, Any]) -> list[str]:
     parts: list[str] = []
-    for w in workers:
+    for w in run.get("active_workers") or []:
         if not isinstance(w, dict):
             continue
         label = f"{w.get('stage')}/{w.get('subkey')}" if w.get("subkey") else str(w.get("stage") or "")
         term = f" (hc:{w['terminal']})" if w.get("terminal") else ""
         parts.append(f"#{w.get('attempt_id')} {label}{term}")
-    return [f"  workers: {', '.join(parts)}"] if parts else []
+    lines = [f"  workers: {', '.join(parts)}"] if parts else []
+    if run.get("delivery"):
+        lines.append(f"  request: {run['request_id']} ({run['delivery']})")
+    return lines
 
 
 def cmd_run(args: Any) -> int:
@@ -179,7 +180,7 @@ def cmd_run(args: Any) -> int:
         *(["Error: " + res["error"]] if res.get("error") else []),
         f"Run for `{tref.task_id}`: outcome={res['outcome']} · state={res.get('state') or res['status']} · stage={res['stage']}",
         *(["  reason: " + res["reason"]] if res.get("reason") and not res.get("error") else []),
-        *_fmt_workers_line(res.get("active_workers")),
+        *_fmt_run_lines(res),
         *(["  dashboard: " + res["dashboard_url"]] if res.get("dashboard_url") else []),
         *(["  log: " + res["log_path"]] if res.get("log_path") else []),
         *(["  revision: " + res["revision"]] if res.get("revision") else []),
@@ -276,7 +277,7 @@ def cmd_approve(args: Any) -> int:
         lines.append(
             f"  run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')} · status={run_res.get('status')}"
         )
-        lines.extend(_fmt_workers_line(run_res.get("active_workers")))
+        lines.extend(_fmt_run_lines(run_res))
         if run_res.get("error"):
             lines.append(f"  run error: {run_res['error']}")
     if res.get("dashboard_url"):
@@ -313,7 +314,7 @@ def cmd_skip(args: Any) -> int:
     lines = [f"Skipped `{res.get('skipped_stage')}` for `{tref.task_id}` -> stage={res.get('stage')}"]
     if isinstance(run_res, dict):
         lines.append(f"  run: outcome={run_res.get('outcome')} · stage={run_res.get('stage')}")
-        lines.extend(_fmt_workers_line(run_res.get("active_workers")))
+        lines.extend(_fmt_run_lines(run_res))
     if res.get("dashboard_url"):
         lines.append(f"  dashboard: {res['dashboard_url']}")
     _emit(res, as_json=args.json, lines=lines)

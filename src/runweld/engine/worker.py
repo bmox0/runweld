@@ -315,14 +315,46 @@ async def _load_reservation(directory: Path, task_ref: TaskRef, attempt: dict[st
     while reservation is None and time.monotonic() < deadline:
         await asyncio.sleep(_POLL_SECONDS)
         reservation = _read_json(directory / "reservation.json")
+    return _check_reservation(directory, task_ref, attempt, req.cwd, reservation)
+
+
+def _check_reservation(
+    directory: Path, task_ref: TaskRef, attempt: dict[str, Any], cwd: Path, reservation: dict[str, Any] | None,
+) -> dict[str, Any]:
     if reservation is None or any(
         reservation[key] != expected for key, expected in (
             ("name", worker_name(task_ref, attempt["id"])), ("task_uid", task_ref.full_id), ("attempt_id", attempt["id"]),
-            ("provider", attempt["provider"]), ("cwd", str(req.cwd.resolve())),
+            ("provider", attempt["provider"]), ("cwd", str(cwd.resolve())),
         )
     ):
         raise _worker_error(directory, "worker reservation does not match the attempt")
     return reservation
+
+
+def _decode_result(directory: Path, reservation: dict[str, Any], raw: dict[str, Any]) -> tuple[RunResult, str]:
+    ready = _read_json(directory / "ready.json")
+    if ready is None or ready.get("nonce") != reservation["nonce"] or not ready.get("address"):
+        raise _worker_error(directory, "saved result has no matching worker identity")
+    raw.pop("identity")
+    head = raw.pop("output_head")
+    raw["usage"] = RunUsage(**raw["usage"])
+    return RunResult(**raw), head
+
+
+def saved_worker_result(
+    task_ref: TaskRef, attempt: dict[str, Any], tree: Path,
+) -> tuple[RunResult, str] | None:
+    path = worker_result_path(task_ref, attempt["id"])
+    if not path.is_file():
+        return None
+    try:
+        if not _private_directory(path.parent):
+            raise _worker_error(path.parent, "worker reservation directory is not private")
+        reservation = _check_reservation(path.parent, task_ref, attempt, tree, _read_json(path.with_name("reservation.json")))
+        raw = _read_result(path, reservation)
+        return _decode_result(path.parent, reservation, raw) if raw else None
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise _worker_error(path.parent, "could not read saved worker evidence") from exc
 
 
 async def _watch_worker(
@@ -341,14 +373,9 @@ async def _watch_worker(
     while True:
         raw_result = _read_result(result_path, reservation)
         if raw_result is not None:
-            ready = _read_json(directory / "ready.json")
-            if ready is None or ready.get("nonce") != reservation["nonce"] or not ready.get("address"):
-                raise _worker_error(directory, "saved result has no matching worker identity")
+            result, _ = _decode_result(directory, reservation, raw_result)
             _follow_events(log_path, offset, on_event)
-            raw_result.pop("identity")
-            raw_result.pop("output_head")
-            raw_result["usage"] = RunUsage(**raw_result["usage"])
-            return RunResult(**raw_result)
+            return result
         if hc_bin is None:
             raise _worker_error(directory, "the saved worker result disappeared")
 

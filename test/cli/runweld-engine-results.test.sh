@@ -391,7 +391,10 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
         with self.assertRaisesRegex(RunweldError, "expected revision"):
             apply_result(self.task, saved, [["build", "round", "report", self.task.task_id, "--became", "Round changes"]])
         self.assertIsNone(load_state(self.task)["rounds"][0]["report"])
-        self.assertIsNone(db.list_attempts(self.task.pk)[0]["applied_at"])
+        rejected = db.list_attempts(self.task.pk)[0]
+        self.assertIsNone(rejected["applied_at"])
+        self.assertIn("expected revision", rejected["error"])
+        self.assertEqual(json.loads(rejected["result_json"])["became"], "Round changes")
 
     def run_phase_report(self, outside_file, *, sibling=False, granted=False, explicit=False, late=False):
         with mutate_state(self.task) as state:

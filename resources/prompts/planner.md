@@ -14,7 +14,7 @@
 
 - Guide the human through the current stage (`{{stage}}`) clearly and concisely in the human's language.
 - Never self-approve stages (`spec`, `plan`, or `human-gate`) — wait for explicit human approval.
-- Write `{{spec_file}}` directly on disk when on `spec` (unless no product rules change), and write `{{plan_file}}` and `{{summary_file}}` directly on disk when on `plan`; validation runs automatically after your turn.
+- Write `{{spec_file}}` on disk during `spec` (unless no product rules change). Write `{{plan_file}}` and `{{summary_file}}` during `plan`. Follow the stage guide for self-checks. The engine validates the final draft again before applying it.
 
 {{handoff_block}}
 

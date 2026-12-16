@@ -17,11 +17,12 @@ from runweld.engine.machine import (
 from runweld.engine.status import (
     active_workers_for_task,
     classify_task_status,
+    last_worker_result,
     sanitize_attempts_for_status,
     task_dashboard_url,
     task_runtime_diagnostics,
 )
-from runweld.engine.supervisor import run_supervised, stop_supervised
+from runweld.engine.supervisor import run_supervised, stop_supervised, wait_for_run
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     factory_retention_days,
@@ -291,6 +292,10 @@ def cmd_task_status(args: Any) -> int:
         project_slug=getattr(args, "project", None),
         task_id=args.id,
     )
+    if getattr(args, "wait", None):
+        receipt = wait_for_run(tref, args.wait)
+        _emit(receipt, as_json=args.json, lines=[json.dumps(receipt, ensure_ascii=False, indent=2)])
+        return 0 if receipt["ok"] else 1
     st = load_state(tref)
     attempts = db.list_attempts(tref.pk)
     disp = classify_task_status(tref, st, attempts=attempts)
@@ -335,7 +340,10 @@ def cmd_task_status(args: Any) -> int:
         "state": disp["state"],
         "dashboard_url": dashboard_url,
         "active_workers": active_workers,
+        "last_worker_result": last_worker_result(tref, attempts),
     }
+    if payload["last_worker_result"]:
+        lines.append("Last worker: " + json.dumps(payload["last_worker_result"], ensure_ascii=False))
     if args.details:
         sanitized_attempts = sanitize_attempts_for_status(tref, attempts, active_workers=active_workers)
         diagnostics = task_runtime_diagnostics(tref, st, disp=disp, attempts=attempts)

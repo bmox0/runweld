@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
 import signal
 import socket
@@ -23,10 +24,12 @@ from typing import Any
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import utc_now
-from runweld.engine.herdr import ensure_hc_running, find_hc, find_herdr, hc_status, hc_stop_terminal, notify_herdr
+from runweld.engine.herdr import (
+    coordinator_session, ensure_hc_running, find_hc, find_herdr, hc_status, hc_stop_terminal, notify_coordinator, notify_herdr,
+)
 from runweld.engine.status import (
     active_workers_for_task, pending_run_inspection, queue_run_notice, read_run_status, read_run_status_record,
-    record_run_failure, recover_waiting_notice, run_inspection, run_log_path, task_dashboard_url, write_run_status,
+    record_run_failure, recover_waiting_notice, run_inspection, run_log_path, task_dashboard_url, worker_result, write_run_status,
 )
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import head_sha, require_clean_tree, require_on_branch
@@ -86,6 +89,33 @@ def _intent_path(task_ref: TaskRef) -> Path:
 
 def _result_path(task_ref: TaskRef, request_id: str) -> Path:
     return run_log_path(task_ref).with_name(f"run-{request_id}.json")
+
+
+def _save_result(task_ref: TaskRef, request: dict[str, Any], response: dict[str, Any], *, pid: int | None = None) -> None:
+    request_id = request["id"]
+    workers = [
+        worker_result(task_ref, a) for a in db.list_attempts(task_ref.pk)
+        if a["provider"] != "shell" and (a["id"] > request.get("after_attempt", 0) or a["id"] in request.get("pending", []))
+    ]
+    result = {**response, "task_uid": task_ref.full_id, "request_id": request_id, "worker_results": workers}
+    _write(_result_path(task_ref, request_id), {"id": request_id, "pid": pid, "response": result})
+
+
+def wait_for_run(task_ref: TaskRef, request_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise RunweldError("invalid-request", "expected a detached run request ID")
+    while True:
+        intent = _read(_intent_path(task_ref))
+        saved = _read(_result_path(task_ref, request_id))
+        response = saved.get("response") or {}
+        current = intent.get("id") == request_id
+        if saved.get("id") == request_id and response.get("outcome") not in (None, "paused") and not (
+            current and intent.get("phase") == "stopping"
+        ):
+            return response
+        if not current or intent.get("phase") == "done":
+            raise RunweldError("missing-run", f"no result for request {request_id} on {task_ref.full_id}")
+        time.sleep(0.5)
 
 
 def _live_pid(meta: dict[str, Any]) -> int | None:
@@ -298,7 +328,7 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
                 "error": f"task `{task_ref.task_id}` already has a pending or active run",
             }
         env = request.pop("env")
-        if len(request["id"]) != 32 or not all(c in "0123456789abcdef" for c in request["id"]):
+        if not re.fullmatch(r"[0-9a-f]{32}", request["id"]):
             raise ValueError("Invalid supervisor request identity")
         recover_waiting_notice(task_ref, read_run_status_record(task_ref))
         binaries = {
@@ -309,6 +339,9 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
             os.environ.update(binaries)
             _save_daemon_binaries()
         options = {k: request[k] for k in ("id", "runner_bins", "max_parallel", "hc_bin", "grant_round", "clear_blocker")}
+        attempts = db.list_attempts(task_ref.pk)
+        options["after_attempt"] = attempts[-1]["id"] if attempts else 0
+        options["pending"] = [a["id"] for a in attempts if a["status"] in ("running", "done") and not a["applied_at"]]
         _write(_intent_path(task_ref), {**options, "project": task_ref.project.key, "task_id": task_ref.task_id,
                                       "task_pk": task_ref.pk, "phase": "queued", "starts": 0})
         forwarded[task_ref.pk, request["id"]] = env
@@ -395,7 +428,20 @@ def run_supervised(
             if current.get("id") != request_id:
                 break
             if detach and pid is not None and _confirmed_worker(task_ref, pid):
-                return {**_base_result(task_ref, detach=True, pid=pid), "ok": True, "outcome": "started", "state": "running"}
+                delivery = "wait"
+                with suppress(OSError, RunweldError, ValueError, KeyError):
+                    session = coordinator_session(host, os.environ.get("HC_TERMINAL_ID", ""), submitting=True) if host else None
+                    if session:
+                        directory = task_ref.task_dir / ".run-notifications"
+                        directory.mkdir(exist_ok=True)
+                        _write(directory / f"{request_id}.json", {
+                            "task_uid": task_ref.full_id, "request_id": request_id, "coordinator": session,
+                            "outcome": "pending", "cause": "Waiting for coordinator delivery",
+                            "next_action": f"runweld task status {task_ref.task_id} --wait {request_id} --json",
+                        })
+                        delivery = "hc"
+                return {**_base_result(task_ref, detach=True, pid=pid), "ok": True, "outcome": "started",
+                        "state": "running", "request_id": request_id, "delivery": delivery}
             if detach and time.monotonic() >= deadline:
                 break
             if not daemon_status()["running"]:
@@ -479,9 +525,9 @@ def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
         }, state=stop_state)
         result["stopped"] = True
         if requested:
-            _write(_result_path(task_ref, intent["id"]), {"id": intent["id"], "response": {
+            _save_result(task_ref, intent, {
                 "ok": False, "outcome": "stopped", "state": "idle", "reason": "Stopped by user",
-            }})
+            })
             _write(_intent_path(task_ref), {**intent, "phase": "done"})
     return result
 
@@ -593,7 +639,7 @@ def _reconcile(
                 task_ref, st["stage"], "The Engine driver repeatedly exited without recovery progress", state=st,
             )
             result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
-        _write(result_path, {"id": intent["id"], "response": result})
+        _save_result(task_ref, intent, result)
         _write(intent_path, {**intent, "phase": "done"})
 
 
@@ -606,7 +652,14 @@ def _deliver_notices(task_ref: TaskRef) -> None:
         notice = _read(path)
         if not notice or notice.get("delivered") or notice.get("next_at", 0) > time.time():
             continue
-        delivered = notify_herdr(notice["title"], notice["body"], sound="request")
+        if "coordinator" in notice:
+            saved = _read(_result_path(task_ref, path.stem))
+            receipt = saved.get("response") or {}
+            if receipt.get("request_id") != path.stem or receipt.get("outcome") == "paused":
+                continue
+            delivered = notify_coordinator(notice["coordinator"], receipt)
+        else:
+            delivered = notify_herdr(notice["title"], notice["body"], sound="request")
         tries = notice.get("tries", 0) + 1
         _write(path, {**notice, "delivered": delivered, "tries": tries, "next_at": time.time() + min(300, 2 ** min(tries, 9))})
 
@@ -980,4 +1033,4 @@ def _main() -> None:
         step = read_run_status(task_ref).get("step") or load_state(task_ref)["stage"]
         failure = record_run_failure(task_ref, step, str(exc))
         result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
-    _write(_result_path(task_ref, request["id"]), {"id": request["id"], "pid": os.getpid(), "response": result})
+    _save_result(task_ref, request, result, pid=os.getpid())

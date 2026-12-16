@@ -293,6 +293,7 @@ class TaskOrchestrator(
                 raise RunweldError("uncertain-run", inspection["error"])
 
             self.recover(task_ref.pk)
+            self._recover_planner_drafts(task_ref, st0, previous_attempts)
             async with self._task_sem:
                 while not cancel.is_set():
                     st = load_state(task_ref)

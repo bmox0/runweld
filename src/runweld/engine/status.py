@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
 from runweld.core.models import TaskRef
+from runweld.core.structured import StructuredValidationError, extract_json_object, validate_planner_turn
 from runweld.errors import RunweldError
 from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
@@ -522,6 +523,52 @@ def task_dashboard_url(task_ref: TaskRef, *, direct: bool = False) -> str | None
     return None
 
 
+def worker_result(task_ref: TaskRef, attempt: dict[str, Any]) -> dict[str, Any]:
+    try:
+        data = json.loads(attempt.get("result_json") or "{}")
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    worker_status = "done" if data.get("application_error") else attempt["status"]
+    if not data and attempt["role"] == "planner" and attempt["status"] in ("running", "stopped"):
+        from runweld.engine.worker import saved_worker_result
+
+        try:
+            saved = saved_worker_result(task_ref, attempt, task_ref.worktree)
+            if saved and saved[0].ok:
+                data = validate_planner_turn(extract_json_object(saved[0].text), stage=attempt["stage"])
+                worker_status = "done"
+        except (RunweldError, StructuredValidationError):
+            pass
+    result = {
+        "attempt_id": attempt["id"], "stage": attempt["stage"], "subkey": attempt["subkey"],
+        "worker_status": worker_status,
+        "applied": bool(attempt.get("applied_at")),
+        "summary": _redact(task_ref, attempt.get("summary") or ""),
+        "error": _redact(task_ref, attempt.get("error") or ""),
+    }
+    for key in ("reply", "settled", "summary", "became", "stage_action", "reason", "question", "application_error"):
+        if isinstance(data.get(key), str) and data[key]:
+            result[key] = _redact(task_ref, data[key])
+    if isinstance(data.get("questions"), list) and data["questions"]:
+        result["questions"] = [_redact(task_ref, q) for q in data["questions"] if isinstance(q, str)]
+    if data.get("status") == "blocked":
+        result["worker_status"] = "blocked"
+    if not result["summary"]:
+        result["summary"] = result.get("settled") or result.get("became") or result.get("reply", "")
+    if attempt["status"] == "done" and result["error"] and not result["applied"]:
+        result["application_error"] = result["error"]
+    return result
+
+
+def last_worker_result(task_ref: TaskRef, attempts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for attempt in reversed(attempts):
+        if attempt["provider"] != "shell" and attempt["status"] != "running":
+            return worker_result(task_ref, attempt)
+    return None
+
+
 def sanitize_attempts_for_status(
     task_ref: TaskRef,
     attempts: list[dict[str, Any]],
@@ -572,6 +619,8 @@ def sanitize_attempts_for_status(
         }
         if att.get("effort"):
             item["effort"] = str(att["effort"])
+        if (att.get("result_json") or att["role"] == "planner") and att["provider"] != "shell":
+            item["worker_result"] = worker_result(task_ref, att)
         out.append(item)
     return out
 

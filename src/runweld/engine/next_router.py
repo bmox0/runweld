@@ -7,7 +7,7 @@ from typing import Any
 from runweld.core.io import read_task_text, sha256_text
 from runweld.core.machine import has_open_questions
 from runweld.core.models import TaskRef
-from runweld.engine.status import active_workers_for_task, classify_task_status, task_dashboard_url
+from runweld.engine.status import active_workers_for_task, classify_task_status, last_worker_result, task_dashboard_url
 from runweld.errors import RunweldError
 from runweld.factory.config import load_effective_project_config, load_project_knowledge
 from runweld.git_ops.verify import (
@@ -664,7 +664,7 @@ def build_next_payload(
         if task_id or not project_slug:
             tref = resolve_task_ref(factory_name=factory_name, project_slug=project_slug, task_id=task_id)
             st = load_state(tref)
-            return _route_task(tref, st)
+            return {**_route_task(tref, st), "last_worker_result": last_worker_result(tref, db.list_attempts(tref.pk))}
 
     # 2. Explicit project or cwd inside a Git repo
     pref = resolve_project_ref(factory_name=factory_name, project_slug=project_slug, required=bool(project_slug))

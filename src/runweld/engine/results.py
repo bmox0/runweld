@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -66,7 +67,12 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
     elif schema == "lander":
         inputs.extend([cycle.get("id"), judge["verdicts"], judge["land"]["backups"], st["decisions"]])
     elif schema == "planner_turn":
-        inputs.extend([st["discovery"], spec, plan])
+        # Self-checks persist the current draft before the planner returns.
+        inputs.extend([st["goal"], st["discovery"]])
+        if st["stage"] != "spec":
+            inputs.append(spec)
+        if st["stage"] != "plan":
+            inputs.append(plan)
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -135,6 +141,20 @@ def run_commands(task_ref: TaskRef, commands: list[list[str]]) -> None:
     run_workflow_commands(task_ref, commands)
 
 
+@contextmanager
+def _application_transaction(task_ref: TaskRef, attempt_id: int):
+    try:
+        with db.transaction() as conn:
+            yield conn
+    except RunweldError as exc:
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE task_attempts SET error = ? WHERE task_pk = ? AND id = ? AND status = 'done' AND applied_at IS NULL",
+                (exc.message, task_ref.pk, attempt_id),
+            )
+        raise
+
+
 def apply_result(
     task_ref: TaskRef,
     attempt: dict[str, Any],
@@ -142,7 +162,7 @@ def apply_result(
     *,
     mutate: Callable[[], None] | None = None,
 ) -> bool:
-    with db.transaction() as conn:
+    with _application_transaction(task_ref, attempt["id"]) as conn:
         row = conn.execute(
             "SELECT * FROM task_attempts WHERE task_pk = ? AND id = ?", (task_ref.pk, attempt["id"]),
         ).fetchone()
@@ -178,7 +198,7 @@ def apply_result(
             for sha in (phase.get("report") or {}).get("commits", []):
                 if not is_ancestor(tree, sha, output_head):
                     raise recovery_error(saved, f"reported commit {sha[:12]} is outside worker revision {output_head[:12]}")
-        conn.execute("UPDATE task_attempts SET applied_at = ? WHERE id = ?", (utc_now(), saved["id"]))
+        conn.execute("UPDATE task_attempts SET applied_at = ?, error = '' WHERE id = ?", (utc_now(), saved["id"]))
     try:
         from runweld.engine.worker import cleanup_applied_worker
 

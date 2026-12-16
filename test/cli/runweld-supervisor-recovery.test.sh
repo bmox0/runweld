@@ -60,6 +60,110 @@ class RecoveryTests(unittest.TestCase):
         log = self.task.task_dir / "logs" / "run.log"
         self.fail(f"{message}\n{log.read_text() if log.is_file() else ''}")
 
+    def start_draft(self, stage):
+        if stage == "spec":
+            for step in ("clarify", "prototype"):
+                self.cli(step, "skip", "recover", "--by", "Tester", "--words", "Proceed")
+        runner = self.root / "planner"
+        runner.write_text(f"#!{sys.executable}\n" + r'''import json, os, pathlib, sys, time
+prompt = sys.stdin.read()
+stage = "spec" if "Current stage:** `spec`" in prompt else "plan"
+task = pathlib.Path(os.environ["RUNWELD_TASK_PATH"])
+(task / (stage + "-started")).touch()
+while not (task / (stage + "-release")).exists():
+    time.sleep(0.05)
+result = {"reply": "Completed " + stage, "settled": "Drafted " + stage, "stage_action": "ready"}
+text = "```json\n" + json.dumps(result) + "\n```"
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": text}}))
+''')
+        runner.chmod(0o755)
+        result = json.loads(self.cli("run", "recover", "--detach", "--json", "--runner-bin", f"codex={runner}").stdout)
+        self.assertEqual(result["outcome"], "started", result)
+        self.waits_for((self.task.task_dir / (stage + "-started")).exists, "missing planner")
+        if stage == "spec":
+            (self.task.task_dir / "spec.md").write_text("# Test\n\n## Why\nTesting.\n\n## Spec\nnone\n")
+            self.cli("spec", "check", "recover")
+        else:
+            (self.task.task_dir / "plan.md").write_text(
+                "# Test\n\nGate: small\n\n## Phases\n\n### Phase 1: Write\nTerritory: src/1.txt\nWaits: none\n"
+                "\n## Done\n\n1. Check files — you check\n")
+            (self.task.task_dir / "summary.md").write_text("Write the file.\n")
+            self.cli("plan", "compile", "recover")
+        return result["request_id"]
+
+    def finish_draft(self, stage, request, *, rejected=False):
+        (self.task.task_dir / (stage + "-release")).touch()
+        receipt = json.loads(self.cli("task", "status", "recover", "--wait", request, "--json", check=False).stdout)
+        self.assertEqual(receipt["ok"], not rejected, receipt)
+        self.assertEqual(receipt["request_id"], request)
+        result, = [w for w in receipt["worker_results"] if w["stage"] == stage]
+        self.assertEqual(result["worker_status"], "done")
+        self.assertEqual(result["applied"], not rejected)
+        self.assertEqual(result["reply"], "Completed " + stage)
+        self.assertEqual(result["settled"], "Drafted " + stage)
+        if rejected:
+            self.assertIn("inputs changed", result["application_error"])
+        for command in (["next"], ["task", "status"]):
+            view = json.loads(self.cli(*command, "recover", "--details", "--json").stdout)
+            self.assertEqual(view["last_worker_result"], result)
+        attempt = db.list_attempts(self.task.pk)[-1]
+        self.assertEqual(attempt["status"], "failed" if rejected else "done")
+        self.assertTrue(attempt["ended_at"])
+        return receipt
+
+    def test_planner_self_checks_survive_recovery(self):
+        request = self.start_draft("spec")
+        self.interrupt()
+        self.finish_draft("spec", request)
+        self.cli("spec", "approve", "recover", "--by", "Tester", "--words", "Proceed")
+        plan = self.finish_draft("plan", self.start_draft("plan"))
+        self.cli("plan", "approve", "recover", "--revision", plan["revision"], "--by", "Tester", "--words", "Proceed")
+        self.assertEqual(len(db.list_attempts(self.task.pk)), 2)
+        saved = json.loads(self.cli("task", "status", "recover", "--wait", request, "--json").stdout)
+        self.assertEqual(saved["worker_results"][0]["stage"], "spec")
+
+    def test_changed_planner_inputs_save_rejected_result(self):
+        from runweld.state.store import mutate_state
+
+        request = self.start_draft("spec")
+        with mutate_state(self.task) as state:
+            state["discovery"]["clarify"]["result"] = "Different instructions"
+        self.finish_draft("spec", request, rejected=True)
+
+    def test_approved_draft_with_unfinalized_worker_does_not_block_plan(self):
+        self.finish_draft("spec", self.start_draft("spec"))
+        self.cli("spec", "approve", "recover", "--by", "Tester", "--words", "Proceed")
+        with db.transaction() as conn:
+            conn.execute("UPDATE task_attempts SET status='running', ended_at=NULL, applied_at=NULL, "
+                         "result_head='', result_json='', summary='', owner_pid=NULL WHERE task_pk=?", (self.task.pk,))
+        request = self.start_draft("plan")
+        self.finish_draft("plan", request)
+        spec, plan = db.list_attempts(self.task.pk)
+        self.assertEqual(spec["status"], "failed")
+        self.assertIsNone(spec["applied_at"])
+        self.assertEqual(json.loads(spec["result_json"])["reply"], "Completed spec")
+        self.assertTrue(plan["applied_at"])
+
+    def test_coordinator_delivery_is_bound_to_the_original_agent(self):
+        from runweld.engine import herdr
+
+        session = {"address": "t9", "token": "original"}
+        for applied in (True, False):
+            receipt = {"request_id": "a" * 32, "task_uid": self.task.full_id,
+                       "outcome": "waiting_human" if applied else "failed",
+                       "error": "" if applied else "inputs changed",
+                       "worker_results": [{"attempt_id": 1, "summary": "Drafted spec", "applied": applied}]}
+            with patch.object(herdr, "coordinator_session", side_effect=[None, {**session, "token": "new"}, session]), \
+                    patch.object(herdr, "_run_bin", return_value=subprocess.CompletedProcess([], 0)) as send:
+                self.assertFalse(herdr.notify_coordinator(session, receipt))
+                self.assertFalse(herdr.notify_coordinator(session, receipt))
+                send.assert_not_called()
+                self.assertTrue(herdr.notify_coordinator(session, receipt))
+                args = send.call_args.args[1]
+                self.assertEqual(args[:2], ["send", "t9"])
+                self.assertIn("Drafted spec", args[2])
+                self.assertEqual("inputs changed" in args[2], not applied)
+
     def prepare_build(self):
         for args in (
             ("clarify", "skip"), ("prototype", "skip"), ("spec", "approve", "--none", "--reason", "test"),

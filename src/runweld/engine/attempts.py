@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from runweld.core.structured import (
     StructuredValidationError,
     extract_json_object,
     format_repair_prompt,
+    validate_planner_turn,
 )
 from runweld.engine.results import (
     apply_result,
@@ -331,7 +333,9 @@ class AttemptMixin:
         output_head: str | None = None,
         recover_stopped: bool = False,
     ) -> dict[str, Any]:
-        summary = res.text.splitlines()[0][:180] if res.text else ""
+        text = next((result[k] for k in ("summary", "settled", "became", "reply")
+                     if result and isinstance(result.get(k), str) and result[k]), res.text)
+        summary = text.splitlines()[0][:180] if text else ""
         if result and result.get("status") == "blocked":
             summary = f"blocked ({result.get('reason') or 'question'}): {str(result.get('question') or '')[:140]}"
         finished = db.finish_attempt(
@@ -355,6 +359,45 @@ class AttemptMixin:
         )
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
         return finished
+
+    def _reject_revision(
+        self, task_ref: TaskRef, attempt: dict[str, Any], res: RunResult, output_head: str,
+        error: RunweldError, validator: StructuredValidator,
+    ) -> None:
+        try:
+            result = validator(self._extract_json_object(res.text), res.text)
+        except StructuredValidationError:
+            result = {}
+        self._finish_agent_attempt(
+            task_ref, attempt, replace(res, ok=False, error=error.message), status="failed",
+            result={**result, "application_error": error.message}, output_head=output_head,
+        )
+
+    def _recover_planner_drafts(
+        self, task_ref: TaskRef, st: dict[str, Any], attempts: list[dict[str, Any]],
+    ) -> None:
+        for item in attempts:
+            stage = item["stage"]
+            if (stage not in ("spec", "plan") or item["role"] != "planner" or item["status"] != "running"
+                    or not item["assignment_json"] or db.attempt_process_alive(item)):
+                continue
+            meta = attempt_assignment(item)
+            if meta["schema"] != "planner_turn":
+                continue
+            from runweld.engine.worker import saved_worker_result
+
+            saved = saved_worker_result(task_ref, item, task_worktree_path(task_ref, st))
+            if not saved:
+                continue
+            res, head = saved
+            if not res.ok or head != meta["before_head"]:
+                continue
+            try:
+                check_result_revision(task_ref, item, head)
+            except RunweldError as exc:
+                self._reject_revision(
+                    task_ref, item, res, head, exc, lambda data, raw: validate_planner_turn(data, stage=stage, raw_text=raw),
+                )
 
     async def _run_structured_attempt(
         self,
@@ -505,7 +548,12 @@ class AttemptMixin:
                     failed = self._finish_agent_attempt(task_ref, attempt, res, status="failed", output_head=output_head)
                     return failed, res, None
 
-                check_result_revision(task_ref, attempt, output_head)
+                try:
+                    check_result_revision(task_ref, attempt, output_head)
+                except RunweldError as exc:
+                    if not recover_stopped:
+                        self._reject_revision(task_ref, attempt, res, output_head, exc, validator)
+                    raise
                 try:
                     raw_obj = self._extract_json_object(res.text)
                     parsed = validator(raw_obj, res.text)

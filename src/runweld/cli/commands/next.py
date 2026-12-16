@@ -96,6 +96,8 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
             print(f"Goal: {payload['goal']}")
         if disp.get("reason"):
             print(f"Reason: {disp['reason']}")
+        if payload.get("last_worker_result"):
+            print("Last worker: " + json.dumps(payload["last_worker_result"], ensure_ascii=False))
         wt = payload.get("worktree")
         br = payload.get("branch")
         if wt and br:
