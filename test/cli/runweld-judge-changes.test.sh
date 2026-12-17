@@ -379,6 +379,31 @@ async def main() -> None:
         )
         assert bad3.returncode != 0 and "bad-changes" in bad3.stderr, bad3.stderr
 
+        # Omitting `--changes-json` on normal CLI `judge verdict pass` MUST fail with `bad-changes`!
+        bad_missing = run_cli(
+            [
+                "judge", "verdict", "pass", "--report", "Try omit changes", "--engine", "codex", "--predicted", "pass",
+            ],
+            cwd=tree_cli,
+            state_dir=sdir,
+        )
+        assert bad_missing.returncode != 0 and "bad-changes" in bad_missing.stderr, bad_missing.stderr
+        assert load_state(ref_cli)["judge"]["verdicts"] == []
+        assert not (tdir_cli / "judge.md").exists()
+
+        # Nonexistent / bogus `plan_ref` references MUST fail with `bad-changes`!
+        for bogus_ref in ("Phase 99999", "P99", "Done #99", "fake-area#missing-rule", "Round 7", "Note #9", "trust me"):
+            bad_ref = run_cli(
+                [
+                    "judge", "verdict", "pass", "--report", "Try bogus ref", "--engine", "codex", "--predicted", "pass",
+                    "--changes-json", json.dumps([{"behavior": "Updated greet()", "plan_ref": bogus_ref}]),
+                ],
+                cwd=tree_cli,
+                state_dir=sdir,
+            )
+            assert bad_ref.returncode != 0 and "bad-changes" in bad_ref.stderr, (bogus_ref, bad_ref.stderr)
+            assert load_state(ref_cli)["judge"]["verdicts"] == []
+
         # Explicit `--changes-json '[]'` on CLI `judge verdict pass` -> bad-changes (no state mutation, no judge.md!)
         bad_empty = run_cli(
             [
@@ -999,6 +1024,117 @@ raise RuntimeError("Judge worker must NOT be re-invoked when recovering an unapp
         assert st_rec_post["build_blocker"] and st_rec_post["build_blocker"]["reason"] == "max_auto_rounds"
         att_after = [a for a in db.list_attempts(ref_rec.pk) if a["role"] == "judge"]
         assert len(att_after) == 1 and att_after[0]["applied_at"] is not None, att_after
+
+        # ------------------------------------------------------------------
+        # 7. Regression: Judge bad plan_ref auto-repairs, AND Reviewer/Judge
+        #    run with full diagnostic access (untracked fixture OK) while
+        #    modifying tracked repo files is rejected cleanly!
+        # ------------------------------------------------------------------
+        tree_imp, tdir_imp, ref_imp = setup_approved_task(repo, sdir, "guard-mut", "Verify judge ref repair & tracked immutability")
+        (tree_imp / "src" / "app.py").write_text("def greet():\n    return 'guarded'\n", encoding="utf-8")
+        git_run(["add", "src/app.py"], cwd=tree_imp)
+        git_run(["commit", "-m", "feat: guarded greet"], cwd=tree_imp)
+        head_imp = git_run(["rev-parse", "HEAD"], cwd=tree_imp)
+        with mutate_state(ref_imp) as st:
+            st["stage"] = "review"
+            st["run"]["checks"] = {"full": ["true"], "required": ["true"]}
+            st["review"]["cycles"] = [{
+                "id": 1, "round": None, "head": head_imp,
+                "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
+            }]
+        run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree_imp, state_dir=sdir, check=True)
+
+        fake_codex_guard = write_exec(
+            bins / "fake-codex-guard",
+            r'''
+import json, os, subprocess, sys
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("codex 0.175.0")
+    sys.exit(0)
+
+args = sys.argv[1:]
+out_file = Path(args[args.index("-o") + 1]) if "-o" in args else None
+sandbox = args[args.index("-s") + 1] if "-s" in args else ""
+if not sandbox:
+    for idx, tok in enumerate(args):
+        if tok == "-c" and idx + 1 < len(args) and args[idx + 1].startswith("sandbox_mode="):
+            sandbox = args[idx + 1].split("=", 1)[1].strip('"')
+            break
+prompt = sys.stdin.read()
+cwd = Path.cwd()
+tdir = Path(os.environ["RUNWELD_TASK_PATH"])
+
+def emit(obj, sid):
+    text = "```json\n" + json.dumps(obj) + "\n```"
+    if out_file:
+        out_file.write_text(text, encoding="utf-8")
+    print(json.dumps({"type": "thread.started", "thread_id": sid}), flush=True)
+    print(json.dumps({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": text}}), flush=True)
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 10}}), flush=True)
+
+assert sandbox == "danger-full-access", f"expected danger-full-access, got {sandbox!r}"
+if "Reviewer Brief" in prompt or (tdir / ".in-reviewer-repair").is_file():
+    if not (tdir / ".rev-mutated-once").is_file():
+        (tdir / ".rev-mutated-once").write_text("1", encoding="utf-8")
+        (tdir / ".in-reviewer-repair").write_text("1", encoding="utf-8")
+        # Turn 1: reviewer illegally edits a tracked repo file -> MUST be rejected by post_check!
+        (cwd / "src" / "app.py").write_text("def greet():\n    return 'hijacked'\n", encoding="utf-8")
+        emit({"summary": "Clean review", "findings": []}, sid="01rev000-0000-7000-8000-000000000001")
+    else:
+        (tdir / ".in-reviewer-repair").unlink(missing_ok=True)
+        # Turn 2 (repair): restore tracked file, create an untracked diagnostic fixture -> MUST SUCCEED!
+        subprocess.run(["git", "checkout", "--", "src/app.py"], cwd=cwd, check=True)
+        (cwd / ".diag-fixture.tmp").write_text("diagnostic ok\n", encoding="utf-8")
+        emit({"summary": "Clean review after restoring tracked file", "findings": []}, sid="01rev000-0000-7000-8000-000000000002")
+elif "Judge Brief" in prompt or "nonexistent Phase 99999" in prompt or "failed validation" in prompt:
+    if not (tdir / ".judge-badref-once").is_file():
+        (tdir / ".judge-badref-once").write_text("1", encoding="utf-8")
+        # Turn 1: judge cites nonexistent Phase 99999 -> MUST be rejected by post_check & repaired!
+        emit({
+            "verdict": "pass",
+            "report": "Looks good",
+            "predicted": "pass",
+            "decisions": [],
+            "changes": [{"behavior": "Updated greet()", "plan_ref": "Phase 99999"}],
+        }, sid="01jdg000-0000-7000-8000-000000000001")
+    else:
+        # Turn 2 (repair): judge also creates an untracked diagnostic file and cites valid Phase 1 / Done #1 -> PASSES!
+        (cwd / ".judge-diag.tmp").write_text("checked\n", encoding="utf-8")
+        emit({
+            "verdict": "pass",
+            "report": "All changes verified against Phase 1 and Done #1.",
+            "predicted": "pass",
+            "decisions": [],
+            "changes": [{"behavior": "Updated greet()", "plan_ref": "Phase 1 / Done #1"}],
+        }, sid="01jdg000-0000-7000-8000-000000000002")
+else:
+    raise RuntimeError(f"Unexpected prompt: {prompt[:160]}")
+''',
+        )
+        orch_guard = TaskOrchestrator(binary_overrides={"codex": str(fake_codex_guard)})
+        rev_step = await orch_guard._drive_review_step(ref_imp, load_state(ref_imp), asyncio.Event())
+        assert rev_step == "continue", rev_step
+        rev_atts = [a for a in db.list_attempts(ref_imp.pk) if a["role"] == "reviewer"]
+        assert [a["status"] for a in rev_atts] == ["failed", "done"], rev_atts
+        assert "must not modify tracked repository files" in (rev_atts[0].get("error") or ""), rev_atts[0]
+        assert (tree_imp / ".diag-fixture.tmp").is_file(), "untracked diagnostic file must be allowed"
+        # Clean untracked files before land backup (which requires clean tree), keeping judge test focused
+        (tree_imp / ".diag-fixture.tmp").unlink()
+
+        with mutate_state(ref_imp) as st:
+            st["stage"] = "judge"
+        # Judge turn 1 cites Phase 99999 -> fails post_check; repair turn 2 cites Phase 1 / Done #1 -> passes!
+        try:
+            await orch_guard._drive_judge_step(ref_imp, load_state(ref_imp), asyncio.Event())
+        except Exception:
+            pass
+        jdg_atts = [a for a in db.list_attempts(ref_imp.pk) if a["role"] == "judge"]
+        assert len(jdg_atts) == 2 and [a["status"] for a in jdg_atts] == ["failed", "done"], jdg_atts
+        assert "Phase 99999" in (jdg_atts[0].get("error") or ""), jdg_atts[0]
+        assert jdg_atts[1]["applied_at"] is not None, jdg_atts[1]
+        assert (tree_imp / ".judge-diag.tmp").is_file()
 
 asyncio.run(main())
 print("ok")

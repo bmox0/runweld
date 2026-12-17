@@ -243,7 +243,7 @@ if "Implementer Brief" in prompt:
     assert sandbox == "danger-full-access", f"implementer must run with danger-full-access, got {sandbox!r}"
     sha = commit_file("src/cap.py", "V = 1\n", "feat: cap v1")
     payload = {"status": "done", "became": "Created src/cap.py", "commits": [sha], "checks": {"scripts/check": "passed"}}
-elif "Round " in prompt and "Brief" in prompt:
+elif "# Round " in prompt and "Brief" in prompt:
     assert sandbox == "danger-full-access", f"round implementer must run with danger-full-access, got {sandbox!r}"
     n_file = tdir / ".round-counter"
     n = int(n_file.read_text()) + 1 if n_file.is_file() else 1
@@ -255,7 +255,7 @@ elif "Round " in prompt and "Brief" in prompt:
     payload = {"status": "done", "became": f"Applied round {n}", "commits": [sha], "note_sources": {str(n): "P1"}}
 elif "Reviewer Brief" in prompt:
     assert not resuming, args
-    assert sandbox == "read-only", f"reviewer must be read-only, got {sandbox!r}"
+    assert sandbox == "danger-full-access", f"reviewer runs with danger-full-access, got {sandbox!r}"
     payload = {"summary": "Clean review", "findings": []}
 elif "Verify Brief" in prompt:
     assert sandbox == "danger-full-access", f"verifier must be danger-full-access, got {sandbox!r}"
@@ -265,7 +265,7 @@ elif "Verify Brief" in prompt:
     payload = {"summary": "Verified", "results": [{"case": 1, "outcome": "passed", "capture": str(shot), "detail": None, "width": "1200"}]}
 elif "Judge Brief" in prompt:
     assert not resuming, args
-    assert sandbox == "read-only", f"judge must be read-only, got {sandbox!r}"
+    assert sandbox == "danger-full-access", f"judge runs with danger-full-access, got {sandbox!r}"
     j_file = tdir / ".judge-counter"
     j = int(j_file.read_text()) + 1 if j_file.is_file() else 1
     j_file.write_text(str(j))

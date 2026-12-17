@@ -248,6 +248,8 @@ def parse_spec_draft(text: str) -> dict[str, Any]:
         while e["body"] and not e["body"][-1].strip():
             e["body"].pop()
         fid = f"{e['area']}#{e['rule']}"
+        if fid == "example-area#rule-name":
+            problems.append("remove placeholder entry `example-area#rule-name` from spec.md (or write `none` if no product rules change)")
         if not e["why"]:
             problems.append(f"{fid}: missing non-empty `Why:` line")
         if e["op"] == "+" and not e["done"]:

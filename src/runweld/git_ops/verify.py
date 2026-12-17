@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 
+from runweld.core.io import sha256_text
 from runweld.errors import RunweldError
 
 
@@ -122,6 +123,28 @@ def dirty_paths(tree: Path) -> list[str]:
             raw = raw.split(" -> ", 1)[1]
         paths.append(norm_rel(raw.strip('"')))
     return paths
+
+
+def tracked_dirty_paths(tree: Path) -> list[str]:
+    """Return tracked/staged modified paths in `tree`, ignoring untracked files."""
+    out = git("status", "--porcelain=v1", "--untracked-files=no", cwd=tree).stdout
+    paths: list[str] = []
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        raw = line[3:]
+        if " -> " in raw:
+            raw = raw.split(" -> ", 1)[1]
+        paths.append(norm_rel(raw.strip('"')))
+    return paths
+
+
+def tracked_worktree_fingerprint(tree: Path) -> tuple[str, str, str]:
+    """Return `(head_sha, diff_head_hash, diff_cached_hash)` covering tracked & staged content only."""
+    head = head_sha(tree)
+    diff_head = git("diff", "HEAD", cwd=tree).stdout
+    diff_cached = git("diff", "--cached", cwd=tree).stdout
+    return (head, sha256_text(diff_head), sha256_text(diff_cached))
 
 
 def require_clean_tree(tree: Path) -> None:

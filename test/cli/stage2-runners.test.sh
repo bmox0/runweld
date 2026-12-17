@@ -103,9 +103,9 @@ for raw in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 12}}})
             continue
 
-        # Handle Judge brief (strictly read-only, pure JSON, blind to runweld!)
+        # Handle Judge brief (fresh session, full diagnostic tool access, pure JSON, blind to runweld!)
         if "Judge Brief" in prompt:
-            assert "Read-only mode:" in prompt, "Judge MUST run with read_only=True"
+            assert not resuming, "Judge must start fresh"
             assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
             payload = {
                 "verdict": "pass",
@@ -221,8 +221,9 @@ else:
 print(json.dumps({"type": "thread.started", "thread_id": session_id}), flush=True)
 
 if "Reviewer Brief" in prompt:
-    # Strictly assert true read-only sandbox and worker blindness!
-    assert sandbox == "read-only", f"Reviewer MUST run with sandbox=read-only, got {sandbox!r}"
+    # Fresh ephemeral session with full diagnostic tool access and worker blindness!
+    assert sandbox == "danger-full-access", f"Reviewer runs with danger-full-access, got {sandbox!r}"
+    assert "--ephemeral" in sys.argv, "Reviewer must run in a fresh ephemeral session"
     assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
     marker = Path(os.environ["RUNWELD_TASK_PATH"]) / ".reviewer-count"
     count = int(marker.read_text()) if marker.is_file() else 0

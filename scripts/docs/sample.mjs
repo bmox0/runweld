@@ -62,8 +62,8 @@ const [digest, csv, search] = project('work', 'Reports', [
   ['Column preferences', 'finish', 'completed', 'Remember column order per user.'],
   ['Print layout', 'plan', 'cancelled', 'Keep legends on the same page.'],
 ])
-project('work', 'Accounts', [
-  ['Team invitations', 'spec', 'waiting', 'Review the link expiration policy.', 'spec-approval'],
+const [invites] = project('work', 'Accounts', [
+  ['Team invitations', 'plan', 'waiting', 'Confirm the link expiration policy.', 'plan-questions'],
   ['Passkey sign-in', 'build', 'running', 'Sign in without a password.'],
 ])
 project('personal', 'Planner', [
@@ -83,7 +83,12 @@ project('open-source', 'Docs', [
   ['API reference', 'review', 'running', 'Add code samples.'],
 ])
 
+digest.plan.readiness = 'ready_for_approval'
+digest.plan.ready_for_approval = true
 digest.plan.review_revision = '8eb5e7935e1243fb'
+invites.plan.readiness = 'valid'
+invites.plan.ready_for_approval = false
+invites.plan.questions = ['Should invite links expire after 24 hours or 7 days?']
 projects[0].tasks[4].state_reason = 'judge/judge-c1 failed: provider timed out'
 projects[0].tasks[4].next_command = 'runweld run chart-labels'
 csv.plan.phases = ['Export query', 'CSV writer', 'Download action', 'Export tests'].map((title, i) => ({
@@ -97,6 +102,10 @@ csv.judge = {
   latest_verdict: {
     kind: 'pass',
     report: 'All checks passed. The exported rows match the active filters, including when no reports match.',
+    changes: [
+      { behavior: 'Exports filtered rows to CSV with ISO dates', plan_ref: 'Phase 2' },
+      { behavior: 'Adds Export CSV action to the Reports toolbar', plan_ref: 'Phase 3' },
+    ],
   },
 }
 csv.evidence = {
@@ -157,6 +166,7 @@ search.commit_stats = { [sha]: { added: 25, removed: 3, subject: 'Match all sele
 
 export const state = {
   factories_root: '/workspace/factories',
+  stages: ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'human-gate', 'finish'],
   factories: ['work', 'personal', 'open-source'].map((name) => ({ name, path: '/workspace/factories/' + name })),
   projects,
   running_tasks: projects.flatMap((p) => p.tasks.filter((t) => t.state === 'running').map((t) => t.uid)),

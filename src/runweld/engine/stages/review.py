@@ -19,7 +19,14 @@ from runweld.engine.results import apply_result
 from runweld.engine.stages.build import _infer_commits, _is_test_only_path
 from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge
-from runweld.git_ops.verify import changed_files_range, dirty_paths, head_sha, is_ancestor
+from runweld.git_ops.verify import (
+    changed_files_range,
+    dirty_paths,
+    head_sha,
+    is_ancestor,
+    tracked_dirty_paths,
+    tracked_worktree_fingerprint,
+)
 from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
 from runweld.runners import RunResult
@@ -189,6 +196,19 @@ class ReviewStageMixin:
             )
             atomic_write_text(r_brief_path, r_prompt)
 
+            before_tracked_fp = tracked_worktree_fingerprint(tree)
+
+            def _check_reviewer_post(_parsed: dict[str, Any], _before_head: str, _output_head: str) -> list[str]:
+                after_fp = tracked_worktree_fingerprint(tree)
+                if after_fp != before_tracked_fp:
+                    touched = tracked_dirty_paths(tree)
+                    detail = f" ({', '.join(touched[:5])})" if touched else ""
+                    return [
+                        f"reviewer must not modify tracked repository files or commits{detail}; "
+                        "restore tracked files and report findings instead"
+                    ]
+                return []
+
             async def _do_review() -> dict[str, Any]:
                 attempt, res, parsed = await self._run_structured_attempt(
                     task_ref,
@@ -200,7 +220,9 @@ class ReviewStageMixin:
                     prompt=r_prompt,
                     brief_path=r_brief_path,
                     validator=lambda d, r: validate_reviewer(d, raw_text=r),
-                    read_only=True,
+                    post_check=_check_reviewer_post,
+                    read_only=False,
+                    full_access=True,
                     cycle_id=cycle["id"],
                     cancel_event=cancel,
                     target_head=cur_head,

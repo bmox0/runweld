@@ -6,12 +6,12 @@ Stage 5 (`review`) collects objective evidence for the judge before landing.
 
 Every task follows the same review pipeline:
 
-- Runs all configured `[checks].full` and `[checks].required` project checks plus independent read-only code review.
+- Runs all configured `[checks].full` and `[checks].required` project checks plus fresh independent code review.
 - Runs automated end-to-end verification (`verifier`) for every `## Done` case not marked `— you check`, and skips `verifier` cleanly when all Done cases are manual.
 
 ## Verification order
 
-In autonomous mode (`runweld run`), Runweld runs fast shell checks and the read-only code reviewer in parallel first, runs bounded fix cycles for defects, convention violations or failed checks, and defers the heavier E2E verifier until checks and review are clean (or the fix budget is reached).
+In autonomous mode (`runweld run`), Runweld runs fast shell checks and the independent code reviewer in parallel first, runs bounded fix cycles for defects, convention violations or failed checks, and defers the heavier E2E verifier until checks and review are clean (or the fix budget is reached).
 
 - Each role (`reviewer`, `implementer`, `verifier`) uses its resolved executor from `<task>/run.toml` (`[executors.default]` plus any explicit `[executors.<role>]` override) consistently across every cycle.
 - Every command in `[checks].full` and `[checks].required` must be recorded on the exact current HEAD (`runweld review checks record [TASK_ID] --cmd "<cmd>" --exit <code>`). Required checks require a clean tree and block `judge verdict pass` if failing.

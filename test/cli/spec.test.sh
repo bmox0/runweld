@@ -181,5 +181,45 @@ with tempfile.TemporaryDirectory() as td:
         dr = run_cli(cmd, cwd=tree1, state_dir=sdir)
         assert dr.returncode != 0 and "spec-drifted" in dr.stderr, f"expected spec-drifted for {cmd}: {dr.stderr}"
 
+    # Regression (Decision #1): spec.md edited from `spec start` template with real rule appended MUST NEVER silently become none!
+    t6 = json.loads(run_cli(["task", "start", "spec-loss-guard", "--goal", "Guard spec loss", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    tree6, tdir6 = Path(t6["worktree"]), Path(t6["task_dir"])
+    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree6, state_dir=sdir, check=True)
+    run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree6, state_dir=sdir, check=True)
+    run_cli(["spec", "start"], cwd=tree6, state_dir=sdir, check=True)
+    (tdir6 / "plan.md").write_text("# Guard Spec\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Ok — you check\n", encoding="utf-8")
+    (tdir6 / "summary.md").write_text("Guard spec summary.\n", encoding="utf-8")
+
+    # 1. Strictly untouched `spec start` template -> none=True, entry_count=0
+    comp_untouched = json.loads(run_cli(["plan", "compile", "--json"], cwd=tree6, state_dir=sdir, check=True).stdout)
+    assert comp_untouched["spec_none"] is True and comp_untouched["spec_entries"] == 0, comp_untouched
+
+    # 2. Appending a real rule while keeping template comment + example-area#rule-name -> MUST FAIL bad-spec (NOT silently none!)
+    orig_tmpl = (tdir6 / "spec.md").read_text(encoding="utf-8")
+    (tdir6 / "spec.md").write_text(
+        orig_tmpl
+        + "\n+ billing#invoice\nAbout: Billing rules\nEmit PDF invoices.\nWhy: Legal requirement.\nDone: Invoice PDF downloads cleanly.\n",
+        encoding="utf-8",
+    )
+    mixed_chk = run_cli(["spec", "check"], cwd=tree6, state_dir=sdir)
+    assert mixed_chk.returncode != 0 and "bad-spec" in mixed_chk.stderr, mixed_chk.stderr
+    mixed_comp = run_cli(["plan", "compile"], cwd=tree6, state_dir=sdir)
+    assert mixed_comp.returncode != 0 and "bad-spec" in mixed_comp.stderr, mixed_comp.stderr
+
+    # 3. Removing HTML comment while leaving `+ example-area#rule-name` -> MUST FAIL bad-spec (placeholder rejected!)
+    no_comment = "\n".join(ln for ln in (tdir6 / "spec.md").read_text(encoding="utf-8").splitlines() if not ln.startswith("<!--")) + "\n"
+    (tdir6 / "spec.md").write_text(no_comment, encoding="utf-8")
+    placeholder_entry_chk = run_cli(["plan", "compile"], cwd=tree6, state_dir=sdir)
+    assert placeholder_entry_chk.returncode != 0 and "example-area#rule-name" in placeholder_entry_chk.stderr, placeholder_entry_chk.stderr
+
+    # 4. Removing the placeholder block leaves only the real rule -> recognized as none=False, entry_count=1!
+    (tdir6 / "spec.md").write_text(
+        "# Guard Spec\n\n## Why\nBilling compliance.\n\n## Spec\n"
+        "+ billing#invoice\nAbout: Billing rules\nEmit PDF invoices.\nWhy: Legal requirement.\nDone: Invoice PDF downloads cleanly.\n",
+        encoding="utf-8",
+    )
+    comp_real = json.loads(run_cli(["plan", "compile", "--json"], cwd=tree6, state_dir=sdir, check=True).stdout)
+    assert comp_real["spec_none"] is False and comp_real["spec_entries"] == 1, comp_real
+
 print("ok")
 PY

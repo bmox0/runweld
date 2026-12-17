@@ -60,7 +60,11 @@ The single local process that coordinates authorized runs in a state directory. 
 
 **Session**
 
-The conversation an agent can continue across compatible attempts. Each phase has its own session. Sequential fixes and feedback rounds can share a separate session within the task. Reviewers and judges start fresh.
+The conversation an agent can continue across compatible attempts. `planner` keeps a hot session across preparation until handoff, `plan import`, or `plan approve`. Each phase has its own session, and sequential fixes and feedback rounds can share a separate session within the task. `scout`, `prototyper`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter` start fresh (`reviewer` and `judge` are verified not to alter tracked repository files or `HEAD`).
+
+**Iron Gates**
+
+Runweld's two human alignment stops: **Iron Gate #1 (`plan approve`)** confirms shared understanding of what to build (atomically approving optional `spec.md`, `plan.md`, `summary.md`, and `run.toml`, and saving an immutable `<task>/revisions/<rev>/` snapshot); **Iron Gate #2 (`human-gate`)** confirms the factory built what was agreed on. Between them the factory runs autonomously.
 
 ### Review and acceptance
 

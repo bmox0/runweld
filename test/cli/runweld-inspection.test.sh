@@ -74,7 +74,10 @@ with ExitStack() as cleanup:
     status = task("manual-progress")
     head = checked_review(status)
     verdict = ["judge", "verdict"]
-    at(status, *verdict, "pass", "--report", "Reviewed", "--engine", "fixture", "--predicted", "pass")
+    at(
+        status, *verdict, "pass", "--report", "Reviewed", "--engine", "fixture", "--predicted", "pass",
+        "--changes-json", json.dumps([{"behavior": "Working commit", "plan_ref": None, "unplanned_ok": True, "why": "Fixture review"}]),
+    )
     record_run_failure(status, "judge run", "Fixture failure")
     for view in views(status):
         assert view["state"] == "blocked" and "Fixture failure" in view["reason"], view
@@ -101,7 +104,7 @@ with ExitStack() as cleanup:
 
     record_run_failure(status, "judge run", "Old judge failure")
     at(status, "judge", "answer", "--text", "Keep the reviewed behavior")
-    at(status, *verdict, "pass", "--report", "Ready to land")
+    at(status, *verdict, "pass", "--report", "Ready to land", "--changes-json", json.dumps([{"behavior": "Working commit", "plan_ref": None, "unplanned_ok": True, "why": "Fixture review"}]))
     at(status, "judge", "land", "backup")
     at(status, "judge", "land", "record", "--head", head)
     at(status, "judge", "land", "verify")
@@ -115,7 +118,7 @@ with ExitStack() as cleanup:
                                    ("current-failure", "failed", False)):
         late = task(tid)
         checked_review(late)
-        at(late, *verdict, "pass", "--report", "Reviewed", "--engine", "fixture", "--predicted", "pass")
+        at(late, *verdict, "pass", "--report", "Reviewed", "--engine", "fixture", "--predicted", "pass", "--changes-json", json.dumps([{"behavior": "Working commit", "plan_ref": None, "unplanned_ok": True, "why": "Fixture review"}]))
 
         async def lander(_ref, attempt, _request, _event):
             assert attempt["role"] == "lander", attempt

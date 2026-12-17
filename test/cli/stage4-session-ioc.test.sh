@@ -80,7 +80,6 @@ for raw in sys.stdin:
         ):
             raise AssertionError(f"Removed/non-LLM prompt must not be invoked: {prompt[:200]}")
         elif "Judge Brief" in prompt:
-            assert "Read-only mode:" in prompt, "Judge MUST run with read_only=True"
             assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
             payload = {
                 "verdict": "pass",
@@ -155,7 +154,8 @@ if "--version" in sys.argv:
 prompt = sys.stdin.read()
 last_file = Path(sys.argv[sys.argv.index("-o") + 1]) if "-o" in sys.argv else None
 sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
-assert sandbox == "read-only", f"Reviewer must be read-only, got {sandbox!r}"
+assert sandbox == "danger-full-access", f"Reviewer runs with danger-full-access, got {sandbox!r}"
+assert "--ephemeral" in sys.argv, "Reviewer must run fresh/ephemeral"
 assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
 
 payload = {"summary": "Clean review: 0 defects.", "findings": []}

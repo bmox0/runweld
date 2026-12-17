@@ -20,8 +20,9 @@ and `resources/workflow/browser-test/tab.mjs` run directly from a shell. A singl
 `RUNWELD_STATE_DIR` coordinates foreground and detached requests. Use
 `runweld daemon status` to check it and `runweld stop [TASK_ID]` to stop one
 task. Stopping the daemon leaves live `hc` workers running. `runweld run [TASK_ID] --prep`
-or `--message TEXT` drives reactive preparation (hot `planner`, parallel read-only `scout`
-workers, optional `prototyper`), and `runweld plan import` enters Iron Gate #1 directly.
+or `--message TEXT` drives reactive preparation (hot `planner`, parallel `scout`
+workers, optional `prototyper`), and `runweld plan import` stages external plans
+for `planner` verification and summarization before Iron Gate #1.
 `runweld ui` starts a loopback-only (`127.0.0.1`) read-only observatory dashboard server.
 
 ## Executors

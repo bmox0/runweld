@@ -37,6 +37,7 @@ from runweld.engine.stages.build import (
     _validate_auto_grant_paths,
 )
 from runweld.engine.stages.drafting import (
+    AUTO_IMPORT_PLAN_PROMPT,
     AUTO_PLAN_PROMPT,
     AUTO_PREP_PROMPT,
     MAX_PROTOTYPE_SPAWNS_PER_TURN,
@@ -48,7 +49,7 @@ from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
 from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
-from runweld.workflow.spec_plan import compute_live_plan_revision
+from runweld.workflow.spec_plan import compute_live_plan_revision, plan_readiness
 
 BusListener = Callable[[dict[str, Any]], None]
 
@@ -352,13 +353,22 @@ class TaskOrchestrator(
                     if stage in ("plan", "spec"):
                         ps_now = self._planner_session(st)
                         completed_req = bool(eff_request_id and ps_now.get("last_completed_request_id") == eff_request_id)
-                        if stage == "plan" and self._plan_ready_for_human(task_ref, st) and not pending_assignment() and (not prep_message or completed_req):
-                            outcome = "waiting_human"
-                            break
+                        readiness = plan_readiness(task_ref.task_dir, st) if stage == "plan" else None
+                        has_plan_qs = bool(readiness and readiness["open_questions"])
+                        if stage == "plan" and not pending_assignment() and (not prep_message or completed_req):
+                            if (readiness and readiness["ready_for_approval"]) or (has_plan_qs and not prep):
+                                outcome = "waiting_human"
+                                break
+                        imp = (st.get("plan") or {}).get("imported")
+                        default_plan_prompt = (
+                            AUTO_IMPORT_PLAN_PROMPT
+                            if (stage == "plan" and isinstance(imp, dict) and not imp.get("processed"))
+                            else AUTO_PLAN_PROMPT
+                        )
                         start_step("plan draft", st)
                         last_turn = await self._drive_prep_step(
                             task_ref,
-                            user_text=prep_message or AUTO_PLAN_PROMPT,
+                            user_text=prep_message or default_plan_prompt,
                             prep=bool(prep),
                             stage="plan",
                             request_id=eff_request_id,
@@ -462,8 +472,9 @@ class TaskOrchestrator(
             routed = {"actions": []}
         display = classify_task_status(task_ref, final_st, routed=routed, live_process=False)
         revision = last_turn.get("revision") if isinstance(last_turn, dict) else None
-        if not revision and final_st["stage"] == "plan":
-            revision = compute_live_plan_revision(task_ref.task_dir, final_st)
+        final_plan_readiness = plan_readiness(task_ref.task_dir, final_st) if final_st["stage"] == "plan" else None
+        if not revision and final_plan_readiness is not None:
+            revision = final_plan_readiness["revision"]
         elif not revision and final_st["stage"] == "human-gate":
             page = (final_st.get("human_gate") or {}).get("page")
             if isinstance(page, dict):
@@ -520,6 +531,10 @@ class TaskOrchestrator(
             if last_turn.get("prototype_artifact"):
                 result["prototype_artifact"] = last_turn["prototype_artifact"]
             result["ready_for_approval"] = bool(last_turn.get("ready_for_approval"))
+        elif final_plan_readiness is not None:
+            result["ready_for_approval"] = bool(final_plan_readiness["ready_for_approval"])
+            if final_plan_readiness["open_questions"]:
+                result["questions"] = [_redact(task_ref, str(q)) for q in final_plan_readiness["open_questions"]]
         self._emit("run.finished", result)
         self._emit("task.updated", {"task_uid": uid, "task_id": task_ref.task_id})
         if outcome != "paused":

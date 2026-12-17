@@ -1,6 +1,6 @@
 # Judge
 
-Stage 6 (`judge`) evaluates complete verification evidence from a fresh, strictly read-only `judge` executor context. The judge edits no files and never runs land commands directly.
+Stage 6 (`judge`) evaluates complete verification evidence in a fresh `judge` executor session. You may run diagnostic commands, but never modify tracked repository files, create commits, or run land commands directly (the Engine verifies tracked-file and `HEAD` immutability).
 
 ## Inputs
 
@@ -19,7 +19,7 @@ The judge issues exactly one verdict on the current cycle and HEAD:
 - **`question`**: pauses for a human product/design decision (`--question "..."`). After `runweld judge answer`, a fresh judge re-evaluates with the human's answer.
 - **`evidence-owed`**: sends the cycle back to Stage 5 (`review`) for fresh `reviewer` or `verify` evidence (`--owed reviewer|verify [--case N]`).
 
-The first substantive verdict records `--engine <provider>` and `--predicted pass|round`, writing `<task>/judge.md`. Substantive verdicts may include `--changes-json` mapping each observable behavior change (`behavior`, `plan_ref`, optional `unplanned_ok` and `why`). Unmapped blocking changes (`plan_ref: null`, `unplanned_ok: false`) refuse `pass` in the CLI and mechanically downgrade an autonomous `pass` into a `round` with `off-plan` notes. Justified `unplanned_ok: true` adjustments and unplanned changes deferred by manual override are always surfaced in `<task>/guide.md`.
+The first substantive verdict records `--engine <provider>` and `--predicted pass|round`, writing `<task>/judge.md`. Substantive verdicts map observable behavior changes in `--changes-json` (`behavior`, `plan_ref`, optional `unplanned_ok` and `why`, required non-empty on `pass` except explicit human round-limit overrides) citing real existing task references (`Phase N`/`P<N>`, `Done #N`/`Case #N`, `area#rule`, `Round N`, `Note #N`, or `Decision <ID>`). Bogus `plan_ref` strings fail validation (`bad-changes`), and unmapped blocking changes (`plan_ref: null`, `unplanned_ok: false`) refuse `pass` in the CLI and mechanically downgrade an autonomous `pass` into a `round` with `off-plan` notes. Justified `unplanned_ok: true` adjustments and unplanned changes deferred by manual override are always surfaced in `<task>/guide.md`.
 
 ## CLI commands
 

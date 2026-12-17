@@ -24,9 +24,9 @@ Done: Override reporter at factory, project and task scope in turn. Verify each 
 
 ## approval-freezes-run
 
-`<task>/run.toml` remains editable through `clarify`, `prototype`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev> --by <name> --words "<approval>"`) atomically approves `<task>/spec.md` and freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
-Why: Human approval binds both what is being built and how it will be executed, verified, and merged.
-Done: Edit `<task>/run.toml` before `plan approve` and verify `plan review` updates the revision hash; verify changing a finish target or check command invalidates a previously computed revision.
+`<task>/run.toml` remains editable through `clarify`, `prototype`, and `plan`, and is validated by `runweld task config check` and `runweld plan review`. Approving the plan (`runweld plan approve --revision <rev> --by <name> --words "<approval>"` or `runweld approve --revision <rev>`) atomically approves `<task>/spec.md`, saves an immutable revision snapshot (`spec.md`, `plan.md`, `summary.md`, `run.toml`, `metadata.json`) under `<task>/revisions/<rev>/`, and freezes `run.toml` into task state; modifying `run.toml`, `plan.md`, `summary.md`, or `spec.md` afterward invalidates the revision until explicitly reviewed and reapproved.
+Why: Human approval binds both what is being built and how it will be executed, verified, and merged, and immutable revision snapshots preserve history for future retrospectives.
+Done: Edit `<task>/run.toml` before `plan approve` and verify `plan review` updates the revision hash; verify changing a finish target or check command invalidates a previously computed revision; verify each approval writes `<task>/revisions/<rev>/` untouched by later edits or `runweld prune`.
 
 ## workspace-isolation
 

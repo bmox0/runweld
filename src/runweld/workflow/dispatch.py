@@ -207,7 +207,7 @@ def register_stage_subparsers(
 
     p_pl_im = s_pl.add_parser(
         "import",
-        help="validate and import an external plan.md (and optional spec.md / summary.md) directly to Iron Gate #1",
+        help="stage an external plan (and optional spec.md / summary.md) for Planner review, adaptation, and summarization",
     )
     _add_opt_id(p_pl_im)
     p_pl_im.add_argument("--plan", required=True, metavar="PATH", help="path to external plan.md file")

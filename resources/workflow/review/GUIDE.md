@@ -1,13 +1,13 @@
 ---
 name: review
-description: Inspect a commit range in read-only mode against project rules, spec, and plan, reporting structured findings without modifying files.
+description: Inspect a commit range in a fresh session against project rules, spec, and plan, reporting structured findings without altering tracked files.
 ---
 
 # Code Review
 
 Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), [CRITERIA.md](references/CRITERIA.md), and [gate.md](../build/references/gate.md).
 
-Start each review and recheck in a fresh **read-only** session. Edit no files and create no commits. Fixes belong to an implementer.
+Start each review and recheck in a fresh session. You may run diagnostic or verification scripts, but never modify tracked repository files or create commits (verified by the Engine). Fixes belong to an implementer.
 
 - Every review and fix re-review runs on the task's resolved `reviewer` executor (`[executors.default]` plus any explicit `[executors.reviewer]` override).
 - Read `<task>/spec.md`, `<task>/plan.md`, relevant `docs/spec/` area files, and the exact commit range assigned (`<base>..HEAD` or `<before_fix>..HEAD`).

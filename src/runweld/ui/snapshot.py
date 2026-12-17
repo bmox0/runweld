@@ -30,7 +30,7 @@ from runweld.state.store import effective_task_run, task_worktree_path
 from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
 from runweld.ui.icons import discover_project_icon
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
-from runweld.workflow.spec_plan import compute_live_plan_revision
+from runweld.workflow.spec_plan import plan_readiness
 
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
@@ -447,7 +447,8 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     if artifacts.get("spec_md") is not None:
         spec_payload["current_digest"] = sha256_text(artifacts["spec_md"])
 
-    plan_review_rev = compute_live_plan_revision(task_dir, st, direct=True)
+    plan_state = plan_readiness(task_dir, st, direct=True)
+    plan_review_rev = plan_state["revision"]
 
     hg_raw = st.get("human_gate") or {}
     hg_payload = dict(hg_raw)
@@ -510,6 +511,10 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "spec": spec_payload,
         "plan": {
             "status": (st.get("plan") or {}).get("status"),
+            "readiness": plan_state["state"],
+            "ready_for_approval": bool(plan_state["ready_for_approval"]),
+            "questions": (st.get("plan") or {}).get("questions") or [],
+            "imported": (st.get("plan") or {}).get("imported"),
             "title": (st.get("plan") or {}).get("title"),
             "revision": (st.get("plan") or {}).get("revision"),
             "review_revision": plan_review_rev,

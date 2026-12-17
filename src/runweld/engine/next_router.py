@@ -43,7 +43,7 @@ from runweld.workflow.review import (
     checks_satisfied,
     open_defects_and_failures,
 )
-from runweld.workflow.spec_plan import compute_live_plan_revision
+from runweld.workflow.spec_plan import _is_placeholder_plan, compute_live_plan_revision, plan_readiness
 
 
 def _act(kind: str, summary: str, *, command: str | None = None, role: str | None = None, checkpoint: str | None = None) -> dict[str, Any]:
@@ -90,6 +90,7 @@ def _build_durable_context(
     *,
     direct: bool = False,
     plan_revision: str | None = None,
+    plan_state: dict[str, Any] | None = None,
     human_gate_revision: str | None = None,
     live_proc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -125,6 +126,10 @@ def _build_durable_context(
         "handoff_md": handoff_md,
         "handoff_summary": (st.get("handoff") or {}).get("summary"),
         "plan_revision": plan_revision,
+        "plan_readiness": plan_state["state"] if isinstance(plan_state, dict) else None,
+        "plan_ready_for_approval": bool(plan_state["ready_for_approval"]) if isinstance(plan_state, dict) else None,
+        "plan_questions": list((st.get("plan") or {}).get("questions") or []),
+        "plan_qa": list((st.get("plan") or {}).get("qa") or []),
         "human_gate_revision": human_gate_revision,
         "herdr_terminal": herdr_terminal,
         "active_workers": active_workers,
@@ -162,11 +167,14 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         except Exception:
             live_proc = None
 
+    plan_state: dict[str, Any] | None = None
     plan_revision: str | None = None
     if status == "active" and stage in ("plan", "spec"):
         try:
-            plan_revision = compute_live_plan_revision(tdir, st, direct=direct)
+            plan_state = plan_readiness(tdir, st, direct=direct)
+            plan_revision = plan_state["revision"]
         except Exception:
+            plan_state = None
             plan_revision = None
 
     human_gate_revision: str | None = None
@@ -183,6 +191,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         st,
         direct=direct,
         plan_revision=plan_revision,
+        plan_state=plan_state,
         human_gate_revision=human_gate_revision,
         live_proc=live_proc,
     )
@@ -276,7 +285,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                             checkpoint="clarify-bug-confirm",
                         )
                     )
-                    actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
+                    actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
                 else:
                     actions.append(
                         _act(
@@ -299,7 +308,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     )
                 )
                 actions.append(_act("run", "Or drive preparation via reactive Planner + Scouts", command=f"runweld run {tid} --prep --detach"))
-                actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
+                actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
             else:
                 c_open = has_open_questions(c)
                 if c_open:
@@ -316,7 +325,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     actions.append(_act("run", "Or send the human reply to the reactive Planner", command=f'runweld run {tid} --message "<reply>" --detach'))
                 else:
                     actions.append(_act("run", "Or continue preparation via reactive Planner + Scouts", command=f"runweld run {tid} --prep --detach"))
-                actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
+                actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
                 if not c_open and (c.get("result") or c.get("qa")):
                     actions.append(
                         _act(
@@ -350,7 +359,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 )
             )
             actions.append(_act("run", "Or drive prototyping via reactive Planner + Prototyper", command=f"runweld run {tid} --prep --detach"))
-            actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
+            actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
         else:
             p_open = has_open_questions(p)
             if p_open:
@@ -367,7 +376,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 actions.append(_act("run", "Or send prototype feedback to the reactive Planner", command=f'runweld run {tid} --message "<reply>" --detach'))
             else:
                 actions.append(_act("run", "Or continue via reactive Planner + Prototyper", command=f"runweld run {tid} --prep --detach"))
-            actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
+            actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
             if not p_open and p.get("artifact"):
                 actions.append(
                     _act(
@@ -387,13 +396,35 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         spec_file = tdir / "spec.md"
         plan_file = tdir / "plan.md"
         summary_file = tdir / "summary.md"
-        if stage == "spec" or pl["status"] == "pending" or not plan_file.is_file():
+        pl_state = plan_state or plan_readiness(tdir, st, direct=direct)
+        pl_open = pl_state["open_questions"]
+        if pl_open:
+            actions.append(
+                _act(
+                    "ask",
+                    f"Answer Planner plan question(s): {'; '.join(pl_open)}",
+                    command=f'runweld run {tid} --message "<reply>" --detach',
+                    checkpoint="plan-questions",
+                )
+            )
+            actions.append(_act("run", "Or stage a different external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
+        elif pl_state["imported_pending"]:
+            actions.append(
+                _act(
+                    "run",
+                    "Review, adapt, and summarize the staged external plan via Planner",
+                    command=f"runweld run {tid} --prep --detach",
+                )
+            )
+            actions.append(_act("run", "Or send direction to Planner along with the staged external plan", command=f'runweld run {tid} --message "<direction>" --detach'))
+        elif stage == "spec" or pl["status"] == "pending" or not plan_file.is_file():
             actions.append(_act("run", "Auto-draft & validate `spec.md` (if rules change), `plan.md`, and `summary.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
-            actions.append(_act("run", "Or import an external plan.md directly to Iron Gate #1", command=f"runweld plan import {tid} --plan <path>"))
+            actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
             actions.append(_act("run", "Or initialize implementation plan (`plan.md`) manually", command=f"runweld plan start {tid}"))
             actions.append(_act("work", "Author optional `spec.md` (`runweld spec start`), `plan.md`, and `summary.md` (<= 350 words)", command="runweld plan guide", role="planner"))
         else:
-            cur_digest = sha256_text(read_task_text(plan_file, direct=direct))
+            raw_plan_text = read_task_text(plan_file, direct=direct)
+            cur_digest = sha256_text(raw_plan_text)
             spec_drifted = False
             if spec_file.is_file():
                 try:
@@ -403,11 +434,19 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     spec_drifted = True
             if run_error:
                 actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld task config check {tid}", role="coordinator"))
+            elif _is_placeholder_plan(raw_plan_text):
+                actions.append(_act("run", "Auto-draft & validate `spec.md`, `plan.md`, and `summary.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
+                actions.append(_act("work", "Replace template `plan.md` with the implementation plan and compile", command=f"runweld plan compile {tid}", role="planner"))
+                actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
             elif pl.get("compiled_digest") != cur_digest or spec_drifted:
                 actions.append(_act("run", "Validate `spec.md` and compile `plan.md` into task state", command=f"runweld plan compile {tid}"))
             elif not summary_file.is_file():
                 actions.append(_act("run", "Auto-draft missing `summary.md` via Runweld engine", command=f"runweld run {tid} --detach"))
                 actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="planner"))
+            elif not pl_state["ready_for_approval"]:
+                actions.append(_act("run", "Continue plan preparation with Planner before Iron Gate #1", command=f"runweld run {tid} --prep --detach"))
+                actions.append(_act("run", "Or send feedback to Planner", command=f'runweld run {tid} --message "<feedback>" --detach'))
+                actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
             else:
                 rev_arg = plan_revision or "<REV>"
                 actions.append(_act("run", f"Render spec, plan & run.toml review (`{tdir / TASK_RUN_FILENAME}`) and revision hash", command=f"runweld plan review {tid}"))
@@ -420,7 +459,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     )
                 )
                 actions.append(_act("run", "Or send revision feedback to the hot Planner", command=f'runweld run {tid} --message "<feedback>" --detach'))
-                actions.append(_act("run", "Or replace with an imported external plan.md", command=f"runweld plan import {tid} --plan <path>"))
+                actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
 
     # Stage 4: build (parallel phases OR open feedback round)
     elif stage == "build":

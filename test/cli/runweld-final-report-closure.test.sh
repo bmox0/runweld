@@ -205,7 +205,13 @@ Waits: none
         (final_dir / "preview.html").write_text("<html>proto</html>", encoding="utf-8")
 
     # Judge pass + land rewrite (amend commit message so landed_head != reviewed_head!)
-    run_cli(["judge", "verdict", "pass", task_id, "--predicted", "pass", "--engine", "test", "--report", "looks good"], cwd=repo, state_dir=sdir, check=True)
+    run_cli(
+        [
+            "judge", "verdict", "pass", task_id, "--predicted", "pass", "--engine", "test", "--report", "looks good",
+            "--changes-json", json.dumps([{"behavior": "Implemented planned phase", "plan_ref": "Phase 1"}]),
+        ],
+        cwd=repo, state_dir=sdir, check=True,
+    )
     run_cli(["judge", "land", "backup", task_id], cwd=repo, state_dir=sdir, check=True)
     git_run(["commit", "--amend", "-m", f"feat({task_id}): landed clean commit"], cwd=wt)
     landed_head = git_run(["rev-parse", "HEAD"], cwd=wt).strip()

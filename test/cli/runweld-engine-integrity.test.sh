@@ -390,7 +390,13 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     run_cli(["review", "start"], cwd=tree4, state_dir=sdir4, check=True)
     run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree4, state_dir=sdir4, check=True)
     run_cli(["review", "complete", "--assignment", "cycle-1-initial", "--range", f"{load_state(tref4)['base']}..{sha4}"], cwd=tree4, state_dir=sdir4, check=True)
-    run_cli(["judge", "verdict", "pass", "--report", "ok", "--engine", "codex", "--predicted", "pass"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(
+        [
+            "judge", "verdict", "pass", "--report", "ok", "--engine", "codex", "--predicted", "pass",
+            "--changes-json", json.dumps([{"behavior": "Set VALUE to 4", "plan_ref": "Phase 1"}]),
+        ],
+        cwd=tree4, state_dir=sdir4, check=True,
+    )
     run_cli(["judge", "land", "backup"], cwd=tree4, state_dir=sdir4, check=True)
 
     # Dirty uncommitted edit MUST NOT be destroyed by judge land revert
@@ -611,7 +617,13 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     rb9 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)
     run_cli(["review", "complete", "--assignment", rb9["assignment"], "--range", rb9["range"]], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["judge", "brief"], cwd=tree9, state_dir=sdir9, check=True)
-    run_cli(["judge", "verdict", "pass", "--report", "ok", "--predicted", "pass", "--engine", "codex"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(
+        [
+            "judge", "verdict", "pass", "--report", "ok", "--predicted", "pass", "--engine", "codex",
+            "--changes-json", json.dumps([{"behavior": "Set VALUE to 9", "plan_ref": "Phase 1"}]),
+        ],
+        cwd=tree9, state_dir=sdir9, check=True,
+    )
     run_cli(["judge", "land", "backup"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["judge", "land", "record", "--head", sha9], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["judge", "land", "verify"], cwd=tree9, state_dir=sdir9, check=True)

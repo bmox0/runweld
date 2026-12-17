@@ -6404,7 +6404,13 @@
         }
         function taskApprovalCommand(t) {
           if (!t) return '';
-          if (normalizeStageId(t.stage) === 'plan' && t.plan?.review_revision) {
+          if (
+            normalizeStageId(t.stage) === 'plan'
+            && t.plan?.review_revision
+            && t.plan?.ready_for_approval !== false
+            && !(Array.isArray(t.plan?.questions) && t.plan.questions.length > 0)
+            && !(t.plan?.imported && t.plan.imported.processed === false)
+          ) {
             return `runweld approve ${t.id} --revision ${t.plan.review_revision} --by <your-name> --words "approved"`;
           }
           if (t.stage === 'human-gate' && t.human_gate?.page?.revision) {

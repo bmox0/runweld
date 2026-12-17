@@ -29,7 +29,13 @@
 
 Runweld is a terminal-first **Agent Factory Management System (AFMS)**. It coordinates coding agents across Git repositories, from agreeing on a feature to merging reviewed commits. It supports **Codex**, **OpenCode**, and **Antigravity**.
 
-Start with `/runweld` (or `$runweld` in clients that use `$`) in your AI terminal and speak naturally — onboard a repository, start or resume a task without memorizing IDs, ask where work is stuck, switch models or profiles, or inspect all projects. Your agent orchestrates everything through the `runweld` CLI, clarifies the goal and can build a throwaway prototype. The **Engine** then drafts any product rule changes (`spec.md`) together with the implementation plan (`plan.md`, `summary.md`), pausing once at Iron Gate #1 for your approval. Once you approve the plan, it runs independent phases in parallel, checks the results, coordinates review and prepares commits for your acceptance.
+Start with `/runweld` (or `$runweld` in clients that use `$`) in your AI terminal and speak naturally — onboard a repository, start or resume a task without memorizing IDs, ask where work is stuck, switch models or profiles, or inspect all projects. Runweld is built around **Two Iron Gates**:
+
+- **Iron Gate #1 (`plan approve`) — intent alignment:** before execution begins, confirm that we understand each other and agree on what to build (`spec.md`, `plan.md`, `summary.md`, and `run.toml`).
+- **Autonomous factory in between:** once you approve the plan, the **Engine** drives parallel implementation phases, checks, independent code review, automated Done verification, fresh Judge evaluation, and commit landing on its own.
+- **Iron Gate #2 (`human-gate`) — result acceptance:** verify that the factory built what we agreed on, inspect the guide, screenshots, and diffs, and accept or request a feedback round before integration.
+
+During Preparation (`clarify`, optional `prototype`, and `plan`), you can drive discovery in your native chat or let the Engine run a reactive hot `planner` (`runweld run --prep` / `--message`) with parallel `scout` workers and an optional `prototyper` — or bring an existing external plan (`runweld plan import`) for the `planner` to verify, adapt, and summarize before Iron Gate #1.
 
 Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and evidence across projects. Copy commands from the dashboard and run them in your terminal to make decisions.
 
@@ -167,20 +173,20 @@ Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E s
 ![Runweld workflow from discovery and planning through parallel implementation, review, acceptance, and merge.](assets/diagrams/workflow-board.png)
 
 <details>
-<summary><strong>Clarify &amp; Prototype</strong> — Your native agent records your answers and can build a prototype. For a bug, it saves a reproduction command and failing test.</summary>
+<summary><strong>Clarify &amp; Prototype</strong> — Drive discovery natively or delegate to the reactive hot <code>planner</code> with parallel <code>scout</code> workers and optional <code>prototyper</code>.</summary>
 
-For a feature, `runweld approve` at Clarify opens Prototype. At Prototype, either `runweld approve` or `runweld skip` submits plan drafting to the daemon by default. Bug tasks require reproduction evidence and skip Prototype. [Clarify guide](resources/workflow/clarify/GUIDE.md) · [Prototype guide](resources/workflow/prototype/GUIDE.md)
+Use `runweld run <id> --prep` / `--message "..."` for Engine-driven preparation, or record Q&A and prototypes directly via CLI. External plans can also be staged with `runweld plan import <id> --plan <path>` so the `planner` verifies, adapts if needed, and summarizes them for Iron Gate #1. Bug tasks require a confirmed reproduction command and failing test patch and skip Prototype. [Clarify guide](resources/workflow/clarify/GUIDE.md) · [Prototype guide](resources/workflow/prototype/GUIDE.md)
 
-[![Discovery and optional prototyping hand off to the Runweld daemon, which starts a worker in local herdr-core](assets/diagrams/stages/clarify-and-prototype.png)](assets/diagrams/stages/clarify-and-prototype.png)
+[![Reactive preparation with hot Planner, parallel Scouts, optional Prototyper, and durable open questions](assets/diagrams/stages/clarify-and-prototype.png)](assets/diagrams/stages/clarify-and-prototype.png)
 
 </details>
 
 <details>
-<summary><strong>Plan (Iron Gate #1)</strong> — The Engine drafts optional product rule changes (<code>spec.md</code>) and the implementation plan. Review and approve once in your terminal.</summary>
+<summary><strong>Plan (Iron Gate #1)</strong> — Confirm shared intent once: optional <code>spec.md</code>, <code>plan.md</code>, concise <code>summary.md</code>, and <code>run.toml</code>.</summary>
 
-When product rules change, `spec.md` is validated automatically during plan compilation and review. The plan revision binds the validated spec digest, `plan.md`, `summary.md` and the effective settings in `run.toml`. One approval atomically approves the spec, freezes those settings and opens Build.
+When product rules change, `spec.md` is validated automatically during plan compilation and review. While Planner has open questions or an unprocessed external import, Runweld holds back approval across CLI, Engine, and Dashboard. Once ready, the plan revision binds the validated spec digest, `plan.md`, `summary.md`, and `run.toml`. One approval (`--revision`) atomically approves the spec, saves an immutable revision snapshot under `<task>/revisions/<rev>/`, freezes `run.toml`, and opens Build.
 
-[![Specification and plan approval before the build](assets/diagrams/stages/spec-and-plan.png)](assets/diagrams/stages/spec-and-plan.png)
+[![Unified specification and plan approval at Iron Gate #1 before the build](assets/diagrams/stages/spec-and-plan.png)](assets/diagrams/stages/spec-and-plan.png)
 
 </details>
 
@@ -194,18 +200,18 @@ By default, up to three phases run at once in the task worktree. Each has its ow
 </details>
 
 <details>
-<summary><strong>Review &amp; Judge</strong> — Checks and independent review come first. A fresh, read-only Judge evaluates the evidence.</summary>
+<summary><strong>Review &amp; Judge</strong> — Checks and independent review come first. A fresh Judge evaluates evidence and verifies every diff change against the plan.</summary>
 
-After checks and independent review (plus any eligible fixes), the verifier runs every automated Done case and skips cleanly when all Done cases are manual. The Judge can pass the change, request a feedback round, ask a question or request missing evidence.
+After checks and independent review (plus any eligible fixes), `verifier` runs every automated Done case and skips cleanly when all Done cases are manual. Both `reviewer` and `judge` run in fresh sessions with full diagnostic command access while the Engine enforces tracked-file and `HEAD` immutability. The Judge maps every observable diff change in `changes[]` to a real plan/spec reference before issuing `pass`, `round`, `question`, or `evidence-owed`.
 
-[![Code review, fixes and verification lead to a verdict](assets/diagrams/stages/review-and-judge.png)](assets/diagrams/stages/review-and-judge.png)
+[![Code review, fixes, automated verification, and Judge plan-mapped evaluation](assets/diagrams/stages/review-and-judge.png)](assets/diagrams/stages/review-and-judge.png)
 
 </details>
 
 <details>
-<summary><strong>Human Gate &amp; Finish</strong> — Inspect the review guide, screenshots, and diffs in <code>runweld ui</code>, then accept or request a round from your terminal.</summary>
+<summary><strong>Human Gate (Iron Gate #2) &amp; Finish</strong> — Verify we built what we agreed on, inspect the guide, screenshots, and diffs in <code>runweld ui</code>, then accept or request a round.</summary>
 
-[![From reviewable commits to acceptance and merge](assets/diagrams/stages/human-gate-and-finish.png)](assets/diagrams/stages/human-gate-and-finish.png)
+[![From reviewable commits to acceptance, integration, and portable final report](assets/diagrams/stages/human-gate-and-finish.png)](assets/diagrams/stages/human-gate-and-finish.png)
 
 </details>
 

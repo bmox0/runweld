@@ -166,71 +166,60 @@ function flow(file, title, description, rows) {
 flow(
   'workflow-board',
   'How it works',
-  'Follow the center from a goal to a merge. The daemon coordinates agent work. You approve each checkpoint in the terminal.',
+  'Two Iron Gates: agree on what to build before execution, verify the result after. Between them the factory runs autonomously.',
   [
     [
-      ['human', 'Describe the task', 'Start in your native AI terminal'],
-      ['out', 'cli', 'runweld task start', 'Create a branch and worktree'],
+      ['human', 'Describe the goal', 'Start a feature or bug in your terminal'],
+      ['out', 'cli', 'runweld task start', 'Create branch, worktree and run.toml'],
     ],
     [
-      ['agent', 'Clarify the goal', 'Save questions, answers and decisions'],
-      ['in', 'doc', 'Project rules', 'Read the code and docs/spec/'],
-      [1, 'agent', 'Optional prototype', 'Try a variant or skip it'],
+      ['agent', 'Hot Planner prepares', 'Clarify scope or reproduce a bug'],
+      ['in', 'agent', 'Parallel Scouts', 'Inspect code, specs and tests'],
+      [1, 'agent', 'Optional Prototyper', 'Build a throwaway preview artifact'],
     ],
     [
-      ['cli', 'Submit work to the daemon', 'Start the planner with the saved decisions'],
-      ['in', 'human', 'Bug report', 'Confirm the command and failing test'],
-      ['out', 'cli', 'Local herdr-core', 'One terminal per agent attempt'],
+      ['agent', 'Draft spec, plan and summary', 'Write spec.md, plan.md and summary.md'],
+      ['in', 'cli', 'External plan import', 'Planner verifies, adapts and summarizes'],
+      ['out', 'cli', 'Deterministic checks', 'Validate spec, phases and territories'],
     ],
     [
-      ['agent', 'Planner drafts the spec', 'Describe what changes and why'],
-      null,
-      ['out', 'cli', 'Validate the draft', 'Check against the base rules'],
-    ],
-    [['human', 'Approve the spec', 'Or confirm that no rules change']],
-    [
-      ['agent', 'Planner writes the plan', 'Define phases, checks and Done cases'],
-      ['in', 'doc', 'Task settings', 'Review the effective run.toml'],
-    ],
-    [
-      ['human', 'Approve the plan', 'Confirm the reviewed revision'],
-      null,
-      ['out', 'cli', 'Freeze run settings', 'Open Build on approval'],
+      ['human', 'Iron Gate #1 · Approve plan', 'Confirm shared intent with --revision'],
+      ['in', 'doc', 'Task settings', 'Spec digest, plan, summary, run.toml'],
+      ['out', 'cli', 'Freeze and snapshot', 'Save revision snapshot and open Build'],
     ],
     [
       ['cli', 'Engine schedules ready phases', 'Run independent work in parallel'],
       [1, 'agent', 'Implementer A', 'Code, test and commit'],
       [1, 'agent', 'Implementer B', 'Code, test and commit'],
     ],
-    [['cli', 'Validate phase reports', 'Check results, commits and ownership']],
+    [
+      ['cli', 'Validate phase reports', 'Check commits, territories and checks'],
+      null,
+      ['out', 'cli', 'Local herdr-core', 'Task terminal with nested workers'],
+    ],
     [
       ['cli', 'Review the current revision', 'Run checks and independent review'],
-      null,
+      ['in', 'agent', 'Verifier', 'Run every automated Done case'],
       ['ask', 'agent', 'Fix and recheck', 'Resolve failures and repeat review'],
     ],
     [
-      ['cli', 'Choose how to verify Done cases', 'Save manual cases for Human Gate'],
-      ['out', 'human', 'Small gate', 'Try all cases at Human Gate'],
-      ['out', 'agent', 'Normal gate', 'Run automated E2E cases'],
-    ],
-    [
-      ['agent', 'Fresh Judge', 'Assess evidence and issue a verdict'],
+      ['agent', 'Fresh Judge', 'Map diff changes to plan and decide'],
       ['ask', 'human', 'Question or round limit', 'Decide in the terminal'],
-      [-2, 'agent', 'Feedback round', 'Implement the requested changes'],
+      [-2, 'agent', 'Feedback round', 'Implement notes and reopen review'],
     ],
     [
-      ['cli', 'Land and verify the result', 'Back up the branch and verify the final tree'],
-      ['in', 'agent', 'Lander', 'Prepare commits and a review guide'],
+      ['cli', 'Land and verify the result', 'Back up branch and verify final tree'],
+      ['in', 'agent', 'Lander', 'Prepare commits and review guide'],
     ],
     [
-      ['human', 'Human Gate', 'Inspect the guide and accept in the terminal'],
+      ['human', 'Iron Gate #2 · Human Gate', 'Verify we built what we agreed on'],
       [-4, 'human', 'Request changes', 'Record notes and start a round'],
-      ['in', 'doc', 'Read-only dashboard', 'Inspect diffs and screenshots'],
+      ['in', 'doc', 'Read-only dashboard', 'Inspect guide, diffs and captures'],
     ],
     [
-      ['cli', 'runweld finish apply', 'Use the approved integration mode'],
-      ['out', 'cli', 'Local merge', 'ff-only or no-ff, without a push'],
-      ['out', 'human', 'Pull or merge request', 'Open externally, link and confirm'],
+      ['cli', 'runweld finish apply', 'Integrate accepted work and clean up'],
+      ['out', 'cli', 'Local merge or PR/MR', 'ff-only, no-ff or merge-request'],
+      ['out', 'agent', 'Reporter', 'Generate async portable final report'],
     ],
   ],
 )
@@ -238,77 +227,72 @@ flow(
 flow(
   'clarify-and-prototype',
   'Clarify and prototype',
-  'Your native agent records discovery in Runweld. A fresh session can resume from the saved answers and artifacts.',
+  'Drive discovery natively or via runweld run --prep. Hot Planner, parallel Scouts and open questions persist across sessions.',
   [
     [
       ['human', 'Describe the goal', 'Start a feature or report a bug'],
-      ['out', 'cli', 'runweld next --details', 'Recover the current context'],
+      ['out', 'cli', 'runweld next --details', 'Recover saved context in any session'],
     ],
     [
-      ['agent', 'Inspect the worktree', 'Trace behavior before asking questions'],
-      ['in', 'doc', 'Project rules', 'Read docs/spec/ and ADRs'],
-      ['out', 'doc', 'Relevant evidence', 'Find existing code and tests'],
+      ['agent', 'Hot Planner investigates', 'Dispatch parallel Scouts before asking'],
+      ['in', 'agent', 'Parallel Scouts', 'Inspect code, specs and run scripts'],
+      ['in', 'doc', 'Project rules', 'Read AGENTS.md, docs/spec and ADRs'],
     ],
     [
-      ['agent', 'Clarify the request', 'Save questions, answers and decisions'],
-      ['in', 'doc', 'Feature', 'Record the proposal and options'],
-      ['in', 'doc', 'Bug', 'Save the command and test patch'],
+      ['agent', 'Ask crisp questions', 'Persist open questions and Q&A in SQLite'],
+      ['in', 'doc', 'Feature', 'Record proposal, context and options'],
+      ['in', 'doc', 'Bug', 'Require repro command and red test'],
     ],
     [
-      ['human', 'Confirm the scope or reproduction', 'Agree on what success looks like'],
-      ['in', 'doc', 'Clear feature', 'Skip Clarify with explicit consent'],
-      [2, 'cli', 'Confirmed bug', 'Bypass Prototype'],
+      ['human', 'Reply or confirm scope', 'Use --message or approve in terminal'],
+      ['in', 'cli', 'External plan import', 'Stage external plan for Planner'],
+      [2, 'cli', 'Confirmed bug', 'Bypass Prototype directly to Plan'],
     ],
     [
-      ['human', 'Feature prototype', 'Approve a variant or skip this stage'],
-      ['in', 'agent', 'Optional prototype', 'Save the artifact and feedback'],
+      ['human', 'Optional prototype', 'Inspect preview in UI or skip'],
+      ['in', 'agent', 'Prototyper', 'Write artifact inside task artifacts/'],
     ],
     [
-      ['cli', 'Submit the task to the daemon', 'Use the saved answers and artifacts'],
-      ['out', 'cli', 'Foreground', 'Wait for the next outcome'],
-      ['out', 'cli', 'With --detach', 'Report launch status to the terminal'],
-    ],
-    [
-      ['agent', 'Planner drafts the spec', 'Pause for your approval'],
-      ['in', 'cli', 'Local herdr-core', 'Start hc on demand for a new run'],
+      ['cli', 'Advance to unified Plan', 'Keep hot Planner or start via daemon'],
+      ['in', 'cli', 'Local herdr-core', 'Nested worker terminals per task'],
+      ['out', 'cli', 'With --detach', 'Report launch status to terminal'],
     ],
   ],
 )
 
 flow(
   'spec-and-plan',
-  'Spec and plan',
-  'You approve the product rules before the planner drafts the implementation plan. Each approval opens a separate stage.',
+  'Plan · Iron Gate #1',
+  'One approval before Build confirms shared intent: optional spec.md, plan.md, free-form summary.md and run.toml.',
   [
     [
-      ['agent', 'Draft the specification', 'Write the proposed changes in spec.md'],
-      ['in', 'doc', 'Discovery handoff', 'Goals, choices and constraints'],
-      ['in', 'doc', 'Base rules', 'Read docs/spec/ at the base commit'],
-    ],
-    [['cli', 'runweld spec check', 'Validate changes against existing rules']],
-    [
-      ['human', 'Approve the spec', 'Confirm the behavior in your terminal'],
-      ['in', 'human', 'No rule changes', 'Confirm and record the reason'],
+      ['agent', 'Planner drafts unified Plan', 'Write optional spec.md and plan.md'],
+      ['in', 'doc', 'Discovery context', 'Settled Q&A, decisions and artifacts'],
+      ['in', 'cli', 'plan import', 'Verify or adapt external Markdown'],
     ],
     [
-      ['agent', 'Write plan.md and summary.md', 'Assign dependencies, files and Done cases'],
-      null,
-      ['in', 'doc', 'Task settings', 'Factory and project defaults'],
-    ],
-    [
-      ['cli', 'Compile the plan', 'Validate phases, file ownership and dependencies'],
+      ['cli', 'Validate spec and compile', 'Reject placeholders, cycles and overlaps'],
+      ['in', 'doc', 'Base rules', 'Check spec.md against docs/spec/'],
       ['in', 'doc', 'run.toml', 'Executors, checks and finish mode'],
     ],
     [
-      ['cli', 'runweld plan review --json', 'Show the summary, settings and revision'],
-      ['in', 'doc', 'Revision inputs', 'Spec digest, plan, summary, settings'],
+      ['agent', 'Write concise summary.md', 'Free-form human retelling (≤ 350 words)'],
+      ['ask', 'human', 'Open plan questions', 'Holds back approval until answered'],
     ],
     [
-      ['human', 'Approve the reviewed revision', 'Use runweld approve with --revision'],
-      null,
-      [-2, 'agent', 'Plan edits', 'Recompile and review again'],
+      ['cli', 'runweld plan review --json', 'Bind spec, plan, summary and run.toml'],
+      ['in', 'doc', 'Plan readiness', 'draft → valid → ready for approval'],
     ],
-    [['cli', 'Open Build', 'Freeze run settings and dispatch ready phases']],
+    [
+      ['human', 'Iron Gate #1 · Approve once', 'Use runweld approve with --revision'],
+      null,
+      [-3, 'agent', 'Plan edits', 'Recompile and review new revision'],
+    ],
+    [
+      ['cli', 'Freeze, snapshot and build', 'Approve spec and snapshot revision'],
+      null,
+      ['out', 'cli', 'Open Build', 'Clear Planner and schedule phases'],
+    ],
   ],
 )
 
@@ -344,48 +328,48 @@ flow(
 flow(
   'review-and-judge',
   'Review and Judge',
-  'Checks and independent review run together. A fix triggers a recheck in the same cycle. A feedback round opens a new cycle.',
+  'Checks and fresh review come first. Verifier runs automated Done cases. Fresh Judge maps every diff change to the plan.',
   [
     [
-      ['cli', 'Open a review cycle', 'Apply the spec and select the gate for this diff'],
-      ['in', 'doc', 'Approved plan', 'Checks and Done cases'],
+      ['cli', 'Open a review cycle', 'Apply approved spec rules to docs/spec/'],
+      ['in', 'doc', 'Approved plan', 'Checks, territories and Done cases'],
     ],
     [
-      ['cli', 'Run full and required checks', 'Record outcomes against the revision'],
-      ['in', 'agent', 'Independent review', 'Review the assigned commit range'],
+      ['cli', 'Run full and required checks', 'Record outcomes on current HEAD'],
+      ['in', 'agent', 'Fresh Reviewer', 'Review range (tracked files immutable)'],
     ],
     [
-      ['cli', 'Identify eligible fixes', 'Check failures, defects and rule violations'],
+      ['cli', 'Identify eligible fixes', 'Check failures, defects and conventions'],
       null,
-      [-1, 'agent', 'Fix and recheck', 'Commit fixes and rerun checks'],
+      [-1, 'agent', 'Fix and recheck', 'Commit fixes and repeat checks'],
     ],
     [
-      ['cli', 'Choose how to verify Done cases', 'Save manual cases for Human Gate'],
-      ['out', 'human', 'Small gate', 'Try all cases at Human Gate'],
-      ['out', 'agent', 'Normal gate', 'Verify automated cases on this revision'],
+      ['agent', 'Verifier runs Done cases', 'Check every automated Done case'],
+      ['out', 'cli', 'Manual-only plan', 'Skip verifier cleanly to Judge'],
+      ['out', 'doc', 'Human Gate cases', 'Save manual cases for Iron Gate #2'],
     ],
     [
-      ['agent', 'Fresh, read-only Judge', 'Reassess after new evidence or a human answer'],
-      ['ask', 'agent', 'Evidence owed', 'Get reviewer or verifier evidence'],
+      ['agent', 'Fresh Judge evaluates', 'Verify changes[] refs (tracked immutable)'],
+      ['ask', 'agent', 'Evidence owed', 'Request reviewer or verifier evidence'],
       ['ask', 'human', 'Product question', 'Answer in the terminal'],
     ],
     [
-      ['cli', 'Evaluate the verdict', 'Pass continues to landing'],
+      ['cli', 'Enforce verdict guards', 'Reject bogus refs or unplanned changes'],
       [-5, 'agent', 'Feedback round', 'Implement notes and reopen review'],
       ['ask', 'human', 'Auto-round limit', 'Grant a round or direct manual review'],
     ],
     [
-      ['cli', 'Back up the judged tree', 'Prepare to shape clean commits'],
+      ['cli', 'Back up the judged tree', 'Prepare to land reviewable commits'],
       null,
-      ['in', 'cli', 'Consecutive round limit', 'Escalate a stopped verdict'],
+      ['in', 'cli', 'Consecutive cap', 'Escalate a stopped verdict'],
     ],
   ],
 )
 
 flow(
   'human-gate-and-finish',
-  'Human Gate and finish',
-  'Check the landed revision before accepting. Finish verifies the accepted commit and guide before integration.',
+  'Human Gate and Finish',
+  'Iron Gate #2: verify we built what we agreed on. Finish integrates the accepted commit and writes a portable final report.',
   [
     [['cli', 'Back up the judged tree', 'Preserve the original commits']],
     [['agent', 'Prepare reviewable commits', 'Write the review guide and explain any split']],
@@ -395,7 +379,7 @@ flow(
     ],
     [['cli', 'Verify the landed tree', 'Compare with the backup and publish the guide']],
     [
-      ['human', 'Review at Human Gate', 'Try the manual cases and inspect the diff'],
+      ['human', 'Iron Gate #2 · Human Gate', 'Try the manual cases and inspect the diff'],
       ['in', 'doc', 'Read-only dashboard', 'Review the guide and evidence'],
       ['ask', 'agent', 'Feedback round', 'Apply notes, review and judge again'],
     ],
@@ -403,6 +387,7 @@ flow(
     [
       ['cli', 'runweld finish apply', 'Check the approved finish mode'],
       ['out', 'cli', 'Local · ff-only or no-ff', 'Merge and clean up without pushing'],
+      ['out', 'agent', 'Reporter', 'Generate async final-report.json'],
     ],
     [
       ['human', 'External integration only', 'Push and open the pull or merge request'],
@@ -412,6 +397,7 @@ flow(
     [
       ['cli', 'runweld finish confirm', 'Record the external merge and clean up'],
       ['in', 'human', 'Merge externally', 'Confirm only after the merge'],
+      ['out', 'agent', 'Reporter', 'Generate async final-report.json'],
     ],
   ],
 )
@@ -419,46 +405,42 @@ flow(
 flow(
   'roles-and-handoffs',
   'Roles and handoffs',
-  'These are the default assignments. Override individual roles in factory.toml, project.toml or the task’s run.toml.',
+  'All 9 roles inherit [executors.default] unless overridden. Active roles run commands freely while Engine verifies invariants.',
   [
     [
-      ['agent', 'Native AI agent', 'Lead Clarify and optional Prototype'],
-      ['in', 'human', 'You', 'Set the goal and settle open choices'],
-      ['out', 'cli', 'Runweld CLI', 'Save decisions and artifacts'],
+      ['agent', 'Planner (hot session)', 'Guide prep, adapt imports, draft Plan'],
+      ['in', 'agent', 'Scout (fresh)', 'Parallel repo reconnaissance'],
+      ['out', 'agent', 'Prototyper (fresh)', 'Throwaway preview in artifacts/'],
     ],
     [
-      ['cli', 'Execution daemon', 'Coordinate runs and recover eligible work'],
-      ['in', 'doc', 'Run request', 'Foreground or detached'],
-      ['out', 'doc', 'Read-only dashboard', 'Show progress and artifacts'],
+      ['cli', 'Daemon and Engine', 'Coordinate runs, leases and invariants'],
+      ['in', 'human', 'Iron Gates #1 and #2', 'Approve plan before, accept result after'],
+      ['out', 'cli', 'Local herdr-core', 'Task terminal and nested workers'],
     ],
     [
-      ['cli', 'Engine', 'Schedule work and validate saved results'],
-      ['out', 'cli', 'Local herdr-core', 'One terminal per agent attempt'],
-      ['out', 'doc', 'Task history', 'Keep attempts, logs and decisions'],
-    ],
-    [
-      ['agent', 'Planner', 'Draft optional spec.md plus plan.md and summary.md'],
-      ['out', 'human', 'You', 'Approve once at Iron Gate #1'],
-    ],
-    [
-      ['agent', 'Implementer', 'Build ready phases, fixes and rounds'],
+      ['agent', 'Implementer (phase / fix)', 'Build ready phases, fixes and rounds'],
       null,
-      ['out', 'cli', 'Engine', 'Validate reports and run checks'],
+      ['out', 'cli', 'Engine guards', 'Verify commits, territories and checks'],
     ],
     [
-      ['agent', 'Reviewer', 'Fresh read-only code review per cycle'],
-      ['in', 'doc', 'Review range', 'Compare the relevant commits'],
-      ['out', 'agent', 'Verifier', 'Check every automated Done case'],
+      ['agent', 'Reviewer (fresh)', 'Review commits (tracked files immutable)'],
+      ['in', 'doc', 'Review range', 'Inspect exact diff and project rules'],
+      ['out', 'agent', 'Verifier (fresh)', 'Run every automated Done case'],
     ],
     [
-      ['agent', 'Judge', 'Issue each verdict in a fresh read-only context'],
+      ['agent', 'Judge (fresh)', 'Map changes[] refs (tracked immutable)'],
       null,
       ['ask', 'human', 'You', 'Answer questions or grant a round'],
     ],
     [
-      ['agent', 'Lander', 'Prepare commits and a guide for review'],
-      ['out', 'cli', 'Engine', 'Verify the landed tree'],
+      ['agent', 'Lander (fresh)', 'Shape commits and write review guide'],
+      null,
+      ['out', 'cli', 'Engine', 'Verify landed tree == backup tree'],
     ],
-    [['human', 'You', 'Accept the work or request a round'], null, ['out', 'cli', 'Finish', 'Integrate the accepted revision']],
+    [
+      ['human', 'Iron Gate #2 and Finish', 'Accept in terminal and integrate work'],
+      ['in', 'doc', 'Read-only UI', 'Inspect guide, diffs and reports'],
+      ['out', 'agent', 'Reporter (tool-less)', 'Generate portable final report'],
+    ],
   ],
 )

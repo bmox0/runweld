@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from runweld.core.io import atomic_write_text
@@ -38,6 +39,7 @@ from runweld.git_ops.verify import (
 )
 from runweld.guides.loader import load_role_guide, load_stage_guide
 from runweld.prompts import render_prompt
+from runweld.spec.engine import list_specs, load_areas_at_rev, parse_spec_draft
 from runweld.state.store import load_state, mutate_state, task_worktree_path
 from runweld.workflow.build import project_knowledge_lines, require_round_limit_verdict
 from runweld.workflow.common import WorkflowResult, resolve_task
@@ -50,6 +52,148 @@ from runweld.workflow.review import (
 )
 
 MAX_CONSECUTIVE_JUDGE_ROUNDS = 3
+
+_PHASE_REF_RE = re.compile(r"\b(?:phase\s*#?\s*(\d+)|p(\d+))\b", re.IGNORECASE)
+_DONE_REF_RE = re.compile(r"\b(?:done(?:\s+case)?|case)\s*#?\s*(\d+)\b", re.IGNORECASE)
+_SPEC_RULE_REF_RE = re.compile(r"\b([a-z0-9][a-z0-9-]*#[a-z0-9][a-z0-9-]*)\b")
+_ROUND_REF_RE = re.compile(r"\bround\s*#?\s*(\d+)\b", re.IGNORECASE)
+_NOTE_REF_RE = re.compile(r"\bnote\s*#?\s*(\d+)\b", re.IGNORECASE)
+_DECISION_REF_RE = re.compile(r"\bdecision\s+([A-Za-z0-9_-]+)\b", re.IGNORECASE)
+
+
+def _valid_spec_rule_ids(st: dict[str, Any], task_dir: Path, tree: Path) -> set[str]:
+    rule_ids: set[str] = set()
+    spec_file = task_dir / "spec.md"
+    if spec_file.is_file():
+        try:
+            spec_text = spec_file.read_text(encoding="utf-8")
+            parsed = parse_spec_draft(spec_text)
+            for entry in parsed.get("entries") or []:
+                fid = f"{entry['area']}#{entry['rule']}"
+                if fid != "example-area#rule-name":
+                    rule_ids.add(fid)
+        except (OSError, UnicodeError):
+            pass
+    base = str(st.get("base") or "").strip()
+    if base and tree.is_dir():
+        try:
+            for area, data in load_areas_at_rev(tree, base).items():
+                for rule in (data.get("rules") or {}):
+                    rule_ids.add(f"{area}#{rule}")
+        except (RunweldError, OSError):
+            pass
+    if tree.is_dir():
+        try:
+            for item in list_specs(tree):
+                fid = str(item.get("id") or "").strip()
+                if fid:
+                    rule_ids.add(fid)
+        except (RunweldError, OSError):
+            pass
+    return rule_ids
+
+
+def validate_judge_plan_refs(
+    changes: list[dict[str, Any]],
+    *,
+    st: dict[str, Any],
+    task_dir: Path,
+    tree: Path,
+) -> list[str]:
+    """Verify every non-null `changes[].plan_ref` cites an existing plan phase, Done case, spec rule, round, note, or decision."""
+    if not changes:
+        return []
+    plan = st.get("plan") or {}
+    phases = [p for p in (plan.get("phases") or []) if isinstance(p, dict)]
+    valid_phases = {int(p["n"]) for p in phases if isinstance(p.get("n"), int)}
+    valid_phase_titles = {
+        str(p.get("title") or "").strip().lower()
+        for p in phases
+        if str(p.get("title") or "").strip()
+    }
+    valid_done = {
+        int(c["n"])
+        for c in (plan.get("done_cases") or [])
+        if isinstance(c, dict) and isinstance(c.get("n"), int)
+    }
+    valid_rounds = {
+        int(r["n"])
+        for r in (st.get("rounds") or [])
+        if isinstance(r, dict) and isinstance(r.get("n"), int)
+    }
+    valid_notes = {
+        int(n["n"])
+        for n in (st.get("notes") or [])
+        if isinstance(n, dict) and isinstance(n.get("n"), int)
+    }
+    valid_decisions = {
+        str(d.get("id") or "").strip()
+        for d in (st.get("decisions") or [])
+        if isinstance(d, dict) and str(d.get("id") or "").strip()
+    }
+    valid_rules = _valid_spec_rule_ids(st, task_dir, tree)
+
+    errors: list[str] = []
+    for idx, ch in enumerate(changes):
+        if not isinstance(ch, dict):
+            continue
+        raw_ref = ch.get("plan_ref")
+        if not isinstance(raw_ref, str) or not raw_ref.strip():
+            continue
+        ref = raw_ref.strip()
+        matched_any = False
+
+        for m in _SPEC_RULE_REF_RE.finditer(ref):
+            matched_any = True
+            fid = m.group(1)
+            if fid not in valid_rules:
+                errors.append(f"changes[{idx}].plan_ref references nonexistent spec rule `{fid}`")
+
+        ref_no_spec = _SPEC_RULE_REF_RE.sub(" ", ref)
+        for m in _PHASE_REF_RE.finditer(ref_no_spec):
+            matched_any = True
+            num = int(m.group(1) or m.group(2))
+            if num not in valid_phases:
+                valid_list = ", ".join(str(p) for p in sorted(valid_phases)) or "none"
+                errors.append(f"changes[{idx}].plan_ref references nonexistent Phase {num} (valid phases: {valid_list})")
+
+        for m in _DONE_REF_RE.finditer(ref_no_spec):
+            matched_any = True
+            num = int(m.group(1))
+            if num not in valid_done:
+                valid_list = ", ".join(str(c) for c in sorted(valid_done)) or "none"
+                errors.append(f"changes[{idx}].plan_ref references nonexistent Done case #{num} (valid cases: {valid_list})")
+
+        for m in _ROUND_REF_RE.finditer(ref_no_spec):
+            matched_any = True
+            num = int(m.group(1))
+            if num not in valid_rounds:
+                valid_list = ", ".join(str(r) for r in sorted(valid_rounds)) or "none"
+                errors.append(f"changes[{idx}].plan_ref references nonexistent Round {num} (valid rounds: {valid_list})")
+
+        for m in _NOTE_REF_RE.finditer(ref_no_spec):
+            matched_any = True
+            num = int(m.group(1))
+            if num not in valid_notes:
+                valid_list = ", ".join(str(n) for n in sorted(valid_notes)) or "none"
+                errors.append(f"changes[{idx}].plan_ref references nonexistent Note #{num} (valid notes: {valid_list})")
+
+        for m in _DECISION_REF_RE.finditer(ref_no_spec):
+            matched_any = True
+            did = m.group(1)
+            if did not in valid_decisions:
+                errors.append(f"changes[{idx}].plan_ref references nonexistent Decision `{did}`")
+
+        if not matched_any:
+            if ref.lower() in valid_phase_titles or ref in valid_decisions:
+                matched_any = True
+
+        if not matched_any:
+            errors.append(
+                f"changes[{idx}].plan_ref {ref!r} must cite an existing Phase N, Done #N, area#rule, "
+                "Round N, Note #N, or Decision ID (or null if unplanned)"
+            )
+    return errors
 
 
 def _current_cycle(st: dict[str, Any]) -> dict[str, Any]:
@@ -136,7 +280,7 @@ def judge_brief(args: Any) -> WorkflowResult:
         items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
         output_instructions=(
             "## Verdict commands\n\n"
-            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round [--changes-json \'[...]\']`\n'
+            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round --changes-json \'[...]\'`\n'
             f'- `runweld judge verdict round {tid} --report "..." --note "text" <cause> [--question "..."] [--changes-json \'[...]\']`\n'
             f'- `runweld judge verdict question {tid} --report "..." --question "..." [--changes-json \'[...]\']`\n'
             f'- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report "..."`'
@@ -277,12 +421,20 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 f"cannot pass while mandatory check(s) failed: {', '.join(failed_req)}",
                 "fix the mandatory check failures and rerun checks",
             )
-        if kind == "pass" and raw_changes_json is not None and not changes and not round_override:
+        if kind == "pass" and not changes and not round_override:
             raise RunweldError(
                 "bad-changes",
-                "invalid --changes-json: 'changes' must be a non-empty list when verdict is 'pass'",
-                "enumerate observable behavior changes in --changes-json or omit it for legacy manual pass",
+                "verdict `pass` requires a non-empty `--changes-json` listing observable behavior changes",
+                'pass `--changes-json \'[{"behavior": "...", "plan_ref": "Phase 1"}]\'`',
             )
+        if changes and not round_override:
+            ref_errors = validate_judge_plan_refs(changes, st=st, task_dir=tdir, tree=tree)
+            if ref_errors:
+                raise RunweldError(
+                    "bad-changes",
+                    f"invalid --changes-json: {'; '.join(ref_errors)}",
+                    "cite existing Phase N, Done #N, area#rule, Round N, Note #N, or Decision IDs (or set plan_ref to null)",
+                )
         blocking_changes = unplanned_blocking_changes(changes)
         if kind == "pass" and blocking_changes and not round_override:
             behaviors = "; ".join(c["behavior"] for c in blocking_changes)

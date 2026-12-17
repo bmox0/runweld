@@ -8,7 +8,7 @@ description: Write the plan (and optional product rule changes in `spec.md`) a c
 Read shared `AGENTS.md` and the executor contract:
 [SESSIONS.md](../../references/SESSIONS.md).
 
-Planning uses the `planner` executor; read-only exploration uses `scout`. This session plans and never edits repository code.
+Planning uses the `planner` executor; focused exploration uses `scout`. This session plans and never edits repository code.
 
 [Enter or resume the task](../../references/WORKFLOW-PATHS.md) before planning.
 Read the saved discovery, worktree, branch and registered

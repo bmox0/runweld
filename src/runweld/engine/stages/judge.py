@@ -21,13 +21,13 @@ from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
 from runweld.factory.config import load_project_knowledge
 from runweld.git_ops.land_finish import land_history_requires_summary
-from runweld.git_ops.verify import dirty_paths, head_sha
+from runweld.git_ops.verify import dirty_paths, head_sha, tracked_dirty_paths, tracked_worktree_fingerprint
 from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
 from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.build import judge_round_count
-from runweld.workflow.judge import _current_land_backup, _require_judge_passed
+from runweld.workflow.judge import _current_land_backup, _require_judge_passed, validate_judge_plan_refs
 from runweld.workflow.review import open_defects_and_failures
 
 
@@ -110,6 +110,29 @@ class JudgeStageMixin:
             )
             atomic_write_text(j_brief_path, j_prompt)
 
+            before_tracked_fp = tracked_worktree_fingerprint(tree)
+
+            def _check_judge_post(j_parsed: dict[str, Any], _before_head: str, _output_head: str) -> list[str]:
+                errs: list[str] = []
+                after_fp = tracked_worktree_fingerprint(tree)
+                if after_fp != before_tracked_fp:
+                    touched = tracked_dirty_paths(tree)
+                    detail = f" ({', '.join(touched[:5])})" if touched else ""
+                    errs.append(
+                        f"judge must not modify tracked repository files or commits{detail}; "
+                        "restore tracked files and emit a verdict instead"
+                    )
+                if j_parsed.get("verdict") != "evidence-owed":
+                    errs.extend(
+                        validate_judge_plan_refs(
+                            list(j_parsed.get("changes") or []),
+                            st=st,
+                            task_dir=tdir,
+                            tree=tree,
+                        )
+                    )
+                return errs
+
             attempt, res, parsed = await self._run_structured_attempt(
                 task_ref,
                 st,
@@ -120,7 +143,9 @@ class JudgeStageMixin:
                 prompt=j_prompt,
                 brief_path=j_brief_path,
                 validator=lambda d, r: validate_judge(d, is_first=is_first, open_item_ids=open_item_ids, raw_text=r),
-                read_only=True,
+                post_check=_check_judge_post,
+                read_only=False,
+                full_access=True,
                 cycle_id=cycle["id"],
                 cancel_event=cancel,
                 target_head=cur_head,

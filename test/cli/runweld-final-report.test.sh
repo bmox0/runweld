@@ -291,7 +291,10 @@ class FinalReportEngineTests(unittest.TestCase):
             cap_path.parent.mkdir(parents=True, exist_ok=True)
             cap_path.write_text("ok\n", encoding="utf-8")
         self.cli("review", "verify", "result", task_id, "--cycle", "1", "--head", sha, "--case", "1", "--outcome", "passed", "--capture", str(cap_path))
-        self.cli("judge", "verdict", "pass", task_id, "--report", "All green", "--predicted", "pass", "--engine", "test")
+        self.cli(
+            "judge", "verdict", "pass", task_id, "--report", "All green", "--predicted", "pass", "--engine", "test",
+            "--changes-json", json.dumps([{"behavior": "Implemented feature", "plan_ref": "Phase 1"}]),
+        )
         self.cli("judge", "land", "backup", task_id)
         self.cli("judge", "land", "record", task_id, "--head", sha, "--summary", "Landed")
         self.cli("judge", "land", "verify", task_id)
@@ -511,7 +514,10 @@ class FinalReportEngineTests(unittest.TestCase):
         cap_mr.parent.mkdir(parents=True, exist_ok=True)
         cap_mr.write_text("ok\n", encoding="utf-8")
         self.cli("review", "verify", "result", "t-mr", "--cycle", "1", "--head", sha, "--case", "1", "--outcome", "passed", "--capture", str(cap_mr))
-        self.cli("judge", "verdict", "pass", "t-mr", "--report", "All green", "--predicted", "pass", "--engine", "test")
+        self.cli(
+            "judge", "verdict", "pass", "t-mr", "--report", "All green", "--predicted", "pass", "--engine", "test",
+            "--changes-json", json.dumps([{"behavior": "Added mr file", "plan_ref": "Phase 1"}]),
+        )
         self.cli("judge", "land", "backup", "t-mr")
         self.cli("judge", "land", "record", "t-mr", "--head", sha, "--summary", "Landed")
         self.cli("judge", "land", "verify", "t-mr")

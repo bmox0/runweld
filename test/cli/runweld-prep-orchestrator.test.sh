@@ -289,7 +289,7 @@ with log_file.open("a", encoding="utf-8") as fh:
     }) + "\n")
 
 if role == "scout":
-    assert sandbox == "read-only", f"Scout MUST run read-only, got {sandbox!r}"
+    assert sandbox == "danger-full-access", f"Scout should run with full execution access, got {sandbox!r}"
     assert "--ephemeral" in args, "Scout must be cold/ephemeral"
     assert not is_resume, "Scout must never resume a prior session"
     m_lbl = re.search(r"# Scout Brief — Task `[^`]+` · ([a-z0-9-]+)", prompt)
@@ -588,6 +588,81 @@ elif tid == "sup-prep":
             "settled": "Confirmed supervised",
         }, sid=sid)
 
+elif tid in ("imp-ok", "stale-scout"):
+    assert "external plan" in prompt.lower() and "valid-plan.md" in prompt, prompt[:400]
+    assert (tdir / "imported" / "plan.md").is_file(), "staged imported/plan.md must exist"
+    # Plan is already Runweld-compliant: keep it 1:1 and draft concise summary.md
+    (tdir / "summary.md").write_text("Reviewed 2-phase imported plan ready for Iron Gate #1.\n", encoding="utf-8")
+    emit({
+        "reply": "Verified imported Runweld plan and drafted summary.md.",
+        "action": "ready_for_plan_gate",
+        "no_spec_changes": True,
+    }, sid=f"01imp0000-0000-7000-8000-0000000000{11 if tid == 'imp-ok' else 12}")
+
+elif tid == "imp-freeform":
+    assert "external plan" in prompt.lower() and "Free-form Design Notes" in prompt, prompt[:600]
+    (tdir / "plan.md").write_text(
+        "# Adapted Freeform Feature\n\n## Phases\n\n"
+        "### Phase 1: Core API\nTerritory: src/api.py\nWaits: none\n\nBuild the endpoint described in the notes.\n\n"
+        "## Done\n\n1. Endpoint responds with 200 — you check\n",
+        encoding="utf-8",
+    )
+    (tdir / "summary.md").write_text("Adapted free-form notes into a 1-phase Runweld plan.\n", encoding="utf-8")
+    emit({
+        "reply": "Adapted free-form external plan into Runweld plan.md and summary.md.",
+        "action": "ready_for_plan_gate",
+        "no_spec_changes": True,
+    }, sid="01impff00-0000-7000-8000-000000000001")
+
+elif tid == "plan-open-q":
+    state_file = tdir / ".poq-step"
+    step = int(state_file.read_text()) if state_file.is_file() else 0
+    step += 1
+    state_file.write_text(str(step))
+    sid = "01poq0000-0000-7000-8000-000000000001"
+    if step == 1:
+        (tdir / "plan.md").write_text(
+            "# Retry Policy Plan\n\n## Phases\n\n"
+            "### Phase 1: Retries\nTerritory: src/retry.py\nWaits: none\n\nAdd retry helper.\n\n"
+            "## Done\n\n1. Retries succeed — you check\n",
+            encoding="utf-8",
+        )
+        (tdir / "summary.md").write_text("Single-phase retry helper.\n", encoding="utf-8")
+        emit({
+            "reply": "Drafted initial retry plan.",
+            "action": "ready_for_plan_gate",
+            "no_spec_changes": True,
+        }, sid=sid)
+    elif step == 2:
+        assert "Wait, check retries" in prompt, prompt
+        emit({
+            "reply": "Before we approve, let's confirm backoff strategy.",
+            "action": "ask_human",
+            "questions": [
+                {
+                    "question": "Should retries use exponential backoff?",
+                    "context": "Fixed delay vs exponential backoff affects timeouts.",
+                    "options": ["Exponential backoff", "Fixed 1s delay"],
+                }
+            ],
+        }, sid=sid)
+    elif step == 3:
+        assert "Exponential backoff" in prompt, prompt
+        (tdir / "plan.md").write_text(
+            "# Retry Policy Plan (Exponential)\n\n## Phases\n\n"
+            "### Phase 1: Exponential Retries\nTerritory: src/retry.py\nWaits: none\n\nAdd exponential backoff retry helper.\n\n"
+            "## Done\n\n1. Exponential retries succeed — you check\n",
+            encoding="utf-8",
+        )
+        (tdir / "summary.md").write_text("Single-phase exponential backoff retry helper.\n", encoding="utf-8")
+        emit({
+            "reply": "Updated plan with exponential backoff. Ready for Iron Gate #1.",
+            "action": "ready_for_plan_gate",
+            "no_spec_changes": True,
+        }, sid=sid)
+    else:
+        raise RuntimeError(f"Unexpected plan-open-q step {step}")
+
 else:
     raise RuntimeError(f"Unhandled task {tid!r} prompt: {prompt[:200]}")
 '''
@@ -819,8 +894,12 @@ async def run_all() -> None:
         assert load_state(tref_ctp)["spec"]["none"] is True
 
         # =====================================================================
-        # 4. Direct external `runweld plan import`
+        # 4. External `runweld plan import` -> Planner verification/adaptation -> Iron Gate #1
         # =====================================================================
+        from runweld.ui.snapshot import build_global_snapshot
+        from runweld.workflow.spec_plan import plan_readiness
+        from runweld.engine.handoff import render_durable_handoff_markdown
+
         ext_dir = tmp / "external-plans"
         ext_dir.mkdir()
         valid_plan = ext_dir / "valid-plan.md"
@@ -831,22 +910,15 @@ async def run_all() -> None:
             "## Done\n\n1. Core passes — you check\n",
             encoding="utf-8",
         )
-        overlap_plan = ext_dir / "overlap-plan.md"
-        overlap_plan.write_text(
-            "# Overlapping Plan\n\n## Phases\n\n"
-            "### Phase 1: A\nTerritory: src/\nWaits: none\n\n"
-            "### Phase 2: B\nTerritory: src/app.py\nWaits: none\n\n"
-            "## Done\n\n1. Fails — you check\n",
+        freeform_plan = ext_dir / "freeform-notes.md"
+        freeform_plan.write_text(
+            "# Free-form Design Notes\n\n"
+            "We need a lightweight HTTP health endpoint in `src/api.py` that returns 200 OK.\n"
+            "No persistent spec rules are changed.\n",
             encoding="utf-8",
         )
-        cyclic_plan = ext_dir / "cyclic-plan.md"
-        cyclic_plan.write_text(
-            "# Cyclic Plan\n\n## Phases\n\n"
-            "### Phase 1: A\nTerritory: src/a.py\nWaits: 2\n\n"
-            "### Phase 2: B\nTerritory: src/b.py\nWaits: 1\n\n"
-            "## Done\n\n1. Fails — you check\n",
-            encoding="utf-8",
-        )
+        empty_plan = ext_dir / "empty-plan.md"
+        empty_plan.write_text("   \n\n", encoding="utf-8")
         valid_spec = ext_dir / "valid-spec.md"
         valid_spec.write_text(
             "# Imported Spec\n\n## Why\nDefine core rule.\n\n## Spec\n"
@@ -863,40 +935,78 @@ async def run_all() -> None:
         good_summary = ext_dir / "good-summary.md"
         good_summary.write_text("Concise 2-phase imported plan.\n", encoding="utf-8")
 
-        # 4a. Valid import from clarify WITHOUT --spec or --summary (auto-synthesizes summary + none spec, 0 attempts!)
+        # 4a. Valid Runweld plan import stages for Planner (NO silent bypass, NO auto-summary, NO approval revision yet!)
         run_cli(["task", "start", "imp-ok", "--goal", "Import external plan", "--json"], cwd=repo, state_dir=sdir, check=True)
         tref_imp, _ = db.get_task(project.id, "imp-ok")
         imp_res = json.loads(
             run_cli(["plan", "import", "imp-ok", "--plan", str(valid_plan), "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
-        assert imp_res["stage"] == "plan" and imp_res["phases"] == 2 and imp_res["done_cases"] == 1 and imp_res["spec_none"] is True, imp_res
-        assert imp_res["revision"] and db.list_attempts(tref_imp.pk) == [], "plan import must spend 0 LLM attempts"
+        assert imp_res["stage"] == "plan" and imp_res["phases"] == 2 and imp_res["done_cases"] == 1, imp_res
+        assert imp_res["ready_for_approval"] is False and imp_res["processed"] is False and imp_res["format_compliant"] is True, imp_res
+        assert "revision" not in imp_res and imp_res["next_command"] == "runweld run imp-ok --prep", imp_res
+        assert (tref_imp.task_dir / "imported" / "plan.md").is_file()
         assert (tref_imp.task_dir / "plan.md").is_file()
-        assert (tref_imp.task_dir / "summary.md").is_file()
-        assert len((tref_imp.task_dir / "summary.md").read_text(encoding="utf-8").split()) <= 350
+        assert not (tref_imp.task_dir / "summary.md").exists(), "plan import must not auto-synthesize summary.md"
         st_imp = load_state(tref_imp)
         assert st_imp["discovery"]["clarify"]["status"] == "skipped" and st_imp["discovery"]["clarify"]["skipped_by"] == "external-plan"
         assert st_imp["discovery"]["prototype"]["status"] == "skipped" and st_imp["discovery"]["prototype"]["skipped_by"] == "external-plan"
-        # Approve straight through Iron Gate #1 into `build`!
+        assert st_imp["plan"]["ready_for_approval"] is False and st_imp["plan"]["imported"]["processed"] is False
+
+        # Before Planner processes the staged import, plan review/approve MUST fail with plan-import-pending,
+        # `next` recommends `run --prep` (not approve), and UI snapshot exposes readiness='imported' & review_revision=None!
+        rev_blocked = run_cli(["plan", "review", "imp-ok", "--json"], cwd=tref_imp.worktree, state_dir=sdir, check=False)
+        assert rev_blocked.returncode != 0 and "plan-import-pending" in (rev_blocked.stderr + rev_blocked.stdout)
+        nxt_imp = json.loads(run_cli(["next", "imp-ok", "--json"], cwd=tref_imp.worktree, state_dir=sdir, check=True).stdout)
+        imp_cmds = [a.get("command") or "" for a in nxt_imp["actions"]]
+        assert any("run imp-ok --prep" in c for c in imp_cmds), imp_cmds
+        assert not any("plan approve" in c for c in imp_cmds), imp_cmds
+        snap_imp, _ = build_global_snapshot()
+        snap_imp_task = next(t for p in snap_imp["projects"] for t in p["tasks"] if t["id"] == "imp-ok")
+        assert snap_imp_task["plan"]["readiness"] == "draft" and snap_imp_task["plan"]["ready_for_approval"] is False and snap_imp_task["plan"]["imported"]["processed"] is False and snap_imp_task["plan"]["review_revision"] is None, snap_imp_task["plan"]
+
+        # Drive Planner over the staged external plan -> keeps compliant plan, drafts summary.md, stops at Iron Gate #1!
+        r_imp = await orch.drive_task(tref_imp, prep=True)
+        assert r_imp["ok"] and r_imp["outcome"] == "waiting_human" and r_imp["stage"] == "plan", r_imp
+        assert r_imp["ready_for_approval"] is True and r_imp.get("revision"), r_imp
+        st_imp_ready = load_state(tref_imp)
+        assert st_imp_ready["plan"]["imported"]["processed"] is True and st_imp_ready["plan"]["ready_for_approval"] is True
+        assert (tref_imp.task_dir / "summary.md").is_file()
+
+        # Approve through Iron Gate #1 into `build`!
         ap_imp = json.loads(
             run_cli(
-                ["plan", "approve", "imp-ok", "--revision", imp_res["revision"], "--by", "Oleg", "--words", "approved", "--json"],
+                ["plan", "approve", "imp-ok", "--revision", r_imp["revision"], "--by", "Oleg", "--words", "approved", "--json"],
                 cwd=tref_imp.worktree, state_dir=sdir, check=True,
             ).stdout
         )
-        assert ap_imp["stage"] == "build", ap_imp
+        assert ap_imp["stage"] == "build" and ap_imp.get("snapshot_dir"), ap_imp
+        assert (Path(ap_imp["snapshot_dir"]) / "metadata.json").is_file()
 
         # Refused once in `build`!
         refused_build = run_cli(["plan", "import", "imp-ok", "--plan", str(valid_plan), "--json"], cwd=repo, state_dir=sdir, check=False)
         assert refused_build.returncode != 0 and "wrong-stage" in (refused_build.stderr + refused_build.stdout)
+
+        # 4a2. Free-form (non-Runweld) external Markdown plan is staged cleanly and adapted by Planner!
+        run_cli(["task", "start", "imp-freeform", "--goal", "Import free-form notes", "--json"], cwd=repo, state_dir=sdir, check=True)
+        tref_ff, _ = db.get_task(project.id, "imp-freeform")
+        ff_res = json.loads(
+            run_cli(["plan", "import", "imp-freeform", "--plan", str(freeform_plan), "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+        )
+        assert ff_res["stage"] == "plan" and ff_res["format_compliant"] is False and ff_res["ready_for_approval"] is False, ff_res
+        assert (tref_ff.task_dir / "imported" / "plan.md").read_text(encoding="utf-8") == freeform_plan.read_text(encoding="utf-8")
+        assert not (tref_ff.task_dir / "plan.md").exists(), "non-compliant external plan should stay in imported/plan.md until Planner adapts it"
+        r_ff = await orch.drive_task(tref_ff, prep=True)
+        assert r_ff["ok"] and r_ff["outcome"] == "waiting_human" and r_ff["stage"] == "plan", r_ff
+        assert r_ff["ready_for_approval"] is True and r_ff.get("revision"), r_ff
+        assert load_state(tref_ff)["plan"]["imported"]["processed"] is True
+        assert load_state(tref_ff)["plan"]["title"] == "Adapted Freeform Feature"
 
         # 4b. Valid import WITH --spec and --summary, plus invalid imports refusing WITHOUT mutating state!
         run_cli(["task", "start", "imp-validate", "--goal", "Test import validation", "--json"], cwd=repo, state_dir=sdir, check=True)
         tref_val, _ = db.get_task(project.id, "imp-validate")
 
         for bad_args, expected_err in (
-            (["--plan", str(overlap_plan)], "overlapping territories"),
-            (["--plan", str(cyclic_plan)], "dependency cycle"),
+            (["--plan", str(empty_plan)], "empty"),
             (["--plan", str(valid_plan), "--spec", str(invalid_spec)], "spec"),
             (["--plan", str(valid_plan), "--summary", str(long_summary)], "summary-too-long"),
             (["--plan", str(ext_dir / "missing.md")], "missing-file"),
@@ -914,7 +1024,7 @@ async def run_all() -> None:
                 cwd=repo, state_dir=sdir, check=True,
             ).stdout
         )
-        assert imp_full["stage"] == "plan" and imp_full["spec_none"] is False and imp_full["revision"], imp_full
+        assert imp_full["stage"] == "plan" and imp_full["spec_none"] is False and imp_full["ready_for_approval"] is False, imp_full
         assert (tref_val.task_dir / "summary.md").read_text(encoding="utf-8").strip() == "Concise 2-phase imported plan."
 
         # 4c. Bug task in clarify without reproduction refuses plan import with missing-bug-evidence
@@ -1089,22 +1199,26 @@ async def run_all() -> None:
         else:
             raise AssertionError("M2: run_supervised must fail fast with invalid-prep-stage in build stage")
 
-        # 6e (M3): Untouched PLAN_TEMPLATE not compiled by ask_human, and ready_for_approval=False with open questions!
+        # 6e (M3 + Decision #3.1): Untouched PLAN_TEMPLATE rejected by `plan compile`, not compiled by ask_human,
+        # and ready_for_approval=False with open questions!
         run_cli(["task", "start", "tmpl-plan", "--goal", "Test template plan", "--json"], cwd=repo, state_dir=sdir, check=True)
         tref_tp, _ = db.get_task(project.id, "tmpl-plan")
         run_cli(["clarify", "skip", "tmpl-plan", "--by", "Oleg", "--words", "skip"], cwd=tref_tp.worktree, state_dir=sdir, check=True)
         run_cli(["prototype", "skip", "tmpl-plan", "--by", "Oleg", "--words", "skip"], cwd=tref_tp.worktree, state_dir=sdir, check=True)
         run_cli(["plan", "start", "tmpl-plan"], cwd=tref_tp.worktree, state_dir=sdir, check=True)
+        bad_tmpl_compile = run_cli(["plan", "compile", "tmpl-plan", "--json"], cwd=tref_tp.worktree, state_dir=sdir, check=False)
+        assert bad_tmpl_compile.returncode != 0 and "placeholder-plan" in (bad_tmpl_compile.stderr + bad_tmpl_compile.stdout)
         r_tp = await orch.drive_task(tref_tp, prep=True)
         assert r_tp["ok"] and r_tp["outcome"] == "waiting_human" and r_tp["ready_for_approval"] is False, r_tp
         assert load_state(tref_tp)["plan"]["compiled_digest"] is None, "M3: untouched PLAN_TEMPLATE must not compile on ask_human"
-        # Even if a compiled plan + summary already exist, ask_human with open questions keeps ready_for_approval=False!
+        # Even if a valid plan exists, ask_human with open questions keeps ready_for_approval=False!
         run_cli(["plan", "import", "tmpl-plan", "--plan", str(valid_plan), "--json"], cwd=repo, state_dir=sdir, check=True)
         r_tp2 = await orch.drive_task(tref_tp, message="Please check platform")
         assert r_tp2["ok"] and r_tp2["questions"] == ["Target platform?"] and r_tp2["ready_for_approval"] is False, r_tp2
 
-        # 6f (M4): plan import edge cases — pre-existing files untouched, 50-phase summary <=350w, deleted bug artifact,
-        #          legacy pre-approved spec reset, and hot planner session invalidation!
+        # 6f (M4 + Decision #1): plan import edge cases — pre-existing files untouched on error,
+        #          re-import WITHOUT --spec PRESERVES existing real spec.md, legacy pre-approved spec reset,
+        #          deleted bug artifact refusal, and hot planner session invalidation!
         orig_plan_text = (tref_val.task_dir / "plan.md").read_text(encoding="utf-8")
         orig_spec_text = (tref_val.task_dir / "spec.md").read_text(encoding="utf-8")
         # Legacy pre-approved spec state before re-import:
@@ -1117,7 +1231,7 @@ async def run_all() -> None:
         assert (tref_val.task_dir / "plan.md").read_text(encoding="utf-8") == orig_plan_text, "M4: pre-existing plan.md must stay untouched on failed import"
         assert (tref_val.task_dir / "spec.md").read_text(encoding="utf-8") == orig_spec_text, "M4: pre-existing spec.md must stay untouched on failed import"
 
-        # 50-phase long-title plan -> auto-synthesized summary strictly <= 350 words + legacy spec.approved reset!
+        # Re-importing a new plan WITHOUT `--spec` MUST preserve existing real `<task>/spec.md` (Decision #1)!
         big_plan = ext_dir / "big-50-plan.md"
         big_lines = ["# Huge Fifty Phase Refactor Plan With Very Descriptive Title", "", "## Phases", ""]
         for pn in range(1, 51):
@@ -1133,10 +1247,10 @@ async def run_all() -> None:
         big_lines.extend(["## Done", "", "1. All fifty modules pass — you check", ""])
         big_plan.write_text("\n".join(big_lines), encoding="utf-8")
         imp_big = json.loads(run_cli(["plan", "import", "imp-validate", "--plan", str(big_plan), "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-        assert imp_big["phases"] == 50 and imp_big["spec_none"] is True, imp_big
-        assert len((tref_val.task_dir / "summary.md").read_text(encoding="utf-8").split()) <= 350
+        assert imp_big["phases"] == 50 and imp_big["spec_none"] is False and imp_big["ready_for_approval"] is False, imp_big
+        assert (tref_val.task_dir / "spec.md").read_text(encoding="utf-8") == orig_spec_text, "Decision #1: plan import without --spec must preserve existing real spec.md"
         st_val_after = load_state(tref_val)
-        assert st_val_after["spec"]["status"] == "checked" and st_val_after["spec"]["approved"] is None, st_val_after["spec"]
+        assert st_val_after["spec"]["status"] == "checked" and st_val_after["spec"]["approved"] is None and st_val_after["spec"]["none"] is False, st_val_after["spec"]
         assert st_val_after["planner_session"]["session_id"] == ""
 
         # Bug task with deleted artifact file MUST fail plan import with missing-bug-evidence!
@@ -1309,6 +1423,134 @@ async def run_all() -> None:
             assert sup_r2["ok"] and sup_r2["outcome"] == "waiting_human" and sup_r2["reply"] == "Received supervised confirmation.", sup_r2
         finally:
             run_cli(["daemon", "stop"], cwd=repo, state_dir=sdir, check=False)
+
+        # =====================================================================
+        # 7. Decisions #3.1, #5, #5.2: Plan readiness / open questions across sessions,
+        #    explicit `--revision` in `runweld approve`, and immutable `<task>/revisions/<rev>/` snapshots!
+        # =====================================================================
+
+        # 7a (Decision #3.1): Open Planner questions during `plan` hold back approval across CLI,
+        #    Orchestrator, Dashboard, and cross-session durable handoff, even when valid plan.md + summary.md exist!
+        run_cli(["task", "start", "plan-open-q", "--goal", "Add retry helper", "--json"], cwd=repo, state_dir=sdir, check=True)
+        tref_poq, _ = db.get_task(project.id, "plan-open-q")
+        run_cli(["clarify", "skip", "plan-open-q", "--by", "Oleg", "--words", "skip"], cwd=tref_poq.worktree, state_dir=sdir, check=True)
+        run_cli(["prototype", "skip", "plan-open-q", "--by", "Oleg", "--words", "skip"], cwd=tref_poq.worktree, state_dir=sdir, check=True)
+        r_poq1 = await orch.drive_task(tref_poq, prep=True)
+        assert r_poq1["ok"] and r_poq1["stage"] == "plan" and r_poq1["ready_for_approval"] is True and r_poq1.get("revision"), r_poq1
+        assert plan_readiness(tref_poq.task_dir, load_state(tref_poq))["state"] == "ready_for_approval"
+
+        # Human sends a follow-up question -> Planner asks an open question while valid plan.md + summary.md stay on disk
+        r_poq2 = await orch.drive_task(tref_poq, message="Wait, check retries")
+        assert r_poq2["ok"] and r_poq2["outcome"] == "waiting_human" and r_poq2["ready_for_approval"] is False, r_poq2
+        assert r_poq2["questions"] == ["Should retries use exponential backoff?"], r_poq2
+        assert not r_poq2.get("revision"), r_poq2
+
+        st_poq2 = load_state(tref_poq)
+        rd_poq2 = plan_readiness(tref_poq.task_dir, st_poq2)
+        assert rd_poq2["state"] == "valid" and rd_poq2["ready_for_approval"] is False and len(rd_poq2["open_questions"]) == 1, rd_poq2
+
+        # CLI `next` MUST surface `plan-questions` (NOT `plan approve`)!
+        nxt_poq = json.loads(run_cli(["next", "plan-open-q", "--json"], cwd=tref_poq.worktree, state_dir=sdir, check=True).stdout)
+        poq_checkpoints = [a.get("checkpoint") for a in nxt_poq["actions"] if a.get("checkpoint")]
+        assert "plan-questions" in poq_checkpoints, nxt_poq
+        poq_cmds = [a.get("command") or "" for a in nxt_poq["actions"]]
+        assert any("--message" in c for c in poq_cmds), poq_cmds
+        assert not any("plan approve" in c for c in poq_cmds), poq_cmds
+
+        # `plan review`, `plan approve`, and `approve` MUST all refuse with `plan-open-questions`!
+        for bad_gate_cmd in (
+            ["plan", "review", "plan-open-q", "--json"],
+            ["plan", "approve", "plan-open-q", "--revision", r_poq1["revision"], "--by", "Oleg", "--words", "force", "--json"],
+            ["approve", "plan-open-q", "--revision", r_poq1["revision"], "--by", "Oleg", "--words", "force", "--no-auto", "--json"],
+        ):
+            r_blk = run_cli(bad_gate_cmd, cwd=tref_poq.worktree, state_dir=sdir, check=False)
+            assert r_blk.returncode != 0 and "plan-open-questions" in (r_blk.stderr + r_blk.stdout), (bad_gate_cmd, r_blk.stderr, r_blk.stdout)
+
+        # Dashboard snapshot MUST agree (readiness='valid', ready_for_approval=False, review_revision=None)
+        snap_poq, _ = build_global_snapshot()
+        snap_poq_task = next(t for p in snap_poq["projects"] for t in p["tasks"] if t["id"] == "plan-open-q")
+        assert snap_poq_task["plan"]["readiness"] == "valid", snap_poq_task["plan"]
+        assert snap_poq_task["plan"]["ready_for_approval"] is False, snap_poq_task["plan"]
+        assert snap_poq_task["plan"]["review_revision"] is None, snap_poq_task["plan"]
+        assert len(snap_poq_task["plan"]["questions"]) == 1, snap_poq_task["plan"]
+
+        # Plain `drive_task` without `--prep`/`--message` pauses cleanly with 0 new attempts!
+        atts_before_plain = len(db.list_attempts(tref_poq.pk))
+        r_poq_plain = await orch.drive_task(tref_poq)
+        assert r_poq_plain["ok"] and r_poq_plain["outcome"] == "waiting_human" and r_poq_plain["ready_for_approval"] is False, r_poq_plain
+        assert r_poq_plain["questions"] == ["Should retries use exponential backoff?"], r_poq_plain
+        assert len(db.list_attempts(tref_poq.pk)) == atts_before_plain, "plain drive_task must not relaunch Planner while plan questions are open"
+
+        # Cross-session handoff preserves open plan questions for a fresh session next day!
+        handoff_md, _handoff_summary = render_durable_handoff_markdown(tref_poq, st_poq2)
+        assert "Should retries use exponential backoff?" in handoff_md and "Plan Discussion" in handoff_md, handoff_md
+
+        # Human answers via `--message` -> archives into `plan.qa`, clears `plan.questions`, Planner finalizes!
+        r_poq3 = await orch.drive_task(tref_poq, message="Yes, use Exponential backoff")
+        assert r_poq3["ok"] and r_poq3["outcome"] == "waiting_human" and r_poq3["ready_for_approval"] is True, r_poq3
+        rev1 = r_poq3["revision"]
+        assert rev1, r_poq3
+        st_poq3 = load_state(tref_poq)
+        assert st_poq3["plan"]["questions"] == [] and len(st_poq3["plan"]["qa"]) >= 1, st_poq3["plan"]
+        assert st_poq3["plan"]["qa"][-1]["answer"] == "Yes, use Exponential backoff", st_poq3["plan"]["qa"]
+
+        # 7b (Decision #5): `runweld approve` on `plan` MUST require explicit `--revision` and reject stale revisions!
+        bad_no_rev = run_cli(
+            ["approve", "plan-open-q", "--by", "Oleg", "--words", "approve without rev", "--no-auto", "--json"],
+            cwd=tref_poq.worktree, state_dir=sdir, check=False,
+        )
+        assert bad_no_rev.returncode != 0 and "missing-revision" in (bad_no_rev.stderr + bad_no_rev.stdout), (bad_no_rev.stderr, bad_no_rev.stdout)
+        bad_stale_rev = run_cli(
+            ["approve", "plan-open-q", "--revision", "deadbeef0000", "--by", "Oleg", "--words", "stale", "--no-auto", "--json"],
+            cwd=tref_poq.worktree, state_dir=sdir, check=False,
+        )
+        assert bad_stale_rev.returncode != 0 and "review-stale" in (bad_stale_rev.stderr + bad_stale_rev.stdout), (bad_stale_rev.stderr, bad_stale_rev.stdout)
+
+        # 7c (Decision #5.2): Approving writes immutable `<task>/revisions/<rev>/` snapshots surviving edits & `prune`!
+        ap1 = json.loads(
+            run_cli(
+                ["approve", "plan-open-q", "--revision", rev1, "--by", "Oleg", "--words", "ship v1", "--no-auto", "--json"],
+                cwd=tref_poq.worktree, state_dir=sdir, check=True,
+            ).stdout
+        )
+        assert ap1["stage"] == "build" and ap1["result"]["revision"] == rev1, ap1
+        snap1_dir = tref_poq.task_dir / "revisions" / rev1
+        assert snap1_dir.is_dir(), f"expected snapshot dir {snap1_dir}"
+        for fname in ("spec.md", "plan.md", "summary.md", "run.toml", "metadata.json"):
+            assert (snap1_dir / fname).is_file(), f"missing {fname} in {snap1_dir}"
+        meta1 = json.loads((snap1_dir / "metadata.json").read_text(encoding="utf-8"))
+        assert meta1["revision"] == rev1 and meta1["approved"]["by"] == "Oleg" and meta1["planner_executor"]["provider"], meta1
+        snap1_plan_v1 = (snap1_dir / "plan.md").read_text(encoding="utf-8")
+        snap1_summary_v1 = (snap1_dir / "summary.md").read_text(encoding="utf-8")
+
+        # Edit plan.md + summary.md during `build` (add Phase 2), re-compile, re-review, re-approve -> SECOND immutable snapshot!
+        (tref_poq.task_dir / "plan.md").write_text(
+            "# Retry Policy Plan (Exponential v2)\n\n## Phases\n\n"
+            "### Phase 1: Exponential Retries\nTerritory: src/retry.py\nWaits: none\n\nAdd exponential backoff retry helper.\n\n"
+            "### Phase 2: Jitter\nTerritory: src/jitter.py\nWaits: 1\n\nAdd bounded jitter.\n\n"
+            "## Done\n\n1. Exponential retries with jitter succeed — you check\n",
+            encoding="utf-8",
+        )
+        (tref_poq.task_dir / "summary.md").write_text("Two-phase exponential backoff + jitter helper.\n", encoding="utf-8")
+        run_cli(["plan", "compile", "plan-open-q", "--json"], cwd=tref_poq.worktree, state_dir=sdir, check=True)
+        rev2_res = json.loads(run_cli(["plan", "review", "plan-open-q", "--json"], cwd=tref_poq.worktree, state_dir=sdir, check=True).stdout)
+        rev2 = rev2_res["revision"]
+        assert rev2 != rev1, (rev1, rev2)
+        run_cli(
+            ["plan", "approve", "plan-open-q", "--revision", rev2, "--by", "Oleg", "--words", "ship v2", "--json"],
+            cwd=tref_poq.worktree, state_dir=sdir, check=True,
+        )
+        snap2_dir = tref_poq.task_dir / "revisions" / rev2
+        assert snap2_dir.is_dir() and (snap2_dir / "metadata.json").is_file()
+        assert (snap1_dir / "plan.md").read_text(encoding="utf-8") == snap1_plan_v1, "v1 revision snapshot must stay immutable"
+        assert (snap1_dir / "summary.md").read_text(encoding="utf-8") == snap1_summary_v1, "v1 summary snapshot must stay immutable"
+        assert "Jitter" in (snap2_dir / "plan.md").read_text(encoding="utf-8")
+        st_poq_final = load_state(tref_poq)
+        assert [r["revision"] for r in st_poq_final["plan"]["revisions"]] == [rev1, rev2], st_poq_final["plan"]["revisions"]
+
+        # `runweld prune` MUST NEVER delete `<task>/revisions/<rev>/` snapshots!
+        run_cli(["prune", "--days", "1", "--json"], cwd=repo, state_dir=sdir, check=True)
+        assert (snap1_dir / "metadata.json").is_file() and (snap2_dir / "metadata.json").is_file(), "prune must preserve historical revision snapshots"
 
 
 asyncio.run(run_all())

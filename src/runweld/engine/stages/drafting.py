@@ -10,9 +10,9 @@ import re
 from typing import Any
 
 from runweld.core.io import atomic_write_text
-from runweld.core.machine import has_open_questions, record_history, transition
+from runweld.core.machine import has_open_questions, question_text, record_history, transition
 from runweld.core.models import TaskRef
-from runweld.core.schema import resolve_role_executor
+from runweld.core.schema import resolve_role_executor, utc_now
 from runweld.core.structured import (
     format_output_schema,
     validate_planner_turn,
@@ -40,18 +40,29 @@ from runweld.state.store import (
     task_worktree_path,
 )
 from runweld.workflow.spec_plan import (
+    _is_placeholder_plan,
+    _is_placeholder_spec,
     _validate_summary,
     _validate_task_spec,
     compute_live_plan_revision,
     parse_plan_markdown,
+    plan_readiness,
 )
 
 AUTO_PLAN_PROMPT = (
     "Draft the specification (`spec.md`, if lasting product rules change — or write `none`), "
     "the implementation plan (`plan.md`), and the concise summary (`summary.md`) for Iron Gate #1."
 )
+AUTO_IMPORT_PLAN_PROMPT = (
+    "An external plan was staged for this task (see `## Imported External Plan` in the context). "
+    "Study it against the current repository (dispatch scouts if needed), preserve already-settled product "
+    "and technical decisions without re-running unnecessary discovery, keep `plan.md` as-is if it already "
+    "matches Runweld's standard 1:1 or adapt it cleanly into `plan.md` (phases, dependencies, territories, Done cases), "
+    "check `spec.md` and `run.toml`, write a natural concise `summary.md` (<= 350 words), and return "
+    "`ready_for_plan_gate` for Iron Gate #1 (or `ask_human` only if real ambiguities or conflicts remain)."
+)
 AUTO_PREP_PROMPT = (
-    "Review the task goal and current context. Request read-only scouts if you need codebase facts, "
+    "Review the task goal and current context. Request scouts if you need codebase facts, "
     "request a prototyper if a throwaway preview helps, ask crisp structured questions if product "
     "decisions are needed, or author `spec.md` (if rules change), `plan.md`, and `summary.md` when ready for Iron Gate #1."
 )
@@ -323,13 +334,36 @@ class DraftingStageMixin:
             bucket = st["discovery"]["prototype"]
             prefix = ["prototype", "save", tid]
         else:
-            if request_id:
-                with mutate_state(task_ref) as mst:
+            now = utc_now()
+            with mutate_state(task_ref) as mst:
+                pl = mst["plan"]
+                pl.setdefault("questions", [])
+                pl.setdefault("qa", [])
+                open_qs = list(pl.get("questions") or [])
+                if has_open_questions(pl):
+                    for q_item in open_qs:
+                        q_txt = question_text(q_item).strip()
+                        if not q_txt:
+                            continue
+                        entry: dict[str, Any] = {"question": q_txt, "answer": raw_message, "at": now}
+                        if isinstance(q_item, dict):
+                            if q_item.get("context"):
+                                entry["context"] = q_item["context"]
+                            if q_item.get("options"):
+                                entry["options"] = list(q_item["options"])
+                        pl["qa"].append(entry)
+                    pl["questions"] = []
+                else:
+                    qa = pl["qa"]
+                    if not (qa and isinstance(qa[-1], dict) and qa[-1].get("answer") == raw_message):
+                        qa.append({"question": "Human input", "answer": raw_message, "at": now})
+                pl["ready_for_approval"] = False
+                if request_id:
                     ps = self._planner_session(mst)
                     ps["last_message_request_id"] = request_id
                     mst["planner_session"] = ps
-                return load_state(task_ref)
-            return st
+                record_history(mst, "plan.message", raw_message[:80])
+            return load_state(task_ref)
 
         with db.transaction():
             if has_open_questions(bucket):
@@ -552,7 +586,8 @@ class DraftingStageMixin:
                     prompt=s_prompt,
                     brief_path=s_brief_path if s_brief_path.is_file() else None,
                     validator=lambda d, r: validate_scout(d, raw_text=r),
-                    read_only=True,
+                    read_only=False,
+                    full_access=True,
                     cancel_event=cancel_event,
                 )
                 return {"label": s_label, "focus": s_focus}, s_att, s_res, s_parsed
@@ -685,13 +720,16 @@ class DraftingStageMixin:
                         prior_parsed = obj
                 except ValueError:
                     pass
-            rev = compute_live_plan_revision(tdir, st) if st["stage"] == "plan" else None
+            readiness = plan_readiness(tdir, st) if st["stage"] == "plan" else None
+            rev = readiness["revision"] if readiness else None
             open_qs = prior_parsed.get("questions") if isinstance(prior_parsed.get("questions"), list) else []
+            if st["stage"] == "plan" and not open_qs:
+                open_qs = list(readiness["open_questions"]) if readiness else []
             return {
                 "ok": True,
                 "stage": st["stage"],
                 "reply": str(prior_parsed.get("reply") or ""),
-                "ready_for_approval": bool(rev and not open_qs and st["stage"] == "plan"),
+                "ready_for_approval": bool(readiness and readiness["ready_for_approval"] and not open_qs),
                 "action": prior_parsed.get("action"),
                 "stage_action": prior_parsed.get("stage_action"),
                 "questions": open_qs,
@@ -732,7 +770,11 @@ class DraftingStageMixin:
 
         try:
             raw_message = (user_text or "").strip()
-            is_human_message = bool(raw_message) and raw_message not in (AUTO_PLAN_PROMPT, AUTO_PREP_PROMPT)
+            is_human_message = bool(raw_message) and raw_message not in (
+                AUTO_PLAN_PROMPT,
+                AUTO_IMPORT_PLAN_PROMPT,
+                AUTO_PREP_PROMPT,
+            )
             st = self._ensure_stage_started(task_ref, st, cur_stage)
             cur_stage = st["stage"]
 
@@ -773,7 +815,13 @@ class DraftingStageMixin:
                 else:
                     followup_prompt = "\n\n".join(rec_parts)
             else:
-                followup_prompt = raw_message or (AUTO_PLAN_PROMPT if cur_stage == "plan" else AUTO_PREP_PROMPT)
+                imp = (st.get("plan") or {}).get("imported")
+                default_plan_prompt = (
+                    AUTO_IMPORT_PLAN_PROMPT
+                    if (cur_stage == "plan" and isinstance(imp, dict) and not imp.get("processed"))
+                    else AUTO_PLAN_PROMPT
+                )
+                followup_prompt = raw_message or (default_plan_prompt if cur_stage == "plan" else AUTO_PREP_PROMPT)
             kn = load_project_knowledge(task_ref.project)
             knowledge_block = _knowledge_block(kn)
 
@@ -842,14 +890,7 @@ class DraftingStageMixin:
                     if not path.is_file():
                         return False
                     content = path.read_text(encoding="utf-8", errors="replace")
-                    if not content.strip():
-                        return False
-                    legacy_placeholder = "<!-- " in content and "Territory: src/example/" in content
-                    current_template = (
-                        "Describe what Phase 1 builds to satisfy the spec and goal." in content
-                        and "1. End-to-end scenario proving the change works." in content
-                    )
-                    return not (legacy_placeholder or current_template)
+                    return bool(content.strip()) and not _is_placeholder_plan(content)
 
                 def draft_commands(parsed_obj: dict[str, Any]) -> list[list[str]]:
                     if cur_stage != "plan":
@@ -866,7 +907,7 @@ class DraftingStageMixin:
                         return
                     spec_path = tdir / "spec.md"
                     spec_text = spec_path.read_text(encoding="utf-8", errors="replace") if spec_path.is_file() else ""
-                    if not spec_text or "<!-- Write `none` if no product rules change" in spec_text:
+                    if not spec_text.strip() or _is_placeholder_spec(spec_text):
                         reason = (parsed_obj.get("settled") or "No lasting product rules change.").strip()
                         atomic_write_text(spec_path, f"# {st['goal']}\n\n## Why\n{reason}\n\n## Spec\nnone\n")
 
@@ -886,7 +927,7 @@ class DraftingStageMixin:
                         return errors
 
                     if act == "ready_for_plan_gate" or parsed_obj["stage_action"] == "ready":
-                        # m2: Never silently wipe unanswered open questions in clarify/prototype!
+                        # m2: Never silently wipe unanswered open questions in clarify/prototype/plan!
                         if cur_stage in ("clarify", "prototype"):
                             active_bucket = (
                                 st["discovery"]["bug"]
@@ -899,6 +940,12 @@ class DraftingStageMixin:
                                     "remain unanswered; wait for the human's reply via `ask_human`"
                                 )
                                 return errors
+                        elif cur_stage == "plan" and has_open_questions(st["plan"]):
+                            errors.append(
+                                "cannot advance to `ready_for_plan_gate` while open `plan` questions "
+                                "remain unanswered; wait for the human's reply via `ask_human`"
+                            )
+                            return errors
 
                         # Bug safety invariant: NEVER advance past clarify without verified repro_command + existing red-test artifact.
                         if st["bug"] and cur_stage == "clarify":
@@ -1056,7 +1103,8 @@ class DraftingStageMixin:
                             prompt=s_prompt,
                             brief_path=s_brief_path,
                             validator=lambda d, r: validate_scout(d, raw_text=r),
-                            read_only=True,
+                            read_only=False,
+                            full_access=True,
                             cancel_event=cancel_event,
                         )
                         return scout_spec, s_att, s_res, s_parsed
@@ -1220,20 +1268,24 @@ class DraftingStageMixin:
                                     mst["discovery"]["bug"]["artifact"] = parsed["artifact"]
                             if parsed.get("no_spec_changes") and parsed.get("settled"):
                                 mst["spec"]["none_reason"] = parsed["settled"]
+                            if cur_stage == "plan":
+                                mst["plan"].setdefault("qa", [])
+                                mst["plan"]["questions"] = [
+                                    {
+                                        "question": qi["question"],
+                                        **({"context": qi["context"]} if qi.get("context") else {}),
+                                        **({"options": list(qi["options"])} if qi.get("options") else {}),
+                                    }
+                                    for qi in (parsed.get("question_items") or [])
+                                    if isinstance(qi, dict) and qi.get("question")
+                                ]
+                                mst["plan"]["ready_for_approval"] = False
 
                     apply_result(task_ref, attempt, save_cmds, mutate=_mutate_ask)
 
                     st_after = load_state(task_ref)
                     ready_for_approval = False
                     revision: str | None = None
-                    if (
-                        not parsed.get("questions")
-                        and st_after["stage"] == "plan"
-                        and st_after["plan"].get("compiled_digest")
-                        and (tdir / "summary.md").is_file()
-                    ):
-                        revision = compute_live_plan_revision(tdir, st_after)
-                        ready_for_approval = bool(revision)
 
                     self._emit("task.updated", {"task_uid": uid, "task_id": tid})
                     return {
@@ -1258,9 +1310,13 @@ class DraftingStageMixin:
                 if cur_stage == "plan":
                     def _mutate_plan_ready() -> None:
                         _record_planner_session("plan", mark_completed=True)
-                        if parsed.get("no_spec_changes") and parsed.get("settled"):
-                            with mutate_state(task_ref) as mst:
+                        with mutate_state(task_ref) as mst:
+                            if parsed.get("no_spec_changes") and parsed.get("settled"):
                                 mst["spec"]["none_reason"] = parsed["settled"]
+                            mst["plan"]["questions"] = []
+                            if isinstance(mst["plan"].get("imported"), dict):
+                                mst["plan"]["imported"]["processed"] = True
+                            mst["plan"]["ready_for_approval"] = True
 
                     apply_result(task_ref, attempt, draft_commands(parsed), mutate=_mutate_plan_ready)
                     st_after = load_state(task_ref)
@@ -1332,6 +1388,8 @@ class DraftingStageMixin:
                         transition(mst, "plan", action="prep.ready", detail=f"{cur_stage} -> plan")
                         if parsed.get("no_spec_changes") and parsed.get("settled"):
                             mst["spec"]["none_reason"] = parsed["settled"]
+                        mst["plan"]["questions"] = []
+                        mst["plan"]["ready_for_approval"] = bool(has_ready_plan_on_disk)
                         ps = self._planner_session(mst)
                         ps["stage"] = "plan"
                         if attempt.get("session_id"):
@@ -1519,11 +1577,13 @@ class DraftingStageMixin:
             _c, out, _e = await self._run_cli(args, cwd=tree, env_extra=env)
             cli_res = json.loads(out) if out.strip() else {}
         elif stage in ("plan", "spec"):
-            if revision:
-                rev = str(revision).strip()
-            else:
-                _c, rev_out, _e = await self._run_cli(["plan", "review", tid, "--json"], cwd=tree, env_extra=env)
-                rev = json.loads(rev_out)["revision"]
+            rev = str(revision or "").strip()
+            if not rev:
+                raise RunweldError(
+                    "missing-revision",
+                    "approving `plan` requires `--revision <REV>` from the reviewed plan so stale edits cannot be approved silently",
+                    f"run `runweld plan review {tid}` and pass `--revision <REV>`",
+                )
             _c, out, _e = await self._run_cli(
                 ["plan", "approve", tid, "--revision", rev, "--by", by, "--words", words, "--json"],
                 cwd=tree,
@@ -1679,7 +1739,4 @@ class DraftingStageMixin:
         }
 
     def _plan_ready_for_human(self, task_ref: TaskRef, st: dict[str, Any]) -> bool:
-        pl = st.get("plan") or {}
-        if pl.get("status") == "pending":
-            return False
-        return compute_live_plan_revision(task_ref.task_dir, st) is not None
+        return bool(plan_readiness(task_ref.task_dir, st)["ready_for_approval"])

@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     assert "question-unanswered" in run_cli(["judge", "verdict", "pass", "--report", "nope"], cwd=tree_a, state_dir=sdir).stderr
     run_cli(["judge", "answer", "--text", "Keep original order"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["judge", "brief"], cwd=tree_a, state_dir=sdir, check=True)
-    run_cli(["judge", "verdict", "pass", "--report", "Ship it"], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "Ship it", "--changes-json", json.dumps([{"behavior": "Implemented search with empty-query guard", "plan_ref": "Phase 1"}])], cwd=tree_a, state_dir=sdir, check=True)
 
     (tree_a / "src" / "unjudged.py").write_text("# unjudged\n", encoding="utf-8")
     git_run(["add", "src/unjudged.py"], cwd=tree_a)
@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     run_cli(["review", "complete", "--assignment", rb4["assignment"], "--range", rb4["range"]], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["review", "verify", "result", "--cycle", str(c3["cycle"]), "--head", h4, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["judge", "brief"], cwd=tree_a, state_dir=sdir, check=True)
-    run_cli(["judge", "verdict", "pass", "--report", "Ship trimmed search"], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "Ship trimmed search", "--changes-json", json.dumps([{"behavior": "Trimmed query whitespace", "plan_ref": "Round 2"}])], cwd=tree_a, state_dir=sdir, check=True)
 
     nxt_c3_txt = run_cli(["next", "feat-search"], cwd=repo, state_dir=sdir, check=True)
     assert "judge land backup" in nxt_c3_txt.stdout and "judge land verify" not in nxt_c3_txt.stdout, nxt_c3_txt.stdout
@@ -255,7 +255,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     rbb = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)
     run_cli(["review", "complete", "--assignment", rbb["assignment"], "--range", rbb["range"]], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["judge", "brief"], cwd=tree_b, state_dir=sdir, check=True)
-    run_cli(["judge", "verdict", "pass", "--report", "Clean bugfix", "--predicted", "pass", "--engine", "gpt-5"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["judge", "verdict", "pass", "--report", "Clean bugfix", "--predicted", "pass", "--engine", "gpt-5", "--changes-json", json.dumps([{"behavior": "Fixed greet() return value", "plan_ref": "Phase 1"}])], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["judge", "land", "backup"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["judge", "land", "record", "--head", hb], cwd=tree_b, state_dir=sdir, check=True)
     git_run(["commit", "--allow-empty", "-m", "Unrecorded commit with identical tree"], cwd=tree_b)

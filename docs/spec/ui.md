@@ -22,9 +22,9 @@ Done: Try all four write methods against a local API route and verify the method
 
 ## revision-bound-approvals
 
-For a task awaiting plan or Human Gate approval, the dashboard builds a `runweld approve` command using the displayed `plan.review_revision` or `human_gate.page.revision`. Copying only fills the clipboard. The operator supplies their identity and words and runs the command in a terminal. The CLI checks the revision against current files and task state.
-Why: Approval must apply to the version the human reviewed.
-Done: Copy each command, confirm the task has not advanced, then change the plan or published guide before running the command. Verify the stale approval fails and the user must review the current version.
+For a task awaiting plan or Human Gate approval, the dashboard builds a `runweld approve` command using the displayed `plan.review_revision` or `human_gate.page.revision`. When `plan` still has open Planner questions, an unprocessed external import, or `ready_for_approval = false`, `plan.review_revision` is `null` and the dashboard omits the plan approval command. Copying only fills the clipboard. The operator supplies their identity and words and runs the command in a terminal. The CLI checks the revision against current files and task state.
+Why: Approval must apply strictly to a finalized version the human reviewed.
+Done: Copy each command, confirm the task has not advanced, then change the plan or published guide before running the command. Verify the stale approval fails and the user must review the current version, and verify an open Planner question in `plan` clears `plan.review_revision` and hides the approval command.
 
 ## cockpit-layout-and-navigation
 

@@ -1300,7 +1300,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "changes": [\n'
             "    {\n"
             '      "behavior": "<observable behavior change in the diff>",\n'
-            '      "plan_ref": "<exact plan.md or spec.md reference, or null if unplanned>",\n'
+            '      "plan_ref": "<existing Phase N, Done #N, area#rule, Round N, or Note #N reference, or null if unplanned>",\n'
             '      "unplanned_ok": false,\n'
             '      "why": "<required when plan_ref is null and unplanned_ok is true, else null>"\n'
             "    }\n"
@@ -1313,7 +1313,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "```\n"
             f"{first_req}\n"
             f"{items_req}\n"
-            "- `changes` is REQUIRED and MUST be non-empty for `verdict=\"pass\"`: enumerate every observable behavior change in the diff and cite its exact `plan.md` / `spec.md` reference in `plan_ref`, or `null` if unplanned.\n"
+            "- `changes` is REQUIRED and MUST be non-empty for `verdict=\"pass\"`: enumerate every observable behavior change in the diff and cite an existing `plan.md` / `spec.md` item in `plan_ref` (`Phase <N>`, `Done #<N>`, `<area>#<rule>`, `Round <N>`, `Note #<N>`, or `Decision <ID>`), or `null` if unplanned.\n"
             "- Any unmapped change (`plan_ref: null`, `unplanned_ok: false`) mechanically converts `pass` into a `round`.\n"
             "- Only set `unplanned_ok: true` (with a required non-empty `why`) for clearly benign, strictly necessary incidental adjustments; they are always surfaced to the human at `human-gate`.\n"
             "- `notes` MUST be non-empty when `verdict` is `\"round\"`.\n\n"

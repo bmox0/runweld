@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 from typing import Any
 
@@ -126,6 +127,35 @@ def _format_durable_discovery_context(st: dict[str, Any]) -> str:
     proto = discovery.get("prototype") or {}
     if proto.get("status") not in ("pending", "not-applicable") or proto.get("result") or proto.get("qa") or proto.get("questions") or proto.get("artifact") or proto.get("reason"):
         sections.append("\n".join(_format_bucket_lines("Prototype", proto)))
+
+    plan = st.get("plan") or {}
+    if plan.get("qa") or plan.get("questions"):
+        sections.append("\n".join(_format_bucket_lines("Plan Discussion", plan)))
+
+    imported = plan.get("imported")
+    if isinstance(imported, dict) and imported.get("plan_file"):
+        imp_lines = [
+            "## Imported External Plan",
+            f"- **Source file:** `{imported.get('source_name') or Path(str(imported['plan_file'])).name}`",
+            f"- **Staged path:** `{imported['plan_file']}`",
+            f"- **Runweld format compliant:** {'yes (keep as-is if accurate to repo)' if imported.get('format_compliant') else 'no (adapt into Runweld plan.md format)'}",
+            f"- **Status:** {'processed' if imported.get('processed') else 'awaiting Planner review, adaptation, and summary'}",
+        ]
+        if imported.get("spec_file"):
+            imp_lines.append(f"- **Staged spec:** `{imported['spec_file']}`")
+        if imported.get("summary_file"):
+            imp_lines.append(f"- **Staged summary:** `{imported['summary_file']}`")
+        imp_path = Path(str(imported["plan_file"]))
+        if not imported.get("processed") and imp_path.is_file():
+            try:
+                imp_text = imp_path.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                imp_text = ""
+            if imp_text:
+                if len(imp_text) > 6000:
+                    imp_text = imp_text[:6000].rstrip() + "\n...(truncated; read the staged file directly)"
+                imp_lines.extend(["", "```markdown", imp_text, "```"])
+        sections.append("\n".join(imp_lines))
 
     decisions = [d for d in (st.get("decisions") or []) if isinstance(d, dict)]
     if decisions:
@@ -256,6 +286,8 @@ def render_durable_handoff_markdown(
     plan_desc = f"status=`{pl.get('status') or 'pending'}`"
     if pl.get("title"):
         plan_desc += f", title={pl['title']!r}"
+    if pl.get("ready_for_approval") is False and not pl.get("approved"):
+        plan_desc += ", ready_for_approval=false"
     if (tdir / "plan.md").is_file():
         plan_desc += ", `plan.md` present"
     if (tdir / "summary.md").is_file():
@@ -265,9 +297,17 @@ def render_durable_handoff_markdown(
         done_cnt = sum(1 for ph in phases if ph.get("status") == "done")
         plan_desc += f", phases={done_cnt}/{len(phases)} done"
     sp_lines.append(f"- **Plan:** {plan_desc}")
+    imported = pl.get("imported")
+    if isinstance(imported, dict) and imported.get("plan_file"):
+        sp_lines.append(
+            f"- **Imported external plan:** `{imported['plan_file']}` "
+            f"(processed={'yes' if imported.get('processed') else 'no'})"
+        )
     for ph in phases:
         sp_lines.append(f"  - P{ph.get('n', '?')} [{ph.get('status', 'waiting')}]: {ph.get('title', '')}")
     blocks.append("\n".join(sp_lines))
+    if pl.get("qa") or pl.get("questions"):
+        blocks.append("\n".join(_format_bucket_lines("Plan Discussion", pl)))
 
     summary = clean_extra
     if not summary:
