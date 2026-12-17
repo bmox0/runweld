@@ -23,7 +23,7 @@ function project(factory, name, rows) {
       workspace: 'worktree',
       worktree: '/workspace/trees/' + key + '/' + id,
       created_at: `2026-12-${String(13 - i).padStart(2, '0')}T02:00:00Z`,
-      plan: { title, phases: [] },
+      plan: { title, phases: [], questions: [], qa: [], imported: null, revisions: [] },
       stage,
       goal,
       state,
@@ -88,7 +88,27 @@ digest.plan.ready_for_approval = true
 digest.plan.review_revision = '8eb5e7935e1243fb'
 invites.plan.readiness = 'valid'
 invites.plan.ready_for_approval = false
-invites.plan.questions = ['Should invite links expire after 24 hours or 7 days?']
+invites.plan.questions = [
+  {
+    question: 'Should invite links expire after 24 hours or 7 days?',
+    context: 'Short expiry limits exposure for forwarded emails; 7 days matches onboarding reminders.',
+    options: ['24 hours', '7 days'],
+  },
+]
+invites.plan.qa = [
+  {
+    question: 'Allow resending an invite to the same email?',
+    answer: 'Yes — invalidate the previous token and issue a fresh link.',
+  },
+]
+csv.plan.revisions = [
+  {
+    revision: '91c4e2a07b113f42',
+    at: '2026-12-12T04:10:00Z',
+    by: 'Alex',
+    planner_executor: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
+  },
+]
 projects[0].tasks[4].state_reason = 'judge/judge-c1 failed: provider timed out'
 projects[0].tasks[4].next_command = 'runweld run chart-labels'
 csv.plan.phases = ['Export query', 'CSV writer', 'Download action', 'Export tests'].map((title, i) => ({

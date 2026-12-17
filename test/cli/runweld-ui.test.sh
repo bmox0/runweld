@@ -965,6 +965,114 @@ try {
   await ui.pollState();
 }
 
+// Pipeline UI alignment regressions: plan readiness/questions/QA, staged external plan import,
+// scout reports + handoff + revision snapshots, logic prototypes, Run Files spec tab, and role hints.
+const pipelineFixture = {
+  ...workProj.tasks[0],
+  id: 'feat-pipeline-ui',
+  uid: 'work/project:feat-pipeline-ui',
+  stage: 'plan',
+  status: 'active',
+  state: 'waiting',
+  checkpoint: 'plan-questions',
+  needs_human: true,
+  next_command: 'runweld run feat-pipeline-ui --message "<your reply>"',
+  discovery: {
+    clarify: { status: 'done', qa: [], questions: [] },
+    prototype: {
+      status: 'active',
+      qa: [{ question: 'Use state machine?', answer: 'Yes' }],
+      questions: [{ question: 'Prefer CLI or Markdown flow?', context: 'Logic prototype comparison', options: ['CLI', 'Markdown'] }],
+    },
+    bug: {},
+  },
+  spec: { status: 'checked', none: false },
+  plan: {
+    title: 'Pipeline UI Fixture',
+    status: 'active',
+    readiness: 'draft',
+    ready_for_approval: false,
+    review_revision: null,
+    questions: [
+      { question: 'Should invite links expire after 24h?', context: 'Security vs UX', options: ['24h', '7d'] },
+    ],
+    qa: [{ question: 'Resend allowed?', answer: 'Yes, invalidate old token.' }],
+    imported: {
+      source_name: 'external-plan.md',
+      format_compliant: false,
+      at: '2026-12-17T08:00:00Z',
+      processed: false,
+      has_spec: true,
+      has_summary: false,
+    },
+    revisions: [
+      {
+        revision: 'rev1234567890abc',
+        at: '2026-12-17T08:05:00Z',
+        by: 'Oleg',
+        planner_executor: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
+      },
+    ],
+    phases: [],
+    done_cases: [],
+    approved: null,
+  },
+  evidence: {
+    plan: [
+      { id: 'plan:spec.md', stage: 'plan', name: 'spec.md', path: 'spec.md', type: 'markdown', available: true },
+      { id: 'plan:run.toml', stage: 'plan', name: 'run.toml', path: 'run.toml', type: 'text', available: true },
+      { id: 'plan:imported/plan.md', stage: 'plan', name: 'plan.md', path: 'imported/plan.md', type: 'markdown', available: true },
+      { id: 'plan:handoff.md', stage: 'plan', name: 'handoff.md', path: 'handoff.md', type: 'markdown', available: true },
+      { id: 'plan:briefs/scout-auth.md', stage: 'plan', name: 'scout-auth.md', path: 'briefs/scout-auth.md', type: 'markdown', available: true },
+      { id: 'plan:revisions/rev1234567890abc/plan.md', stage: 'plan', name: 'plan.md', path: 'revisions/rev1234567890abc/plan.md', type: 'markdown', available: true },
+    ],
+    prototype: [
+      { id: 'prototype:artifacts/state-machine.md', stage: 'prototype', name: 'state-machine.md', path: 'artifacts/state-machine.md', type: 'markdown', primary: true, available: true },
+    ],
+  },
+};
+const idxPipeline = workProj.tasks.push(pipelineFixture) - 1;
+try {
+  await ui.pollState();
+  ui.selectTask('work/project', 'feat-pipeline-ui');
+  regression('[ui#revision-bound-approvals] Plan view exposes readiness, open questions, QA, staged import, scouts, handoff, revisions, logic prototype, and Run Files spec tab', () => {
+    assert.equal(ui.checkpointLabel(pipelineFixture), 'Plan questions');
+    assert.equal(ui.checkpointLabel({ stage: 'plan', checkpoint: 'plan-import' }), 'Review imported plan');
+    assert.match(ui.waitingStripText.value, /1 open plan question/i);
+    assert.equal(ui.planReadinessInfo.value.label, 'Awaiting Planner');
+    assert.equal(ui.planOpenQuestions.value.length, 1);
+    assert.equal(ui.planQaItems.value.length, 1);
+    assert.equal(ui.planDiscussionItems.value.length, 2);
+    assert.equal(ui.planImportedFile.value?.id, 'plan:imported/plan.md');
+    assert.equal(ui.activePlanFile.value?.id, 'plan:imported/plan.md');
+    assert.equal(ui.scoutReportFiles.value.length, 1);
+    assert.equal(ui.handoffFile.value?.id, 'plan:handoff.md');
+    assert.equal(ui.planRevisions.value.length, 1);
+    assert.equal(ui.planRevisionFile('rev1234567890abc')?.id, 'plan:revisions/rev1234567890abc/plan.md');
+    assert.ok(!/^runweld approve\b/.test(ui.taskApprovalCommand(pipelineFixture)));
+
+    // Run Files modal exposes spec.md
+    ui.openRunFilesModal('spec');
+    assert.equal(ui.activeRunModalFile.value?.id, 'plan:spec.md');
+    ui.closeModal();
+
+    // Logic (non-HTML) prototype is surfaced in prototypeFiles & activePrototypeFile
+    assert.equal(ui.prototypeFiles.value.length, 1);
+    assert.equal(ui.activePrototypeFile.value?.id, 'prototype:artifacts/state-machine.md');
+    assert.equal(ui.prototypeItems.value.length, 2);
+
+    // Role hints reflect current execution freedom (no stale Read-only Scout claim)
+    const scoutRole = ui.executorRoles.find(r => r.key === 'scout');
+    const protoRole = ui.executorRoles.find(r => r.key === 'prototyper');
+    assert.ok(scoutRole && !/read-only/i.test(scoutRole.hint), scoutRole?.hint);
+    assert.ok(protoRole && /logic/i.test(protoRole.hint), protoRole?.hint);
+  });
+} finally {
+  ui.selectTask('');
+  workProj.tasks.splice(idxPipeline, 1);
+  await ui.pollState();
+}
+
 assert.deepEqual(directRun.mutatingRequests, []);
 assert.deepEqual(commit.mutatingRequests, []);
 assert.deepEqual(slowRun.mutatingRequests, []);

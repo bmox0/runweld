@@ -349,6 +349,40 @@ def _normalize_snapshot_verdict(verdict: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sanitize_plan_imported(raw_imp: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_imp, dict):
+        return None
+    return {
+        "source_name": raw_imp.get("source_name"),
+        "format_compliant": bool(raw_imp.get("format_compliant")),
+        "at": raw_imp.get("at"),
+        "processed": bool(raw_imp.get("processed")),
+        "has_spec": bool(raw_imp.get("spec_file")),
+        "has_summary": bool(raw_imp.get("summary_file")),
+    }
+
+
+def _sanitize_plan_revisions(raw_revisions: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_revisions, list):
+        return []
+    revisions: list[dict[str, Any]] = []
+    for r in raw_revisions:
+        if not isinstance(r, dict):
+            continue
+        rev = r.get("revision")
+        if rev is None or isinstance(rev, bool) or not str(rev).strip():
+            continue
+        revisions.append(
+            {
+                "revision": str(rev),
+                "at": r.get("at"),
+                "by": r.get("by"),
+                "planner_executor": r.get("planner_executor"),
+            }
+        )
+    return revisions
+
+
 def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     task_dir = task_ref.task_dir
     st = load_ui_task(task_ref)
@@ -447,6 +481,9 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     if artifacts.get("spec_md") is not None:
         spec_payload["current_digest"] = sha256_text(artifacts["spec_md"])
 
+    plan_raw = st.get("plan") if isinstance(st.get("plan"), dict) else {}
+    raw_plan_qa = plan_raw.get("qa")
+    plan_qa = raw_plan_qa if isinstance(raw_plan_qa, list) else []
     plan_state = plan_readiness(task_dir, st, direct=True)
     plan_review_rev = plan_state["revision"]
 
@@ -510,17 +547,19 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "discovery": st.get("discovery") or {},
         "spec": spec_payload,
         "plan": {
-            "status": (st.get("plan") or {}).get("status"),
+            "status": plan_raw.get("status"),
             "readiness": plan_state["state"],
             "ready_for_approval": bool(plan_state["ready_for_approval"]),
-            "questions": (st.get("plan") or {}).get("questions") or [],
-            "imported": (st.get("plan") or {}).get("imported"),
-            "title": (st.get("plan") or {}).get("title"),
-            "revision": (st.get("plan") or {}).get("revision"),
+            "questions": plan_raw.get("questions") or [],
+            "qa": plan_qa,
+            "imported": _sanitize_plan_imported(plan_raw.get("imported")),
+            "title": plan_raw.get("title"),
+            "revision": plan_raw.get("revision"),
             "review_revision": plan_review_rev,
-            "phases": (st.get("plan") or {}).get("phases") or [],
-            "done_cases": (st.get("plan") or {}).get("done_cases") or [],
-            "approved": (st.get("plan") or {}).get("approved"),
+            "revisions": _sanitize_plan_revisions(plan_raw.get("revisions")),
+            "phases": plan_raw.get("phases") or [],
+            "done_cases": plan_raw.get("done_cases") or [],
+            "approved": plan_raw.get("approved"),
         },
         "decisions": st.get("decisions") or [],
         "notes": st.get("notes") or [],

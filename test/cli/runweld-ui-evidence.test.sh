@@ -302,6 +302,97 @@ with tempfile.TemporaryDirectory() as tmp:
         assert {p: p.read_bytes() for p in before} == before
         assert git_run(["--no-optional-locks", "status", "--porcelain"], cwd=repo) == status_before
         assert git_run(["show-ref"], cwd=repo) == refs_before
+
+        # New pipeline evidence: staged `imported/*`, immutable `revisions/<rev>/*`,
+        # `briefs/scout-*.md`, `handoff.md`, logic prototypes, and strict symlink/host-path rejection.
+        extra_task = json.loads(
+            run_cli(["task", "start", "pipeline-ev", "--goal", "Pipeline UI evidence", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+        )
+        etdir = Path(extra_task["task_dir"])
+        etree = Path(extra_task["worktree"])
+        (etdir / "imported").mkdir(parents=True, exist_ok=True)
+        (etdir / "imported" / "plan.md").write_text("# Imported External Notes\n\nDo the work.\n", encoding="utf-8")
+        (etdir / "imported" / "spec.md").write_text("# Imported Spec\n", encoding="utf-8")
+        (etdir / "imported" / "summary.md").write_text("Imported summary.\n", encoding="utf-8")
+        (etdir / "imported" / "escape.md").symlink_to(private / "other.html")
+        (etdir / "revisions" / "rev001a").mkdir(parents=True, exist_ok=True)
+        (etdir / "revisions" / "rev001a" / "plan.md").write_text("# Approved Plan v1\n", encoding="utf-8")
+        (etdir / "revisions" / "rev001a" / "summary.md").write_text("Approved summary v1.\n", encoding="utf-8")
+        (etdir / "revisions" / "rev001a" / "final-report.json").write_text('{"never":"indexed"}\n', encoding="utf-8")
+        (etdir / "revisions" / "badlink").symlink_to(private)
+        (etdir / "briefs").mkdir(parents=True, exist_ok=True)
+        (etdir / "briefs" / "scout-auth.md").write_text("# Scout auth findings\n", encoding="utf-8")
+        (etdir / "handoff.md").write_text("# Durable handoff\n", encoding="utf-8")
+        (etdir / "artifacts").mkdir(parents=True, exist_ok=True)
+        logic_proto = etdir / "artifacts" / "state-machine.md"
+        logic_proto.write_text("# Logic Prototype\n\nStates: A -> B\n", encoding="utf-8")
+
+        from runweld.state.store import mutate_state, resolve_task_ref
+        eref = resolve_task_ref(cwd=etree, task_id="pipeline-ev")
+        with mutate_state(eref) as est:
+            est["discovery"]["prototype"]["artifact"] = str(logic_proto)
+            est["plan"]["qa"] = [{"question": "Cache TTL?", "answer": "60s"}]
+            est["plan"]["questions"] = [{"question": "Keep v1 endpoint?", "context": "Legacy clients", "options": ["Keep", "Drop"]}]
+            est["plan"]["imported"] = {
+                "source_name": "external-notes.md",
+                "plan_file": str(etdir / "imported" / "plan.md"),
+                "spec_file": str(etdir / "imported" / "spec.md"),
+                "summary_file": str(etdir / "imported" / "summary.md"),
+                "format_compliant": False,
+                "at": "2026-12-17T08:00:00Z",
+                "processed": False,
+            }
+            est["plan"]["revisions"] = [
+                {
+                    "revision": "rev001a",
+                    "at": "2026-12-17T08:05:00Z",
+                    "by": "Oleg",
+                    "planner_executor": {"provider": "codex", "model": "gpt-5.4", "effort": "high"},
+                    "path": str(etdir / "revisions" / "rev001a"),
+                }
+            ]
+
+        extra_snap = tasks()["pipeline-ev"]
+        # Snapshot sanitizes host paths in `plan.imported` and `plan.revisions` and exposes `plan.qa`!
+        assert extra_snap["plan"]["qa"] == [{"question": "Cache TTL?", "answer": "60s"}], extra_snap["plan"]
+        assert extra_snap["plan"]["imported"] == {
+            "source_name": "external-notes.md",
+            "format_compliant": False,
+            "at": "2026-12-17T08:00:00Z",
+            "processed": False,
+            "has_spec": True,
+            "has_summary": True,
+        }, extra_snap["plan"]["imported"]
+        assert extra_snap["plan"]["revisions"] == [
+            {
+                "revision": "rev001a",
+                "at": "2026-12-17T08:05:00Z",
+                "by": "Oleg",
+                "planner_executor": {"provider": "codex", "model": "gpt-5.4", "effort": "high"},
+            }
+        ], extra_snap["plan"]["revisions"]
+        assert str(etdir) not in json.dumps(extra_snap["plan"]), extra_snap["plan"]
+
+        plan_ev = {i["id"]: i for i in extra_snap["evidence"]["plan"]}
+        assert "plan:imported/plan.md" in plan_ev and "plan:imported/spec.md" in plan_ev and "plan:imported/summary.md" in plan_ev, plan_ev
+        assert "plan:imported/escape.md" not in plan_ev
+        assert "plan:revisions/rev001a/plan.md" in plan_ev and "plan:revisions/rev001a/summary.md" in plan_ev
+        assert "plan:revisions/rev001a/final-report.json" not in plan_ev
+        assert not any("badlink" in k for k in plan_ev)
+        assert "plan:briefs/scout-auth.md" in plan_ev and "plan:handoff.md" in plan_ev
+
+        # Evidence API serves imported/revision/scout/handoff/logic-prototype safely and blocks preview on non-HTML
+        assert json.loads(fetch("plan:imported/plan.md", "pipeline-ev")[2])["text"] == "# Imported External Notes\n\nDo the work.\n"
+        assert json.loads(fetch("plan:revisions/rev001a/plan.md", "pipeline-ev")[2])["text"] == "# Approved Plan v1\n"
+        assert json.loads(fetch("plan:briefs/scout-auth.md", "pipeline-ev")[2])["text"] == "# Scout auth findings\n"
+        assert json.loads(fetch("plan:handoff.md", "pipeline-ev")[2])["text"] == "# Durable handoff\n"
+        assert fetch("plan:imported/escape.md", "pipeline-ev")[0] == 404
+        assert fetch("plan:revisions/badlink/other.html", "pipeline-ev")[0] == 404
+
+        proto_ev = {i["name"]: i for i in extra_snap["evidence"]["prototype"]}
+        assert "state-machine.md" in proto_ev and proto_ev["state-machine.md"]["primary"] is True and proto_ev["state-machine.md"]["type"] == "markdown", proto_ev
+        assert json.loads(fetch(proto_ev["state-machine.md"]["id"], "pipeline-ev")[2])["text"] == "# Logic Prototype\n\nStates: A -> B\n"
+        assert fetch(proto_ev["state-machine.md"]["id"], "pipeline-ev", view="preview")[0] == 404
     finally:
         proc.terminate()
         assert proc.wait(timeout=5) == 0, proc.stderr.read()

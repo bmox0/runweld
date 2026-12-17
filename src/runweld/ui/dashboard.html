@@ -661,8 +661,25 @@
     .plain-section-card .document-card { border: 0; border-radius: 0; background: transparent; }
     .plain-section-card .document-card .markdown { padding: 0; }
     .plain-section-card .document-card .doc-skeleton { padding: 4px 0; min-height: 160px; }
-    .prototype-bar { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .prototype-bar { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .prototype-frame { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; background: #fff; display: block; }
+    .prototype-qa-strip {
+      flex: none; max-height: 38%; overflow-y: auto;
+      padding: 12px 15px; border-bottom: 1px solid var(--line);
+      background: var(--b1); display: flex; flex-direction: column; gap: 8px;
+    }
+    .plan-banners {
+      flex: none; max-height: 44%; overflow-y: auto;
+      padding: 11px 15px; border-bottom: 1px solid var(--line);
+      background: var(--b1); display: flex; flex-direction: column; gap: 10px;
+    }
+    .plan-banner-card { padding: 11px 14px; border-radius: 12px; gap: 8px; }
+    .plan-support-strip {
+      flex: none; padding: 8px 15px; border-top: 1px solid var(--line);
+      background: color-mix(in oklch, var(--b1) 60%, var(--b2));
+      display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap;
+    }
+    .plan-support-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
     .card-head, .stage-card-head {
       flex: none; padding: 10px 15px; border-bottom: 1px solid var(--line);
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -3409,7 +3426,18 @@
                   </div>
                   <div v-else class="qa-a ink-faint">Awaiting answer in terminal.</div>
                 </div>
-                <div v-if="!clarifyItems.length && !clarify.result" class="empty-state-card" style="min-height:200px;">
+                <div v-if="scoutReportFiles.length" class="qa-item">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <div class="kv-label">Scout reports ({{ scoutReportFiles.length }})</div>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                    <button v-for="sf in scoutReportFiles" :key="sf.id" type="button" class="btn btn-xs"
+                      @click="openEvidenceModal(sf, sf.name)">
+                      <span class="mono">{{ sf.name }}</span>
+                    </button>
+                  </div>
+                </div>
+                <div v-if="!clarifyItems.length && !clarify.result && !scoutReportFiles.length" class="empty-state-card" style="min-height:200px;">
                   <p class="ink-muted">No discovery questions recorded yet.</p>
                   <span v-if="task.status === 'active' && task.stage === 'clarify'" class="cmd-pill" style="margin-top:6px;">
                     <code>{{ taskApprovalCommand(task) }}</code>
@@ -3421,22 +3449,81 @@
 
             <!-- STAGE: Prototype -->
             <section v-else-if="viewedStage === 'prototype'" class="stage-card">
+              <div v-if="activePrototypeFile && prototypeItems.length" class="prototype-qa-strip scroll-thin">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div class="kv-label">Prototype questions &amp; notes ({{ prototypeItems.length }})</div>
+                </div>
+                <div v-for="(q, index) in prototypeItems" :key="index" class="qa-item">
+                  <div class="qa-q">
+                    <span class="qa-badge">Q{{ index + 1 }}</span>
+                    <div class="md-text" style="flex:1;min-width:0;" v-html="renderMarkdown(clarifyQuestionText(q))"></div>
+                  </div>
+                  <div v-if="clarifyContextText(q)" class="qa-context">
+                    <div class="kv-label" style="font-size:10px;margin-bottom:3px;">Context</div>
+                    <div class="md-text" style="font-size:12.5px;" v-html="renderMarkdown(clarifyContextText(q))"></div>
+                  </div>
+                  <div v-if="clarifyOptions(q).length" class="qa-options">
+                    <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Options</div>
+                    <div class="qa-option-list">
+                      <span v-for="(opt, oIdx) in clarifyOptions(q)" :key="oIdx" class="qa-option-pill">{{ opt }}</span>
+                    </div>
+                  </div>
+                  <div v-if="clarifyAnswerText(q)" class="qa-a">
+                    <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Answer</div>
+                    <div class="md-text" v-html="renderMarkdown(clarifyAnswerText(q))"></div>
+                  </div>
+                  <div v-else class="qa-a ink-faint">Awaiting answer in terminal.</div>
+                </div>
+              </div>
               <template v-if="activePrototypeFile">
                 <div v-if="prototypeFiles.length > 1" class="prototype-bar">
                   <div class="segmented" role="group" aria-label="Prototype variants">
                     <button v-for="pf in prototypeFiles" :key="pf.id" type="button" class="seg-btn"
                       :class="{ active: activePrototypeFile?.id === pf.id }" @click="selectedPrototypeId = pf.id">
-                      {{ pf.name.replace(/\.html?$/i, '') }}
+                      {{ pf.type === 'html' ? pf.name.replace(/\.html?$/i, '') : pf.name }}
                     </button>
                   </div>
-                  <a class="btn btn-xs" :href="evidenceUrl(task.project_key, task.id, activePrototypeFile.id, 'preview', evidenceRefresh)" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
+                  <a v-if="activePrototypeFile.type === 'html'" class="btn btn-xs" :href="evidenceUrl(task.project_key, task.id, activePrototypeFile.id, 'preview', evidenceRefresh)" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
                 </div>
-                <iframe :key="(task.uid || task.id) + ':' + activePrototypeFile.id" class="prototype-frame"
+                <iframe v-if="activePrototypeFile.type === 'html'" :key="(task.uid || task.id) + ':' + activePrototypeFile.id" class="prototype-frame"
                   :src="evidenceUrl(task.project_key, task.id, activePrototypeFile.id, 'preview', evidenceRefresh)"
                   :title="activePrototypeFile.name" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+                <document-view v-else :key="(task.uid || task.id) + ':' + activePrototypeFile.id"
+                  :project-key="task.project_key" :task-id="task.id" :item="activePrototypeFile"
+                  :title="activePrototypeFile.name"
+                  :version="documentVersion(activePrototypeFile)" :refresh="evidenceRefresh" @copy="copyCommand" :copy-result="copyResult">
+                  <template #meta>
+                    <span v-if="activePrototypeFile.primary" class="tag tag-ac">Primary</span>
+                  </template>
+                </document-view>
               </template>
               <div v-else class="stage-card-body">
-                <div class="empty-state-card" style="min-height:200px;">
+                <div v-if="prototypeDiscovery.result" class="qa-item">
+                  <div class="kv-label">Prototype notes</div>
+                  <div class="md-text" v-html="renderMarkdown(prototypeDiscovery.result)"></div>
+                </div>
+                <div v-for="(q, index) in prototypeItems" :key="index" class="qa-item">
+                  <div class="qa-q">
+                    <span class="qa-badge">Q{{ index + 1 }}</span>
+                    <div class="md-text" style="flex:1;min-width:0;" v-html="renderMarkdown(clarifyQuestionText(q))"></div>
+                  </div>
+                  <div v-if="clarifyContextText(q)" class="qa-context">
+                    <div class="kv-label" style="font-size:10px;margin-bottom:3px;">Context</div>
+                    <div class="md-text" style="font-size:12.5px;" v-html="renderMarkdown(clarifyContextText(q))"></div>
+                  </div>
+                  <div v-if="clarifyOptions(q).length" class="qa-options">
+                    <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Options</div>
+                    <div class="qa-option-list">
+                      <span v-for="(opt, oIdx) in clarifyOptions(q)" :key="oIdx" class="qa-option-pill">{{ opt }}</span>
+                    </div>
+                  </div>
+                  <div v-if="clarifyAnswerText(q)" class="qa-a">
+                    <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Answer</div>
+                    <div class="md-text" v-html="renderMarkdown(clarifyAnswerText(q))"></div>
+                  </div>
+                  <div v-else class="qa-a ink-faint">Awaiting answer in terminal.</div>
+                </div>
+                <div v-if="!prototypeItems.length && !prototypeDiscovery.result" class="empty-state-card" style="min-height:200px;">
                   <p class="ink-muted">No prototype preview recorded yet.</p>
                   <span v-if="task.status === 'active' && task.stage === 'prototype'" class="cmd-pill" style="margin-top:6px;">
                     <code>{{ taskApprovalCommand(task) }}</code>
@@ -3448,13 +3535,121 @@
 
             <!-- STAGE: Plan (includes optional Spec under Iron Gate #1) -->
             <section v-else-if="viewedStage === 'plan'" class="stage-card">
-              <document-view v-if="activePlanFile" :key="(task.uid || task.id) + ':' + activePlanFile.id"
+              <div v-if="(task.plan?.imported && !task.plan.imported.processed) || (planOpenQuestions.length && planDocMode !== 'discussion')" class="plan-banners scroll-thin">
+                <div v-if="task.plan?.imported && !task.plan.imported.processed" class="finish-status-card warn plan-banner-card">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong>Staged external plan</strong>
+                    <span class="tag tag-mono">{{ task.plan.imported.source_name || 'plan.md' }}</span>
+                    <span v-if="task.plan.imported.format_compliant" class="tag tag-ok">Runweld format</span>
+                    <span v-else class="tag tag-wn">External Markdown · Planner will adapt</span>
+                    <div style="margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <button v-if="planImportedFile" type="button" class="btn btn-xs" @click="planDocMode = 'imported'">View staged source</button>
+                      <span class="cmd-pill">
+                        <code>{{ planPrepCommand }}</code>
+                        <button type="button" class="btn btn-xs btn-ac" @click="copyCommand(planPrepCommand, 'Prep command')">
+                          {{ copyLabel(planPrepCommand) }}
+                        </button>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="planOpenQuestions.length && planDocMode !== 'discussion'" class="finish-status-card warn plan-banner-card">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong>Open plan {{ planOpenQuestions.length === 1 ? 'question' : 'questions' }}</strong>
+                      <span class="tag tag-ac">{{ planOpenQuestions.length }}</span>
+                    </div>
+                    <span class="cmd-pill">
+                      <code>{{ planReplyCommand }}</code>
+                      <button type="button" class="btn btn-xs btn-ac" @click="copyCommand(planReplyCommand, 'Reply command')">
+                        {{ copyLabel(planReplyCommand) }}
+                      </button>
+                    </span>
+                  </div>
+                  <div v-for="(q, index) in planOpenQuestions" :key="index" class="qa-item">
+                    <div class="qa-q">
+                      <span class="qa-badge">Q{{ index + 1 }}</span>
+                      <div class="md-text" style="flex:1;min-width:0;" v-html="renderMarkdown(clarifyQuestionText(q))"></div>
+                    </div>
+                    <div v-if="clarifyContextText(q)" class="qa-context">
+                      <div class="kv-label" style="font-size:10px;margin-bottom:3px;">Context</div>
+                      <div class="md-text" style="font-size:12.5px;" v-html="renderMarkdown(clarifyContextText(q))"></div>
+                    </div>
+                    <div v-if="clarifyOptions(q).length" class="qa-options">
+                      <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Options</div>
+                      <div class="qa-option-list">
+                        <span v-for="(opt, oIdx) in clarifyOptions(q)" :key="oIdx" class="qa-option-pill">{{ opt }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <template v-if="planDocMode === 'discussion' && planDiscussionItems.length">
+                <header class="card-head">
+                  <div class="doc-head-left">
+                    <h2>Plan discussion</h2>
+                    <span v-if="!task.plan?.approved" class="tag" :class="planReadinessInfo.cls">{{ planReadinessInfo.label }}</span>
+                    <span v-else class="tag tag-ok">{{ task.plan.approved.by ? ('Approved by ' + task.plan.approved.by) : 'Approved' }}</span>
+                    <span v-if="task.plan?.review_revision" class="tag tag-mono">rev {{ task.plan.review_revision.slice(0, 8) }}</span>
+                  </div>
+                  <div class="document-actions">
+                    <div class="segmented" role="group" aria-label="Plan view">
+                      <button type="button" class="seg-btn" :class="{ active: planDocMode === 'full' }" @click="planDocMode = 'full'">Full</button>
+                      <button type="button" class="seg-btn" :class="{ active: planDocMode === 'summary' }" @click="planDocMode = 'summary'">Summary</button>
+                      <button v-if="specFile" type="button" class="seg-btn" :class="{ active: planDocMode === 'spec' }" @click="planDocMode = 'spec'">Spec</button>
+                      <button v-if="planImportedFile" type="button" class="seg-btn" :class="{ active: planDocMode === 'imported' }" @click="planDocMode = 'imported'">Imported</button>
+                      <button v-if="planDiscussionItems.length" type="button" class="seg-btn" :class="{ active: planDocMode === 'discussion' }" @click="planDocMode = 'discussion'">Discussion</button>
+                      <button v-if="manifest" type="button" class="seg-btn" :class="{ active: planDocMode === 'config' }" @click="planDocMode = 'config'">Run config</button>
+                    </div>
+                  </div>
+                </header>
+                <div class="stage-card-body scroll-thin">
+                  <div v-if="planOpenQuestions.length" class="finish-status-card warn plan-banner-card">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <span style="font-size:12.5px;">{{ planOpenQuestions.length }} open plan {{ planOpenQuestions.length === 1 ? 'question' : 'questions' }} awaiting reply in terminal.</span>
+                      <span class="cmd-pill">
+                        <code>{{ planReplyCommand }}</code>
+                        <button type="button" class="btn btn-xs btn-ac" @click="copyCommand(planReplyCommand, 'Reply command')">
+                          {{ copyLabel(planReplyCommand) }}
+                        </button>
+                      </span>
+                    </div>
+                  </div>
+                  <div v-for="(q, index) in planDiscussionItems" :key="index" class="qa-item">
+                    <div class="qa-q">
+                      <span class="qa-badge">Q{{ index + 1 }}</span>
+                      <div class="md-text" style="flex:1;min-width:0;" v-html="renderMarkdown(clarifyQuestionText(q))"></div>
+                      <span v-if="q && typeof q === 'object' && q.at" class="mono ink-faint" style="font-size:11px;flex:none;">{{ formatTime(q.at) }}</span>
+                    </div>
+                    <div v-if="clarifyContextText(q)" class="qa-context">
+                      <div class="kv-label" style="font-size:10px;margin-bottom:3px;">Context</div>
+                      <div class="md-text" style="font-size:12.5px;" v-html="renderMarkdown(clarifyContextText(q))"></div>
+                    </div>
+                    <div v-if="clarifyOptions(q).length" class="qa-options">
+                      <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Options</div>
+                      <div class="qa-option-list">
+                        <span v-for="(opt, oIdx) in clarifyOptions(q)" :key="oIdx" class="qa-option-pill">{{ opt }}</span>
+                      </div>
+                    </div>
+                    <div v-if="clarifyAnswerText(q)" class="qa-a">
+                      <div class="kv-label" style="font-size:10px;margin-bottom:2px;">Answer</div>
+                      <div class="md-text" v-html="renderMarkdown(clarifyAnswerText(q))"></div>
+                    </div>
+                    <div v-else class="qa-a ink-faint">Awaiting reply in terminal.</div>
+                  </div>
+                </div>
+              </template>
+              <document-view v-else-if="activePlanFile" :key="(task.uid || task.id) + ':' + activePlanFile.id"
                 :project-key="task.project_key" :task-id="task.id" :item="activePlanFile"
-                :title="planDocMode === 'spec' ? 'Specification' : 'Plan'"
-                :status="planDocMode === 'spec' ? (task.spec?.status || 'draft') : ''"
+                :title="planDocMode === 'spec' ? 'Specification' : (planDocMode === 'imported' || activePlanFile.id === 'plan:imported/plan.md' ? 'Imported plan' : 'Plan')"
+                :status="planDocMode === 'spec' ? (task.spec?.status || 'draft') : (planDocMode === 'config' ? manifestStatus : '')"
                 :hide-copy="false"
                 :version="documentVersion(activePlanFile)" :refresh="evidenceRefresh" @copy="copyCommand" :copy-result="copyResult">
                 <template #meta>
+                  <span v-if="!task.plan?.approved" class="tag" :class="planReadinessInfo.cls">{{ planReadinessInfo.label }}</span>
+                  <span v-else class="tag tag-ok">{{ task.plan.approved.by ? ('Approved by ' + task.plan.approved.by) : 'Approved' }}</span>
                   <span v-if="task.plan?.review_revision" class="tag tag-mono">rev {{ task.plan.review_revision.slice(0, 8) }}</span>
                 </template>
                 <template #actions>
@@ -3462,6 +3657,8 @@
                     <button type="button" class="seg-btn" :class="{ active: planDocMode === 'full' }" @click="planDocMode = 'full'">Full</button>
                     <button type="button" class="seg-btn" :class="{ active: planDocMode === 'summary' }" @click="planDocMode = 'summary'">Summary</button>
                     <button v-if="specFile" type="button" class="seg-btn" :class="{ active: planDocMode === 'spec' }" @click="planDocMode = 'spec'">Spec</button>
+                    <button v-if="planImportedFile" type="button" class="seg-btn" :class="{ active: planDocMode === 'imported' }" @click="planDocMode = 'imported'">Imported</button>
+                    <button v-if="planDiscussionItems.length" type="button" class="seg-btn" :class="{ active: planDocMode === 'discussion' }" @click="planDocMode = 'discussion'">Discussion</button>
                     <button v-if="manifest" type="button" class="seg-btn" :class="{ active: planDocMode === 'config' }" @click="planDocMode = 'config'">Run config</button>
                   </div>
                 </template>
@@ -3469,6 +3666,35 @@
               <div v-else class="stage-card-body">
                 <div class="empty-state-card" style="min-height:200px;">
                   <p class="ink-muted">No compiled plan file available yet.</p>
+                </div>
+              </div>
+
+              <div v-if="scoutReportFiles.length || handoffFile || planRevisions.length" class="plan-support-strip">
+                <div v-if="scoutReportFiles.length" class="plan-support-group">
+                  <span class="kv-label">Scouts</span>
+                  <button v-for="sf in scoutReportFiles" :key="sf.id" type="button" class="btn btn-xs"
+                    @click="openEvidenceModal(sf, sf.name)">
+                    <span class="mono">{{ sf.name }}</span>
+                  </button>
+                </div>
+                <div v-if="handoffFile" class="plan-support-group">
+                  <span class="kv-label">Handoff</span>
+                  <button type="button" class="btn btn-xs" @click="openEvidenceModal(handoffFile, handoffFile.name)">
+                    <span class="mono">{{ handoffFile.name }}</span>
+                  </button>
+                </div>
+                <div v-if="planRevisions.length" class="plan-support-group">
+                  <span class="kv-label">Revisions</span>
+                  <template v-for="(r, rIdx) in planRevisions" :key="r.revision || rIdx">
+                    <button v-if="planRevisionFile(r.revision)" type="button" class="btn btn-xs"
+                      :title="r.at ? ('Approved ' + formatTime(r.at)) : null"
+                      @click="openEvidenceModal(planRevisionFile(r.revision), 'Plan ' + planRevisionLabel(r))">
+                      <span class="mono">{{ planRevisionLabel(r) }}</span>
+                    </button>
+                    <span v-else class="tag tag-mono" :title="r.at ? ('Approved ' + formatTime(r.at)) : null">
+                      {{ planRevisionLabel(r) }}
+                    </span>
+                  </template>
                 </div>
               </div>
             </section>
@@ -3975,6 +4201,9 @@
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <strong>Judge Verdict: {{ statusLabel(task.judge.latest_verdict.kind) }}</strong>
                     <span v-if="verdictModelLabel(task.judge.latest_verdict)" class="tag tag-mono">{{ verdictModelLabel(task.judge.latest_verdict) }}</span>
+                    <span v-if="verdictChangeStats(task.judge.latest_verdict).mapped" class="tag tag-ok">{{ verdictChangeStats(task.judge.latest_verdict).mapped }} mapped</span>
+                    <span v-if="verdictChangeStats(task.judge.latest_verdict).unplannedOk" class="tag tag-wn">{{ verdictChangeStats(task.judge.latest_verdict).unplannedOk }} unplanned ok</span>
+                    <span v-if="verdictChangeStats(task.judge.latest_verdict).unplannedBlocking" class="tag tag-del">{{ verdictChangeStats(task.judge.latest_verdict).unplannedBlocking }} unplanned</span>
                     <span v-if="task.human_gate?.acceptance" class="tag tag-ok">Accepted by {{ task.human_gate.acceptance.by }}</span>
                     <span v-if="task.human_gate?.page?.revision" class="tag tag-mono">page rev {{ task.human_gate.page.revision.slice(0, 8) }}</span>
                     <span class="tag" style="margin-left:auto;" :class="statusClass(task.judge.latest_verdict.kind)">{{ statusLabel(task.judge.latest_verdict.kind) }}</span>
@@ -4947,6 +5176,7 @@
           <div style="display:flex;align-items:center;gap:8px;">
             <div class="segmented" role="group" aria-label="Run file selection">
               <button type="button" class="seg-btn" :class="{ active: runFilesTab === 'run' }" @click="runFilesTab = 'run'">run.toml</button>
+              <button type="button" class="seg-btn" :class="{ active: runFilesTab === 'spec' }" @click="runFilesTab = 'spec'">spec.md</button>
               <button type="button" class="seg-btn" :class="{ active: runFilesTab === 'plan' }" @click="runFilesTab = 'plan'">plan.md</button>
               <button type="button" class="seg-btn" :class="{ active: runFilesTab === 'summary' }" @click="runFilesTab = 'summary'">summary.md</button>
             </div>
@@ -4956,7 +5186,7 @@
         <div class="modal-body flush scroll-thin">
           <document-view v-if="activeRunModalFile" :key="(task.uid || task.id) + ':rf:' + activeRunModalFile.id"
             :project-key="task.project_key" :task-id="task.id" :item="activeRunModalFile" title=""
-            :status="runFilesTab === 'run' ? manifestStatus : null"
+            :status="runFilesTab === 'run' ? manifestStatus : (runFilesTab === 'spec' ? (task.spec?.status || null) : null)"
             :version="documentVersion(activeRunModalFile)" :refresh="evidenceRefresh" @copy="copyCommand" :copy-result="copyResult"
             style="border:0;border-radius:0;">
           </document-view>
@@ -5051,6 +5281,8 @@
       'clarify-confirm': 'Confirm discovery',
       'prototype-questions': 'Prototype questions',
       'prototype-choice': 'Choose a prototype',
+      'plan-questions': 'Plan questions',
+      'plan-import': 'Review imported plan',
       'plan-approval': 'Approve spec & plan',
       'build-blocker': 'Build blocked',
       'max-auto-rounds': 'Auto-round limit reached',
@@ -6152,13 +6384,13 @@
 
     const EXECUTOR_ROLES = [
       { key: 'default', label: 'Default', hint: 'Fallback for roles without an explicit override', isDefault: true },
-      { key: 'scout', label: 'Scout', hint: 'Read-only codebase exploration', isDefault: false },
+      { key: 'scout', label: 'Scout', hint: 'Focused codebase and test reconnaissance', isDefault: false },
       { key: 'planner', label: 'Planner', hint: 'Clarify, spec, and plan drafting', isDefault: false },
-      { key: 'prototyper', label: 'Prototyper', hint: 'Interactive UI prototypes', isDefault: false },
+      { key: 'prototyper', label: 'Prototyper', hint: 'Throwaway UI and logic prototypes', isDefault: false },
       { key: 'implementer', label: 'Implementer', hint: 'Build phases, rounds, and fix cycles', isDefault: false },
-      { key: 'reviewer', label: 'Reviewer', hint: 'Code review and defect audit', isDefault: false },
+      { key: 'reviewer', label: 'Reviewer', hint: 'Fresh code review (tracked files immutable)', isDefault: false },
       { key: 'verifier', label: 'Verifier', hint: 'Done-case E2E verification', isDefault: false },
-      { key: 'judge', label: 'Judge', hint: 'Fresh verdict and land gate', isDefault: false },
+      { key: 'judge', label: 'Judge', hint: 'Fresh verdict and plan-mapped audit', isDefault: false },
       { key: 'lander', label: 'Lander', hint: 'Branch integration & review guide', isDefault: false },
       { key: 'reporter', label: 'Reporter', hint: 'Read-only final report narrative', isDefault: false },
     ];
@@ -6736,6 +6968,11 @@
           .map(index => task.value.history[index]).filter(Boolean));
         const clarify = computed(() => task.value?.discovery?.[task.value.bug ? 'bug' : 'clarify'] || {});
         const clarifyItems = computed(() => [...(clarify.value.qa || []), ...(clarify.value.questions || [])]);
+        const prototypeDiscovery = computed(() => task.value?.discovery?.prototype || {});
+        const prototypeItems = computed(() => [
+          ...(Array.isArray(prototypeDiscovery.value.qa) ? prototypeDiscovery.value.qa : []),
+          ...(Array.isArray(prototypeDiscovery.value.questions) ? prototypeDiscovery.value.questions : []),
+        ]);
         const clarifyQuestionText = (q) => (q && typeof q === 'object') ? (q.question || q.text || '') : String(q || '');
         const clarifyContextText = (q) => (q && typeof q === 'object' && typeof q.context === 'string') ? q.context : '';
         const clarifyOptions = (q) => (q && typeof q === 'object' && Array.isArray(q.options))
@@ -6756,8 +6993,29 @@
             }
             return `Open ${kindWord} questions — review below and answer in terminal`;
           }
+          if (viewedStage.value === 'prototype') {
+            const openProtoQs = Array.isArray(t.discovery?.prototype?.questions) ? t.discovery.prototype.questions : [];
+            if (openProtoQs.length > 0) {
+              const n = openProtoQs.length;
+              return `${n} open prototype ${n === 1 ? 'question' : 'questions'} — review below and answer in terminal`;
+            }
+          }
+          if (viewedStage.value === 'plan') {
+            const openPlanQs = Array.isArray(t.plan?.questions) ? t.plan.questions : [];
+            if (openPlanQs.length > 0 || t.checkpoint === 'plan-questions') {
+              const n = openPlanQs.length;
+              if (n > 0) {
+                return `${n} open plan ${n === 1 ? 'question' : 'questions'} — review below and reply in terminal`;
+              }
+              return 'Open plan questions — review below and reply in terminal';
+            }
+            if (t.plan?.imported && !t.plan.imported.processed) {
+              return `External plan staged (${t.plan.imported.source_name || 'plan.md'}) — run Planner to verify and summarize`;
+            }
+          }
           return t.human_prompt || t.state_reason || 'Waiting for your decision in terminal.';
         });
+        const isEvidenceAvailable = (file) => Boolean(file && file.available !== false);
         const manifest = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:run.toml'));
         const manifestStatus = computed(() => task.value?.plan?.approved ? 'frozen' : 'editable');
         const specFile = computed(() =>
@@ -6768,20 +7026,91 @@
         );
         const planFullFile = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:plan.md') || null);
         const planSummaryFile = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:summary.md') || null);
+        const planImportedFile = computed(() =>
+          (task.value?.evidence?.plan || []).find(file => file && file.id === 'plan:imported/plan.md' && file.available !== false) || null
+        );
+        const handoffFile = computed(() =>
+          (task.value?.evidence?.plan || []).find(file => file && file.id === 'plan:handoff.md' && file.available !== false) || null
+        );
+        const scoutReportFiles = computed(() =>
+          (task.value?.evidence?.plan || []).filter(
+            file => file && file.available !== false && typeof file.id === 'string' && file.id.startsWith('plan:briefs/scout-')
+          )
+        );
+        const planOpenQuestions = computed(() =>
+          Array.isArray(task.value?.plan?.questions) ? task.value.plan.questions : []
+        );
+        const planQaItems = computed(() =>
+          Array.isArray(task.value?.plan?.qa) ? task.value.plan.qa : []
+        );
+        const planDiscussionItems = computed(() => [
+          ...planQaItems.value,
+          ...planOpenQuestions.value,
+        ]);
+        const planRevisions = computed(() =>
+          Array.isArray(task.value?.plan?.revisions) ? task.value.plan.revisions : []
+        );
+        function planRevisionFile(rev) {
+          if (!rev) return null;
+          const files = task.value?.evidence?.plan || [];
+          const exact = 'plan:revisions/' + rev + '/plan.md';
+          return files.find(file => file && file.id === exact && file.available !== false)
+            || files.find(file => file && typeof file.id === 'string' && file.id.startsWith('plan:revisions/' + rev) && file.id.endsWith('/plan.md') && file.available !== false)
+            || null;
+        }
+        function planRevisionLabel(revEntry) {
+          if (!revEntry || typeof revEntry !== 'object') return '';
+          const rev = String(revEntry.revision || '').slice(0, 8);
+          const parts = [];
+          if (rev) parts.push('rev ' + rev);
+          if (revEntry.by) parts.push(revEntry.by);
+          const exec = revEntry.planner_executor;
+          const model = exec?.model || exec?.provider || '';
+          if (model) parts.push(model);
+          return parts.join(' · ');
+        }
+        const planReadinessInfo = computed(() => {
+          const p = task.value?.plan;
+          if (!p) return { label: 'Draft', cls: 'tag-muted' };
+          if (p.approved || p.readiness === 'approved') {
+            return { label: 'Approved', cls: 'tag-ok' };
+          }
+          if (p.imported && !p.imported.processed) {
+            return { label: 'Awaiting Planner', cls: 'tag-bl' };
+          }
+          if (planOpenQuestions.value.length > 0) {
+            return { label: 'Open questions', cls: 'tag-wn' };
+          }
+          if (p.ready_for_approval === true || p.readiness === 'ready_for_approval') {
+            return { label: 'Ready for approval', cls: 'tag-ac' };
+          }
+          return { label: 'Draft', cls: 'tag-muted' };
+        });
+        const planPrepCommand = computed(() => task.value ? ('runweld run ' + task.value.id + ' --prep') : '');
+        const planReplyCommand = computed(() => task.value ? ('runweld run ' + task.value.id + ' --message "<your reply>"') : '');
         const activePlanFile = computed(() => {
-          if (planDocMode.value === 'spec') return specFile.value || planFullFile.value || planSummaryFile.value;
-          if (planDocMode.value === 'config') return manifest.value || planFullFile.value || planSummaryFile.value;
-          if (planDocMode.value === 'summary') return planSummaryFile.value || planFullFile.value;
-          return planFullFile.value || planSummaryFile.value;
+          const full = isEvidenceAvailable(planFullFile.value) ? planFullFile.value : null;
+          const summary = isEvidenceAvailable(planSummaryFile.value) ? planSummaryFile.value : null;
+          const imported = planImportedFile.value;
+          const spec = isEvidenceAvailable(specFile.value) ? specFile.value : null;
+          const cfg = isEvidenceAvailable(manifest.value) ? manifest.value : null;
+          const fallback = full || summary || imported || planFullFile.value || planSummaryFile.value;
+          if (planDocMode.value === 'imported') return imported || fallback;
+          if (planDocMode.value === 'spec') return spec || specFile.value || fallback;
+          if (planDocMode.value === 'config') return cfg || manifest.value || fallback;
+          if (planDocMode.value === 'summary') return summary || full || imported || planSummaryFile.value || planFullFile.value;
+          return full || summary || imported || planFullFile.value || planSummaryFile.value;
         });
         const activeRunModalFile = computed(() => {
+          if (runFilesTab.value === 'spec') return specFile.value;
           if (runFilesTab.value === 'plan') return planFullFile.value;
           if (runFilesTab.value === 'summary') return planSummaryFile.value;
           return manifest.value;
         });
         const prototypeFiles = computed(() => {
-          const files = (task.value?.evidence?.prototype || []).filter(f => f.type === 'html');
-          return [...files].sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
+          const files = (task.value?.evidence?.prototype || []).filter(f => f && f.available !== false);
+          const rank = (f) => (f.primary ? 0 : f.type === 'html' ? 1 : 2);
+          return [...files].sort((a, b) => rank(a) - rank(b));
         });
         const activePrototypeFile = computed(() =>
           prototypeFiles.value.find(f => f.id === selectedPrototypeId.value)
@@ -7361,6 +7690,7 @@
           selectedPhase.value = null;
           selectedRound.value = null;
           selectedPrototypeId.value = '';
+          planDocMode.value = 'full';
           reviewCycleId.value = null;
           findingFilter.value = 'all';
           historyOpen.value = true;
@@ -8200,9 +8530,11 @@
           openToolsDrawer, loadTools, toolsList, toolsHealth, toolsLoading, herdrInfo, herdrServerRunning, herdrCoreName,
           renderMarkdown, resolveTaskMarkdownTarget, onMarkdownClick, selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
-          artifact, stageHistory, clarify, clarifyItems, clarifyQuestionText, clarifyContextText, clarifyOptions, clarifyAnswerText, waitingStripText,
+          artifact, stageHistory, clarify, clarifyItems, prototypeDiscovery, prototypeItems, clarifyQuestionText, clarifyContextText, clarifyOptions, clarifyAnswerText, waitingStripText,
           manifest, manifestStatus,
-          specFile, planFullFile, planSummaryFile, activePlanFile, planDocMode, prototypeFiles, activePrototypeFile, selectedPrototypeId,
+          specFile, planFullFile, planSummaryFile, planImportedFile, handoffFile, scoutReportFiles,
+          planOpenQuestions, planQaItems, planDiscussionItems, planRevisions, planRevisionFile, planRevisionLabel, planReadinessInfo,
+          planPrepCommand, planReplyCommand, activePlanFile, planDocMode, prototypeFiles, activePrototypeFile, selectedPrototypeId,
           judgeReportFile, gateGuide, evidenceRefresh, evidenceUrl,
           selectedPhase, selectedRound, activePhaseObj, activePhaseDagNode, activeRoundObj, activeRoundDagNode, phaseDecisions, taskGeneralDecisions, phaseIds, compactDag,
           popoverNode, popoverPinned, popoverStyle, onDagNodeEnter, onDagNodeClick, schedulePopoverHide, cancelPopoverHide, hidePhasePopover, isDagNodeSelected,

@@ -10,8 +10,8 @@ Done: Start with `runweld ui start --port 0`, check `/`, `/healthz` and `/api/st
 
 ## live-state-snapshot
 
-`GET /api/state` returns `read_only`, factories, linked projects, task snapshots, live attempts, `running_tasks` and `needs_human`. Each task includes its display state, available evidence and next command. The dashboard polls with ETags, keeping selection across refreshes. `GET /api/tools` reports runner availability separately.
-Why: A single snapshot lets operators follow parallel work without modifying tasks or Git.
+`GET /api/state` returns `read_only`, factories, linked projects, task snapshots, live attempts, `running_tasks` and `needs_human`. Each task includes its display state, available evidence, next command, and `plan` metadata (`readiness`, `ready_for_approval`, open `questions`, archived `qa`, sanitized `imported` status, and approved `revisions`, with file bodies fetched lazily via `/api/evidence`). The dashboard polls with ETags, keeping selection across refreshes. `GET /api/tools` reports runner availability separately.
+Why: A single snapshot lets operators follow parallel work and preparation state without modifying tasks, leaking host paths, or loading large file bodies on every poll.
 Done: Repeat the request with `If-None-Match` and expect 304 while unchanged. Advance a task from the CLI and verify the next poll returns 200 and preserves the selected task.
 
 ## interactive-controls
@@ -22,21 +22,21 @@ Done: Try all four write methods against a local API route and verify the method
 
 ## revision-bound-approvals
 
-For a task awaiting plan or Human Gate approval, the dashboard builds a `runweld approve` command using the displayed `plan.review_revision` or `human_gate.page.revision`. When `plan` still has open Planner questions, an unprocessed external import, or `ready_for_approval = false`, `plan.review_revision` is `null` and the dashboard omits the plan approval command. Copying only fills the clipboard. The operator supplies their identity and words and runs the command in a terminal. The CLI checks the revision against current files and task state.
-Why: Approval must apply strictly to a finalized version the human reviewed.
-Done: Copy each command, confirm the task has not advanced, then change the plan or published guide before running the command. Verify the stale approval fails and the user must review the current version, and verify an open Planner question in `plan` clears `plan.review_revision` and hides the approval command.
+For a task awaiting plan or Human Gate approval, the dashboard builds a `runweld approve` command using the displayed `plan.review_revision` or `human_gate.page.revision`. When `plan` still has open Planner questions, an unprocessed external import, or `ready_for_approval = false`, `plan.review_revision` is `null` and the dashboard omits the plan approval command while displaying the plan readiness status, open questions/Q&A (with a `--message` reply command), or staged external import banner (`runweld run <id> --prep`). Approved plan revisions are listed with their metadata and inspectable snapshots. Copying only fills the clipboard. The operator supplies their identity and words and runs the command in a terminal. The CLI checks the revision against current files and task state.
+Why: Approval must apply strictly to a finalized version the human reviewed, while surfacing open questions, staged external plans, and revision history transparently.
+Done: Copy each command, confirm the task has not advanced, then change the plan or published guide before running the command. Verify the stale approval fails and the user must review the current version, and verify an open Planner question or pending external import clears `plan.review_revision`, hides the approval command, and surfaces the corresponding prompt in the Plan view.
 
 ## cockpit-layout-and-navigation
 
-All Projects groups repositories by factory and highlights tasks waiting for a decision or blocked. Project filters include Waiting, Running, Blocked and Idle. A project lists tasks as cards or a table, with Completed and Cancelled grouped in Archive and separately filterable. Settings and inspectors open on dedicated screens. Task History shows events and, when available, a recorded transcript.
+All Projects groups repositories by factory and highlights tasks waiting for a decision or blocked. Project filters include Waiting, Running, Blocked and Idle. A project lists tasks as cards or a table, with Completed and Cancelled grouped in Archive and separately filterable. Settings and inspectors open on dedicated screens. Task History shows events and, when available, a recorded transcript. Run Files lets operators inspect `run.toml`, `spec.md`, `plan.md`, and `summary.md`.
 Why: Operators can find pending decisions across projects and review the context in one place.
-Done: Open a project with tasks in all six states, compare filter counts, expand Archive and verify each task appears once. Open a task and inspect its History, Run files and `run.toml`.
+Done: Open a project with tasks in all six states, compare filter counts, expand Archive and verify each task appears once. Open a task and inspect its History, Run files (`run.toml`, `spec.md`, `plan.md`, `summary.md`) and `run.toml`.
 
 ## stage-workspace-and-evidence
 
-Each task displays its goal, branch, resolved executors, run manifest (`Editable` or `Frozen` with TOML highlighting), eight-stage timeline from Clarify to Finish (plus `Rounds` when rounds exist, with `spec.md` inspectable inside `plan`), stage artifacts, and stage history. HTML prototypes preview in a sandboxed iframe (`sandbox allow-scripts`, no `allow-same-origin`); Markdown renders safely with verbatim Copy/Source; diff/patch files color additions and deletions; and polling preserves selection, focus, and open artifact groups.
-Why: Operators can inspect any stage's artifacts and history without losing focus or risking untrusted HTML executing in the dashboard origin.
-Done: Switch across stages, inspect `run.toml`, preview an HTML prototype confirming CSP sandbox headers, and verify polling preserves selected artifacts and keyboard focus.
+Each task displays its goal, branch, resolved executors, run manifest (`Editable` or `Frozen` with TOML highlighting), eight-stage timeline from Clarify to Finish (plus `Rounds` when rounds exist, with `spec.md`, staged `imported/*` files, `handoff.md`, `briefs/scout-*.md` reports, and immutable `revisions/<rev>/*` snapshots inspectable in `plan` and `clarify`), stage artifacts, and stage history. HTML prototypes preview in a sandboxed iframe (`sandbox allow-scripts`, no `allow-same-origin`) while non-HTML logic prototypes render safely via the document viewer; Markdown renders safely with verbatim Copy/Source; diff/patch files color additions and deletions; and polling preserves selection, focus, and open artifact groups.
+Why: Operators can inspect any stage's artifacts, scout reports, logic or UI prototypes, external plan sources, and revision history without losing focus or risking untrusted HTML executing in the dashboard origin.
+Done: Switch across stages, inspect `run.toml`, preview both an HTML prototype (confirming CSP sandbox headers) and a logic prototype, inspect staged `imported/*`, `briefs/scout-*.md`, `handoff.md`, and `revisions/<rev>/*` safely (rejecting symlinks), and verify polling preserves selected artifacts and keyboard focus.
 
 ## phase-board
 

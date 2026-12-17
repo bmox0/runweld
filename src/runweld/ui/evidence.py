@@ -30,6 +30,8 @@ OPTIONAL_DOCUMENTS = {
     "handoff.md": "plan",
     "report.md": "finish",
 }
+IMPORTED_PLAN_DOCUMENTS = ("plan.md", "spec.md", "summary.md")
+REVISION_SNAPSHOT_FILES = ("plan.md", "spec.md", "summary.md", "run.toml", "metadata.json")
 IMAGE_TYPES = {
     ".gif": "image/gif",
     ".jpeg": "image/jpeg",
@@ -51,6 +53,7 @@ BRIEF_STAGES = {
 }
 EVIDENCE_STAGES = (*STAGES, "rounds")
 OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
+REVISION_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _git_read(project: Path, *args: str) -> bytes:
@@ -187,6 +190,17 @@ def _available(path: Path) -> bool:
         return False
 
 
+def _available_dir(path: Path) -> bool:
+    try:
+        return is_direct_path(path) and path.is_dir()
+    except OSError:
+        return False
+
+
+def _is_safe_revision_name(raw: Any) -> bool:
+    return isinstance(raw, str) and raw not in (".", "..") and bool(REVISION_NAME_RE.fullmatch(raw))
+
+
 def _recorded_file(task_dir: Path, raw: Any, *, external: bool = False, task_root_fallback: bool = True) -> Path | None:
     if not isinstance(raw, str) or not raw or "\0" in raw:
         return None
@@ -294,6 +308,45 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
         opt_path = task_dir / filename
         if _available(opt_path):
             add(stage, opt_path)
+
+    imported_dir = task_dir / "imported"
+    if _available_dir(imported_dir):
+        for filename in IMPORTED_PLAN_DOCUMENTS:
+            imp_path = imported_dir / filename
+            if _available(imp_path):
+                add("plan", imp_path)
+
+    revisions_dir = task_dir / "revisions"
+    if _available_dir(revisions_dir):
+        revision_names: list[str] = []
+        seen_revs: set[str] = set()
+        plan_state = state.get("plan")
+        raw_revisions = plan_state.get("revisions") if isinstance(plan_state, dict) else None
+        if isinstance(raw_revisions, list):
+            for rec in raw_revisions:
+                if not isinstance(rec, dict):
+                    continue
+                rev = rec.get("revision")
+                if _is_safe_revision_name(rev) and rev not in seen_revs:
+                    seen_revs.add(rev)
+                    revision_names.append(rev)
+        try:
+            disk_entries = sorted(revisions_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            disk_entries = []
+        for entry in disk_entries:
+            rev = entry.name
+            if _is_safe_revision_name(rev) and rev not in seen_revs and _available_dir(entry):
+                seen_revs.add(rev)
+                revision_names.append(rev)
+        for rev in revision_names:
+            rev_dir = revisions_dir / rev
+            if rev_dir.parent != revisions_dir or not _available_dir(rev_dir):
+                continue
+            for filename in REVISION_SNAPSHOT_FILES:
+                snap_path = rev_dir / filename
+                if _available(snap_path):
+                    add("plan", snap_path)
 
     discovery = state.get("discovery") or {}
     prototype = _recorded_file(task_dir, (discovery.get("prototype") or {}).get("artifact"), external=True)
