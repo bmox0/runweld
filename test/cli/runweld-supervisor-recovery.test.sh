@@ -508,17 +508,17 @@ supervisor._main()
             self.assertEqual([(n["task_uid"], n["outcome"]) for n in notes], [(self.task.full_id, "waiting")])
             self.cli("daemon", "stop")
 
-    def test_waiting_notice_survives_a_later_checkpoint_change_build_run_failure(self):
+    def test_waiting_notice_is_superseded_by_a_later_checkpoint_change_build_run_failure(self):
         self.cli("clarify", "skip", "recover", "--by", "Tester", "--words", "Proceed")
         with patch("runweld.engine.status.recover_waiting_notice", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 record_run_waiting(self.task, "prototype")
         self.cli("prototype", "skip", "recover", "--by", "Tester", "--words", "Proceed")
+        supervisor._deliver_notices(self.task)
         self.cli("daemon", "start")
-        notes = self.waits_for(lambda: json.loads(self.cli("daemon", "status", "--json").stdout)["pending_notifications"],
-                               "the daemon did not recover the saved checkpoint notice")
-        self.assertEqual(len(notes), 1)
-        self.assertIn("whether to build a prototype", notes[0]["cause"])
+        status = json.loads(self.cli("daemon", "status", "--json").stdout)
+        self.assertEqual(status["pending_notifications"], [])
+        self.assertFalse(list((self.task.task_dir / ".run-notifications").glob("*.json")))
 
 unittest.main()
 PY

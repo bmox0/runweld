@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,7 @@ from runweld.core.models import TaskRef
 from runweld.core.structured import StructuredValidationError, extract_json_object, validate_planner_turn
 from runweld.errors import RunweldError
 from runweld.state import db
+from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS, notification_lock, notifications_dir
 from runweld.state.store import load_state, task_worktree_path
 
 TASK_DISPLAY_STATUSES = ("waiting", "running", "blocked", "idle", "completed", "cancelled")
@@ -160,24 +160,28 @@ def pending_run_inspection(
     }
 
 
+def _runtime_is_current(record: dict[str, Any], st: dict[str, Any]) -> bool:
+    if not record or st.get("status") != "active":
+        return False
+    revision = record.get("history_revision")
+    history = st.get("history") or []
+    if record.get("stage") != st.get("stage") or type(revision) is not int or not 0 <= revision <= len(history):
+        return False
+    # A driver stamps the running step before it starts waiting phases.
+    running = record.get("outcome") == "running"
+    return all(
+        event.get("stage") == st.get("stage")
+        and (_is_note_update(event) or (running and event.get("action") == "build.phase.start"))
+        for event in history[revision:]
+    )
+
+
 def read_run_status(task_ref: TaskRef, *, state: dict[str, Any] | None = None) -> dict[str, Any]:
     record = read_run_status_record(task_ref)
     if not record:
         return {}
     st = state or load_state(task_ref)
-    revision = record.get("history_revision")
-    history = st.get("history") or []
-    if record.get("stage") != st["stage"] or type(revision) is not int or not 0 <= revision <= len(history):
-        return {}
-    # A driver stamps the running step before it starts waiting phases.
-    running = record.get("outcome") == "running"
-    if all(
-        event.get("stage") == st["stage"]
-        and (_is_note_update(event) or (running and event.get("action") == "build.phase.start"))
-        for event in history[revision:]
-    ):
-        return record
-    return {}
+    return record if _runtime_is_current(record, st) else {}
 
 
 def write_run_status(task_ref: TaskRef, status: dict[str, Any], *, state: dict[str, Any] | None = None) -> None:
@@ -193,24 +197,98 @@ def write_run_status(task_ref: TaskRef, status: dict[str, Any], *, state: dict[s
 
 
 def queue_run_notice(
-    task_ref: TaskRef, outcome: str, cause: str, next_action: str, *, request_id: str | None = None, notice_id: str = "",
+    task_ref: TaskRef,
+    outcome: str,
+    cause: str,
+    next_action: str,
+    *,
+    request_id: str | None = None,
+    notice_id: str = "",
+    state: dict[str, Any] | None = None,
+    history_revision: int | None = None,
 ) -> None:
+    st = state
+    if st is None:
+        try:
+            st = load_state(task_ref)
+        except (RunweldError, OSError):
+            st = None
+    if st is not None and st.get("status") != "active":
+        return
+    eff_request_id = request_id or os.environ.get("RUNWELD_SUPERVISOR_REQUEST")
     cause = _redact(task_ref, cause)
-    notice = {
+    notice: dict[str, Any] = {
         "task_uid": task_ref.full_id, "outcome": outcome, "cause": cause, "next_action": next_action,
         "title": f"Runweld · {task_ref.task_id} {outcome}", "body": f"{cause}\n{next_action}",
         "delivered": False,
     }
-    digest = notice_id or sha256_text(json.dumps([request_id or os.environ.get("RUNWELD_SUPERVISOR_REQUEST"), outcome, cause, next_action]))
-    directory = task_ref.task_dir / ".run-notifications"
+    if eff_request_id:
+        notice["request_id"] = eff_request_id
+    rev: int | None = None
+    if st is not None:
+        rev = history_revision if type(history_revision) is int else len(st.get("history") or [])
+        notice["stage"] = st["stage"]
+        notice["history_revision"] = rev
+    if notice_id:
+        digest = notice_id
+    else:
+        key_parts: list[Any] = [eff_request_id, outcome, cause, next_action]
+        if eff_request_id is None and st is not None:
+            key_parts.extend([st["stage"], rev])
+        digest = sha256_text(json.dumps(key_parts))
+    directory = notifications_dir(task_ref)
     path = directory / f"{digest}.json"
     if path.exists():
         return
-    directory.mkdir(exist_ok=True)
-    with (directory / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with notification_lock(task_ref):
         if not path.exists():
             atomic_write_text(path, json.dumps(notice) + "\n", mode=0o600)
+
+
+def is_notice_stale(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    notice: dict[str, Any],
+    *,
+    intent: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when a pending operator notice has been superseded by newer task or run state."""
+    del task_ref
+    if st.get("status") != "active":
+        return True
+    notice_req = notice.get("request_id")
+    intent_id = (intent or {}).get("id")
+    intent_phase = (intent or {}).get("phase")
+    if notice_req and intent_id and intent_id != notice_req:
+        return True
+    outcome = notice.get("outcome")
+    if outcome == "recovering" and (
+        not intent_id or intent_phase == "done" or (notice_req and intent_id != notice_req)
+    ):
+        return True
+    notice_stage = notice.get("stage")
+    if notice_stage and notice_stage != st.get("stage"):
+        return True
+    rev = notice.get("history_revision")
+    if type(rev) is int:
+        history = st.get("history") or []
+        if rev < 0 or rev > len(history):
+            return True
+        later = history[rev:]
+        if outcome == "waiting":
+            if any(not (isinstance(ev, dict) and _is_note_update(ev)) for ev in later):
+                return True
+        elif outcome == "blocked":
+            if any(
+                not isinstance(ev, dict)
+                or ev.get("stage") != st.get("stage")
+                or ev.get("action") in NOTIFICATION_RESOLUTION_ACTIONS
+                for ev in later
+            ):
+                return True
+    if not (notice_stage and type(rev) is int) and outcome == "waiting" and intent_phase in ("queued", "running"):
+        return True
+    return False
 
 
 def _waiting_notice(task_ref: TaskRef, st: dict[str, Any], request_id: str | None) -> dict[str, str] | None:
@@ -232,23 +310,29 @@ def _waiting_notice(task_ref: TaskRef, st: dict[str, Any], request_id: str | Non
 def record_run_waiting(task_ref: TaskRef, step: str) -> None:
     st = load_state(task_ref)
     request_id = os.environ.get("RUNWELD_SUPERVISOR_REQUEST")
-    runtime = {"outcome": "waiting_human", "step": step, "stage": st["stage"], "request_id": request_id,
+    runtime = {"outcome": "waiting_human", "step": step, **_run_revision(st), "request_id": request_id,
                "notice": _waiting_notice(task_ref, st, request_id)}
     write_run_status(task_ref, runtime, state=st)
-    recover_waiting_notice(task_ref, runtime)
+    recover_waiting_notice(task_ref, runtime, state=st)
 
 
-def recover_waiting_notice(task_ref: TaskRef, runtime: dict[str, Any]) -> None:
+def recover_waiting_notice(
+    task_ref: TaskRef, runtime: dict[str, Any], *, state: dict[str, Any] | None = None,
+) -> None:
     if runtime.get("outcome") != "waiting_human":
+        return
+    st = state or load_state(task_ref)
+    if st.get("status") != "active" or not _runtime_is_current(runtime, st):
         return
     notice = runtime.get("notice")
     if "notice" not in runtime:
-        st = load_state(task_ref)
-        if st["status"] == "active" and all(runtime.get(k, v) == v for k, v in _run_revision(st).items()):
-            notice = _waiting_notice(task_ref, st, runtime.get("request_id"))
+        notice = _waiting_notice(task_ref, st, runtime.get("request_id"))
     if notice:
-        queue_run_notice(task_ref, "waiting", notice["cause"], notice["next_action"],
-                         request_id=runtime.get("request_id"), notice_id=notice["id"])
+        queue_run_notice(
+            task_ref, "waiting", notice["cause"], notice["next_action"],
+            request_id=runtime.get("request_id"), notice_id=notice["id"],
+            state=st, history_revision=runtime.get("history_revision"),
+        )
 
 
 def _redact(task_ref: TaskRef, detail: str) -> str:
@@ -282,7 +366,7 @@ def record_run_failure(
     log_path.parent.mkdir(exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"{step} failed: {failure['error']}\nNext: {failure['next_action']}\n")
-    queue_run_notice(task_ref, "blocked", failure["error"], failure["next_action"])
+    queue_run_notice(task_ref, "blocked", failure["error"], failure["next_action"], state=st)
     return failure
 
 

@@ -35,6 +35,7 @@ from runweld.core.schema import (
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import current_checkout_root, project_root
 from runweld.state import db
+from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS, dismiss_task_notifications
 
 TASK_RUN_FILENAME = "run.toml"
 EPHEMERAL_TASK_DIRS = ("briefs", "logs")
@@ -415,7 +416,19 @@ def load_state(task_ref: TaskRef) -> dict[str, Any]:
 @contextlib.contextmanager
 def mutate_state(task_ref: TaskRef) -> Iterator[dict[str, Any]]:
     with db.mutate_task_state(task_ref.pk) as state:
+        prev_stage = state.get("stage")
+        prev_history_len = len(state.get("history") or [])
         yield state
+        new_status = str(state.get("status") or "active")
+        new_stage = state.get("stage")
+        new_events = list((state.get("history") or [])[prev_history_len:])
+    with contextlib.suppress(OSError):
+        if new_status != "active":
+            dismiss_task_notifications(task_ref, include_coordinator=True, reason=f"task_{new_status}")
+        elif new_stage != prev_stage:
+            dismiss_task_notifications(task_ref, include_coordinator=False, reason="stage_advanced")
+        elif any(isinstance(ev, dict) and ev.get("action") in NOTIFICATION_RESOLUTION_ACTIONS for ev in new_events):
+            dismiss_task_notifications(task_ref, include_coordinator=False, reason="checkpoint_resolved")
 
 
 def task_worktree_path(task_ref: TaskRef, state: dict[str, Any] | None = None) -> Path:

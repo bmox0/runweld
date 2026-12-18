@@ -156,6 +156,36 @@ def main():
     elif args[0] == "kill" and terminal["state"] == "live":
         os.kill(terminal["pid"], signal.SIGHUP)
         reply({"stopped": True})
+    elif args[0] == "send":
+        if len(args) < 3:
+            sys.exit(2)
+        err_kind = os.environ.get("RUNWELD_TEST_HC_SEND_ERROR", "").strip()
+        if err_kind:
+            print(json.dumps({"error": {"kind": err_kind}}), file=sys.stderr)
+            sys.exit(1)
+        if terminal["state"] != "live":
+            print('{"error":{"kind":"finished"}}', file=sys.stderr)
+            sys.exit(1)
+        force = "--force" in args[3:]
+        status = terminal.get("status") or {}
+        if not force:
+            if status.get("state") == "blocked":
+                print('{"error":{"kind":"blocked"}}', file=sys.stderr)
+                sys.exit(1)
+            if status.get("state") in ("working", "error"):
+                print('{"error":{"kind":"status_mismatch"}}', file=sys.stderr)
+                sys.exit(1)
+        record = {
+            "address": terminal["address"],
+            "target": args[1],
+            "message": args[2],
+            "force": force,
+            "json": "--json" in args[3:],
+            "args": args,
+        }
+        with (root / "send.calls").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(record, ensure_ascii=False) + "\n")
+        reply({"sent": True, "address": terminal["address"], "force": force})
     elif args[0] == "rm" and terminal["state"] == "finished":
         path = root / f"{terminal['address']}.json"
         path.unlink()
@@ -242,7 +272,7 @@ def run(args, root, lock):
     labels = dict(flag_args[i + 1].split("=", 1) for i, arg in enumerate(flag_args) if arg == "--label")
     terminal = {
         "name": name, "address": address, "labels": labels, "state": "live",
-        "cwd": cwd, "argv": argv,
+        "created_ms": int(time.time() * 1000), "cwd": cwd, "argv": argv,
     }
     if parent_addr is not None:
         terminal["parent"] = parent_addr

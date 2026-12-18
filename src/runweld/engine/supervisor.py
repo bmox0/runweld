@@ -26,17 +26,22 @@ from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import utc_now
 from runweld.engine.herdr import (
-    coordinator_session, ensure_hc_running, find_hc, find_herdr, hc_status, hc_stop_terminal, notify_coordinator, notify_herdr,
+    coordinator_session, deliver_coordinator_receipt, ensure_hc_running, find_hc, find_herdr, hc_status, hc_stop_terminal,
+    notify_herdr,
 )
 from runweld.engine.status import (
-    active_workers_for_task, pending_run_inspection, queue_run_notice, read_run_status, read_run_status_record,
-    record_run_failure, recover_waiting_notice, run_inspection, run_log_path, task_dashboard_url, worker_result, write_run_status,
+    _is_note_update, active_workers_for_task, is_notice_stale, pending_run_inspection, queue_run_notice, read_run_status,
+    read_run_status_record, record_run_failure, recover_waiting_notice, run_inspection, run_log_path, task_dashboard_url,
+    worker_result, write_run_status,
 )
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import GIT_REPO_ENV_VARS, head_sha, require_clean_tree, require_on_branch
 from runweld.runners import DEFAULT_REGISTRY
 from runweld.runners.base import resolve_binary, terminate_process_group
 from runweld.state import db
+from runweld.state.notifications import (
+    dismiss_task_notifications, notification_lock, notifications_dir, update_notification_if_pending,
+)
 from runweld.state.store import load_state, resolve_task_ref, task_worktree_path
 
 
@@ -94,11 +99,19 @@ def _result_path(task_ref: TaskRef, request_id: str) -> Path:
 
 def _save_result(task_ref: TaskRef, request: dict[str, Any], response: dict[str, Any], *, pid: int | None = None) -> None:
     request_id = request["id"]
+    st = load_state(task_ref)
     workers = [
         worker_result(task_ref, a) for a in db.list_attempts(task_ref.pk)
         if a["provider"] != "shell" and (a["id"] > request.get("after_attempt", 0) or a["id"] in request.get("pending", []))
     ]
-    result = {**response, "task_uid": task_ref.full_id, "request_id": request_id, "worker_results": workers}
+    result = {
+        **response,
+        "task_uid": task_ref.full_id,
+        "request_id": request_id,
+        "stage": response.get("stage") or st["stage"],
+        "history_revision": len(st.get("history") or []),
+        "worker_results": workers,
+    }
     _write(_result_path(task_ref, request_id), {"id": request_id, "pid": pid, "response": result})
 
 
@@ -231,11 +244,18 @@ def daemon_status() -> dict[str, Any]:
 
 def pending_notifications() -> list[dict[str, Any]]:
     pending = []
-    for task_ref, _st in db.list_tasks():
-        for path in (task_ref.task_dir / ".run-notifications").glob("*.json"):
+    for task_ref, st in db.list_tasks():
+        directory = notifications_dir(task_ref)
+        if not directory.is_dir():
+            continue
+        intent = _read(_intent_path(task_ref))
+        for path in directory.glob("*.json"):
             notice = _read(path)
-            if notice and not notice.get("delivered"):
-                pending.append({k: notice[k] for k in ("task_uid", "outcome", "cause", "next_action")})
+            if not notice or notice.get("delivered") or "coordinator" in notice:
+                continue
+            if is_notice_stale(task_ref, st, notice, intent=intent):
+                continue
+            pending.append({k: notice[k] for k in ("task_uid", "outcome", "cause", "next_action")})
     return pending
 
 
@@ -349,7 +369,6 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
         env = request.pop("env")
         if not re.fullmatch(r"[0-9a-f]{32}", request["id"]):
             raise ValueError("Invalid supervisor request identity")
-        recover_waiting_notice(task_ref, read_run_status_record(task_ref))
         binaries = {
             key: binary for key, field in (("RUNWELD_HC_BIN", "hc_bin"), ("RUNWELD_HERDR_BIN", "herdr_bin"))
             if (binary := request.get(field)) != os.environ.get(key) and _is_executable_path(binary)
@@ -367,6 +386,10 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
         _write(_intent_path(task_ref), {**options, "project": task_ref.project.key, "task_id": task_ref.task_id,
                                       "task_pk": task_ref.pk, "phase": "queued", "starts": 0})
         forwarded[task_ref.pk, request["id"]] = env
+        with suppress(OSError):
+            dismiss_task_notifications(
+                task_ref, include_coordinator=True, exclude_request_id=request["id"], reason="superseded_request",
+            )
         return {"ok": True}
 
 
@@ -469,13 +492,13 @@ def run_supervised(
                 with suppress(OSError, RunweldError, ValueError, KeyError):
                     session = coordinator_session(host, os.environ.get("HC_TERMINAL_ID", ""), submitting=True) if host else None
                     if session:
-                        directory = task_ref.task_dir / ".run-notifications"
-                        directory.mkdir(exist_ok=True)
-                        _write(directory / f"{request_id}.json", {
-                            "task_uid": task_ref.full_id, "request_id": request_id, "coordinator": session,
-                            "outcome": "pending", "cause": "Waiting for coordinator delivery",
-                            "next_action": f"runweld task status {task_ref.task_id} --wait {request_id} --json",
-                        })
+                        with notification_lock(task_ref):
+                            _write(notifications_dir(task_ref) / f"{request_id}.json", {
+                                "task_uid": task_ref.full_id, "request_id": request_id, "coordinator": session,
+                                "outcome": "pending", "cause": "Waiting for coordinator delivery",
+                                "next_action": f"runweld task status {task_ref.task_id} --wait {request_id} --json",
+                                "delivered": False,
+                            })
                         delivery = "hc"
                 return {**_base_result(task_ref, detach=True, pid=pid), "ok": True, "outcome": "started",
                         "state": "running", "request_id": request_id, "delivery": delivery}
@@ -625,6 +648,12 @@ def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
                 "ok": False, "outcome": "stopped", "state": "idle", "reason": "Stopped by user",
             })
             _write(_intent_path(task_ref), {**intent, "phase": "done"})
+        with suppress(OSError):
+            dismiss_task_notifications(task_ref, include_coordinator=False, reason="run_stopped")
+            if requested:
+                dismiss_task_notifications(
+                    task_ref, include_coordinator=True, exclude_request_id=intent.get("id"), reason="run_stopped",
+                )
         from runweld.engine.task_terminal import append_task_timeline, close_task_terminal
 
         append_task_timeline(
@@ -749,25 +778,140 @@ def _reconcile(
         _write(intent_path, {**intent, "phase": "done"})
 
 
+def _coordinator_supersede_reason(
+    st: dict[str, Any],
+    intent: dict[str, Any],
+    req_id: str,
+    saved: dict[str, Any],
+    receipt: dict[str, Any],
+) -> tuple[str | None, bool]:
+    """Return (dismiss_reason, wait_for_receipt) for a pending coordinator receipt."""
+    if st.get("status") != "active":
+        return f"task_{st.get('status')}", False
+    intent_id = intent.get("id")
+    if intent_id and intent_id != req_id:
+        return "superseded_request", False
+    receipt_missing = (
+        saved.get("id") != req_id
+        or receipt.get("request_id") != req_id
+        or receipt.get("outcome") in (None, "paused")
+    )
+    if receipt_missing:
+        if not intent_id or intent.get("phase") == "done":
+            return "missing_receipt", False
+        return None, True
+    if receipt.get("stage") and receipt["stage"] != st.get("stage"):
+        return "stage_advanced", False
+    rev = receipt.get("history_revision")
+    if type(rev) is int:
+        history = st.get("history") or []
+        if rev < 0 or rev > len(history) or any(
+            not (isinstance(ev, dict) and _is_note_update(ev)) for ev in history[rev:]
+        ):
+            return "task_advanced", False
+    return None, False
+
+
 def _deliver_notices(task_ref: TaskRef) -> None:
-    runtime = read_run_status_record(task_ref)
-    if runtime.get("outcome") == "failed":
-        queue_run_notice(task_ref, "blocked", runtime["error"], runtime["next_action"], request_id=runtime.get("request_id"))
-    recover_waiting_notice(task_ref, runtime)
-    for path in (task_ref.task_dir / ".run-notifications").glob("*.json"):
+    st = load_state(task_ref)
+    intent = _read(_intent_path(task_ref))
+    intent_id = intent.get("id")
+    if st.get("status") == "active" and intent.get("phase") not in ("queued", "running"):
+        runtime = read_run_status(task_ref, state=st)
+        rt_req = runtime.get("request_id")
+        if runtime and not (rt_req and intent_id and intent_id != rt_req):
+            if runtime.get("outcome") == "failed":
+                queue_run_notice(
+                    task_ref,
+                    "blocked",
+                    runtime["error"],
+                    runtime["next_action"],
+                    request_id=rt_req,
+                    state=st,
+                    history_revision=runtime.get("history_revision"),
+                )
+            elif runtime.get("outcome") == "waiting_human":
+                recover_waiting_notice(task_ref, runtime, state=st)
+    directory = notifications_dir(task_ref)
+    if not directory.is_dir():
+        return
+    for path in sorted(directory.glob("*.json")):
         notice = _read(path)
-        if not notice or notice.get("delivered") or notice.get("next_at", 0) > time.time():
+        if not notice or notice.get("delivered"):
             continue
         if "coordinator" in notice:
-            saved = _read(_result_path(task_ref, path.stem))
-            receipt = saved.get("response") or {}
-            if receipt.get("request_id") != path.stem or receipt.get("outcome") == "paused":
+            req_id = str(notice.get("request_id") or path.stem)
+            saved = _read(_result_path(task_ref, req_id))
+            receipt = saved.get("response") if isinstance(saved.get("response"), dict) else {}
+            reason, wait_for_receipt = _coordinator_supersede_reason(st, intent, req_id, saved, receipt)
+            if reason is not None:
+                update_notification_if_pending(
+                    task_ref, path, lambda cur, r=reason: {**cur, "delivered": True, "dismissed": r},
+                )
                 continue
-            delivered = notify_coordinator(notice["coordinator"], receipt, task_ref=task_ref)
+            if wait_for_receipt or notice.get("next_at", 0) > time.time():
+                continue
+            st = load_state(task_ref)
+            intent = _read(_intent_path(task_ref))
+            reason, wait_for_receipt = _coordinator_supersede_reason(st, intent, req_id, saved, receipt)
+            if reason is not None:
+                update_notification_if_pending(
+                    task_ref, path, lambda cur, r=reason: {**cur, "delivered": True, "dismissed": r},
+                )
+                continue
+            if wait_for_receipt:
+                continue
+            outcome = deliver_coordinator_receipt(notice["coordinator"], receipt, task_ref=task_ref)
+            if outcome == "delivered":
+                update_notification_if_pending(
+                    task_ref, path, lambda cur: {**cur, "delivered": True, "tries": cur.get("tries", 0) + 1},
+                )
+            elif outcome == "gone":
+                update_notification_if_pending(
+                    task_ref, path, lambda cur: {**cur, "delivered": True, "dismissed": "coordinator_gone"},
+                )
+            elif outcome == "busy":
+                if notice.get("next_at", 0):
+                    update_notification_if_pending(
+                        task_ref, path, lambda cur: {**cur, "next_at": 0} if cur.get("next_at", 0) else None,
+                    )
+            else:
+                def _apply_coord_fail(cur: dict[str, Any]) -> dict[str, Any]:
+                    tries = cur.get("tries", 0) + 1
+                    return {
+                        **cur,
+                        "delivered": False,
+                        "tries": tries,
+                        "next_at": time.time() + min(300, 2 ** min(tries, 9)),
+                    }
+                update_notification_if_pending(task_ref, path, _apply_coord_fail)
         else:
+            if is_notice_stale(task_ref, st, notice, intent=intent):
+                stale_reason = f"task_{st['status']}" if st.get("status") != "active" else "stale"
+                update_notification_if_pending(
+                    task_ref, path, lambda cur, r=stale_reason: {**cur, "delivered": True, "dismissed": r},
+                )
+                continue
+            if notice.get("next_at", 0) > time.time():
+                continue
+            st = load_state(task_ref)
+            intent = _read(_intent_path(task_ref))
+            if is_notice_stale(task_ref, st, notice, intent=intent):
+                stale_reason = f"task_{st['status']}" if st.get("status") != "active" else "stale"
+                update_notification_if_pending(
+                    task_ref, path, lambda cur, r=stale_reason: {**cur, "delivered": True, "dismissed": r},
+                )
+                continue
             delivered = notify_herdr(notice["title"], notice["body"], sound="request")
-        tries = notice.get("tries", 0) + 1
-        _write(path, {**notice, "delivered": delivered, "tries": tries, "next_at": time.time() + min(300, 2 ** min(tries, 9))})
+            def _apply_op(cur: dict[str, Any], ok: bool = delivered) -> dict[str, Any]:
+                tries = cur.get("tries", 0) + 1
+                return {
+                    **cur,
+                    "delivered": ok,
+                    "tries": tries,
+                    "next_at": time.time() + min(300, 2 ** min(tries, 9)),
+                }
+            update_notification_if_pending(task_ref, path, _apply_op)
 
 
 def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
