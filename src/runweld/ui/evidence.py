@@ -54,6 +54,7 @@ BRIEF_STAGES = {
 EVIDENCE_STAGES = (*STAGES, "rounds")
 OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
 REVISION_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+LANDED_COMMITS_LIMIT = 100
 
 
 def _git_read(project: Path, *args: str) -> bytes:
@@ -67,6 +68,84 @@ def _git_read(project: Path, *args: str) -> bytes:
     if proc.returncode:
         raise FileNotFoundError
     return proc.stdout
+
+
+def _parse_commit_lines(raw: bytes) -> list[dict[str, str]]:
+    commits: list[dict[str, str]] = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if "\x1f" not in line:
+            continue
+        sha, subject = line.split("\x1f", 1)
+        sha = sha.strip()
+        if not OBJECT_ID.fullmatch(sha):
+            continue
+        commits.append(
+            {
+                "sha": sha,
+                "short_sha": sha[:12],
+                "subject": subject.strip(),
+            }
+        )
+    return commits
+
+
+def list_landed_commits(
+    repo_dir: Path,
+    state: dict[str, Any],
+    *,
+    limit: int = LANDED_COMMITS_LIMIT,
+) -> list[dict[str, str]]:
+    """Return bounded chronological commits for a verified landed stack (`base..verified.head` / `merged_commit`)."""
+    if not repo_dir.is_dir():
+        return []
+    raw_base = state.get("base")
+    base = raw_base.strip() if isinstance(raw_base, str) and OBJECT_ID.fullmatch(raw_base.strip()) else None
+    land_verified = ((state.get("judge") or {}).get("land") or {}).get("verified")
+    raw_verified = land_verified.get("head") if isinstance(land_verified, dict) else None
+    verified_head = (
+        raw_verified.strip() if isinstance(raw_verified, str) and OBJECT_ID.fullmatch(raw_verified.strip()) else None
+    )
+    raw_merged = (state.get("finish") or {}).get("merged_commit")
+    merged_commit = (
+        raw_merged.strip() if isinstance(raw_merged, str) and OBJECT_ID.fullmatch(raw_merged.strip()) else None
+    )
+    if not verified_head and not merged_commit:
+        return []
+
+    max_count = max(1, int(limit))
+
+    def _range_commits(start_sha: str, end_sha: str) -> list[dict[str, str]]:
+        try:
+            out = _git_read(
+                repo_dir,
+                "log",
+                "--reverse",
+                f"--max-count={max_count}",
+                "--format=%H\x1f%s",
+                f"{start_sha}..{end_sha}",
+            )
+        except (FileNotFoundError, OSError):
+            return []
+        return _parse_commit_lines(out)
+
+    def _single_commit(tip_sha: str) -> list[dict[str, str]]:
+        try:
+            out = _git_read(repo_dir, "show", "-s", "--format=%H\x1f%s", tip_sha)
+        except (FileNotFoundError, OSError):
+            return []
+        return _parse_commit_lines(out)[:1]
+
+    for tip in (verified_head, merged_commit):
+        if not tip:
+            continue
+        if base and base.lower() != tip.lower():
+            commits = _range_commits(base, tip)
+            if commits:
+                return commits
+        single = _single_commit(tip)
+        if single:
+            return single
+    return []
 
 
 def read_commit_patch(
@@ -103,6 +182,9 @@ def read_commit_patch(
     merged_commit = (state.get("finish") or {}).get("merged_commit")
     if isinstance(merged_commit, str):
         allowed.append(merged_commit)
+    for landed_entry in list_landed_commits(project, state):
+        allowed.append(landed_entry["sha"])
+        allowed.append(landed_entry["short_sha"])
     if task_ref is not None:
         try:
             report_doc = read_task_final_report(task_ref)

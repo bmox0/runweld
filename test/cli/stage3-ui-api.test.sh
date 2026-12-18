@@ -200,14 +200,110 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree_u, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_u, state_dir=sdir, check=True)
     (tdir_u / "plan.md").write_text(
-        "# UI Demo\n\n## Phases\n\n### Phase 1: Core\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Works — you check\n",
+        "# UI Demo\n\n## Phases\n\n### Phase 1: Core\nBuild the core snapshot metadata and endpoints.\n- Keep it read-only.\nTerritory: src/app.py\nWaits: none\n\n### Phase 2: Polish\nTerritory: src/ui.py\nWaits: 1\n\nPolish the workspace layout.\n\n## Done\n\n1. Works — you check\n",
         encoding="utf-8",
     )
     (tdir_u / "summary.md").write_text("Single phase.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree_u, state_dir=sdir, check=True)
 
+    # Seed scout fallback brief + symlinked scout brief (must be ignored)
+    (tdir_u / "briefs").mkdir(parents=True, exist_ok=True)
+    (tdir_u / "briefs" / "scout-auth.md").write_text("# Scout auth\n", encoding="utf-8")
+    secret_file = tmp / "outside-secret.md"
+    secret_file.write_text("TOP_SECRET_OUTSIDE\n", encoding="utf-8")
+    (tdir_u / "briefs" / "scout-escape.md").symlink_to(secret_file)
+
     tref_resolved = resolve_task_by_key("work/app", "ui-demo")
     assert tref_resolved.task_id == "ui-demo" and tref_resolved.project.key == "work/app"
+
+    # Verify fallback scouts, phase descriptions, checks, and zero `hc` spawns during build_global_snapshot()
+    import subprocess as _sp
+    from unittest.mock import patch as _patch
+    _real_run = _sp.run
+    _hc_calls = []
+
+    def _guard_no_hc(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd:
+            exe = os.path.basename(str(cmd[0]))
+            if exe == "hc" or "hc" == str(cmd[0]):
+                _hc_calls.append(cmd)
+        return _real_run(cmd, *args, **kwargs)
+
+    with _patch.object(_sp, "run", side_effect=_guard_no_hc):
+        snap_fallback, _etag_fb = build_global_snapshot()
+    assert not _hc_calls, f"build_global_snapshot must never spawn hc, saw: {_hc_calls}"
+    fb_task = next(t for p in snap_fallback["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
+    assert fb_task["checks"] == {
+        "phase": ["scripts/check"],
+        "full": ["scripts/check"],
+        "required": ["scripts/check"],
+    }, fb_task["checks"]
+    assert fb_task["plan"]["phases"][0]["description"] == "Build the core snapshot metadata and endpoints.\n- Keep it read-only.", fb_task["plan"]["phases"][0]
+    assert fb_task["plan"]["phases"][1]["description"] == "Polish the workspace layout.", fb_task["plan"]["phases"][1]
+    assert fb_task["scouts"] == [
+        {"name": "auth", "status": "done", "duration_seconds": None, "started_at": None, "ended_at": None}
+    ], fb_task["scouts"]
+    assert fb_task["landed_commits"] == [], fb_task["landed_commits"]
+    assert fb_task["live_workers"] == [], fb_task["live_workers"]
+
+    # Seed scout attempt + running worker attempt (with ready.json, events.jsonl containing secret, plus symlinked worker)
+    from runweld.state import db as _db
+    scout_att = _db.insert_attempt(
+        tref_resolved.pk,
+        stage="clarify",
+        subkey="scout-1-architecture",
+        role="scout",
+        provider="codex",
+        model="gpt-5.4",
+        effort="medium",
+        status="running",
+        started_at="2026-12-17T10:00:00Z",
+    )
+    _db.finish_attempt(scout_att["id"], status="done", ended_at="2026-12-17T10:00:42Z")
+
+    live_att = _db.insert_attempt(
+        tref_resolved.pk,
+        stage="build",
+        subkey="phase-1",
+        role="implementer",
+        provider="codex",
+        model="gpt-5.4",
+        effort="medium",
+        status="running",
+        started_at="2026-12-17T10:01:00Z",
+    )
+    wdir = tdir_u / "logs" / f"attempt-{live_att['id']}.worker"
+    wdir.mkdir(parents=True, exist_ok=True)
+    (wdir / "ready.json").write_text(
+        json.dumps({"nonce": "secret-nonce", "address": "t9a8b7c", "pid": 12345, "token": "tok"}) + "\n",
+        encoding="utf-8",
+    )
+    (wdir / "events.jsonl").write_text(
+        json.dumps({"kind": "status", "text": "Booting worker"}) + "\n"
+        + json.dumps({"kind": "tool", "text": "Running tests with SUPER_SECRET_VALUE_999 and qa@test / secret123"}) + "\n"
+        + json.dumps({"kind": "usage", "data": {"input_tokens": 10}}) + "\n",
+        encoding="utf-8",
+    )
+
+    sym_att = _db.insert_attempt(
+        tref_resolved.pk,
+        stage="build",
+        subkey="phase-2",
+        role="implementer",
+        provider="codex",
+        model="gpt-5.4",
+        effort="low",
+        status="running",
+        started_at="2026-12-17T10:02:00Z",
+    )
+    sym_wdir = tdir_u / "logs" / f"attempt-{sym_att['id']}.worker"
+    sym_wdir.mkdir(parents=True, exist_ok=True)
+    outside_ready = tmp / "outside-ready.json"
+    outside_ready.write_text(json.dumps({"address": "tbad000"}) + "\n", encoding="utf-8")
+    outside_events = tmp / "outside-events.jsonl"
+    outside_events.write_text(json.dumps({"kind": "status", "text": "leaked outside"}) + "\n", encoding="utf-8")
+    (sym_wdir / "ready.json").symlink_to(outside_ready)
+    (sym_wdir / "events.jsonl").symlink_to(outside_events)
 
     run_cli(["factory", "init", "bare", str(tmp / "bare-factory")], cwd=tmp, state_dir=sdir, check=True)
     repo2 = make_repo(tmp, "app2")
@@ -233,6 +329,36 @@ with tempfile.TemporaryDirectory() as td:
     assert bare_fac["executors_configured"] is False
     ui_task = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
     assert ui_task["plan"]["review_revision"], f"expected snapshot plan.review_revision, got {ui_task['plan']}"
+    assert ui_task["scouts"] == [
+        {
+            "name": "architecture",
+            "status": "done",
+            "duration_seconds": 42.0,
+            "started_at": "2026-12-17T10:00:00Z",
+            "ended_at": "2026-12-17T10:00:42Z",
+        }
+    ], ui_task["scouts"]
+    lw_by_subkey = {w["subkey"]: w for w in ui_task["live_workers"]}
+    assert set(lw_by_subkey) == {"phase-1", "phase-2"}, ui_task["live_workers"]
+    assert lw_by_subkey["phase-1"] == {
+        "attempt_id": live_att["id"],
+        "stage": "build",
+        "subkey": "phase-1",
+        "role": "implementer",
+        "provider": "codex",
+        "model": "gpt-5.4",
+        "effort": "medium",
+        "started_at": "2026-12-17T10:01:00Z",
+        "terminal": "t9a8b7c",
+        "msg": "Running tests with [redacted] and [redacted]",
+    }, lw_by_subkey["phase-1"]
+    assert lw_by_subkey["phase-2"]["terminal"] is None, lw_by_subkey["phase-2"]
+    assert lw_by_subkey["phase-2"]["msg"] == "", lw_by_subkey["phase-2"]
+    snap_json = json.dumps(snap)
+    assert "SUPER_SECRET_VALUE_999" not in snap_json
+    assert "secret123" not in snap_json
+    assert "secret-nonce" not in snap_json
+    assert "leaked outside" not in snap_json
 
     # 7. Shipped dashboard HTML is strictly English, read-only, no CSRF, no SSE
     assert DASHBOARD_HTML_PATH.is_file(), f"missing dashboard at {DASHBOARD_HTML_PATH}"
@@ -278,6 +404,29 @@ with tempfile.TemporaryDirectory() as td:
 
         st_304, _h304, body_304 = http_request(f"{base}/api/state", method="GET", headers={"If-None-Match": etag})
         assert st_304 == 304 and body_304 == b""
+
+        # Updating worker events.jsonl invalidates ETag and returns 200 with the updated live_workers msg
+        with (wdir / "events.jsonl").open("a", encoding="utf-8") as ef:
+            ef.write(json.dumps({"kind": "status", "text": "Phase 1 checks passing"}) + "\n")
+        st_200_ev, hdrs_ev, body_ev = http_request(f"{base}/api/state", method="GET", headers={"If-None-Match": etag})
+        assert st_200_ev == 200, f"expected 200 after events.jsonl update, got {st_200_ev}"
+        etag_ev = header_ci(hdrs_ev, "ETag")
+        assert etag_ev and etag_ev != etag
+        ev_task = next(tk for p in json.loads(body_ev.decode("utf-8"))["projects"] for tk in p["tasks"] if tk["id"] == "ui-demo")
+        ev_w1 = next(w for w in ev_task["live_workers"] if w["subkey"] == "phase-1")
+        assert ev_w1["msg"] == "Phase 1 checks passing", ev_w1
+
+        # D1: Secret straddling the 140-char boundary must be redacted BEFORE truncation
+        straddling_text = ("x" * 125) + " SUPER_SECRET_VALUE_999 tail"
+        with (wdir / "events.jsonl").open("a", encoding="utf-8") as ef:
+            ef.write(json.dumps({"kind": "tool", "text": straddling_text}) + "\n")
+        st_200_d1, _hdrs_d1, body_d1 = http_request(f"{base}/api/state", method="GET", headers={"If-None-Match": etag_ev})
+        assert st_200_d1 == 200, f"expected 200 after boundary secret event, got {st_200_d1}"
+        d1_task = next(tk for p in json.loads(body_d1.decode("utf-8"))["projects"] for tk in p["tasks"] if tk["id"] == "ui-demo")
+        d1_w1 = next(w for w in d1_task["live_workers"] if w["subkey"] == "phase-1")
+        assert "SUPER_SECRET" not in d1_w1["msg"], f"D1: secret prefix leaked across 140-char boundary: {d1_w1['msg']!r}"
+        assert "[redacted]" in d1_w1["msg"], f"D1: expected [redacted] in msg: {d1_w1['msg']!r}"
+        assert len(d1_w1["msg"]) <= 140, f"D1: msg exceeded 140 chars: {len(d1_w1['msg'])}"
 
         # HEAD /api/state -> 200 with empty body
         st_head, hdrs_head, body_head = http_request(f"{base}/api/state", method="HEAD")

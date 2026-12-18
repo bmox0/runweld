@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import re
@@ -12,28 +13,48 @@ from urllib.parse import quote
 
 from runweld import __version__
 from runweld.core.final_report import FINAL_REPORT_FILENAME
-from runweld.core.io import read_direct_bytes, sha256_json, sha256_text
+from runweld.core.io import (
+    _open_direct_file,
+    read_direct_bytes,
+    read_direct_bytes_bounded,
+    sha256_json,
+    sha256_text,
+)
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
 from runweld.engine.next_router import _route_task
-from runweld.engine.status import classify_task_status
+from runweld.engine.status import _redact, classify_task_status
+from runweld.engine.terminal_ui import sanitize_line
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     list_factory_project_configs,
     read_factory_config,
+    read_local_secrets,
     read_project_file,
     resolve_profile_executors,
 )
 from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state import db
 from runweld.state.store import effective_task_run, task_worktree_path
-from runweld.ui.evidence import DOCUMENTS, EVIDENCE_STAGES, index_evidence, is_direct_path, load_ui_task
+from runweld.ui.evidence import (
+    DOCUMENTS,
+    EVIDENCE_STAGES,
+    index_evidence,
+    is_direct_path,
+    list_landed_commits,
+    load_ui_task,
+)
 from runweld.ui.icons import discover_project_icon
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
-from runweld.workflow.spec_plan import plan_readiness
+from runweld.workflow.spec_plan import LEGACY_GATE_RE, PHASE_HEAD_RE, plan_readiness
 
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+_TERMINAL_ADDRESS_RE = re.compile(r"^t[a-z0-9]+$")
+_SCOUT_PREFIX_RE = re.compile(r"^scout-(?:\d+-)?")
+_REPAIR_SUFFIX_RE = re.compile(r"-repair-\d+$")
+_READY_JSON_MAX_BYTES = 16384
+_EVENTS_TAIL_MAX_BYTES = 32768
 _COMMIT_STATS_CACHE: dict[tuple[str, str], dict[str, Any] | None] = {}
 _COMMIT_STATS_CACHE_LIMIT = 1500
 
@@ -383,6 +404,234 @@ def _sanitize_plan_revisions(raw_revisions: Any) -> list[dict[str, Any]]:
     return revisions
 
 
+def _normalize_string_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip()]
+    return []
+
+
+def _parse_plan_phase_descriptions(plan_text: str | None) -> dict[int, str]:
+    """Parse prose descriptions under `### Phase N:` headings in `plan.md`, excluding metadata lines."""
+    if not isinstance(plan_text, str) or not plan_text:
+        return {}
+    descriptions: dict[int, list[str]] = {}
+    in_fence = False
+    section = ""
+    cur_phase_n: int | None = None
+
+    for raw in plan_text.splitlines():
+        if raw.lstrip().startswith("```"):
+            in_fence = not in_fence
+            if section == "phases" and cur_phase_n is not None:
+                descriptions[cur_phase_n].append(raw)
+            continue
+        if in_fence:
+            if section == "phases" and cur_phase_n is not None:
+                descriptions[cur_phase_n].append(raw)
+            continue
+        if raw.startswith("## "):
+            section = raw[3:].strip().lower()
+            cur_phase_n = None
+            continue
+        if section != "phases":
+            continue
+        pm = PHASE_HEAD_RE.match(raw.strip())
+        if pm:
+            cur_phase_n = int(pm.group(1))
+            descriptions.setdefault(cur_phase_n, [])
+            continue
+        if cur_phase_n is None:
+            continue
+        stripped = raw.strip()
+        low = stripped.lower()
+        if low.startswith("territory:") or low.startswith("waits:") or LEGACY_GATE_RE.match(stripped):
+            continue
+        descriptions[cur_phase_n].append(raw)
+
+    return {n: "\n".join(lines).strip() for n, lines in descriptions.items()}
+
+
+def _normalize_scout_name(att: dict[str, Any]) -> str:
+    subkey = str(att.get("subkey") or "").strip()
+    base = _REPAIR_SUFFIX_RE.sub("", subkey)
+    cleaned = _SCOUT_PREFIX_RE.sub("", base).strip()
+    if cleaned:
+        return cleaned
+    if base:
+        return base
+    return f"scout-{att.get('id', '')}".rstrip("-")
+
+
+def _build_scouts(task_dir: Path, attempts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build normalized scout rows from scout attempts, falling back to direct `briefs/scout-*.md` files."""
+    scout_attempts = [
+        att
+        for att in attempts
+        if isinstance(att, dict)
+        and (att.get("role") == "scout" or str(att.get("subkey") or "").startswith("scout-"))
+    ]
+    if scout_attempts:
+        order: list[str] = []
+        by_name: dict[str, dict[str, Any]] = {}
+        for att in scout_attempts:
+            name = _normalize_scout_name(att)
+            if name not in by_name:
+                order.append(name)
+            started_at = att.get("started_at") or None
+            ended_at = att.get("ended_at") or None
+            start_ts = _parse_iso(started_at)
+            end_ts = _parse_iso(ended_at)
+            duration = round(end_ts - start_ts, 1) if (start_ts is not None and end_ts is not None and end_ts >= start_ts) else None
+            by_name[name] = {
+                "name": name,
+                "status": str(att.get("status") or "done"),
+                "duration_seconds": duration,
+                "started_at": started_at,
+                "ended_at": ended_at,
+            }
+        return [by_name[name] for name in order]
+
+    briefs_dir = task_dir / "briefs"
+    if not is_direct_path(briefs_dir) or not briefs_dir.is_dir():
+        return []
+    scouts: list[dict[str, Any]] = []
+    try:
+        candidates = sorted(briefs_dir.glob("scout-*.md"), key=lambda p: p.name)
+    except OSError:
+        return []
+    for path in candidates:
+        try:
+            if not is_direct_path(path) or not path.is_file():
+                continue
+        except OSError:
+            continue
+        stem = path.stem
+        name = stem[len("scout-") :] if stem.startswith("scout-") and len(stem) > len("scout-") else stem
+        scouts.append(
+            {
+                "name": name,
+                "status": "done",
+                "duration_seconds": None,
+                "started_at": None,
+                "ended_at": None,
+            }
+        )
+    return scouts
+
+
+def _read_direct_tail_bytes(path: Path, *, max_bytes: int = _EVENTS_TAIL_MAX_BYTES) -> bytes | None:
+    """Read up to the last `max_bytes` of a regular file without following any symlinks."""
+    try:
+        fd = _open_direct_file(str(path), os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            seeked = size > max_bytes
+            if seeked:
+                handle.seek(size - max_bytes, os.SEEK_SET)
+            data = handle.read(max_bytes)
+    except OSError:
+        return None
+    if seeked:
+        data = data.split(b"\n", 1)[1] if b"\n" in data else b""
+    return data
+
+
+def _redact_worker_text(task_ref: TaskRef, text: str) -> str:
+    if not text:
+        return ""
+    redacted = _redact(task_ref, text)
+    extra_secrets: list[str] = []
+    try:
+        secrets_doc = read_local_secrets(task_ref.project)
+        for section in ("accounts", "notes"):
+            mapping = secrets_doc.get(section)
+            if isinstance(mapping, dict):
+                for val in mapping.values():
+                    if isinstance(val, str) and len(val) >= 4:
+                        extra_secrets.append(val)
+    except (OSError, RunweldError, ValueError):
+        pass
+    for value in sorted(set(extra_secrets), key=len, reverse=True):
+        redacted = redacted.replace(value, "[redacted]")
+    return redacted
+
+
+def _read_worker_ready_terminal(worker_dir: Path) -> str | None:
+    ready_path = worker_dir / "ready.json"
+    try:
+        raw = read_direct_bytes_bounded(ready_path, max_bytes=_READY_JSON_MAX_BYTES)
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError, RunweldError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    addr = data.get("address")
+    if isinstance(addr, str) and _TERMINAL_ADDRESS_RE.fullmatch(addr):
+        return addr
+    return None
+
+
+def _read_worker_latest_msg(task_ref: TaskRef, worker_dir: Path) -> str:
+    tail = _read_direct_tail_bytes(worker_dir / "events.jsonl", max_bytes=_EVENTS_TAIL_MAX_BYTES)
+    if not tail:
+        return ""
+    for line in reversed(tail.decode("utf-8", errors="replace").splitlines()):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            ev = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if str(ev.get("kind") or "") not in ("status", "tool"):
+            continue
+        raw_msg = str(ev.get("text") or ev.get("detail") or "").strip()
+        if not raw_msg:
+            continue
+        clean = sanitize_line(raw_msg, max_len=len(raw_msg))
+        if clean:
+            return sanitize_line(_redact_worker_text(task_ref, clean), max_len=140)
+    return ""
+
+
+def _build_live_workers(task_ref: TaskRef, attempts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build sanitized live-worker rows from running attempts and symlink-safe direct file reads (zero `hc` calls)."""
+    workers: list[dict[str, Any]] = []
+    logs_dir = task_ref.task_dir / "logs"
+    for att in attempts:
+        if not isinstance(att, dict) or att.get("status") != "running":
+            continue
+        try:
+            attempt_id = int(att["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        worker_dir = logs_dir / f"attempt-{attempt_id}.worker"
+        terminal = _read_worker_ready_terminal(worker_dir)
+        msg = _read_worker_latest_msg(task_ref, worker_dir)
+        workers.append(
+            {
+                "attempt_id": attempt_id,
+                "stage": str(att.get("stage") or ""),
+                "subkey": str(att.get("subkey") or ""),
+                "role": str(att.get("role") or ""),
+                "provider": str(att.get("provider") or ""),
+                "model": str(att.get("model") or ""),
+                "effort": str(att.get("effort") or ""),
+                "started_at": str(att.get("started_at") or ""),
+                "terminal": terminal,
+                "msg": msg,
+            }
+        )
+    return workers
+
+
 def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     task_dir = task_ref.task_dir
     st = load_ui_task(task_ref)
@@ -473,6 +722,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     git_dir = task_ref.project.checkout if task_ref.project.checkout.is_dir() else tree
     commit_stats = _collect_task_commit_stats(git_dir, st)
     landed_commit = _build_landed_commit(git_dir, st, commit_stats)
+    landed_commits = list_landed_commits(git_dir, st)
     finish_payload = dict(st.get("finish") or {})
     if landed_commit is not None:
         finish_payload["landed_commit"] = landed_commit
@@ -486,6 +736,24 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     plan_qa = raw_plan_qa if isinstance(raw_plan_qa, list) else []
     plan_state = plan_readiness(task_dir, st, direct=True)
     plan_review_rev = plan_state["revision"]
+    phase_descriptions = _parse_plan_phase_descriptions(artifacts.get("plan_md"))
+    enriched_phases = [
+        {
+            **phase,
+            "description": phase_descriptions.get(phase.get("n"), str(phase.get("description") or ""))
+            if isinstance(phase.get("n"), int)
+            else str(phase.get("description") or ""),
+        }
+        for phase in (plan_raw.get("phases") or [])
+        if isinstance(phase, dict)
+    ]
+    configured_checks = {
+        "phase": _normalize_string_list(checks.get("phase")),
+        "full": _normalize_string_list(checks.get("full")),
+        "required": _normalize_string_list(checks.get("required")),
+    }
+    scouts = _build_scouts(task_dir, attempts)
+    live_workers = _build_live_workers(task_ref, attempts)
 
     hg_raw = st.get("human_gate") or {}
     hg_payload = dict(hg_raw)
@@ -528,6 +796,9 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         },
         "executors_raw": executors,
         "roles": resolved_roles,
+        "checks": configured_checks,
+        "scouts": scouts,
+        "live_workers": live_workers,
         "attempts": attempts,
         "totals": totals,
         "messages": messages,
@@ -557,7 +828,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
             "revision": plan_raw.get("revision"),
             "review_revision": plan_review_rev,
             "revisions": _sanitize_plan_revisions(plan_raw.get("revisions")),
-            "phases": plan_raw.get("phases") or [],
+            "phases": enriched_phases,
             "done_cases": plan_raw.get("done_cases") or [],
             "approved": plan_raw.get("approved"),
         },
@@ -581,6 +852,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "finish": finish_payload,
         "final_report": _final_report_summary(task_dir, final_report_meta),
         "landed_commit": landed_commit,
+        "landed_commits": landed_commits,
         "commit_stats": commit_stats,
         "history": history,
         "stage_history": stage_history,
@@ -593,6 +865,28 @@ def _task_sort_key(t: dict[str, Any]) -> tuple[int, str, str]:
     order = {"waiting": 0, "blocked": 1, "running": 2, "idle": 3, "completed": 4, "cancelled": 5}
     bucket = order.get(str(t.get("state") or ""), 6)
     return (bucket, t.get("project_key", ""), t.get("id", ""))
+
+
+def _etag_for_snapshot(payload: dict[str, Any]) -> str:
+    """Compute a deterministic ETag that does not churn on wall-clock ticking of running attempts."""
+    projects = payload.get("projects")
+    if not isinstance(projects, list):
+        return sha256_json(payload)[:16]
+    stable_projects: list[dict[str, Any]] = []
+    for proj in projects:
+        tasks = proj.get("tasks")
+        if not isinstance(tasks, list):
+            stable_projects.append(proj)
+            continue
+        stable_tasks: list[dict[str, Any]] = []
+        for task in tasks:
+            if task.get("live_workers") and isinstance(task.get("totals"), dict):
+                stable_totals = {k: v for k, v in task["totals"].items() if k != "agent_seconds"}
+                stable_tasks.append({**task, "totals": stable_totals})
+            else:
+                stable_tasks.append(task)
+        stable_projects.append({**proj, "tasks": stable_tasks})
+    return sha256_json({**payload, "projects": stable_projects})[:16]
 
 
 def build_global_snapshot() -> tuple[dict[str, Any], str]:
@@ -730,5 +1024,5 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
         "running_tasks": db.list_live_running_task_uids(),
         "active_sessions": db.list_live_session_task_uids(),
     }
-    etag = sha256_json(payload)[:16]
+    etag = _etag_for_snapshot(payload)
     return payload, etag

@@ -393,6 +393,44 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "state-machine.md" in proto_ev and proto_ev["state-machine.md"]["primary"] is True and proto_ev["state-machine.md"]["type"] == "markdown", proto_ev
         assert json.loads(fetch(proto_ev["state-machine.md"]["id"], "pipeline-ev")[2])["text"] == "# Logic Prototype\n\nStates: A -> B\n"
         assert fetch(proto_ev["state-machine.md"]["id"], "pipeline-ev", view="preview")[0] == 404
+
+        # Verified landed stack (`base..verified.head`) exposes ordered `landed_commits` and authorizes `/api/commit`
+        # for every commit in the stack while rejecting unrecorded SHAs (e.g. `base` or an unrelated commit).
+        (etree / "src" / "landed1.py").write_text("VALUE = 1\n", encoding="utf-8")
+        git_run(["add", "src/landed1.py"], cwd=etree)
+        git_run(["commit", "-m", "feat: first landed stack commit"], cwd=etree)
+        landed_c1 = git_run(["rev-parse", "HEAD"], cwd=etree)
+
+        (etree / "src" / "landed2.py").write_text("VALUE = 2\n", encoding="utf-8")
+        git_run(["add", "src/landed2.py"], cwd=etree)
+        git_run(["commit", "-m", "feat: second landed stack commit"], cwd=etree)
+        landed_c2 = git_run(["rev-parse", "HEAD"], cwd=etree)
+
+        # Create an unrelated commit on a separate orphan/temp commit in repo so it exists in git objects but not in base..verified.head
+        with mutate_state(eref) as est:
+            base_sha_ev = est["base"]
+            est["judge"]["land"]["verified"] = {"head": landed_c2}
+
+        landed_snap = tasks()["pipeline-ev"]
+        assert landed_snap["landed_commits"] == [
+            {"sha": landed_c1, "short_sha": landed_c1[:12], "subject": "feat: first landed stack commit"},
+            {"sha": landed_c2, "short_sha": landed_c2[:12], "subject": "feat: second landed stack commit"},
+        ], landed_snap["landed_commits"]
+
+        # Both intermediate and tip commits of the verified landed stack are authorized via `/api/commit` (full & short SHA)
+        for sha_to_check, expected_subj in (
+            (landed_c1, b"feat: first landed stack commit"),
+            (landed_c1[:12], b"feat: first landed stack commit"),
+            (landed_c2, b"feat: second landed stack commit"),
+            (landed_c2[:12], b"feat: second landed stack commit"),
+        ):
+            c_code, _c_hdrs, c_body = request(commit_url(sha=sha_to_check, task_id="pipeline-ev"))
+            assert c_code == 200 and expected_subj in c_body, (sha_to_check, c_code)
+
+        # Unrecorded SHAs (`base`, another task's commit `reviewed`, or missing SHA) MUST remain rejected with 404
+        for bad_sha in (base_sha_ev, reviewed, missing):
+            b_code, _b_hdrs, _b_body = request(commit_url(sha=bad_sha, task_id="pipeline-ev"))
+            assert b_code == 404, (bad_sha, b_code)
     finally:
         proc.terminate()
         assert proc.wait(timeout=5) == 0, proc.stderr.read()
