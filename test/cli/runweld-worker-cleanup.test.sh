@@ -18,6 +18,7 @@ from runweld.engine import worker
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.structured import StructuredValidationError
 from runweld.engine.supervisor import _cleanup_pass
+from runweld.errors import RunweldError
 from runweld.runners import RunResult, RunnerRegistry
 from runweld.runners.base import RunnerCapabilities
 from runweld.state import db
@@ -83,30 +84,45 @@ class CleanupTests(unittest.TestCase):
         with db.transaction() as conn:
             conn.execute("UPDATE task_attempts SET applied_at = ? WHERE id = ?", (stamp, attempt["id"]))
 
-    def terminal(self, attempt, *, task=None, raw=None, exit_code=0):
+    def terminal(self, attempt, *, task=None, raw=None, exit_code=0, name=None,
+                 include_role_subkey=False, pid=1700, token=None, full_result=False):
         task = task or self.task
         attempt_id = attempt["id"]
         address = f"t{attempt_id}"
         result = worker.worker_result_path(task, attempt_id)
         result.parent.mkdir(mode=0o700, parents=True)
         nonce = f"nonce-{attempt_id}"
-        name = worker.worker_name(task, attempt_id)
+        if name is None:
+            name = worker.worker_name(task, attempt_id)
         tab = f"tab-{worker.herdr_terminal_name(task)}"
         reservation = {
             "nonce": nonce, "name": name, "task_uid": task.full_id, "attempt_id": attempt_id,
             "provider": "codex", "tab": tab, "core_id": "fixture",
             "argv": ["python3", "worker.py", str(result.parent)], "cwd": str(task.worktree),
         }
+        if include_role_subkey:
+            reservation["role"] = str(attempt["role"] or "")
+            reservation["subkey"] = str(attempt["subkey"] or "")
         (result.parent / "reservation.json").write_text(json.dumps(reservation))
-        (result.parent / "ready.json").write_text(json.dumps({"nonce": nonce, "address": address, "pid": 1700}))
+        ready_record = {"nonce": nonce, "address": address, "pid": pid}
+        if token is not None:
+            ready_record["token"] = token
+        (result.parent / "ready.json").write_text(json.dumps(ready_record))
         (result.parent / "events.jsonl").write_text('{"kind":"text","text":"provider evidence"}\n')
         (result.parent.parent / f"attempt-{attempt_id}.log").write_text("attempt evidence\n")
         if raw is not None:
             identity = {"nonce": nonce, "task_uid": task.full_id, "attempt_id": attempt_id}
-            result.write_text(json.dumps({"identity": identity, "ok": raw}))
+            if full_result:
+                result.write_text(json.dumps({
+                    "identity": identity, "output_head": "2" * 40,
+                    "ok": raw, "text": "saved output",
+                    "usage": {"input_tokens": 5, "output_tokens": 2, "cached_tokens": 1},
+                }))
+            else:
+                result.write_text(json.dumps({"identity": identity, "ok": raw}))
         path = self.host / f"{address}.json"
         path.write_text(json.dumps({
-            "address": address, "name": name, "pid": 1700, "state": "live",
+            "address": address, "name": name, "pid": pid, "state": "live",
             "argv": reservation["argv"], "cwd": reservation["cwd"],
             "labels": {"runweld.worker": nonce, "herdr.space": "runweld", "herdr.tab": tab},
         }))
@@ -342,6 +358,89 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(dispatched, ["phase-1", "phase-1-repair-1", "phase-1-repair-2"])
         self.assertEqual([json.loads(row["assignment_json"]).get("repair_of") for row in (root, first, second)],
                          [None, root["id"], first["id"]], RULE)
+
+    def test_slugged_and_legacy_worker_names_compat_and_anti_forgery(self):
+        # 1. cleanup_applied_worker + saved_worker_result accept slugged and legacy reservations, reject forged
+        for mode in ("slugged", "legacy", "fallback"):
+            with self.subTest(cleanup_and_result=mode):
+                done = self.attempt(status="done", subkey="phase-1", role="implementer", applied="committed")
+                if mode == "slugged":
+                    expected_name = worker.worker_name(self.task, done["id"], role="implementer", subkey="phase-1")
+                    self.assertTrue(expected_name.startswith(f"phase-1-a{done['id']}-"), expected_name)
+                elif mode == "legacy":
+                    expected_name = worker._legacy_worker_name(self.task, done["id"])
+                    self.assertTrue(expected_name.startswith("rw-worker-"), expected_name)
+                else:
+                    expected_name = worker.worker_name(self.task, done["id"])
+                    self.assertTrue(expected_name.startswith(f"worker-a{done['id']}-"), expected_name)
+
+                path = self.terminal(
+                    done, raw=True, name=expected_name,
+                    include_role_subkey=(mode == "slugged"), full_result=True,
+                )
+                saved = worker.saved_worker_result(self.task, done, self.task.worktree)
+                self.assertIsNotNone(saved)
+                self.assertTrue(saved[0].ok and saved[0].text == "saved output" and saved[1] == "2" * 40)
+                self.check_cleanup(done, path, removed=True)
+
+        # Forged/mismatched names (wrong subkey slug, wrong digest, foreign, non-string) MUST be rejected
+        forged_att = self.attempt(status="done", subkey="phase-1", role="implementer", applied="committed")
+        wrong_subkey_name = worker.worker_name(self.task, forged_att["id"], role="implementer", subkey="phase-2")
+        wrong_digest_name = f"phase-1-a{forged_att['id']}-000000"
+        path = self.terminal(forged_att, raw=True, name=wrong_subkey_name, include_role_subkey=True, full_result=True)
+        res_path = worker.worker_result_path(self.task, forged_att["id"]).with_name("reservation.json")
+        base_res = json.loads(res_path.read_text())
+        base_term = json.loads(path.read_text())
+        (self.host / "rm.calls").unlink(missing_ok=True)
+        for bad_name in (wrong_subkey_name, wrong_digest_name, "foreign", ["not-a-str"]):
+            with self.subTest(forged_cleanup_and_result=bad_name):
+                res_path.write_text(json.dumps({**base_res, "name": bad_name}))
+                path.write_text(json.dumps({**base_term, "name": bad_name}))
+                with self.assertRaises(RunweldError) as ctx:
+                    worker.saved_worker_result(self.task, forged_att, self.task.worktree)
+                self.assertEqual(ctx.exception.code, "worker-uncertain")
+                self.check_cleanup(forged_att, path, removed=False)
+        self.assertFalse((self.host / "rm.calls").exists(), f"{RULE} forged reservation name reached hc rm")
+
+        # 2. request_worker_stop + _confirmed_hc_terminal accept slugged and legacy reservations, reject forged
+        live_pid = os.getpid()
+        live_token = db.process_start_token(live_pid)
+        self.assertTrue(live_token)
+        for mode in ("slugged", "legacy"):
+            with self.subTest(stop_and_confirm=mode):
+                running = self.attempt(status="running", subkey="review-cycle-1-initial", role="reviewer")
+                if mode == "slugged":
+                    valid_name = worker.worker_name(self.task, running["id"], role="reviewer", subkey="review-cycle-1-initial")
+                    self.assertTrue(valid_name.startswith(f"review-c1-a{running['id']}-"), valid_name)
+                else:
+                    valid_name = worker._legacy_worker_name(self.task, running["id"])
+
+                self.terminal(
+                    running, raw=None, exit_code=None, name=valid_name,
+                    include_role_subkey=(mode == "slugged"), pid=live_pid, token=live_token,
+                )
+                addr, alive = worker._confirmed_hc_terminal(self.task, running, {})
+                self.assertEqual((addr, alive), (f"t{running['id']}", True))
+                self.assertTrue(worker.request_worker_stop(self.task, running["id"]))
+                self.assertTrue(worker.worker_result_path(self.task, running["id"]).with_name("stop").is_file())
+
+        forged_running = self.attempt(status="running", subkey="phase-1", role="implementer")
+        wrong_running_name = worker.worker_name(self.task, forged_running["id"], role="implementer", subkey="phase-2")
+        term_path = self.terminal(
+            forged_running, raw=None, exit_code=None, name=wrong_running_name,
+            include_role_subkey=True, pid=live_pid, token=live_token,
+        )
+        run_dir = worker.worker_result_path(self.task, forged_running["id"]).parent
+        run_res_path = run_dir / "reservation.json"
+        run_base_res = json.loads(run_res_path.read_text())
+        run_base_term = json.loads(term_path.read_text())
+        for bad_name in (wrong_running_name, f"phase-1-a{forged_running['id']}-000000", "foreign", ["not-a-str"]):
+            with self.subTest(forged_stop_and_confirm=bad_name):
+                run_res_path.write_text(json.dumps({**run_base_res, "name": bad_name}))
+                term_path.write_text(json.dumps({**run_base_term, "name": bad_name}))
+                self.assertEqual(worker._confirmed_hc_terminal(self.task, forged_running, {}), (None, False))
+                self.assertFalse(worker.request_worker_stop(self.task, forged_running["id"]))
+                self.assertFalse((run_dir / "stop").exists())
 
 
 if __name__ == "__main__":

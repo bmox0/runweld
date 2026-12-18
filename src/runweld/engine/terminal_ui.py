@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -36,9 +38,10 @@ _ROUND_RE = re.compile(r"^round-(\d+)$")
 _FIX_RE = re.compile(r"^fix-c(\d+)-(\d+)$")
 _REVIEW_RE = re.compile(r"^review-(?:cycle-|c)(\d+)(?:-.*)?$")
 _VERIFY_RE = re.compile(r"^verify-(?:cycle-|c)(\d+)(?:-.*)?$")
-_JUDGE_RE = re.compile(r"^judge-(?:cycle-|c)(\d+)(?:-.*)?$")
+_JUDGE_RE = re.compile(r"^judge-(?:cycle-|c)(\d+)(?:-v(\d+))?(?:-.*)?$")
 _LAND_RE = re.compile(r"^land-(?:cycle-|c)(\d+)(?:-.*)?$")
 _SCOUT_RE = re.compile(r"^scout-(?:\d+-)?(.+)$")
+_SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 _MAX_TITLE_CHARS = 80
 _MAX_MSG_CHARS = 140
@@ -55,16 +58,100 @@ def sanitize_ident(value: str, *, max_len: int = 64) -> str:
     return clean[:max_len]
 
 
-def sanitize_line(text: str, *, max_len: int = _MAX_MSG_CHARS) -> str:
-    """Collapse text into a safe, single-line string free of control/escape bytes."""
+def _collapse_line(text: str) -> str:
     stripped = _ANSI_ESC_RE.sub("", str(text or ""))
     no_ctrl = _CTRL_ALL_RE.sub(" ", stripped)
-    clean = _WHITESPACE_RE.sub(" ", no_ctrl).strip()
+    return _WHITESPACE_RE.sub(" ", no_ctrl).strip()
+
+
+def _truncate_line(clean: str, max_len: int) -> str:
     if len(clean) <= max_len:
         return clean
     if max_len >= 4:
         return clean[: max_len - 1].rstrip() + "…"
     return clean[:max_len]
+
+
+def sanitize_line(text: str, *, max_len: int = _MAX_MSG_CHARS) -> str:
+    """Collapse text into a safe, single-line string free of control/escape bytes."""
+    return _truncate_line(_collapse_line(text), max_len)
+
+
+def _resolve_home(home: str | None) -> str:
+    if home is not None:
+        return str(home)
+    env_home = os.environ.get("HOME")
+    if env_home is not None:
+        return env_home
+    try:
+        return str(Path.home())
+    except (RuntimeError, OSError):
+        return ""
+
+
+def _path_variants(raw_path: str) -> list[str]:
+    if not raw_path or not isinstance(raw_path, str) or not raw_path.startswith("/"):
+        return []
+    norm = os.path.normpath(raw_path)
+    if len(norm) <= 1 or not norm.strip("/"):
+        return []
+    variants: list[str] = [norm]
+    try:
+        real = os.path.realpath(norm)
+    except OSError:
+        real = norm
+    if len(real) > 1 and real.strip("/") and real not in variants:
+        variants.append(real)
+    for candidate in list(variants):
+        if candidate in ("/private/tmp", "/private/var") or candidate.startswith(("/private/tmp/", "/private/var/")):
+            short = candidate[len("/private") :]
+            if len(short) > 1 and short not in variants:
+                try:
+                    if os.path.realpath(short) == real:
+                        variants.append(short)
+                except OSError:
+                    pass
+    return variants
+
+
+def _compile_path_rules(
+    cwd: str = "",
+    home: str | None = None,
+) -> tuple[tuple[re.Pattern[str], str], ...]:
+    raw_entries: list[tuple[str, bool, str]] = []
+    for prefix in _path_variants(cwd):
+        raw_entries.append((prefix, True, "."))
+    for prefix in _path_variants(_resolve_home(home)):
+        raw_entries.append((prefix, False, "~"))
+    raw_entries.sort(key=lambda item: (len(item[0]), item[1]), reverse=True)
+    seen: set[str] = set()
+    compiled: list[tuple[re.Pattern[str], str]] = []
+    for prefix, _is_cwd, replacement in raw_entries:
+        if prefix in seen:
+            continue
+        seen.add(prefix)
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9._~/-]){re.escape(prefix)}(?=/|$|[^A-Za-z0-9._~/-])"
+        )
+        compiled.append((pattern, replacement))
+    return tuple(compiled)
+
+
+def _apply_path_rules(text: str, rules: tuple[tuple[re.Pattern[str], str], ...]) -> str:
+    if not text or not rules:
+        return text
+    out = text
+    for pattern, replacement in rules:
+        out = pattern.sub(replacement, out)
+    return out
+
+
+def shorten_paths(text: str, *, cwd: str = "", home: str | None = None) -> str:
+    """Shorten absolute worktree (`cwd` -> `.`) and home (`home` -> `~`) paths in text."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    return _apply_path_rules(raw, _compile_path_rules(cwd=cwd, home=home))
 
 
 def _sanitize_multiline(text: str) -> str:
@@ -185,6 +272,55 @@ def _format_step_part(role: str, subkey: str) -> str:
     return f"{step}{repair_suffix}"
 
 
+def _slugify(text: str) -> str:
+    return _SLUG_NON_ALNUM_RE.sub("-", text.lower()).strip("-")
+
+
+def format_worker_slug(role: str, subkey: str) -> str:
+    """Format a concise `[a-z0-9-]+` slug identifying a worker's step or role."""
+    role_clean = _collapse_line(str(role or "")).lower()
+    sk_lower = _collapse_line(str(subkey or "")).lower()
+
+    repair_suffix = ""
+    m_rep = _REPAIR_SUFFIX_RE.search(sk_lower)
+    if m_rep:
+        repair_suffix = f"-r{int(m_rep.group(1))}"
+        sk_lower = sk_lower[: m_rep.start()]
+
+    if m := _PHASE_RE.match(sk_lower):
+        base = f"phase-{int(m.group(1))}"
+    elif m := _ROUND_RE.match(sk_lower):
+        base = f"round-{int(m.group(1))}"
+    elif m := _FIX_RE.match(sk_lower):
+        base = f"fix-c{int(m.group(1))}-{int(m.group(2))}"
+    elif m := _REVIEW_RE.match(sk_lower):
+        base = f"review-c{int(m.group(1))}"
+    elif m := _VERIFY_RE.match(sk_lower):
+        base = f"verify-c{int(m.group(1))}"
+    elif m := _JUDGE_RE.match(sk_lower):
+        ver = f"-v{int(m.group(2))}" if m.group(2) is not None else ""
+        base = f"judge-c{int(m.group(1))}{ver}"
+    elif m := _LAND_RE.match(sk_lower):
+        base = f"land-c{int(m.group(1))}"
+    elif m := _SCOUT_RE.match(sk_lower):
+        label = _slugify(m.group(1))
+        base = f"scout-{label}" if label else "scout"
+    elif (
+        sk_lower in ("draft-plan", "draft-spec", "plan-draft", "planner")
+        or sk_lower.startswith("prep-")
+        or role_clean == "planner"
+    ):
+        base = "planner"
+    elif sk_lower == "prototyper" or sk_lower.startswith("prototyper-") or role_clean == "prototyper":
+        base = "prototyper"
+    elif sk_lower == "reporter" or sk_lower.startswith("final-report") or role_clean == "reporter":
+        base = "reporter"
+    else:
+        base = _slugify(sk_lower) or _slugify(role_clean) or "worker"
+
+    return f"{base}{repair_suffix}"
+
+
 def format_worker_title(role: str, subkey: str, model: str, effort: str = "") -> str:
     """Format a concise worker tab/status title: `<model> [(<effort>)] · <Step>`."""
     model_clean = sanitize_line(str(model or ""), max_len=48)
@@ -267,6 +403,7 @@ class WorkerStreamRenderer:
         effort: str = "",
         task_uid: str = "",
         cwd: str = "",
+        home: str | None = None,
         stream: TextIO | None = None,
         osc_enabled: bool = True,
         record_id: str = "",
@@ -280,6 +417,7 @@ class WorkerStreamRenderer:
         self.effort = sanitize_line(effort, max_len=16)
         self.task_uid = sanitize_line(task_uid, max_len=80)
         self.cwd = sanitize_line(cwd, max_len=160)
+        self._path_rules = _compile_path_rules(cwd, home)
         self._stream: TextIO = sys.stdout if stream is None else stream
         self._osc_enabled = bool(osc_enabled)
         self._record_id = sanitize_ident(record_id, max_len=64)
@@ -301,6 +439,11 @@ class WorkerStreamRenderer:
             self._write("\n")
         self._in_delta_kind = None
 
+    def _format_osc_msg(self, msg: str, *, max_len: int = _MAX_MSG_CHARS) -> str:
+        collapsed = _collapse_line(msg)
+        shortened = _apply_path_rules(collapsed, self._path_rules)
+        return _truncate_line(shortened, max_len)
+
     def _emit_osc7501(
         self,
         state: str,
@@ -309,10 +452,11 @@ class WorkerStreamRenderer:
         kind: str = "",
         progress: int | None = None,
         force: bool = False,
+        max_len: int = _MAX_MSG_CHARS,
     ) -> None:
         if not self._osc_enabled:
             return
-        clean_msg = sanitize_line(msg, max_len=_MAX_MSG_CHARS)
+        clean_msg = self._format_osc_msg(msg, max_len=max_len)
         key = (state, clean_msg, kind, progress)
         if not force and key == self._last_osc:
             return
@@ -410,9 +554,10 @@ class WorkerStreamRenderer:
 
         if kind == "tool":
             self._close_delta()
-            tool_line = sanitize_line(text, max_len=160) or "tool"
+            collapsed_tool = _collapse_line(text) or "tool"
+            tool_line = _truncate_line(collapsed_tool, 160)
             self._write(f"▸ {tool_line}\n")
-            self._emit_osc7501("working", sanitize_line(tool_line, max_len=120))
+            self._emit_osc7501("working", collapsed_tool, max_len=120)
             return
 
         if kind == "tool_result":
@@ -458,17 +603,19 @@ class WorkerStreamRenderer:
 
         if kind == "status":
             self._close_delta()
-            clean_status = sanitize_line(text, max_len=160)
-            if clean_status:
+            collapsed_status = _collapse_line(text)
+            if collapsed_status:
+                clean_status = _truncate_line(collapsed_status, 160)
                 self._write(f"{clean_status}\n")
-                self._emit_osc7501("working", sanitize_line(clean_status, max_len=120))
+                self._emit_osc7501("working", collapsed_status, max_len=120)
             return
 
         if kind == "error":
             self._close_delta()
-            clean_err = sanitize_line(text, max_len=240) or "provider error"
+            collapsed_err = _collapse_line(text) or "provider error"
+            clean_err = _truncate_line(collapsed_err, 240)
             self._write(f"[error] {clean_err}\n")
-            self._emit_osc7501("error", sanitize_line(clean_err, max_len=120))
+            self._emit_osc7501("error", collapsed_err, max_len=120)
             return
 
     def finish(
@@ -490,7 +637,8 @@ class WorkerStreamRenderer:
             inp, cached, out = counts
             summary_bits.append(f"tokens: in={inp} cached={cached} out={out}")
         meta = f" ({' · '.join(summary_bits)})" if summary_bits else ""
-        detail_clean = sanitize_line(detail, max_len=140)
+        collapsed_detail = _collapse_line(detail)
+        detail_clean = _truncate_line(collapsed_detail, 140)
         suffix = f" — {detail_clean}" if detail_clean else ""
         self._write(f"Runweld worker {outcome_clean}. Result saved.{meta}{suffix}\n")
 
@@ -503,5 +651,5 @@ class WorkerStreamRenderer:
             "blocked": "blocked",
         }
         final_state = state_map.get(outcome_clean, "idle")
-        final_msg = detail_clean or f"{outcome_clean} ({elapsed:.1f}s)"
-        self._emit_osc7501(final_state, final_msg, force=True)
+        final_msg = collapsed_detail or f"{outcome_clean} ({elapsed:.1f}s)"
+        self._emit_osc7501(final_state, final_msg, force=True, max_len=_MAX_MSG_CHARS)

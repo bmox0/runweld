@@ -98,14 +98,14 @@ def _describe_opencode_tool(tname: str, state: dict[str, Any]) -> str:
         inp = {}
     cmd = inp.get("command")
     if isinstance(cmd, str) and cmd.strip():
-        return f"{name}: {cmd.strip().splitlines()[0][:140]}"
+        return f"{name}: {cmd.strip().splitlines()[0][:320]}"
     for key in ("filePath", "path", "file_path", "pattern", "query", "url", "description"):
         val = inp.get(key)
         if isinstance(val, str) and val.strip():
-            return f"{name}: {val.strip().splitlines()[0][:140]}"
+            return f"{name}: {val.strip().splitlines()[0][:320]}"
     title = state.get("title") if isinstance(state, dict) else None
     if isinstance(title, str) and title.strip():
-        return f"{name}: {title.strip().splitlines()[0][:140]}"
+        return f"{name}: {title.strip().splitlines()[0][:320]}"
     return name
 
 

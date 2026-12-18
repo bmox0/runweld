@@ -26,6 +26,7 @@ if __name__ == "__main__":
 from runweld.core.io import atomic_write_text, read_direct_bytes
 from runweld.core.models import TaskRef, db_path
 from runweld.engine.herdr import HERDR_SPACE, _run_bin, hc_get_terminal, hc_status, herdr_labels, herdr_terminal_name
+from runweld.engine.terminal_ui import format_worker_slug
 from runweld.errors import RunweldError
 from runweld.factory.config import read_local_secrets
 from runweld.git_ops.verify import head_sha
@@ -58,9 +59,38 @@ def worker_result_path(task_ref: TaskRef, attempt_id: int) -> Path:
     return _worker_dir(task_ref, attempt_id) / "result.json"
 
 
-def worker_name(task_ref: TaskRef, attempt_id: int) -> str:
+def _legacy_worker_name(task_ref: TaskRef, attempt_id: int) -> str:
     digest = sha256(os.fsencode(_worker_dir(task_ref, attempt_id))).hexdigest()[:22]
     return f"rw-worker-{digest}"
+
+
+def worker_name(task_ref: TaskRef, attempt_id: int, *, role: str = "", subkey: str = "") -> str:
+    aid = int(attempt_id)
+    digest = sha256(os.fsencode(_worker_dir(task_ref, aid))).hexdigest()
+    suffix = f"-a{aid}-{digest[:6]}"
+    max_slug_len = 32 - len(suffix)
+    if max_slug_len <= 0:
+        return f"w-{digest[:30]}"
+    slug = format_worker_slug(role, subkey)[:max_slug_len].rstrip("-_")
+    if not slug:
+        return f"w-{digest[:30]}"
+    return f"{slug}{suffix}"
+
+
+def _valid_worker_names(
+    task_ref: TaskRef,
+    attempt_id: int,
+    *,
+    role: str = "",
+    subkey: str = "",
+) -> frozenset[str]:
+    return frozenset(
+        {
+            worker_name(task_ref, attempt_id, role=role, subkey=subkey),
+            worker_name(task_ref, attempt_id),
+            _legacy_worker_name(task_ref, attempt_id),
+        }
+    )
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -275,7 +305,12 @@ async def run_worker(
     """Launch or reattach to the worker reserved for this attempt ID."""
     attempt_id = int(attempt["id"])
     directory = _worker_dir(task_ref, attempt_id)
-    name = worker_name(task_ref, attempt_id)
+    name = worker_name(
+        task_ref,
+        attempt_id,
+        role=str(attempt.get("role") or ""),
+        subkey=str(attempt.get("subkey") or ""),
+    )
     if attempt.get("task_pk") != task_ref.pk or attempt_id < 1:
         raise _worker_error(directory, "attempt does not belong to the task")
 
@@ -394,10 +429,21 @@ async def _load_reservation(directory: Path, task_ref: TaskRef, attempt: dict[st
 def _check_reservation(
     directory: Path, task_ref: TaskRef, attempt: dict[str, Any], cwd: Path, reservation: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    if reservation is None or any(
-        reservation[key] != expected for key, expected in (
-            ("name", worker_name(task_ref, attempt["id"])), ("task_uid", task_ref.full_id), ("attempt_id", attempt["id"]),
-            ("provider", attempt["provider"]), ("cwd", str(cwd.resolve())),
+    valid_names = _valid_worker_names(
+        task_ref,
+        attempt["id"],
+        role=str(attempt.get("role") or ""),
+        subkey=str(attempt.get("subkey") or ""),
+    )
+    if (
+        reservation is None
+        or not isinstance(reservation.get("name"), str)
+        or reservation["name"] not in valid_names
+        or any(
+            reservation[key] != expected for key, expected in (
+                ("task_uid", task_ref.full_id), ("attempt_id", attempt["id"]),
+                ("provider", attempt["provider"]), ("cwd", str(cwd.resolve())),
+            )
         )
     ):
         raise _worker_error(directory, "worker reservation does not match the attempt")
@@ -514,12 +560,20 @@ def request_worker_stop(task_ref: TaskRef, attempt_id: int) -> bool:
         if not _private_directory(directory) or worker_result_path(task_ref, attempt_id).exists():
             return False
         reservation = _read_json(directory / "reservation.json")
-        if reservation is None or reservation["name"] != worker_name(task_ref, attempt_id):
+        if reservation is None:
+            return False
+        valid_names = _valid_worker_names(
+            task_ref,
+            attempt_id,
+            role=str(reservation.get("role") or ""),
+            subkey=str(reservation.get("subkey") or ""),
+        )
+        if not isinstance(reservation.get("name"), str) or reservation["name"] not in valid_names:
             return False
         if reservation["task_uid"] != task_ref.full_id or reservation["attempt_id"] != attempt_id:
             return False
         (directory / "stop").touch(mode=0o600)
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError):
         return False
     return True
 
@@ -644,8 +698,15 @@ def cleanup_applied_worker(task_ref: TaskRef, attempt_id: int) -> bool:
             if not result or result.get("ok") is not True:
                 return False
         parent = reservation.get("parent")
+        valid_names = _valid_worker_names(
+            task_ref,
+            attempt_id,
+            role=str(attempt["role"] or ""),
+            subkey=str(attempt["subkey"] or ""),
+        )
         if (
-            reservation["name"] != worker_name(task_ref, attempt_id) or reservation["task_uid"] != task_ref.full_id
+            not isinstance(reservation.get("name"), str) or reservation["name"] not in valid_names
+            or reservation["task_uid"] != task_ref.full_id
             or reservation["attempt_id"] != attempt_id or reservation["tab"] != f"tab-{herdr_terminal_name(task_ref)}"
             or reservation["provider"] != attempt["provider"]
             or (parent is not None and (not isinstance(parent, str) or not _TERMINAL_ADDRESS.fullmatch(parent)))
@@ -704,8 +765,15 @@ def _confirmed_hc_terminal(
         if not reservation or not ready:
             return None, False
         parent = reservation.get("parent")
+        valid_names = _valid_worker_names(
+            task_ref,
+            attempt_id,
+            role=str(attempt.get("role") or ""),
+            subkey=str(attempt.get("subkey") or ""),
+        )
         if (
-            reservation.get("name") != worker_name(task_ref, attempt_id)
+            not isinstance(reservation.get("name"), str)
+            or reservation["name"] not in valid_names
             or reservation.get("task_uid") != task_ref.full_id
             or reservation.get("attempt_id") != attempt_id
             or reservation.get("tab") != f"tab-{herdr_terminal_name(task_ref)}"

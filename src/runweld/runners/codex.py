@@ -321,7 +321,8 @@ class CodexRunner(BaseRunner):
                         elif itype == "command_execution":
                             cmd = str(item.get("command") or "").strip()
                             if not done:
-                                emit(RunEvent(kind="tool", tool_id=iid, text=f"shell: {cmd.splitlines()[0][:140]}"))
+                                first_line = cmd.splitlines()[0][:320] if cmd else ""
+                                emit(RunEvent(kind="tool", tool_id=iid, text=f"shell: {first_line}"))
                             else:
                                 code = item.get("exit_code")
                                 ok_cmd = (code == 0 or code is None) and item.get("status") not in ("failed", "declined")
@@ -336,7 +337,7 @@ class CodexRunner(BaseRunner):
                         elif itype == "file_change" and done:
                             changes = item.get("changes") if isinstance(item.get("changes"), list) else []
                             paths = ", ".join(str(c.get("path") or "") for c in changes if isinstance(c, dict))
-                            emit(RunEvent(kind="tool", tool_id=iid, text=f"edit: {paths[:160]}"))
+                            emit(RunEvent(kind="tool", tool_id=iid, text=f"edit: {paths[:320]}"))
                         elif itype == "error" and done:
                             msg = str(item.get("message") or "codex item error")
                             errors.append(msg)

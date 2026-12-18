@@ -191,11 +191,11 @@ def _permission_outcome(options: Any, allow: bool) -> dict[str, Any]:
 def _describe_tool(name: str, args: dict[str, Any]) -> str:
     cmd = args.get("CommandLine") or args.get("command")
     if isinstance(cmd, str) and cmd.strip():
-        return f"{name}: {cmd.strip().splitlines()[0][:140]}"
+        return f"{name}: {cmd.strip().splitlines()[0][:320]}"
     for key in ("Path", "path", "AbsolutePath", "file_path", "TargetFile", "Query", "query"):
         v = args.get(key)
         if isinstance(v, str) and v.strip():
-            return f"{name}: {v.strip()[:140]}"
+            return f"{name}: {v.strip()[:320]}"
     return name
 
 

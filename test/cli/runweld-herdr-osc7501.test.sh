@@ -35,11 +35,14 @@ from runweld.engine.terminal_ui import (
     WorkerStreamRenderer,
     encode_osc0_title,
     encode_osc7501,
+    format_worker_slug,
     format_worker_title,
     provider_app_name,
+    shorten_paths,
 )
 from runweld.factory.config import write_local_secrets
 from runweld.runners import RunRequest
+from runweld.runners.agy import _describe_tool
 from runweld.runners.opencode import OpencodeRunner, _describe_opencode_tool
 from runweld.state import db
 from runweld.state.schema import initial_task_state
@@ -268,6 +271,229 @@ class TerminalUiTests(unittest.TestCase):
         self.assertNotIn("=", records[-1]["id"])
         self.assertEqual(records[-1]["msg"], "failed detail")
 
+    def test_shorten_paths_boundaries_priority_metachars_and_aliases(self):
+        home = "/Users/alice"
+        cwd = "/Users/alice/Projects/demo-wt"
+
+        # Worktree inside $HOME: cwd wins over $HOME; outside worktree shortens to ~
+        self.assertEqual(shorten_paths(f"read: {cwd}/lib/ui.py", cwd=cwd, home=home), "read: ./lib/ui.py")
+        self.assertEqual(shorten_paths(f"ls {cwd}/", cwd=cwd, home=home), "ls ./")
+        self.assertEqual(shorten_paths(cwd, cwd=cwd, home=home), ".")
+        self.assertEqual(shorten_paths(home, cwd=cwd, home=home), "~")
+        self.assertEqual(shorten_paths(f"cat {home}/notes.md", cwd=cwd, home=home), "cat ~/notes.md")
+        self.assertEqual(shorten_paths(f"ls {home}/", cwd=cwd, home=home), "ls ~/")
+
+        # When cwd == home, cwd (".") wins the tie over home ("~")
+        self.assertEqual(shorten_paths(f"{home}/src/app.py", cwd=home, home=home), "./src/app.py")
+        self.assertEqual(shorten_paths(home, cwd=home, home=home), ".")
+
+        # Sibling prefixes must NOT match cwd (fall through to ~ when under $HOME)
+        self.assertEqual(
+            shorten_paths(f"read: {cwd}-2/lib/ui.py", cwd=cwd, home=home),
+            "read: ~/Projects/demo-wt-2/lib/ui.py",
+        )
+        self.assertEqual(
+            shorten_paths(f"read: {cwd}_bak/a.py", cwd=cwd, home=home),
+            "read: ~/Projects/demo-wt_bak/a.py",
+        )
+        self.assertEqual(
+            shorten_paths(f"read: {cwd}.git/HEAD", cwd=cwd, home=home),
+            "read: ~/Projects/demo-wt.git/HEAD",
+        )
+        self.assertEqual(
+            shorten_paths(f"read: {home}-other/file.txt", cwd=cwd, home=home),
+            f"read: {home}-other/file.txt",
+        )
+
+        # Embedded prefixes and URI schemes must remain untouched
+        self.assertEqual(shorten_paths(f"/other{cwd}/lib", cwd=cwd, home=home), f"/other{cwd}/lib")
+        self.assertEqual(shorten_paths(f"file://{home}/x", cwd=cwd, home=home), f"file://{home}/x")
+        self.assertEqual(
+            shorten_paths(f"https://example.com{cwd}/x", cwd=cwd, home=home),
+            f"https://example.com{cwd}/x",
+        )
+
+        # Common shell/flag/quote/colon delimiters shorten cleanly
+        self.assertEqual(shorten_paths(f"--dir={cwd}/src", cwd=cwd, home=home), "--dir=./src")
+        self.assertEqual(shorten_paths(f'"{cwd}/a.py"', cwd=cwd, home=home), '"./a.py"')
+        self.assertEqual(
+            shorten_paths(f"PYTHONPATH={cwd}/src:{home}/lib", cwd=cwd, home=home),
+            "PYTHONPATH=./src:~/lib",
+        )
+        self.assertEqual(shorten_paths(f"cd ({cwd})", cwd=cwd, home=home), "cd (.)")
+
+        # Regex metacharacters and spaces in paths are handled safely
+        weird_home = "/Users/a.b+c(1)[2]"
+        weird_cwd = f"{weird_home}/my repo [v1]+(test)"
+        self.assertEqual(
+            shorten_paths(f'pytest "{weird_cwd}/tests/t.py" "{weird_home}/cfg.toml"', cwd=weird_cwd, home=weird_home),
+            'pytest "./tests/t.py" "~/cfg.toml"',
+        )
+
+        # Disabling home shortening via home="" or HOME=""
+        self.assertEqual(shorten_paths(f"cat {home}/x.txt", cwd="", home=""), f"cat {home}/x.txt")
+        with patch.dict(os.environ, {"HOME": ""}, clear=False):
+            self.assertEqual(shorten_paths(f"cat {home}/x.txt", cwd=""), f"cat {home}/x.txt")
+
+        # Root and relative paths are safely ignored
+        self.assertEqual(shorten_paths("/usr/bin/env", cwd="/", home="/"), "/usr/bin/env")
+        self.assertEqual(shorten_paths("relative/path/file.py", cwd="relative/path", home="relative"), "relative/path/file.py")
+
+        # encode_osc7501 remains pure (no implicit path rewriting)
+        with patch.dict(os.environ, {"HOME": home}, clear=False):
+            pure_rec = _parse_osc7501_all(encode_osc7501("working", msg=f"read: {home}/secret.txt"))[0]
+            self.assertEqual(pure_rec["msg"], f"read: {home}/secret.txt")
+
+        # macOS /private/tmp alias (both directions)
+        if os.path.realpath("/tmp") == "/private/tmp":
+            self.assertEqual(
+                shorten_paths("shell: pytest /tmp/rw-alias-wt/tests/test_a.py", cwd="/private/tmp/rw-alias-wt", home=""),
+                "shell: pytest ./tests/test_a.py",
+            )
+            self.assertEqual(
+                shorten_paths("shell: pytest /private/tmp/rw-alias-wt/tests/test_a.py", cwd="/tmp/rw-alias-wt", home=""),
+                "shell: pytest ./tests/test_a.py",
+            )
+
+    def test_worker_stream_renderer_shortens_before_truncation_with_long_cwd(self):
+        long_home = "/Users/alice/" + ("workspace-" * 4) + "home"
+        long_cwd = long_home + "/" + ("nested-directory-" * 8) + "worktree"
+        self.assertGreater(len(long_cwd), 160)
+
+        buf = io.StringIO()
+        renderer = WorkerStreamRenderer(
+            title="gpt-5.4 · Phase 1",
+            app="codex",
+            role="implementer",
+            subkey="phase-1",
+            provider="codex",
+            model="gpt-5.4",
+            cwd=long_cwd,
+            home=long_home,
+            stream=buf,
+            osc_enabled=True,
+        )
+        # Banner cwd stays capped at 160, while path shortening rules use raw un-truncated cwd
+        self.assertLessEqual(len(renderer.cwd), 160)
+        renderer.start(msg=f"Starting in {long_cwd}/workspace")
+        tool_cmd = f"shell: pytest {long_cwd}/tests/test_tail_args.py -k test_shortening_preserves_tail"
+        renderer.handle_event({"kind": "tool", "text": tool_cmd})
+        renderer.handle_event({"kind": "status", "text": f"Checking {long_cwd}/src/module.py against {long_home}/ref.json"})
+        renderer.handle_event({"kind": "error", "text": f"Failed reading {long_cwd}/src/broken_file.py: exit 2"})
+        renderer.finish("failed", detail=f"Command failed in {long_cwd}/scripts/verify.py --strict")
+
+        out = buf.getvalue()
+        # PTY stdout stays un-shortened (with existing truncation bounds)
+        self.assertIn(f"▸ shell: pytest {long_cwd[:100]}", out)
+        self.assertNotIn("▸ shell: pytest ./tests/test_tail_args.py", out)
+
+        records = _parse_osc7501_all(out)
+        msgs = [r.get("msg", "") for r in records]
+        self.assertIn("Starting in ./workspace", msgs)
+        self.assertIn("shell: pytest ./tests/test_tail_args.py -k test_shortening_preserves_tail", msgs)
+        self.assertIn("Checking ./src/module.py against ~/ref.json", msgs)
+        self.assertIn("Failed reading ./src/broken_file.py: exit 2", msgs)
+        self.assertEqual(records[-1]["msg"], "Command failed in ./scripts/verify.py --strict")
+        for rec in records:
+            self.assertNotIn(long_cwd, rec.get("msg", ""))
+            self.assertLessEqual(len(rec.get("msg", "")), 140)
+
+    def test_format_worker_slug_and_worker_name_invariants(self):
+        cases = [
+            ("implementer", "phase-1", "phase-1"),
+            ("implementer", "phase-2-repair-1", "phase-2-r1"),
+            ("implementer", "round-2", "round-2"),
+            ("implementer", "fix-c1-2", "fix-c1-2"),
+            ("reviewer", "review-cycle-1-initial", "review-c1"),
+            ("reviewer", "review-c1", "review-c1"),
+            ("verifier", "verify-c1", "verify-c1"),
+            ("verifier", "verify-cycle-2", "verify-c2"),
+            ("judge", "judge-c1", "judge-c1"),
+            ("judge", "judge-c2-v2", "judge-c2-v2"),
+            ("judge", "judge-cycle-2-v3", "judge-c2-v3"),
+            ("judge", "judge-c2-v2-repair-1", "judge-c2-v2-r1"),
+            ("lander", "land-c1", "land-c1"),
+            ("lander", "land-cycle-1", "land-c1"),
+            ("scout", "scout-1-auth-flow", "scout-auth-flow"),
+            ("scout", "scout-auth-flow", "scout-auth-flow"),
+            ("scout", "scout-1-!!!", "scout"),
+            ("planner", "planner", "planner"),
+            ("planner", "prep-1", "planner"),
+            ("planner", "draft-plan", "planner"),
+            ("planner", "draft-spec", "planner"),
+            ("planner", "plan-draft", "planner"),
+            ("planner", "draft-plan-repair-2", "planner-r2"),
+            ("prototyper", "prototyper", "prototyper"),
+            ("prototyper", "prototyper-1", "prototyper"),
+            ("reporter", "reporter", "reporter"),
+            ("reporter", "final-report-abc123", "reporter"),
+            ("implementer", "Custom_Subkey!", "custom-subkey"),
+            ("implementer", "", "implementer"),
+            ("", "", "worker"),
+            ("!!!", "---", "worker"),
+        ]
+        for role, subkey, expected in cases:
+            with self.subTest(role=role, subkey=subkey):
+                slug = format_worker_slug(role, subkey)
+                self.assertEqual(slug, expected)
+                self.assertRegex(slug, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+        # _JUDGE_RE optional -v group must keep format_worker_title returning "Judge · C2" unchanged
+        self.assertEqual(
+            format_worker_title("judge", "judge-c2-v2", "gemini-4-neon", "high"),
+            "gemini-4-neon (high) · Judge · C2",
+        )
+        self.assertEqual(
+            format_worker_title("judge", "judge-cycle-2-v3", "gemini-4-neon", ""),
+            "gemini-4-neon · Judge · C2",
+        )
+
+        # Runner preview slicing keeps >140-char long-path commands up to 320 chars
+        long_path = "/Users/alice/" + ("deep-dir/" * 15) + "src/target_file.py"
+        self.assertGreater(len(long_path), 140)
+        agy_desc = _describe_tool("run_command", {"CommandLine": f"pytest {long_path} -k my_tail"})
+        self.assertIn("target_file.py -k my_tail", agy_desc)
+        agy_path_desc = _describe_tool("read_file", {"Path": long_path})
+        self.assertTrue(agy_path_desc.endswith("target_file.py"))
+        oc_desc = _describe_opencode_tool("bash", {"input": {"command": f"pytest {long_path} -k my_tail"}})
+        self.assertIn("target_file.py -k my_tail", oc_desc)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            from runweld.core.models import FactoryRef, ProjectRef, TaskRef
+
+            proj = ProjectRef(1, FactoryRef("work", root), "demo", root / "repo")
+            task_a = TaskRef(1, proj, "task-a", "task-a", root / "task-a", root / "wt-a")
+            task_b = TaskRef(2, proj, "task-b", "task-b", root / "task-b", root / "wt-b")
+
+            n1 = worker.worker_name(task_a, 1, role="implementer", subkey="phase-1")
+            n2 = worker.worker_name(task_a, 2, role="implementer", subkey="phase-1")
+            n_other_task = worker.worker_name(task_b, 1, role="implementer", subkey="phase-1")
+            self.assertTrue(n1.startswith("phase-1-a1-"), n1)
+            self.assertNotEqual(n1, n2)
+            self.assertNotEqual(n1, n_other_task)
+            self.assertRegex(n1, r"^[a-z0-9_-]{1,32}$")
+
+            # Long scout slug trims cleanly without trailing hyphen before -a<id>-<6hex>
+            long_scout = worker.worker_name(
+                task_a, 12, role="scout", subkey="scout-1-very-long-architecture-discovery-slug"
+            )
+            self.assertRegex(long_scout, r"^[a-z0-9_-]{1,32}$")
+            self.assertNotIn("--a12-", long_scout)
+            self.assertTrue(long_scout.startswith("scout-"), long_scout)
+
+            # Hyphen right at the trim boundary is stripped before appending suffix
+            boundary_name = worker.worker_name(
+                task_a, 1, role="scout", subkey="scout-1-abcdefghijklmno-extra"
+            )
+            self.assertRegex(boundary_name, r"^[a-z0-9_-]{1,32}$")
+            self.assertNotIn("--a1-", boundary_name)
+
+            # Huge attempt_id triggers w-<30hex> fallback while preserving <=32-char invariant
+            huge = worker.worker_name(task_a, 10**25, role="implementer", subkey="phase-1")
+            self.assertRegex(huge, r"^w-[a-f0-9]{30}$")
+            self.assertEqual(len(huge), 32)
+
 
 class OpencodeToolEnrichmentTests(unittest.TestCase):
     def test_describe_opencode_tool_extracts_inputs(self):
@@ -477,6 +703,12 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
             self.assertTrue(root_term["status"]["reported"])
 
             # Level 3 child worker terminal assertions
+            self.assertTrue(child_term["name"].startswith(f"phase-1-a{attempt['id']}-"), child_term["name"])
+            self.assertRegex(child_term["name"], r"^[a-z0-9_-]{1,32}$")
+            self.assertEqual(
+                child_term["name"],
+                worker.worker_name(self.task, attempt["id"], role="implementer", subkey="phase-1"),
+            )
             self.assertEqual(child_term["parent"], root_addr)
             self.assertNotIn("herdr.space", child_term["labels"])
             self.assertNotIn("herdr.tab", child_term["labels"])
@@ -823,6 +1055,59 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
         stop_file = task_terminal._task_terminal_dir(self.task) / "stop"
         if stop_file.is_file():
             self.assertNotIn(secret, stop_file.read_text(encoding="utf-8"))
+
+    def test_worker_end_to_end_shortens_osc7501_paths_while_keeping_events_lossless(self):
+        wt = str(self.task.worktree.resolve())
+        outside_home = str(self.root / "fake-home")
+        Path(outside_home).mkdir(parents=True, exist_ok=True)
+        long_cmd = f"pytest {wt}/tests/test_end_to_end_path_shortening.py --config={outside_home}/cfg.toml -k tail_arg"
+        fake_codex = self.root / f"fake-codex-paths-{time.time_ns()}"
+        fake_codex.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'type': 'thread.started', 'thread_id': 'thr-paths-1'}), flush=True)\n"
+            f"print(json.dumps({{'type': 'item.started', 'item': {{'id': 'c1', 'type': 'command_execution', 'command': {long_cmd!r}}}}}), flush=True)\n"
+            "print(json.dumps({'type': 'item.completed', 'item': {'id': 'c1', 'type': 'command_execution', 'exit_code': 0, 'aggregated_output': 'ok'}}), flush=True)\n"
+            "print(json.dumps({'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'ok'}}), flush=True)\n"
+            "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 10, 'output_tokens': 5}}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake_codex.chmod(0o755)
+        att = db.insert_attempt(
+            self.task.pk,
+            stage="build",
+            subkey="phase-2-repair-1",
+            role="implementer",
+            provider="codex",
+            model="gpt-5.4",
+            status="running",
+            owner_pid=os.getpid(),
+        )
+        req = RunRequest(
+            prompt="Run path test",
+            cwd=self.task.worktree,
+            model="gpt-5.4",
+            binary_override=str(fake_codex),
+            env={"HOME": outside_home},
+        )
+        res = asyncio.run(worker.run_worker(self.task, att, req, None))
+        self.assertTrue(res.ok, res)
+        wdir = worker.worker_result_path(self.task, att["id"]).parent
+        events_raw = (wdir / "events.jsonl").read_text(encoding="utf-8")
+        # events.jsonl stays completely lossless (raw full worktree & HOME paths preserved)
+        self.assertIn(long_cmd, events_raw)
+
+        ready = json.loads((wdir / "ready.json").read_text(encoding="utf-8"))
+        child_term = hc_get_terminal(self.hc_bin, ready["address"])
+        self.assertTrue(child_term["name"].startswith(f"phase-2-r1-a{att['id']}-"), child_term["name"])
+
+        child_out = (self.state_dir / "fake-hc" / f"{ready['address']}.out").read_text(encoding="utf-8")
+        osc_msgs = [rec.get("msg", "") for rec in _parse_osc7501_all(child_out)]
+        self.assertIn(
+            "shell: pytest ./tests/test_end_to_end_path_shortening.py --config=~/cfg.toml -k tail_arg",
+            osc_msgs,
+        )
 
 
 if __name__ == "__main__":
