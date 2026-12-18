@@ -853,6 +853,8 @@ async def _run_report_self_check(
 
     try:
         proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-B",
             bin_runweld,
             "finish",
             "report",

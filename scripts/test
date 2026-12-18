@@ -1,12 +1,131 @@
 #!/usr/bin/env python3
 """Run every shell test, or just one discovered path."""
+from __future__ import annotations
+
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import contextlib
+import glob
 from itertools import islice
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
+
+_PY3_NAME_RE = re.compile(r"^python3(?:\.(\d+))?$")
+_PY_VER_RE = re.compile(r"python@?3\.(\d+)|cpython-3\.(\d+)")
+
+
+def _python_minor(path_str: str) -> int:
+    m = _PY3_NAME_RE.match(os.path.basename(path_str))
+    if m and m.group(1):
+        return int(m.group(1))
+    m2 = _PY_VER_RE.search(path_str)
+    return int(m2.group(1) or m2.group(2)) if m2 else 0
+
+
+def _is_python311(candidate: str) -> bool:
+    if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+        return False
+    try:
+        proc = subprocess.run(
+            [candidate, "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _ensure_python311() -> None:
+    if sys.version_info >= (3, 11):
+        os.environ.pop("_RUNWELD_TEST_REEXEC", None)
+        return
+    if os.environ.get("_RUNWELD_TEST_REEXEC") == "1":
+        sys.exit("scripts/test: Python 3.11 or later is required")
+    explicit = os.environ.get("RUNWELD_PYTHON", "").strip()
+    if explicit:
+        cand = str(Path(explicit).expanduser())
+        if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+            cand = shutil.which(explicit) or ""
+        if not (cand and _is_python311(cand)):
+            sys.exit(f"scripts/test: RUNWELD_PYTHON={explicit!r} is not a runnable Python 3.11+ interpreter")
+        os.environ["_RUNWELD_TEST_REEXEC"] = "1"
+        os.execv(cand, [cand, "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
+
+    raw_candidates: list[str] = []
+    for raw_dir in (*os.environ.get("PATH", "").split(os.pathsep), "/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")):
+        if not raw_dir:
+            continue
+        d = Path(raw_dir)
+        if not d.is_dir():
+            continue
+        versioned: list[tuple[int, str]] = []
+        plain: list[str] = []
+        try:
+            entries = list(d.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            m = _PY3_NAME_RE.match(entry.name)
+            if not m:
+                continue
+            if m.group(1):
+                if int(m.group(1)) >= 11:
+                    versioned.append((int(m.group(1)), str(entry)))
+            else:
+                plain.append(str(entry))
+        versioned.sort(key=lambda item: (-item[0], item[1]))
+        raw_candidates.extend(p for _, p in versioned)
+        raw_candidates.extend(sorted(plain))
+    for pattern in (
+        "/opt/homebrew/opt/python@3.*/libexec/bin/python3",
+        "/opt/homebrew/opt/python@3.*/bin/python3.*",
+        "/usr/local/opt/python@3.*/libexec/bin/python3",
+        "/usr/local/opt/python@3.*/bin/python3.*",
+        str(Path.home() / ".local" / "share" / "uv" / "python" / "cpython-3.*" / "bin" / "python3*"),
+    ):
+        matches = [
+            p for p in glob.glob(pattern)
+            if _PY3_NAME_RE.match(os.path.basename(p)) and (_python_minor(p) == 0 or _python_minor(p) >= 11)
+        ]
+        matches.sort(key=lambda p: (-_python_minor(p), p))
+        raw_candidates.extend(matches)
+
+    seen = {os.path.realpath(sys.executable)}
+    for cand in raw_candidates:
+        if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+            continue
+        real = os.path.realpath(cand)
+        if real in seen:
+            continue
+        seen.add(real)
+        if _is_python311(cand):
+            os.environ["_RUNWELD_TEST_REEXEC"] = "1"
+            os.execv(cand, [cand, "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
+    sys.exit("scripts/test: Python 3.11 or later is required (set RUNWELD_PYTHON or install python@3.14)")
+
+
+@contextlib.contextmanager
+def _ensure_python3_on_path():
+    cur_py3 = shutil.which("python3")
+    if cur_py3 and _is_python311(cur_py3):
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix="runweld-py3-") as shim_dir:
+        os.symlink(sys.executable, Path(shim_dir) / "python3")
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{shim_dir}{os.pathsep}{old_path}" if old_path else shim_dir
+        try:
+            yield
+        finally:
+            os.environ["PATH"] = old_path
 
 
 def run(path):
@@ -33,28 +152,30 @@ def main():
     next_report = next(reporting, None)
     results = {}
     failed = False
-    pool = ThreadPoolExecutor(max_workers=workers)
-    try:
-        jobs = {pool.submit(run, path): path for path in islice(pending, workers)}
-        while jobs:
-            done, _ = wait(jobs, return_when=FIRST_COMPLETED)
-            for job in done:
-                results[jobs.pop(job)] = job.result()
-            for path in islice(pending, len(done)):
-                jobs[pool.submit(run, path)] = path
-            while next_report in results:
-                passed, output = results.pop(next_report)
-                print(f"{'ok  ' if passed else 'FAIL'}  {next_report}", flush=True)
-                if not passed:
-                    failed = True
-                    print(textwrap.indent(output.rstrip(), "      "), flush=True)
-                next_report = next(reporting, None)
-    except KeyboardInterrupt:
-        return 130
-    finally:
-        pool.shutdown(cancel_futures=True)
+    with _ensure_python3_on_path():
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
+            jobs = {pool.submit(run, path): path for path in islice(pending, workers)}
+            while jobs:
+                done, _ = wait(jobs, return_when=FIRST_COMPLETED)
+                for job in done:
+                    results[jobs.pop(job)] = job.result()
+                for path in islice(pending, len(done)):
+                    jobs[pool.submit(run, path)] = path
+                while next_report in results:
+                    passed, output = results.pop(next_report)
+                    print(f"{'ok  ' if passed else 'FAIL'}  {next_report}", flush=True)
+                    if not passed:
+                        failed = True
+                        print(textwrap.indent(output.rstrip(), "      "), flush=True)
+                    next_report = next(reporting, None)
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            pool.shutdown(cancel_futures=True)
     return int(failed)
 
 
 if __name__ == "__main__":
+    _ensure_python311()
     sys.exit(main())

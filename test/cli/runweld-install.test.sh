@@ -241,5 +241,71 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         run_cli(["daemon", "stop"], cwd=tmp, binary=installed, state_dir=sdir, env=upd_env, check=False)
 
+    # Python 3.11+ auto-discovery works when `python3` on PATH is < 3.11 while versioned `python3.14` exists
+    py_shim = tmp / "py-shim"
+    py_shim.mkdir()
+    fake_old_py3 = py_shim / "python3"
+    fake_old_py3.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    fake_old_py3.chmod(0o755)
+    (py_shim / "python3.14").symlink_to(sys.executable)
+    shim_env = clean_env({"PATH": f"{py_shim}:/usr/bin:/bin"}, state_dir=sdir)
+    shim_env.pop("RUNWELD_PYTHON", None)
+    # 1) install.sh `_find_python311` selects `python3.14` even when `python3` fails the >=3.11 check
+    found_py = subprocess.run(
+        ["bash", "-c", 'eval "$(sed \'$d\' "$1")"; _find_python311', "_", str(REPO_ROOT / "install.sh")],
+        env=shim_env,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+    assert Path(found_py).resolve() == Path(sys.executable).resolve(), found_py
+    # 2) install.sh rejects an invalid RUNWELD_PYTHON cleanly
+    bad_py = subprocess.run(
+        ["bash", str(REPO_ROOT / "install.sh")],
+        env=clean_env({"RUNWELD_PYTHON": str(fake_old_py3)}, state_dir=sdir),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert bad_py.returncode != 0 and "RUNWELD_PYTHON=" in bad_py.stderr, bad_py.stderr
+    # 3) On hosts where /usr/bin/python3 is < 3.11 (e.g. macOS 3.9), launcher and installer re-exec transparently
+    sys_py3 = Path("/usr/bin/python3")
+    if sys_py3.is_file():
+        probe_old = subprocess.run(
+            [str(sys_py3), "-c", "import sys; sys.exit(0 if sys.version_info < (3, 11) else 1)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if probe_old.returncode == 0:
+            reexec_ver = subprocess.run(
+                [str(sys_py3), str(installed), "--version"],
+                env=shim_env,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert reexec_ver.stdout.strip() == f"runweld {version}", reexec_ver.stdout
+            reexec_prefix = tmp / "reexec-prefix"
+            subprocess.run(
+                [str(sys_py3), str(REPO_ROOT / "scripts" / "install-runweld"), "--prefix", str(reexec_prefix)],
+                env=shim_env,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert (reexec_prefix / "bin" / "runweld").is_file()
+            bad_launcher = subprocess.run(
+                [str(sys_py3), str(installed), "--version"],
+                env=clean_env({"RUNWELD_PYTHON": str(fake_old_py3)}, state_dir=sdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert bad_launcher.returncode != 0 and "RUNWELD_PYTHON=" in bad_launcher.stderr, bad_launcher.stderr
+
 print("ok")
 PY

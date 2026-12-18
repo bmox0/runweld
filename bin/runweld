@@ -3,10 +3,134 @@
 
 from __future__ import annotations
 
+import glob
+import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
+
+_PY3_NAME_RE = re.compile(r"^python3(?:\.(\d+))?$")
+_PY_VER_RE = re.compile(r"python@?3\.(\d+)|cpython-3\.(\d+)")
+
+
+def _python_minor(path_str: str) -> int:
+    name = os.path.basename(path_str)
+    m = _PY3_NAME_RE.match(name)
+    if m and m.group(1):
+        return int(m.group(1))
+    m2 = _PY_VER_RE.search(path_str)
+    if m2:
+        return int(m2.group(1) or m2.group(2))
+    return 0
+
+
+def _is_python311(candidate: str) -> bool:
+    if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+        return False
+    try:
+        proc = subprocess.run(
+            [candidate, "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _scan_dir_pythons(directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return []
+    versioned: list[tuple[int, str]] = []
+    plain: list[str] = []
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        m = _PY3_NAME_RE.match(entry.name)
+        if not m:
+            continue
+        if m.group(1):
+            minor = int(m.group(1))
+            if minor >= 11:
+                versioned.append((minor, str(entry)))
+        else:
+            plain.append(str(entry))
+    versioned.sort(key=lambda item: (-item[0], item[1]))
+    return [p for _, p in versioned] + sorted(plain)
+
+
+def _find_python311() -> str | None:
+    explicit = os.environ.get("RUNWELD_PYTHON", "").strip()
+    if explicit:
+        cand = str(Path(explicit).expanduser())
+        if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+            cand = shutil.which(explicit) or ""
+        if cand and _is_python311(cand):
+            return cand
+        raise RuntimeError(f"RUNWELD_PYTHON={explicit!r} is not a runnable Python 3.11+ interpreter")
+
+    raw_candidates: list[str] = []
+    for raw_dir in os.environ.get("PATH", "").split(os.pathsep):
+        if raw_dir:
+            raw_candidates.extend(_scan_dir_pythons(Path(raw_dir)))
+
+    home = Path.home()
+    well_known_globs = (
+        "/opt/homebrew/opt/python@3.*/libexec/bin/python3",
+        "/opt/homebrew/opt/python@3.*/bin/python3.*",
+        "/usr/local/opt/python@3.*/libexec/bin/python3",
+        "/usr/local/opt/python@3.*/bin/python3.*",
+        str(home / ".local" / "share" / "uv" / "python" / "cpython-3.*" / "bin" / "python3*"),
+    )
+    for prefix_dir in (Path("/opt/homebrew/bin"), Path("/usr/local/bin"), home / ".local" / "bin"):
+        raw_candidates.extend(_scan_dir_pythons(prefix_dir))
+    for pattern in well_known_globs:
+        matches = [
+            p for p in glob.glob(pattern)
+            if _PY3_NAME_RE.match(os.path.basename(p)) and (_python_minor(p) == 0 or _python_minor(p) >= 11)
+        ]
+        matches.sort(key=lambda p: (-_python_minor(p), p))
+        raw_candidates.extend(matches)
+
+    current_real = os.path.realpath(sys.executable)
+    seen: set[str] = {current_real}
+    for cand in raw_candidates:
+        if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+            continue
+        real = os.path.realpath(cand)
+        if real in seen:
+            continue
+        seen.add(real)
+        if _is_python311(cand):
+            return cand
+    return None
+
+
+def _ensure_python311() -> None:
+    if sys.version_info >= (3, 11):
+        os.environ.pop("_RUNWELD_REEXEC", None)
+        return
+    if os.environ.get("_RUNWELD_REEXEC") == "1":
+        raise RuntimeError(
+            f"Runweld requires Python 3.11 or later (running {sys.version_info.major}.{sys.version_info.minor})"
+        )
+    target = _find_python311()
+    if not target:
+        cur = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        raise RuntimeError(
+            f"Runweld requires Python 3.11 or later (current `python3` is {cur}); "
+            "install Python 3.11+ (e.g. `brew install python@3.14`) or set RUNWELD_PYTHON"
+        )
+    os.environ["_RUNWELD_REEXEC"] = "1"
+    os.execv(target, [target, "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
 
 
 def _resolve_src() -> Path:
@@ -28,6 +152,7 @@ def _resolve_src() -> Path:
 
 def _main() -> int:
     try:
+        _ensure_python311()
         src = _resolve_src()
     except RuntimeError as exc:
         print(f"runweld: {exc}", file=sys.stderr)

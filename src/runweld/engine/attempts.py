@@ -9,6 +9,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any, Callable
 
 from runweld.core.io import read_task_text, sha256_text
@@ -120,6 +121,8 @@ class AttemptMixin:
     ) -> tuple[int, str, str]:
         env = clean_subprocess_env(env_extra)
         proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-B",
             self._bin_runweld(),
             *args,
             cwd=str(cwd),

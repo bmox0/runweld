@@ -240,7 +240,16 @@ def pending_notifications() -> list[dict[str, Any]]:
 
 def _runtime_env() -> dict[str, str]:
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    paths = (str(home / ".local/bin"), str(home / ".cargo/bin"), "/opt/homebrew/bin", "/usr/local/bin", os.defpath)
+    py_dir = str(Path(sys.executable).parent)
+    raw_paths = (
+        str(home / ".local/bin"),
+        str(home / ".cargo/bin"),
+        py_dir,
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        os.defpath,
+    )
+    paths = list(dict.fromkeys(p for p in raw_paths if p))
     return {"HOME": str(home), "PATH": os.pathsep.join(paths), "RUNWELD_STATE_DIR": str(state_dir())}
 
 
