@@ -6,6 +6,7 @@ import asyncio
 from typing import Any, Awaitable
 
 from runweld.core.io import atomic_write_text
+from runweld.core.machine import active_round_number
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor
 from runweld.core.structured import (
@@ -437,4 +438,18 @@ class ReviewStageMixin:
         if pq and not pq.get("answer"):
             return "waiting_human"
 
+        from runweld.engine.task_terminal import append_task_timeline
+
+        rn = active_round_number(st)
+        step_label = f"Round {rn} (judge)" if rn is not None else "judge"
+        handoff_ev: dict[str, Any] = {
+            "kind": "stage.changed",
+            "stage": "judge",
+            "display_stage": f"round-{rn}" if rn is not None else "judge",
+            "step": step_label,
+            "msg": f"Stage: {step_label}",
+        }
+        if rn is not None:
+            handoff_ev["round"] = rn
+        append_task_timeline(task_ref, handoff_ev)
         return await self._drive_judge_step(task_ref, st, cancel)

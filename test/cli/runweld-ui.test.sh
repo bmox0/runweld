@@ -123,7 +123,12 @@ with tempfile.TemporaryDirectory() as td:
         build_tpl = tpl_head.split("<!-- STAGE 4: Build", 1)[1].split("<!-- STAGE 5: Review", 1)[0]
         review_tpl = tpl_head.split("<!-- STAGE 5: Review", 1)[1].split("<!-- STAGE 6: Judge", 1)[0]
         judge_tpl = tpl_head.split("<!-- STAGE 6: Judge", 1)[1].split("<!-- STAGE 7: Human Gate", 1)[0]
+        round_tpl = tpl_head.split("<!-- STAGE 6b: Dynamic Round N -->", 1)[1].split("<!-- STAGE 7: Human Gate", 1)[0]
         hgate_tpl = tpl_head.split("<!-- STAGE 7: Human Gate", 1)[1].split("<!-- STAGE 8: Finish", 1)[0]
+        assert ".dag-box.is-round-focus" in html_text and ".dag-dimmed" in html_text and ".dag-round-current" in html_text
+        assert "is-round-focus" in round_tpl and "dag-dimmed" in round_tpl and "dag-round-current" in round_tpl
+        assert "round-substeps" in round_tpl and "viewedRoundAttempts" in round_tpl
+        assert "Open Round {{ r.n }} →" in judge_tpl
         assert 'renderInlineMarkdown(dc.text)' in plan_tpl and "{{ dc.text }}" not in plan_tpl
         assert 'renderInlineMarkdown(p.description || p.report?.became' in plan_tpl
         assert 'renderMarkdown(p.description)' in build_tpl and 'renderInlineMarkdown(d.question)' in build_tpl
@@ -1225,9 +1230,11 @@ const idxRedesign = workProj.tasks.push(redesignFixture) - 1;
 try {
   await ui.pollState();
   ui.selectTask('work/project', 'feat-redesign-vm');
-  regression('Phase 3 [ui#stage-workspace-and-evidence] 8-stage stepper, 9-role stage-aware Executors, live workers, and scalable gallery + Prev/Next lightbox', () => {
-    assert.deepEqual(Array.from(ui.taskStages.value, s => s.id),
-      ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'human-gate', 'finish']);
+  regression('Phase 3 [ui#stage-workspace-and-evidence] dynamic Round N stepper, 9-role stage-aware Executors, live workers, and scalable gallery + Prev/Next lightbox', () => {
+    const stageIds = Array.from(ui.taskStages.value, s => s.id);
+    assert.deepEqual(stageIds,
+      ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'round-1', 'human-gate', 'finish']);
+    assert.equal(stageIds.includes('rounds'), false, 'no generic rounds tab');
 
     // Human Gate omits Executors & shows Sign-off/Merge + Limitations + Observations
     assert.equal(ui.viewedStage.value, 'human-gate');
@@ -1364,6 +1371,286 @@ try {
 } finally {
   ui.selectTask('');
   workProj.tasks.splice(idxRedesign, 1);
+  await ui.pollState();
+}
+
+// Dynamic inline Round N stepper, round-scoped isolation, DAG navigation, and ?stage=round-N URL/poll safety
+const roundFixture = {
+  ...build,
+  id: 'feat-round-vm',
+  uid: 'work/project:feat-round-vm',
+  status: 'active',
+  stage: 'build',
+  is_running: true,
+  needs_human: false,
+  history: [],
+  stage_history: {},
+  human_gate: {},
+  rounds_count: 1,
+  plan: {
+    title: 'Dynamic Round N VM Task',
+    approved: true,
+    phases: [
+      { n: 1, title: 'Foundation', status: 'done', depends_on: [], report: { became: 'Built base', commits: [sha] } },
+      { n: 2, title: 'Integration', status: 'done', depends_on: [1], report: { became: 'Wired UI', commits: [sha] } },
+    ],
+    done_cases: [
+      { n: 1, text: 'Initial build passes' },
+      { n: 2, text: 'Follow-up rework passes' },
+    ],
+  },
+  checks: { phase: ['scripts/check'], full: ['scripts/test'], required: ['scripts/check', 'scripts/test'] },
+  notes: [
+    { n: 1, author: 'judge', cause: 'logic', status: 'resolved', round: 1, text: 'Fix edge case in `parser.py`' },
+    { n: 2, author: 'Oleg', cause: 'feel-ui', status: 'open', round: 2, text: 'Tighten mobile padding' },
+  ],
+  rounds: [
+    { n: 1, kind: 'judge', status: 'in progress', notes: [1], report: null },
+  ],
+  review: {
+    check_commands: ['scripts/check', 'scripts/test'],
+    cycles_count: 1,
+    cycles: [
+      {
+        id: 1,
+        round: null,
+        head: sha,
+        findings: [{ id: 'F1', kind: 'defect', status: 'fixed', where: 'parser.py:12', text: 'Null deref' }],
+        fixes: [{ n: 1, items: [{ id: 'F1' }], report: { became: 'Fixed F1', commits: [sha] } }],
+        checks: [
+          { cmd: 'scripts/check', head: sha, exit_code: 0, outcome: 'passed' },
+          { cmd: 'scripts/test', head: sha, exit_code: 0, outcome: 'passed' },
+        ],
+        results: [
+          { case: 1, outcome: 'passed', detail: 'Cycle 1 capture', capture_id: 'review:c1-case-1.png' },
+        ],
+      },
+    ],
+  },
+  judge: {
+    verdicts_count: 1,
+    verdicts: [
+      {
+        cycle: 1,
+        kind: 'rework',
+        report: 'Needs parser fix before landing.',
+        changes: [{ behavior: 'Base parser added', plan_ref: 'P1' }],
+      },
+    ],
+    latest_verdict: {
+      cycle: 1,
+      kind: 'rework',
+      report: 'Needs parser fix before landing.',
+      changes: [{ behavior: 'Base parser added', plan_ref: 'P1' }],
+    },
+    pending_question: null,
+    land: {},
+  },
+  attempts: [
+    { id: 101, stage: 'build', subkey: 'phase-1', role: 'implementer', provider: 'codex', model: 'gpt-5.4', status: 'done', duration_seconds: 18 },
+    { id: 102, stage: 'review', subkey: 'review-c1', role: 'reviewer', provider: 'codex', model: 'gpt-5.4', status: 'done', duration_seconds: 22 },
+    { id: 103, stage: 'judge', subkey: 'judge-c1', role: 'judge', provider: 'codex', model: 'gpt-5.4', status: 'done', duration_seconds: 15 },
+    { id: 201, stage: 'build', subkey: 'round-1', role: 'implementer', provider: 'codex', model: 'gpt-5.4', status: 'running', started_at: '2026-12-18T10:00:00Z' },
+  ],
+  live_workers: [
+    { attempt_id: 201, stage: 'build', subkey: 'round-1', role: 'implementer', provider: 'codex', model: 'gpt-5.4', effort: 'high', started_at: '2026-12-18T10:00:00Z', terminal: 'rw-r1-impl', msg: 'Implementing Round 1' },
+  ],
+  roles: redesignFixture.roles,
+  executors: redesignFixture.executors,
+  totals: { agent_seconds: 125, runs_count: 4, input_tokens: 12000, output_tokens: 3400, cached_tokens: 4000 },
+  evidence: {
+    ...build.evidence,
+    review: [
+      { id: 'review:c1-case-1.png', name: 'c1-case-1.png', path: 'artifacts/c1-case-1.png', type: 'image', available: true },
+      { id: 'review:c2-case-2.png', name: 'c2-case-2.png', path: 'artifacts/c2-case-2.png', type: 'image', available: true },
+    ],
+    rounds: [
+      { id: 'rounds:briefs/round-1.md', name: 'round-1.md', path: 'briefs/round-1.md', type: 'markdown', available: true },
+    ],
+  },
+};
+const idxRoundVm = workProj.tasks.push(roundFixture) - 1;
+try {
+  await ui.pollState();
+  ui.selectTask('work/project', 'feat-round-vm');
+  regression('Item #12 [ui#stage-workspace-and-evidence] dynamic Round N stepper, active states, isolation, and Executors', () => {
+    // 0 rounds vs 1 round vs 2 rounds
+    assert.deepEqual(Array.from(ui.stagesForTask({ ...roundFixture, rounds: [] }), s => s.id),
+      ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'human-gate', 'finish']);
+    assert.deepEqual(Array.from(ui.taskStages.value, s => s.id),
+      ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'round-1', 'human-gate', 'finish']);
+    assert.equal(ui.normalizeStageId('rounds'), 'judge');
+    assert.equal(ui.normalizeStageId('round-1'), 'round-1');
+
+    // Active Round 1 in build: defaults to round-1, Build/Review/Judge marked done, Round 1 current
+    assert.equal(ui.activeRoundNumber(roundFixture), 1);
+    assert.equal(ui.activeDisplayStage(roundFixture), 'round-1');
+    assert.equal(ui.viewedStage.value, 'round-1');
+    assert.equal(ui.stageState(roundFixture, 'build'), 'done');
+    assert.equal(ui.stageState(roundFixture, 'review'), 'done');
+    assert.equal(ui.stageState(roundFixture, 'judge'), 'done');
+    assert.equal(ui.stageState(roundFixture, 'round-1'), 'current');
+    assert.equal(ui.stageState(roundFixture, 'human-gate'), 'upcoming');
+    assert.equal(ui.roundStepChip(roundFixture, ui.taskStages.value.find(s => s.id === 'round-1')), 'build');
+
+    // Worker isolation: round-1 live worker is on Round 1, NOT Build
+    assert.equal(ui.buildLiveWorkers.value.length, 0);
+    assert.equal(ui.viewedRoundLiveWorkers.value.length, 1);
+    assert.equal(ui.viewedRoundLiveWorkers.value[0].subkey, 'round-1');
+    assert.equal(ui.viewedRoundIsRunning.value, true);
+    assert.equal(ui.viewedRoundTriggerVerdict.value?.kind, 'rework');
+    assert.equal(ui.viewedRoundNotes.value.length, 1);
+
+    // Right-rail Executors on Round 1 highlight exact 4 roles (implementer, reviewer, verifier, judge) out of 9 named roles
+    assert.equal(ui.showExecutorsInRightRail.value, true);
+    assert.equal(ui.stageExecutorRows.value.length, 9);
+    assert.equal(ui.stageExecutorRows.value.some(r => r.role === 'default'), false);
+    assert.deepEqual(
+      Array.from(ui.stageExecutorRows.value.filter(r => r.active), r => r.role),
+      ['implementer', 'reviewer', 'verifier', 'judge'],
+    );
+    assert.equal(ui.runStats.value.thirdLabel, 'Round Scope');
+    assert.equal(typeof ui.runStats.value.agentTime, 'string');
+
+    // Advance Round 1 into Review (Cycle 2, round: 1)
+    roundFixture.rounds[0].status = 'done';
+    roundFixture.rounds[0].report = { became: 'Fixed parser edge case.', commits: [sha] };
+    roundFixture.stage = 'review';
+    roundFixture.review.cycles_count = 2;
+    roundFixture.review.cycles.push({
+      id: 2,
+      round: 1,
+      head: sha,
+      findings: [{ id: 'F2', kind: 'defect', status: 'fixed', where: 'parser.py:42', text: 'Missing guard' }],
+      fixes: [{ n: 1, items: [{ id: 'F2' }], report: { became: 'Guarded F2', commits: [sha] } }],
+      checks: [
+        { cmd: 'scripts/check', head: sha, exit_code: 0, outcome: 'passed' },
+        { cmd: 'scripts/test', head: sha, exit_code: 0, outcome: 'passed' },
+      ],
+      results: [
+        { case: 1, outcome: 'passed', detail: 'Re-verified case 1' },
+        { case: 2, outcome: 'passed', detail: 'Cycle 2 rework shot', capture_id: 'review:c2-case-2.png' },
+      ],
+    });
+    roundFixture.attempts[3].status = 'done';
+    roundFixture.attempts[3].duration_seconds = 35;
+    roundFixture.attempts.push(
+      { id: 202, stage: 'review', subkey: 'review-c2', role: 'reviewer', provider: 'codex', model: 'gpt-5.4', status: 'running', started_at: '2026-12-18T10:02:00Z' },
+      { id: 203, stage: 'review', subkey: 'fix-c2-1', role: 'implementer', provider: 'codex', model: 'gpt-5.4', status: 'done', duration_seconds: 12 },
+      { id: 204, stage: 'review', subkey: 'verify-c2', role: 'verifier', provider: 'codex', model: 'gpt-5.4', status: 'done', duration_seconds: 19 },
+    );
+    roundFixture.live_workers = [
+      { attempt_id: 202, stage: 'review', subkey: 'review-c2', role: 'reviewer', provider: 'codex', model: 'gpt-5.4', effort: 'high', started_at: '2026-12-18T10:02:00Z', terminal: 'rw-r1-rev', msg: 'Reviewing Cycle 2' },
+    ];
+    assert.equal(ui.activeDisplayStage(roundFixture), 'round-1');
+    assert.equal(ui.roundStepChip(roundFixture, ui.taskStages.value.find(s => s.id === 'round-1')), 'review');
+    assert.equal(ui.reviewIsRunning.value, false, 'Cycle 2 review belongs to Round 1, not initial Review');
+    assert.equal(ui.reviewLiveWorkers.value.length, 0);
+    assert.equal(ui.viewedRoundLiveWorkers.value.length, 1);
+    assert.equal(ui.viewedRoundCycle.value?.id, 2);
+    assert.equal(ui.runStats.value.thirdValue, 'R1 · C2');
+
+    // Screenshot isolation: Review (Cycle 1) shows c1-case-1.png only; Round 1 (Cycle 2) shows c2-case-2.png only
+    ui.onStageClick('review');
+    assert.equal(ui.reviewCycle.value?.id, 1, 'initial Review defaults to Cycle 1 when rounds exist');
+    assert.deepEqual(Array.from(ui.reviewScreenshots.value, s => s.id), ['review:c1-case-1.png']);
+    ui.onStageClick('round-1');
+    assert.deepEqual(Array.from(ui.viewedRoundScreenshots.value, s => s.id), ['review:c2-case-2.png']);
+
+    // Advance Round 1 into Judge (Cycle 2 verdict + pending question, then pass + Lander)
+    roundFixture.stage = 'judge';
+    roundFixture.needs_human = true;
+    roundFixture.judge.pending_question = { text: 'Confirm fallback behavior?', answer: '' };
+    roundFixture.attempts[4].status = 'done';
+    roundFixture.attempts[4].duration_seconds = 14;
+    roundFixture.attempts.push(
+      { id: 205, stage: 'judge', subkey: 'judge-c2', role: 'judge', provider: 'codex', model: 'gpt-5.4', status: 'done', duration_seconds: 21 },
+      { id: 206, stage: 'judge', subkey: 'land-c2', role: 'lander', provider: 'codex', model: 'gpt-5.4', status: 'done', duration_seconds: 9 },
+    );
+    roundFixture.live_workers = [];
+    assert.equal(ui.activeDisplayStage(roundFixture), 'round-1');
+    assert.equal(ui.stageState(roundFixture, 'round-1'), 'human');
+    assert.equal(ui.judgeIsRunning.value, false);
+    assert.equal(ui.viewedRoundPendingQuestion.value?.text, 'Confirm fallback behavior?');
+
+    roundFixture.needs_human = false;
+    roundFixture.judge.pending_question = null;
+    const c2Verdict = {
+      cycle: 2,
+      kind: 'pass',
+      report: 'All checks and rework verified.',
+      changes: [
+        { behavior: 'Base parser added', plan_ref: 'P1' },
+        { behavior: 'Parser edge case fixed', plan_ref: 'P2' },
+      ],
+    };
+    roundFixture.judge.verdicts.push(c2Verdict);
+    roundFixture.judge.latest_verdict = c2Verdict;
+    roundFixture.judge.land = { verified: { head: sha, actual_tree_id: 'tree987654321' } };
+    assert.equal(ui.initialJudgeVerdict.value?.cycle, 1, 'Stage 6 Judge stays scoped to initial Cycle 1 verdict');
+    assert.equal(ui.viewedRoundLatestVerdict.value?.cycle, 2, 'Round 1 shows Cycle 2 verdict');
+    assert.equal(ui.latestVerdict.value?.cycle, 2, 'Human Gate global latestVerdict stays Cycle 2');
+    assert.equal(ui.viewedRoundLandInfo.value?.status, 'done');
+    assert.deepEqual(
+      Array.from(ui.viewedRoundSubsteps.value, s => s.id),
+      ['implementer', 'checks', 'reviewer', 'fix', 'verifier', 'judge', 'lander'],
+    );
+    assert.equal(ui.viewedRoundAttempts.value.length, 6);
+    assert.equal(ui.attemptDurationLabel(ui.viewedRoundAttempts.value[0]), '35s');
+
+    // Multi-round: add Round 2 active in build -> Round 1 done, Round 2 current
+    roundFixture.rounds.push({ n: 2, kind: 'human', status: 'in progress', notes: [2], report: null });
+    roundFixture.rounds_count = 2;
+    roundFixture.stage = 'build';
+    assert.deepEqual(Array.from(ui.taskStages.value, s => s.id),
+      ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'round-1', 'round-2', 'human-gate', 'finish']);
+    assert.equal(ui.activeDisplayStage(roundFixture), 'round-2');
+    assert.equal(ui.stageState(roundFixture, 'round-1'), 'done');
+    assert.equal(ui.stageState(roundFixture, 'round-2'), 'current');
+
+    // DAG click from round-1 to Phase 1 switches to build & selects Phase 1; clicking Round 2 node jumps to round-2
+    ui.onStageClick('round-1');
+    const r2Node = ui.compactDag.value.nodes.find(n => n.kind === 'round' && n.n === 2);
+    assert.ok(r2Node && r2Node.status === 'in progress', 'active round node gets in-progress DAG status');
+    ui.onDagNodeClick(r2Node);
+    assert.equal(ui.viewedStage.value, 'round-2');
+    const p1Node = ui.compactDag.value.nodes.find(n => n.kind === 'phase' && n.n === 1);
+    ui.onDagNodeClick(p1Node);
+    assert.equal(ui.viewedStage.value, 'build');
+    assert.equal(ui.selectedPhase.value, 1);
+
+    // Finish Round 2 -> Human Gate: all rounds done
+    roundFixture.rounds[1].status = 'done';
+    roundFixture.stage = 'human-gate';
+    roundFixture.needs_human = true;
+    assert.equal(ui.activeDisplayStage(roundFixture), 'human-gate');
+    assert.equal(ui.stageState(roundFixture, 'round-1'), 'done');
+    assert.equal(ui.stageState(roundFixture, 'round-2'), 'done');
+    assert.equal(ui.stageState(roundFixture, 'human-gate'), 'human');
+  });
+
+  // URL ?stage=round-1 deep-link + poll preservation
+  const deepRun = dashboard('?project=work%2Fproject&task=feat-round-vm&stage=round-1');
+  await deepRun.flush();
+  await deepRun.ui.pollState();
+  const deepInitialStage = deepRun.ui.viewedStage.value;
+  const deepInitialRound = deepRun.ui.selectedRound.value;
+  roundFixture.stage = 'finish';
+  roundFixture.status = 'completed';
+  await deepRun.ui.pollState(true);
+  regression('Item #12 [ui#stage-workspace-and-evidence] ?stage=round-1 deep-link and poll preservation', () => {
+    assert.equal(deepInitialStage, 'round-1');
+    assert.equal(deepInitialRound, 1);
+    assert.equal(deepRun.ui.viewedStage.value, 'round-1', 'polling must never clobber a valid selected round-N');
+    deepRun.ui.onStageClick('round-2');
+    assert.equal(deepRun.location.searchParams.get('stage'), 'round-2');
+    deepRun.ui.selectTask('');
+    assert.equal(deepRun.location.searchParams.has('stage'), false);
+    assert.deepEqual(deepRun.mutatingRequests, []);
+  });
+} finally {
+  ui.selectTask('');
+  workProj.tasks.splice(idxRoundVm, 1);
   await ui.pollState();
 }
 

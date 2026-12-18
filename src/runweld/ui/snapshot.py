@@ -20,6 +20,11 @@ from runweld.core.io import (
     sha256_json,
     sha256_text,
 )
+from runweld.core.machine import (
+    active_round_number,
+    display_stage_for_state,
+    display_stages_for_state,
+)
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
 from runweld.engine.next_router import _route_task
@@ -782,6 +787,9 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "is_blocked": bool(display["is_blocked"]),
         "herdr_terminal": (live_proc.get("herdr_terminal") or None) if isinstance(live_proc, dict) else None,
         "stage": st.get("stage", "clarify"),
+        "display_stage": display_stage_for_state(st),
+        "active_round": active_round_number(st),
+        "display_stages": display_stages_for_state(st),
         "workspace": st.get("workspace", "worktree"),
         "created_at": st.get("created_at"),
         "branch": st.get("branch", ""),

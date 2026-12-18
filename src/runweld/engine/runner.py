@@ -7,6 +7,11 @@ from datetime import datetime, timezone
 import os
 from typing import Any, Callable
 
+from runweld.core.machine import (
+    active_round_number,
+    display_stage_for_state,
+    display_stage_label,
+)
 from runweld.core.models import TaskRef
 from runweld.core.structured import extract_json_object
 from runweld.engine.attempts import (
@@ -270,7 +275,17 @@ class TaskOrchestrator(
         self._cancels[uid] = cancel
         self._last_errors.pop(uid, None)
         self._emit("run.started", {"task_uid": uid, "task_id": task_ref.task_id})
-        append_task_timeline(task_ref, {"kind": "run.started", "stage": st0["stage"], "msg": f"Starting {st0['stage']}"})
+        rn0 = active_round_number(st0)
+        disp0 = display_stage_for_state(st0)
+        start_ev: dict[str, Any] = {
+            "kind": "run.started",
+            "stage": st0["stage"],
+            "display_stage": disp0,
+            "msg": f"Starting {display_stage_label(disp0)}",
+        }
+        if rn0 is not None:
+            start_ev["round"] = rn0
+        append_task_timeline(task_ref, start_ev)
         outcome = "waiting_human"
         error = ""
         last_turn: dict[str, Any] | None = None
@@ -299,7 +314,27 @@ class TaskOrchestrator(
                 write_run_status(task_ref, {
                     "outcome": "running", "step": label, "prior_attempt_id": last_attempt_id, **identity,
                 }, state=st)
-                append_task_timeline(task_ref, {"kind": "stage.changed", "stage": st["stage"], "step": label, "msg": f"Stage: {label}"})
+                rn = active_round_number(st)
+                disp = display_stage_for_state(st)
+                if rn is not None:
+                    tl_step = f"Round {rn} ({label})"
+                    step_ev: dict[str, Any] = {
+                        "kind": "stage.changed",
+                        "stage": st["stage"],
+                        "display_stage": disp,
+                        "round": rn,
+                        "step": tl_step,
+                        "msg": f"Stage: {tl_step}",
+                    }
+                else:
+                    step_ev = {
+                        "kind": "stage.changed",
+                        "stage": st["stage"],
+                        "display_stage": disp,
+                        "step": label,
+                        "msg": f"Stage: {label}",
+                    }
+                append_task_timeline(task_ref, step_ev)
 
         def pending_assignment() -> bool:
             stages = ("review", "judge") if stage == "review" else (stage,)
@@ -551,13 +586,17 @@ class TaskOrchestrator(
             }
             final_state, final_kind = state_map.get(outcome, ("idle", ""))
             final_msg = str(result.get("error") or result.get("reason") or outcome)
+            rn_fin = active_round_number(final_st)
             timeline_event: dict[str, Any] = {
                 "kind": "run.finished",
                 "outcome": outcome,
                 "stage": final_st["stage"],
+                "display_stage": display_stage_for_state(final_st),
                 "state": final_state,
                 "msg": final_msg,
             }
+            if rn_fin is not None:
+                timeline_event["round"] = rn_fin
             if outcome == "failed" and failure.get("workers_started") is not None:
                 timeline_event["workers_started"] = failure["workers_started"]
             append_task_timeline(task_ref, timeline_event)

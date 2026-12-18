@@ -332,8 +332,16 @@ async def run_worker(
                         return RunResult(ok=False, stopped=True, error="Stopped")
                     parent_addr: str | None = None
                     try:
+                        from runweld.core.machine import attempt_round_number
                         from runweld.engine.task_terminal import ensure_task_terminal
+                        from runweld.state.store import load_state
 
+                        try:
+                            task_st = load_state(task_ref)
+                        except (RunweldError, OSError, KeyError, ValueError):
+                            task_st = None
+                        rn = attempt_round_number(attempt, state=task_st)
+                        term_stage = f"Round {rn}" if rn is not None else str(attempt.get("stage") or "")
                         parent_addr = await asyncio.to_thread(
                             ensure_task_terminal,
                             task_ref,
@@ -341,7 +349,7 @@ async def run_worker(
                             core_id=status["core_id"],
                             machine=status.get("core") or "",
                             cwd=req.cwd,
-                            stage=str(attempt.get("stage") or ""),
+                            stage=term_stage,
                             msg=f"Starting {attempt.get('subkey') or attempt.get('role') or 'worker'}",
                             start_timeout=min(4.0, _START_SECONDS),
                         )

@@ -1546,6 +1546,67 @@
       background-image: radial-gradient(color-mix(in oklch, var(--c) 9%, transparent) 1px, transparent 1px);
       background-size: 16px 16px;
     }
+    .dag-box.is-round-focus .dag-node.dag-dimmed {
+      opacity: .42;
+      filter: saturate(.35);
+    }
+    .dag-box.is-round-focus .dag-node.dag-dimmed:hover {
+      opacity: .84;
+      filter: saturate(.78);
+    }
+    .dag-box.is-round-focus .dag-node.dag-round-current {
+      opacity: 1;
+      filter: none;
+      border-width: 2px;
+      border-color: var(--bl);
+      background: color-mix(in srgb, var(--bl) 15%, var(--b1));
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--bl) 20%, transparent);
+    }
+    .dag-box.is-round-focus .dag-node.dag-round-current[data-status="done"] {
+      border-color: var(--ok);
+      background: color-mix(in srgb, var(--ok) 14%, var(--b1));
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+    }
+    .round-substeps {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--line);
+    }
+    .round-substep {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 9px; border-radius: 999px;
+      border: 1px solid var(--line); background: var(--b2);
+      font-size: 11.5px; font-weight: 550; color: var(--muted);
+    }
+    .round-substep.done {
+      color: var(--c);
+      border-color: color-mix(in oklch, var(--ok) 34%, var(--line));
+      background: color-mix(in oklch, var(--ok) 8%, var(--b2));
+    }
+    .round-substep.active {
+      color: var(--bl); font-weight: 650;
+      border-color: color-mix(in oklch, var(--bl) 44%, var(--line));
+      background: color-mix(in oklch, var(--bl) 12%, var(--b2));
+    }
+    .round-substep.failed {
+      color: var(--del); font-weight: 650;
+      border-color: color-mix(in oklch, var(--del) 42%, var(--line));
+      background: color-mix(in oklch, var(--del) 10%, var(--b2));
+    }
+    .round-substep.waiting {
+      color: var(--ac); font-weight: 650;
+      border-color: color-mix(in oklch, var(--ac) 42%, var(--line));
+      background: color-mix(in oklch, var(--ac) 10%, var(--b2));
+    }
+    .round-substep-arrow { color: var(--faint); font-size: 11px; user-select: none; }
+    .attempt-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 8px 11px; border-radius: 9px;
+      background: var(--b2); border: 1px solid var(--line); font-size: 12px;
+    }
+    .attempt-row.running {
+      background: var(--b1);
+      border-color: color-mix(in oklch, var(--bl) 38%, var(--line));
+    }
     .phase-list { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
     .phase-row {
       width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -2948,7 +3009,7 @@
                   <div class="waiting-card-top">
                     <div>
                       <div class="waiting-card-name">{{ m.plan?.title || m.id }}</div>
-                      <div class="waiting-card-meta"><span>{{ m.project_key }}</span> · <span>{{ stageLabel(m.stage) }}</span></div>
+                      <div class="waiting-card-meta"><span>{{ m.project_key }}</span> · <span>{{ stageLabel(activeDisplayStage(m)) }}</span></div>
                     </div>
                     <span class="tag tag-ac">Open →</span>
                   </div>
@@ -3156,7 +3217,7 @@
                           <div class="waiting-card-meta">
                             <span>{{ projectOf(t)?.name || t.project_slug }}</span>
                             <span class="factory-badge">{{ t.factory }}</span>
-                            <span class="truncate">· {{ t.human_prompt || t.state_reason || stageLabel(t.stage) }}</span>
+                            <span class="truncate">· {{ t.human_prompt || t.state_reason || stageLabel(activeDisplayStage(t)) }}</span>
                           </div>
                         </div>
                       </div>
@@ -3198,7 +3259,7 @@
                           </div>
                         </div>
                       </div>
-                      <span class="tag tag-del">{{ stageLabel(t.stage) }}</span>
+                      <span class="tag tag-del">{{ stageLabel(activeDisplayStage(t)) }}</span>
                     </div>
                     <div class="waiting-card-cmd">
                       <code class="truncate">{{ taskBlockedCommand(t) }}</code>
@@ -3439,7 +3500,7 @@
                         <div class="waiting-card-name truncate">{{ t.plan?.title || t.id }}</div>
                         <div class="waiting-card-meta">
                           <span class="mono">{{ t.id }}</span>
-                          <span>· {{ t.human_prompt || t.state_reason || t.goal || stageLabel(t.stage) }}</span>
+                          <span>· {{ t.human_prompt || t.state_reason || t.goal || stageLabel(activeDisplayStage(t)) }}</span>
                         </div>
                       </div>
                       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none;">
@@ -3491,7 +3552,7 @@
                         <td>
                           <span class="tag" :class="taskBadge(t)">
                             <span v-if="grp.key === 'running'" class="status-dot dot-bl pulse"></span>
-                            {{ stageLabel(t.stage) }}<template v-if="grp.key === 'running' && taskPhaseProgress(t)"> · {{ taskPhaseProgress(t) }}</template>
+                            {{ stageLabel(activeDisplayStage(t)) }}<template v-if="grp.key === 'running' && taskPhaseProgress(t)"> · {{ taskPhaseProgress(t) }}</template>
                           </span>
                           <div v-if="grp.key === 'running' && activeAttemptSummary(t)" class="task-sub-note mono">{{ activeAttemptSummary(t) }}</div>
                         </td>
@@ -3538,7 +3599,7 @@
                       </span>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <span class="tag tag-mono">{{ stageLabel(t.stage) }}</span>
+                      <span class="tag tag-mono">{{ stageLabel(activeDisplayStage(t)) }}</span>
                       <span v-if="grp.key === 'running' && taskPhaseProgress(t)" class="tag tag-mono">Phases {{ taskPhaseProgress(t) }}</span>
                       <span v-if="grp.key === 'running' && activeAttemptSummary(t)" class="tag tag-mono">{{ activeAttemptSummary(t) }}</span>
                     </div>
@@ -3753,13 +3814,13 @@
                 <span class="status-strip-text md-inline" v-html="renderInlineMarkdown(task.state_reason || task.build_blocker?.question || task.build_blocker?.reason || 'Task stopped with a blocker.')"></span>
               </template>
               <template v-else-if="taskState(task) === 'running'">
-                <span class="tag tag-bl"><span class="status-dot dot-bl pulse"></span>Running · {{ stageLabel(task.stage) }}</span>
+                <span class="tag tag-bl"><span class="status-dot dot-bl pulse"></span>Running · {{ stageLabel(activeDisplayStage(task)) }}</span>
                 <span v-if="taskPhaseProgress(task)" class="tag tag-mono">Phases {{ taskPhaseProgress(task) }}</span>
                 <span v-if="activeAttemptSummary(task)" class="tag tag-mono">{{ activeAttemptSummary(task) }}</span>
                 <span v-if="task.state_reason" class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason)"></span>
               </template>
               <template v-else>
-                <span class="tag tag-muted">Idle · {{ stageLabel(task.stage) }}</span>
+                <span class="tag tag-muted">Idle · {{ stageLabel(activeDisplayStage(task)) }}</span>
                 <span class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason || 'No active worker running.')"></span>
               </template>
             </div>
@@ -3815,7 +3876,7 @@
                       <button type="button" class="stage-btn"
                         :class="stageBtnClasses(stage)"
                         :aria-pressed="viewedStage === stage.id"
-                        :aria-current="normalizeStageId(task.stage) === stage.id ? 'step' : null"
+                        :aria-current="activeDisplayStage(task) === stage.id ? 'step' : null"
                         :title="stage.label + ' · ' + stageStateLabel[stageState(task, stage.id)]"
                         @click="onStageClick(stage.id)">
                         <span class="stage-left">
@@ -3834,6 +3895,7 @@
                           <span class="stage-name">{{ stage.label }}</span>
                         </span>
                         <span v-if="stage.gate" class="gate-chip">{{ stage.gate }}</span>
+                        <span v-else-if="stage.isRound && roundStepChip(task, stage)" class="gate-chip">{{ roundStepChip(task, stage) }}</span>
                         <span v-else-if="stage.id === 'build' && taskPhaseProgress(task)" class="mono ink-faint" style="font-size:10.5px;">{{ taskPhaseProgress(task) }}</span>
                         <span v-else-if="stageState(task, stage.id) === 'skipped'" class="ink-faint" style="font-size:10px;">skip</span>
                       </button>
@@ -3851,9 +3913,9 @@
                 <section v-if="(currentViewState === 'upcoming' && !(viewedStage === 'human-gate' && task.notes.length)) || currentViewState === 'skipped'" class="empty-stage-card">
                   <span class="tag tag-muted">{{ currentViewState === 'skipped' ? 'Skipped' : 'Upcoming stage' }}</span>
                   <strong style="color:var(--c);font-size:15px;">{{ stageLabel(viewedStage) }} {{ currentViewState === 'skipped' ? 'was skipped' : 'has not started yet' }}</strong>
-                  <p style="font-size:12.5px;">{{ currentViewState === 'skipped' ? 'This stage was skipped for this task.' : ('This task is currently in ' + stageLabel(task.stage) + '.') }}</p>
+                  <p style="font-size:12.5px;">{{ currentViewState === 'skipped' ? 'This stage was skipped for this task.' : ('This task is currently in ' + stageLabel(activeDisplayStage(task)) + '.') }}</p>
                   <div v-if="currentViewState === 'skipped' && task.discovery?.[viewedStage]?.reason" class="md-doc" style="text-align:left;max-width:560px;" v-html="renderMarkdown(task.discovery[viewedStage].reason)"></div>
-                  <button v-if="normalizeStageId(task.stage) !== viewedStage" type="button" class="btn btn-sm" style="margin-top:6px;" @click="onStageClick(normalizeStageId(task.stage))">Back to {{ stageLabel(task.stage) }}</button>
+                  <button v-if="activeDisplayStage(task) !== viewedStage" type="button" class="btn btn-sm" style="margin-top:6px;" @click="onStageClick(activeDisplayStage(task))">Back to {{ stageLabel(activeDisplayStage(task)) }}</button>
                 </section>
 
                 <!-- STAGE 1: Clarify -->
@@ -4161,7 +4223,7 @@
                 <!-- STAGE 4: Build -->
                 <template v-else-if="viewedStage === 'build'">
                   <!-- 1. Phase Graph + Compact Phase Status & Commit Rows -->
-                  <section class="fr-card" :class="{ 'stage-running': normalizeStageId(task.stage) === 'build' && taskState(task) === 'running' }">
+                  <section class="fr-card" :class="{ 'stage-running': activeDisplayStage(task) === 'build' && taskState(task) === 'running' }">
                     <div class="fr-sec-head">
                       <span class="fr-sec-tag">Phase Graph</span>
                       <span v-if="buildProgressSummary.runningWorkers > 0" class="tag tag-bl">
@@ -4383,8 +4445,8 @@
                 <template v-else-if="viewedStage === 'review'">
                   <div v-if="currentViewState === 'prior'" class="prior-cycle-banner" role="status">
                     <span style="font-weight:700;">↺</span>
-                    <span>Showing previous cycle's output — <strong>{{ stageLabel(task.stage) }}</strong> is currently active.</span>
-                    <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(normalizeStageId(task.stage))">Go to {{ stageLabel(task.stage) }} →</button>
+                    <span>Showing previous cycle's output — <strong>{{ stageLabel(activeDisplayStage(task)) }}</strong> is currently active.</span>
+                    <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(activeDisplayStage(task))">Go to {{ stageLabel(activeDisplayStage(task)) }} →</button>
                   </div>
 
                   <!-- 1. Review Findings & Live Workers -->
@@ -4574,8 +4636,8 @@
                 <template v-else-if="viewedStage === 'judge'">
                   <div v-if="currentViewState === 'prior'" class="prior-cycle-banner" role="status">
                     <span style="font-weight:700;">↺</span>
-                    <span>Showing previous cycle's output — <strong>{{ stageLabel(task.stage) }}</strong> is currently active.</span>
-                    <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(normalizeStageId(task.stage))">Go to {{ stageLabel(task.stage) }} →</button>
+                    <span>Showing previous cycle's output — <strong>{{ stageLabel(activeDisplayStage(task)) }}</strong> is currently active.</span>
+                    <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(activeDisplayStage(task))">Go to {{ stageLabel(activeDisplayStage(task)) }} →</button>
                   </div>
 
                   <!-- 1. Judge Verdict, Live Worker, Prediction, Observable Changes & Follow-up Rounds -->
@@ -4586,8 +4648,8 @@
                         <span class="status-dot dot-bl pulse"></span>
                         {{ activeLandAttempt ? 'Lander running' : 'Judge running' }}
                       </span>
-                      <span v-else-if="latestVerdict" class="tag" :class="statusClass(latestVerdict.kind)">
-                        {{ statusLabel(latestVerdict.kind) }}<template v-if="latestVerdict.cycle"> · Cycle {{ latestVerdict.cycle }}</template>
+                      <span v-else-if="initialJudgeVerdict" class="tag" :class="statusClass(initialJudgeVerdict.kind)">
+                        {{ statusLabel(initialJudgeVerdict.kind) }}<template v-if="initialJudgeVerdict.cycle"> · Cycle {{ initialJudgeVerdict.cycle }}</template>
                       </span>
                     </div>
 
@@ -4614,7 +4676,7 @@
                       </span>
                     </div>
 
-                    <div v-if="task.judge?.pending_question" class="fr-card-soft rw-col" style="gap:7px;margin-bottom:14px;border-color:color-mix(in oklch, var(--ac) 42%, var(--line));">
+                    <div v-if="task.judge?.pending_question && activeRoundNumber(task) === null" class="fr-card-soft rw-col" style="gap:7px;margin-bottom:14px;border-color:color-mix(in oklch, var(--ac) 42%, var(--line));">
                       <div class="rw-between">
                         <strong style="color:var(--ac);font-size:12.8px;">Open Judge Question</strong>
                         <button v-if="!task.judge.pending_question.answer" type="button" class="btn btn-xs btn-ac"
@@ -4632,40 +4694,40 @@
                     <div class="qa-group">
                       <div class="qa-group-head">
                         <span class="qa-group-label">PREDICTION</span>
-                        <span v-if="latestVerdict" class="tag" :class="statusClass(latestVerdict.kind)" style="padding:1px 7px;font-size:10px;">
-                          {{ latestVerdict.kind }}
+                        <span v-if="initialJudgeVerdict" class="tag" :class="statusClass(initialJudgeVerdict.kind)" style="padding:1px 7px;font-size:10px;">
+                          {{ initialJudgeVerdict.kind }}
                         </span>
-                        <span v-if="latestVerdict && verdictModelLabel(latestVerdict)" class="tag tag-mono" style="padding:1px 7px;font-size:10px;">
-                          {{ verdictModelLabel(latestVerdict) }}
+                        <span v-if="initialJudgeVerdict && verdictModelLabel(initialJudgeVerdict)" class="tag tag-mono" style="padding:1px 7px;font-size:10px;">
+                          {{ verdictModelLabel(initialJudgeVerdict) }}
                         </span>
                       </div>
                       <div class="fr-card-soft">
-                        <div v-if="latestVerdict?.report" class="md-doc" style="font-size:13px;line-height:1.56;" v-html="renderMarkdown(latestVerdict.report)"></div>
+                        <div v-if="initialJudgeVerdict?.report" class="md-doc" style="font-size:13px;line-height:1.56;" v-html="renderMarkdown(initialJudgeVerdict.report)"></div>
                         <document-view v-else-if="judgeReportFile" :key="(task.uid || task.id) + ':judge-md'"
                           :project-key="task.project_key" :task-id="task.id" :item="judgeReportFile" title="" :hide-header="true"
                           :version="documentVersion(judgeReportFile)" :refresh="evidenceRefresh" @copy="copyCommand" :copy-result="copyResult">
                         </document-view>
                         <p v-else class="ink-muted" style="font-size:12.5px;">No judge verdict recorded yet.</p>
-                        <div v-if="latestVerdict?.question" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
+                        <div v-if="initialJudgeVerdict?.question" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
                           <span class="qa-group-label">QUESTION</span>
-                          <div class="md-doc" style="font-size:12.6px;margin-top:4px;" v-html="renderMarkdown(latestVerdict.question)"></div>
+                          <div class="md-doc" style="font-size:12.6px;margin-top:4px;" v-html="renderMarkdown(initialJudgeVerdict.question)"></div>
                         </div>
-                        <div v-if="latestVerdict?.stop_reason" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
+                        <div v-if="initialJudgeVerdict?.stop_reason" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
                           <span class="qa-group-label">STOP REASON</span>
-                          <div class="md-doc" style="font-size:12.6px;margin-top:4px;" v-html="renderMarkdown(latestVerdict.stop_reason)"></div>
+                          <div class="md-doc" style="font-size:12.6px;margin-top:4px;" v-html="renderMarkdown(initialJudgeVerdict.stop_reason)"></div>
                         </div>
                       </div>
                     </div>
 
-                    <div v-if="judgeChanges.length" class="qa-group">
+                    <div v-if="initialJudgeChanges.length" class="qa-group">
                       <div class="qa-group-head">
                         <span class="qa-group-label">OBSERVABLE CHANGES</span>
-                        <span class="qa-group-count" :style="{ color: judgeChangesStats.unplannedBlocking ? 'var(--del)' : 'var(--ok)' }">
-                          {{ judgeChangesStats.mapped }}/{{ judgeChanges.length }}
+                        <span class="qa-group-count" :style="{ color: initialJudgeChangesStats.unplannedBlocking ? 'var(--del)' : 'var(--ok)' }">
+                          {{ initialJudgeChangesStats.mapped }}/{{ initialJudgeChanges.length }}
                         </span>
                       </div>
                       <div class="rw-col" style="gap:7px;">
-                        <div v-for="(c, cIdx) in judgeChanges" :key="'jc-' + cIdx" class="fr-card-soft rw-between">
+                        <div v-for="(c, cIdx) in initialJudgeChanges" :key="'jc-' + cIdx" class="fr-card-soft rw-between">
                           <div class="rw-row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap;">
                             <span v-if="typeof c.plan_ref === 'string' && c.plan_ref.trim()" class="check-badge-done">
                               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
@@ -4692,13 +4754,16 @@
                       <div class="rw-col" style="gap:8px;">
                         <div v-for="r in task.rounds" :key="'jr-' + r.n" class="fr-card-soft rw-col"
                           :class="{ 'qa-answered-card': r.status === 'done' }" style="gap:7px;">
-                          <div class="rw-row" style="gap:7px;">
-                            <span v-if="r.status === 'done'" class="check-badge-done">
-                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                            </span>
-                            <span v-else class="status-dot dot-bl pulse" style="margin:0 4px;"></span>
-                            <span class="tag tag-mono">Round {{ r.n }}</span>
-                            <span class="md-inline" style="font-size:12.6px;color:var(--c);" v-html="renderInlineMarkdown(r.report?.became || r.summary || statusLabel(r.kind || r.status))"></span>
+                          <div class="rw-between">
+                            <div class="rw-row" style="gap:7px;min-width:0;flex:1;">
+                              <span v-if="r.status === 'done'" class="check-badge-done">
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                              </span>
+                              <span v-else class="status-dot dot-bl pulse" style="margin:0 4px;"></span>
+                              <span class="tag tag-mono">Round {{ r.n }}</span>
+                              <span class="md-inline" style="font-size:12.6px;color:var(--c);" v-html="renderInlineMarkdown(r.report?.became || r.summary || statusLabel(r.kind || r.status))"></span>
+                            </div>
+                            <button type="button" class="btn btn-xs" style="flex:none;" @click="onStageClick('round-' + r.n)">Open Round {{ r.n }} →</button>
                           </div>
                           <template v-if="(r.report?.commits || []).length">
                             <button v-for="sha in r.report.commits" :key="'jrc-' + sha" type="button"
@@ -4735,12 +4800,473 @@
                   </section>
                 </template>
 
+                <!-- STAGE 6b: Dynamic Round N -->
+                <template v-else-if="viewedRoundObj">
+                  <!-- 1. Phase Graph (Dimmed Build phases + Highlighted Round N + Round Pipeline Sub-Step Strip) -->
+                  <section class="fr-card" :class="{ 'stage-running': viewedRoundIsRunning }">
+                    <div class="fr-sec-head">
+                      <div class="rw-row">
+                        <span class="fr-sec-tag">Phase Graph</span>
+                        <span class="tag tag-mono">Round {{ viewedRoundN }}</span>
+                      </div>
+                      <span v-if="viewedRoundIsRunning" class="tag tag-bl">
+                        <span class="status-dot dot-bl pulse"></span>
+                        {{ viewedRoundLiveWorkers[0]?.role ? (statusLabel(viewedRoundLiveWorkers[0].role) + ' running') : ('Round ' + viewedRoundN + ' running') }}
+                      </span>
+                      <span v-else-if="viewedRoundLatestVerdict" class="tag" :class="statusClass(viewedRoundLatestVerdict.kind)">
+                        {{ statusLabel(viewedRoundLatestVerdict.kind) }}<template v-if="viewedRoundCycle"> · Cycle {{ viewedRoundCycle.id }}</template>
+                      </span>
+                      <span v-else class="tag" :class="statusClass(viewedRoundObj.status)">{{ statusLabel(viewedRoundObj.status) }}</span>
+                    </div>
+
+                    <div v-if="(task.plan?.phases || []).length" class="dag-box is-round-focus">
+                      <div class="phase-dag-inner" :style="{ width: compactDag.width + 'px', height: compactDag.height + 'px' }">
+                        <svg class="phase-dag-svg" :width="compactDag.width" :height="compactDag.height" :viewBox="'0 0 ' + compactDag.width + ' ' + compactDag.height" aria-hidden="true">
+                          <path v-for="edge in compactDag.edges" :key="'re-' + edge.key" :d="edge.path" fill="none"
+                            :stroke="edge.stroke" :stroke-width="edge.kind === 'round' ? 1.8 : 1.6"
+                            :stroke-dasharray="edge.kind === 'round' ? '4 3' : null"
+                            :opacity="edge.kind === 'phase' ? 0.3 : edge.opacity" />
+                        </svg>
+                        <button v-for="node in compactDag.nodes" :key="'rn-' + node.key" type="button" class="dag-node clickable"
+                          :class="{
+                            selected: isDagNodeSelected(node),
+                            'dag-dimmed': node.kind === 'phase' || (node.kind === 'round' && node.n !== viewedRoundN),
+                            'dag-round-current': node.kind === 'round' && node.n === viewedRoundN,
+                          }"
+                          :data-status="node.status" :data-kind="node.kind"
+                          :style="{ left: node.x + 'px', top: node.y + 'px' }"
+                          @mouseenter="onDagNodeEnter(node, $event)"
+                          @mouseleave="schedulePopoverHide"
+                          @click.stop="onDagNodeClick(node, $event)">
+                          <div class="dag-node-top">
+                            <span style="display:inline-flex;align-items:center;gap:4px;">
+                              <svg v-if="node.status === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" aria-hidden="true">
+                                <path d="M20 6 9 17l-5-5"/>
+                              </svg>
+                              <span v-else-if="node.status === 'in progress'" class="status-dot dot-bl" :class="{ pulse: taskState(task) === 'running' }" style="width:6px;height:6px;"></span>
+                              <span v-else class="status-dot dot-muted" style="width:6px;height:6px;"></span>
+                              <span>{{ node.code }}</span>
+                            </span>
+                            <span v-if="node.shortDur" style="color:var(--muted);font-weight:500;">{{ node.shortDur }}</span>
+                          </div>
+                          <div class="dag-node-sub md-inline" v-html="renderInlineMarkdown(node.title, false, { singleLine: true })"></div>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="viewedRoundSubsteps.length" class="round-substeps" role="list" aria-label="Round pipeline steps">
+                      <template v-for="(step, sIdx) in viewedRoundSubsteps" :key="'rss-' + step.id">
+                        <span class="round-substep" :class="step.status" role="listitem">
+                          <span v-if="step.status === 'done'" class="check-badge-done sm">
+                            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </span>
+                          <span v-else-if="step.status === 'active'" class="status-dot dot-bl pulse" style="width:6px;height:6px;"></span>
+                          <span v-else-if="step.status === 'failed'" class="status-dot dot-del" style="width:6px;height:6px;"></span>
+                          <span v-else-if="step.status === 'waiting'" class="status-dot dot-ac" style="width:6px;height:6px;"></span>
+                          <span v-else class="status-dot" style="width:6px;height:6px;background:var(--faint);"></span>
+                          <span>{{ step.label }}</span>
+                        </span>
+                        <span v-if="sIdx < viewedRoundSubsteps.length - 1" class="round-substep-arrow" aria-hidden="true">→</span>
+                      </template>
+                    </div>
+                  </section>
+
+                  <!-- 2. Round N Rework -->
+                  <section class="fr-card" :class="{ 'stage-running': viewedRoundIsRunning && task.stage === 'build' }">
+                    <div class="fr-sec-head">
+                      <div class="rw-row">
+                        <span class="fr-sec-tag">Round {{ viewedRoundN }} Rework</span>
+                        <span v-if="viewedRoundObj.kind" class="tag tag-lit">{{ statusLabel(viewedRoundObj.kind) }}</span>
+                        <span v-if="viewedRoundCycle" class="tag tag-mono">Cycle {{ viewedRoundCycle.id }}</span>
+                      </div>
+                      <span class="tag" :class="statusClass(viewedRoundObj.status)">{{ statusLabel(viewedRoundObj.status) }}</span>
+                    </div>
+
+                    <div v-if="viewedRoundLiveWorkers.length" class="rw-col" style="gap:7px;margin-bottom:14px;">
+                      <div v-for="w in viewedRoundLiveWorkers" :key="'rndw-' + w.attempt_id" class="worker-row">
+                        <span class="rw-row" style="min-width:0;flex:1;gap:7px;flex-wrap:nowrap;">
+                          <span class="tag tag-bl tag-mono">{{ w.role || 'implementer' }}</span>
+                          <span v-if="w.subkey" class="mono ink-faint" style="font-size:11px;white-space:nowrap;">{{ w.subkey }}</span>
+                          <span v-if="w.model || w.provider" class="mono" style="font-size:12px;color:var(--c);white-space:nowrap;">{{ w.model || w.provider }}</span>
+                          <span v-if="w.effort" class="mono ink-faint" style="font-size:11.5px;white-space:nowrap;">· {{ w.effort }}</span>
+                          <span v-if="w.msg" class="ink-muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">· {{ w.msg }}</span>
+                        </span>
+                        <button v-if="w.terminal" type="button" class="btn btn-xs btn-bl"
+                          @click="copyCommand(herdrObserveCommand(w.terminal), 'hc attach')">
+                          {{ copyLabel(herdrObserveCommand(w.terminal)) === 'Copied' ? 'Copied' : 'Copy attach' }}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="viewedRoundObj.conflict" class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">MERGE CONFLICT</span>
+                      </div>
+                      <div class="fr-card-soft md-doc" style="font-size:12.8px;" v-html="renderMarkdown(viewedRoundObj.conflict)"></div>
+                    </div>
+
+                    <div v-if="viewedRoundTriggerVerdict?.report" class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">TRIGGER VERDICT</span>
+                        <span v-if="viewedRoundTriggerVerdict.cycle" class="tag tag-mono" style="padding:1px 6px;font-size:10px;">Cycle {{ viewedRoundTriggerVerdict.cycle }}</span>
+                      </div>
+                      <div class="fr-card-soft md-doc ink-muted" style="font-size:12.6px;line-height:1.52;" v-html="renderMarkdown(viewedRoundTriggerVerdict.report)"></div>
+                    </div>
+
+                    <div v-if="viewedRoundNotes.length" class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">FEEDBACK NOTES</span>
+                        <span class="qa-group-count" style="color:var(--ac);">{{ viewedRoundNotes.length }}</span>
+                      </div>
+                      <div class="rw-col" style="gap:7px;">
+                        <div v-for="note in viewedRoundNotes" :key="'rn-note-' + note.n" class="fr-card-soft rw-col"
+                          :class="{ 'qa-answered-card': note.status === 'resolved' }" style="gap:5px;">
+                          <div class="rw-between">
+                            <div class="rw-row" style="gap:7px;">
+                              <span v-if="note.status === 'resolved'" class="check-badge-done">
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                              </span>
+                              <span v-else class="status-dot dot-ac" style="margin:0 4px;"></span>
+                              <span class="mono" style="font-size:12px;font-weight:650;">Note #{{ note.n }}</span>
+                              <span v-if="note.cause" class="tag tag-muted">{{ statusLabel(note.cause) }}</span>
+                              <span v-if="note.status" class="tag" :class="statusClass(note.status)">{{ statusLabel(note.status) }}</span>
+                            </div>
+                            <span class="mono ink-faint" style="font-size:11px;">{{ note.author || 'agent' }}<template v-if="note.at"> · {{ formatTime(note.at) }}</template></span>
+                          </div>
+                          <div class="md-doc ink-muted" style="font-size:12.6px;line-height:1.5;" v-html="renderMarkdown(note.text)"></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">IMPLEMENTER OUTCOME</span>
+                      </div>
+                      <div v-if="viewedRoundObj.report?.became" class="fr-card-soft md-doc" style="font-size:13px;line-height:1.55;" v-html="renderMarkdown(viewedRoundObj.report.became)"></div>
+                      <p v-else class="ink-muted" style="font-size:12.5px;">Implementer outcome has not been reported yet.</p>
+                    </div>
+
+                    <div v-if="(viewedRoundObj.report?.commits || []).length" class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">{{ viewedRoundObj.report.commits.length === 1 ? 'COMMIT' : 'COMMITS' }}</span>
+                        <span class="qa-group-count" style="color:var(--muted);">{{ viewedRoundObj.report.commits.length }}</span>
+                      </div>
+                      <div class="rw-col" style="gap:7px;">
+                        <button v-for="sha in viewedRoundObj.report.commits" :key="'rndc-' + sha" type="button"
+                          class="commit-row" @click="inspectCommit(sha)">
+                          <span class="rw-row" style="min-width:0;flex:1;flex-wrap:nowrap;">
+                            <span class="commit-sha">{{ shortSha(sha) }}</span>
+                            <span class="ink-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ commitStat(sha)?.subject || ('Round ' + viewedRoundN + ' change') }}</span>
+                          </span>
+                          <span class="ink-faint" style="flex:none;">Diff →</span>
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- 3. Cycle C Review, Checks & Verification -->
+                  <section class="fr-card" :class="{ 'stage-running': viewedRoundIsRunning && task.stage === 'review' }">
+                    <div class="fr-sec-head">
+                      <span class="fr-sec-tag">
+                        {{ viewedRoundCycle ? ('Cycle ' + viewedRoundCycle.id + ' Review, Checks & Verification') : 'Review, Checks & Verification' }}
+                      </span>
+                      <span v-if="viewedRoundCycle && viewedRoundChecks.total > 0" class="tag"
+                        :class="viewedRoundChecks.passed === viewedRoundChecks.total ? 'tag-ok' : 'tag-muted'">
+                        {{ viewedRoundChecks.passed }}/{{ viewedRoundChecks.total }} checks
+                      </span>
+                    </div>
+
+                    <template v-if="viewedRoundCycle">
+                      <div class="qa-group">
+                        <div class="qa-group-head" style="justify-content:space-between;">
+                          <div class="rw-row" style="gap:8px;">
+                            <span class="qa-group-label">FINDINGS</span>
+                            <span class="qa-group-count" :style="{ color: (viewedRoundCycle.findings || []).some(f => f.kind === 'defect') ? 'var(--ac)' : 'var(--ok)' }">
+                              {{ viewedRoundFindings.length }}
+                            </span>
+                          </div>
+                          <div v-if="(viewedRoundCycle.findings || []).length" class="segmented" role="group" aria-label="Round finding severity">
+                            <button v-for="filter in findingFilters" :key="'rff-' + filter.id" type="button" class="seg-btn"
+                              :class="{ active: findingFilter === filter.id }" @click="findingFilter = filter.id">
+                              {{ filter.label }}
+                            </button>
+                          </div>
+                        </div>
+                        <div v-if="viewedRoundFindings.length" class="rw-col" style="gap:8px;">
+                          <div v-for="finding in viewedRoundFindings" :key="'rf-' + finding.id" class="fr-card-soft rw-col"
+                            :class="{ 'qa-answered-card': finding.status === 'fixed' || finding.status === 'resolved' }" style="gap:7px;">
+                            <div class="rw-between">
+                              <div class="rw-row" style="gap:7px;">
+                                <span v-if="finding.status === 'fixed' || finding.status === 'resolved'" class="check-badge-done">
+                                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                                </span>
+                                <span class="tag" :class="finding.kind === 'defect' ? 'tag-ac' : 'tag-muted'">{{ finding.kind }}</span>
+                                <span v-if="finding.id" class="mono ink-faint" style="font-size:11px;">{{ finding.id }}</span>
+                                <span v-if="finding.status" class="tag" :class="statusClass(finding.status)">{{ statusLabel(finding.status) }}</span>
+                              </div>
+                              <button v-if="findingFileForCycle(finding, viewedRoundCycle)" type="button" class="text-link mono" style="font-size:11.5px;"
+                                @click="openEvidenceModal(findingFileForCycle(finding, viewedRoundCycle), 'Finding ' + finding.id + ' · ' + finding.where)">{{ finding.where }}</button>
+                              <span v-else-if="finding.where" class="mono ink-faint" style="font-size:11.5px;">{{ finding.where }}</span>
+                            </div>
+                            <div class="md-doc ink-muted" style="font-size:12.6px;line-height:1.5;" v-html="renderMarkdown(finding.text)"></div>
+                            <template v-if="findingFixCommitsForCycle(finding, viewedRoundCycle).length">
+                              <button v-for="fc in findingFixCommitsForCycle(finding, viewedRoundCycle)" :key="'rfc-' + fc.sha" type="button"
+                                class="commit-row" style="background:var(--b1);" @click="inspectCommit(fc.sha)">
+                                <span class="rw-row" style="min-width:0;flex:1;flex-wrap:nowrap;">
+                                  <span class="commit-sha">{{ shortSha(fc.sha) }}</span>
+                                  <span class="ink-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ fc.subject }}</span>
+                                </span>
+                                <span class="ink-faint" style="flex:none;">Diff →</span>
+                              </button>
+                            </template>
+                          </div>
+                        </div>
+                        <p v-else class="ink-muted" style="font-size:12.5px;">No findings match this filter.</p>
+                      </div>
+
+                      <div v-if="viewedRoundUnmatchedFixCommits.length" class="qa-group">
+                        <div class="qa-group-head">
+                          <span class="qa-group-label">FIX COMMITS</span>
+                          <span class="qa-group-count" style="color:var(--ok);">{{ viewedRoundUnmatchedFixCommits.length }}</span>
+                        </div>
+                        <div class="rw-col" style="gap:7px;">
+                          <button v-for="fc in viewedRoundUnmatchedFixCommits" :key="'rufc-' + fc.sha" type="button"
+                            class="commit-row" @click="inspectCommit(fc.sha)">
+                            <span class="rw-row" style="min-width:0;flex:1;flex-wrap:nowrap;">
+                              <span v-if="fc.label" class="tag tag-mono">{{ fc.label }}</span>
+                              <span class="commit-sha">{{ shortSha(fc.sha) }}</span>
+                              <span class="ink-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ fc.subject }}</span>
+                            </span>
+                            <span class="ink-faint" style="flex:none;">Diff →</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="qa-group">
+                        <div class="qa-group-head">
+                          <span class="qa-group-label">CHECKS</span>
+                          <span class="qa-group-count" :style="{ color: viewedRoundChecks.passed === viewedRoundChecks.total && viewedRoundChecks.total > 0 ? 'var(--ok)' : 'var(--muted)' }">
+                            {{ viewedRoundChecks.passed }}/{{ viewedRoundChecks.total }}
+                          </span>
+                        </div>
+                        <div v-if="viewedRoundChecks.items.length" class="rw-col" style="gap:6px;">
+                          <div v-for="ch in viewedRoundChecks.items" :key="'rndch-' + ch.cmd" class="scout-row">
+                            <span class="scout-row-left" style="gap:9px;">
+                              <span v-if="ch.status === 'passed'" class="check-badge-done">
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                              </span>
+                              <span v-else-if="ch.status === 'failed'" class="status-dot dot-del" style="margin:0 4px;"></span>
+                              <span v-else class="status-dot" style="background:var(--faint);margin:0 4px;"></span>
+                              <code style="font-size:12px;color:var(--c);white-space:nowrap;">{{ ch.cmd }}</code>
+                              <span v-if="ch.detail" class="ink-muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ ch.detail }}</span>
+                            </span>
+                            <span class="ink-faint mono" style="font-size:10.8px;flex:none;">{{ ch.scope }}</span>
+                          </div>
+                        </div>
+                        <p v-else class="ink-muted" style="font-size:12.4px;">No cycle checks recorded yet.</p>
+                      </div>
+
+                      <div class="qa-group">
+                        <div class="qa-group-head">
+                          <span class="qa-group-label">DONE CASES</span>
+                          <span class="qa-group-count" style="color:var(--ok);">{{ viewedRoundDoneCases.passed }}/{{ viewedRoundDoneCases.total }}</span>
+                        </div>
+                        <div v-if="viewedRoundDoneCases.items.length" class="rw-col" style="gap:7px;">
+                          <div v-for="dc in viewedRoundDoneCases.items" :key="'rnddc-' + dc.id" class="fr-card-soft rw-between" style="align-items:flex-start;">
+                            <div class="rw-row" style="gap:9px;min-width:0;flex:1;align-items:flex-start;flex-wrap:nowrap;">
+                              <span style="margin-top:2px;flex:none;">
+                                <span v-if="dc.status === 'passed'" class="check-badge-done">
+                                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                                </span>
+                                <span v-else-if="dc.status === 'failed'" class="status-dot dot-del" style="margin:4px 4px 0;"></span>
+                                <span v-else class="status-dot dot-ac" style="margin:4px 4px 0;"></span>
+                              </span>
+                              <div class="rw-col" style="gap:2px;">
+                                <div class="md-inline" style="font-size:13px;font-weight:600;color:var(--c);"><span class="mono ink-faint" style="margin-right:6px;">#{{ dc.id }}</span><span v-html="renderInlineMarkdown(dc.label)"></span></div>
+                                <div v-if="dc.detail" class="ink-muted md-inline" style="font-size:12.2px;line-height:1.45;" v-html="renderInlineMarkdown(dc.detail)"></div>
+                              </div>
+                            </div>
+                            <span class="tag" :class="dc.badgeCls" style="flex:none;">{{ dc.badgeLabel }}</span>
+                          </div>
+                        </div>
+                        <p v-else class="ink-muted" style="font-size:12.4px;">No done cases recorded yet.</p>
+                      </div>
+
+                      <div v-if="viewedRoundScreenshots.length" class="qa-group">
+                        <div class="qa-group-head" style="justify-content:space-between;">
+                          <div class="rw-row" style="gap:8px;">
+                            <span class="qa-group-label">VERIFICATION SCREENSHOTS</span>
+                            <span class="qa-group-count" style="color:var(--muted);">{{ filteredRoundShots.length }}</span>
+                          </div>
+                          <div v-if="viewedRoundShotCases.length > 1" class="segmented" role="group" aria-label="Filter round screenshots by case">
+                            <button type="button" class="seg-btn" :class="{ active: activeRoundShotFilter === 'all' }" @click="setShotFilter('all')">All ({{ viewedRoundScreenshots.length }})</button>
+                            <button v-for="cid in viewedRoundShotCases" :key="'rndcf-' + cid" type="button" class="seg-btn"
+                              :class="{ active: activeRoundShotFilter === cid }" @click="setShotFilter(cid)">Case #{{ cid }}</button>
+                          </div>
+                        </div>
+                        <div class="shot-gallery">
+                          <button v-for="sh in visibleRoundShots" :key="'rnds-' + sh.id" type="button" class="shot-tile"
+                            @click="openReportLightbox(sh, filteredRoundShots)">
+                            <div class="shot-tile-media">
+                              <img :src="sh.src" :alt="sh.caption" />
+                              <span v-if="sh.caseId" class="shot-case-badge">Case #{{ sh.caseId }}</span>
+                              <span class="shot-zoom">Zoom</span>
+                            </div>
+                            <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(sh.caption, false)"></div>
+                          </button>
+                        </div>
+                        <div v-if="hiddenRoundShotsCount > 0" style="margin-top:11px;display:flex;justify-content:center;">
+                          <button type="button" class="btn btn-sm" @click="shotsExpanded = true">Show {{ hiddenRoundShotsCount }} more {{ hiddenRoundShotsCount === 1 ? 'screenshot' : 'screenshots' }}</button>
+                        </div>
+                        <div v-else-if="filteredRoundShots.length > 6 && shotsExpanded" style="margin-top:11px;display:flex;justify-content:center;">
+                          <button type="button" class="btn btn-sm" @click="shotsExpanded = false">Show fewer</button>
+                        </div>
+                      </div>
+                    </template>
+                    <p v-else class="ink-muted" style="font-size:12.5px;">Cycle review has not started for Round {{ viewedRoundN }} yet.</p>
+                  </section>
+
+                  <!-- 4. Judge Verdict & Landing (Cycle C) -->
+                  <section class="fr-card" :class="{ 'stage-running': viewedRoundIsRunning && task.stage === 'judge' }">
+                    <div class="fr-sec-head">
+                      <span class="fr-sec-tag">Judge Verdict &amp; Landing<span v-if="viewedRoundCycle" class="fr-sec-count">Cycle {{ viewedRoundCycle.id }}</span></span>
+                      <span v-if="viewedRoundLatestVerdict" class="tag" :class="statusClass(viewedRoundLatestVerdict.kind)">
+                        {{ statusLabel(viewedRoundLatestVerdict.kind) }}
+                      </span>
+                      <span v-else-if="viewedRoundIsRunning && task.stage === 'judge'" class="tag tag-bl">
+                        <span class="status-dot dot-bl pulse"></span>Running
+                      </span>
+                    </div>
+
+                    <div v-if="viewedRoundPendingQuestion" class="fr-card-soft rw-col" style="gap:7px;margin-bottom:14px;border-color:color-mix(in oklch, var(--ac) 42%, var(--line));">
+                      <div class="rw-between">
+                        <strong style="color:var(--ac);font-size:12.8px;">Open Judge Question</strong>
+                        <button v-if="!viewedRoundPendingQuestion.answer" type="button" class="btn btn-xs btn-ac"
+                          @click="copyCommand('runweld judge answer ' + task.id + ' --text &quot;&lt;your answer&gt;&quot;', 'Answer command')">
+                          Copy answer cmd
+                        </button>
+                      </div>
+                      <div class="md-doc" style="font-size:12.8px;" v-html="renderMarkdown(viewedRoundPendingQuestion.text)"></div>
+                      <div v-if="viewedRoundPendingQuestion.answer" class="rw-col" style="gap:3px;padding-top:6px;border-top:1px solid var(--line);">
+                        <span class="qa-group-label">RECORDED ANSWER</span>
+                        <div class="md-doc ink-muted" style="font-size:12.5px;" v-html="renderMarkdown(viewedRoundPendingQuestion.answer)"></div>
+                      </div>
+                    </div>
+
+                    <div class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">VERDICT</span>
+                        <span v-if="viewedRoundLatestVerdict" class="tag" :class="statusClass(viewedRoundLatestVerdict.kind)" style="padding:1px 7px;font-size:10px;">
+                          {{ viewedRoundLatestVerdict.kind }}
+                        </span>
+                        <span v-if="viewedRoundLatestVerdict && verdictModelLabel(viewedRoundLatestVerdict)" class="tag tag-mono" style="padding:1px 7px;font-size:10px;">
+                          {{ verdictModelLabel(viewedRoundLatestVerdict) }}
+                        </span>
+                      </div>
+                      <div class="fr-card-soft">
+                        <div v-if="viewedRoundLatestVerdict?.report" class="md-doc" style="font-size:13px;line-height:1.56;" v-html="renderMarkdown(viewedRoundLatestVerdict.report)"></div>
+                        <p v-else class="ink-muted" style="font-size:12.5px;">No Judge verdict recorded for Round {{ viewedRoundN }} yet.</p>
+                        <div v-if="viewedRoundLatestVerdict?.question" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
+                          <span class="qa-group-label">QUESTION</span>
+                          <div class="md-doc" style="font-size:12.6px;margin-top:4px;" v-html="renderMarkdown(viewedRoundLatestVerdict.question)"></div>
+                        </div>
+                        <div v-if="viewedRoundLatestVerdict?.stop_reason" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
+                          <span class="qa-group-label">STOP REASON</span>
+                          <div class="md-doc" style="font-size:12.6px;margin-top:4px;" v-html="renderMarkdown(viewedRoundLatestVerdict.stop_reason)"></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="viewedRoundChanges.length" class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">OBSERVABLE CHANGES</span>
+                        <span class="qa-group-count" :style="{ color: viewedRoundChangesStats.unplannedBlocking ? 'var(--del)' : 'var(--ok)' }">
+                          {{ viewedRoundChangesStats.mapped }}/{{ viewedRoundChanges.length }}
+                        </span>
+                      </div>
+                      <div class="rw-col" style="gap:7px;">
+                        <div v-for="(c, cIdx) in viewedRoundChanges" :key="'rjc-' + cIdx" class="fr-card-soft rw-between">
+                          <div class="rw-row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap;">
+                            <span v-if="typeof c.plan_ref === 'string' && c.plan_ref.trim()" class="check-badge-done">
+                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                            </span>
+                            <span v-else-if="c.unplanned_ok === true" class="status-dot dot-ac" style="margin:0 4px;"></span>
+                            <span v-else class="status-dot dot-del" style="margin:0 4px;"></span>
+                            <span class="md-inline" style="font-size:12.8px;color:var(--c);overflow-wrap:anywhere;">
+                              <span v-html="renderInlineMarkdown(c.behavior)"></span>
+                              <span v-if="!(typeof c.plan_ref === 'string' && c.plan_ref.trim()) && typeof c.why === 'string' && c.why.trim()" class="ink-faint"> — <span v-html="renderInlineMarkdown(c.why.trim())"></span></span>
+                            </span>
+                          </div>
+                          <span v-if="typeof c.plan_ref === 'string' && c.plan_ref.trim()" class="tag tag-mono" style="flex:none;">{{ c.plan_ref.trim() }}</span>
+                          <span v-else-if="c.unplanned_ok === true" class="tag tag-warn" style="flex:none;">unplanned ok</span>
+                          <span v-else class="tag tag-del" style="flex:none;">unplanned</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="viewedRoundLandInfo" class="qa-group">
+                      <div class="qa-group-head">
+                        <span class="qa-group-label">LANDING</span>
+                        <span class="tag" :class="viewedRoundLandInfo.cls" style="padding:1px 7px;font-size:10px;">{{ viewedRoundLandInfo.label }}</span>
+                      </div>
+                      <div class="scout-row">
+                        <span class="scout-row-left">
+                          <span v-if="viewedRoundLandInfo.status === 'done'" class="check-badge-done sm">
+                            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </span>
+                          <span v-else class="status-dot dot-bl pulse" style="margin:0 3px;"></span>
+                          <span style="font-size:12.4px;color:var(--c);">{{ viewedRoundLandInfo.summary }}</span>
+                        </span>
+                        <span class="rw-row" style="gap:6px;">
+                          <span v-if="viewedRoundLandInfo.treeId" class="tag tag-mono">tree {{ shortSha(viewedRoundLandInfo.treeId) }}</span>
+                          <button v-if="viewedRoundLandInfo.head" type="button" class="btn btn-xs btn-bl mono" @click="inspectCommit(viewedRoundLandInfo.head)">
+                            {{ shortSha(viewedRoundLandInfo.head) }} ↗
+                          </button>
+                        </span>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- 5. Workers (Chronological live + historical attempts for Round N) -->
+                  <section class="fr-card">
+                    <div class="fr-sec-head">
+                      <span class="fr-sec-tag">Workers <span v-if="viewedRoundAttempts.length" class="fr-sec-count">{{ viewedRoundAttempts.length }}</span></span>
+                    </div>
+                    <div v-if="viewedRoundAttempts.length" class="rw-col" style="gap:7px;">
+                      <div v-for="att in viewedRoundAttempts" :key="'rndatt-' + att.id" class="attempt-row" :class="{ running: att.status === 'running' }">
+                        <div class="rw-row" style="min-width:0;flex:1;gap:7px;">
+                          <span v-if="att.status === 'done'" class="check-badge-done sm">
+                            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </span>
+                          <span v-else-if="att.status === 'running'" class="status-dot dot-bl pulse" style="margin:0 3px;"></span>
+                          <span v-else-if="att.status === 'failed'" class="status-dot dot-del" style="margin:0 3px;"></span>
+                          <span v-else class="status-dot" style="background:var(--faint);margin:0 3px;"></span>
+                          <span class="tag tag-mono" :class="att.status === 'running' ? 'tag-bl' : ''">{{ att.role || 'worker' }}</span>
+                          <span v-if="att.subkey" class="mono" style="font-size:11.8px;color:var(--c);">{{ att.subkey }}</span>
+                          <span v-if="att.model || att.provider" class="mono ink-muted" style="font-size:11.5px;">{{ att.model || att.provider }}<template v-if="att.effort"> · {{ att.effort }}</template></span>
+                          <span v-if="liveWorkerForAttempt(att.id)?.msg" class="ink-muted truncate" style="font-size:11.8px;max-width:34ch;">· {{ liveWorkerForAttempt(att.id).msg }}</span>
+                        </div>
+                        <div class="rw-row" style="gap:6px;flex:none;">
+                          <span v-if="attemptDurationLabel(att)" class="mono ink-faint" style="font-size:11px;">{{ attemptDurationLabel(att) }}</span>
+                          <span v-if="(att.input_tokens || att.output_tokens)" class="mono ink-faint" style="font-size:11px;">{{ formatCompactTokens(att.input_tokens) }}/{{ formatCompactTokens(att.output_tokens) }}</span>
+                          <span class="tag" :class="statusClass(att.status)">{{ statusLabel(att.status) }}</span>
+                          <button v-if="liveWorkerForAttempt(att.id)?.terminal" type="button" class="btn btn-xs btn-bl"
+                            @click="copyCommand(herdrObserveCommand(liveWorkerForAttempt(att.id).terminal), 'hc attach')">
+                            {{ copyLabel(herdrObserveCommand(liveWorkerForAttempt(att.id).terminal)) === 'Copied' ? 'Copied' : 'Copy attach' }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <p v-else class="ink-muted" style="font-size:12.5px;">No worker attempts recorded for Round {{ viewedRoundN }} yet.</p>
+                  </section>
+                </template>
+
                 <!-- STAGE 7: Human Gate (Iron Gate #2 — Exhaustive Decision Briefing, No Executors) -->
                 <template v-else-if="viewedStage === 'human-gate'">
                   <div v-if="currentViewState === 'prior'" class="prior-cycle-banner" role="status">
                     <span style="font-weight:700;">↺</span>
-                    <span>Showing previous cycle's output — <strong>{{ stageLabel(task.stage) }}</strong> is currently active.</span>
-                    <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(normalizeStageId(task.stage))">Go to {{ stageLabel(task.stage) }} →</button>
+                    <span>Showing previous cycle's output — <strong>{{ stageLabel(activeDisplayStage(task)) }}</strong> is currently active.</span>
+                    <button type="button" class="btn btn-xs" style="margin-left:auto;" @click="onStageClick(activeDisplayStage(task))">Go to {{ stageLabel(activeDisplayStage(task)) }} →</button>
                   </div>
 
                   <!-- 1. Acceptance Guide & Original Goal -->
@@ -5928,8 +6454,8 @@
                   </div>
                 </section>
 
-                <!-- Shared Run Statistics Card (Build, Review, Judge, Human Gate) -->
-                <section v-if="['build', 'review', 'judge', 'human-gate'].includes(effectiveRightStage)" class="fr-card">
+                <!-- Shared Run Statistics Card (Build, Review, Judge, Round N, Human Gate) -->
+                <section v-if="['build', 'review', 'judge', 'human-gate'].includes(effectiveRightStage) || parseRoundStageId(effectiveRightStage) !== null" class="fr-card">
                   <div class="fr-sec-head" style="margin-bottom:9px;">
                     <span class="fr-sec-tag">Run Statistics</span>
                   </div>
@@ -6317,7 +6843,167 @@
       'human-gate': [],
       finish: ['reporter'],
     };
+    const ROUND_STAGE_RE = /^round-([1-9]\d*)$/;
+    const ROUND_ACTIVE_ROLES = ['implementer', 'reviewer', 'verifier', 'judge'];
+    const REPAIR_SUFFIX_RE = /-repair-\d+$/i;
+    const SUBKEY_ROUND_RE = /^round-([1-9]\d*)$/i;
+    const SUBKEY_CYCLE_PATTERNS = [
+      /^check-v\d+-(\d+)-/i,
+      /^(?:review|verify|judge|land)-(?:cycle-|c)(\d+)(?:-|$)/i,
+      /^fix-c(\d+)-\d+$/i,
+    ];
+    function parseRoundStageId(id) {
+      const m = ROUND_STAGE_RE.exec(String(id || ''));
+      return m ? Number(m[1]) : null;
+    }
     const normalizeStageId = (id) => id === 'spec' ? 'plan' : (id === 'rounds' ? 'judge' : id);
+    function validRoundsList(tOrRounds) {
+      const raw = Array.isArray(tOrRounds) ? tOrRounds : (tOrRounds?.rounds || []);
+      if (!Array.isArray(raw)) return [];
+      return raw.filter(r => r && typeof r === 'object' && Number.isInteger(r.n) && r.n >= 1);
+    }
+    function cycleRoundNumber(cycle, rounds) {
+      if (!cycle || typeof cycle !== 'object') return null;
+      if (Number.isInteger(cycle.round) && cycle.round >= 1) return cycle.round;
+      if (Object.prototype.hasOwnProperty.call(cycle, 'round') && cycle.round === null) return null;
+      if (Number.isInteger(cycle.id) && cycle.id > 1) {
+        const valid = validRoundsList(rounds);
+        if (valid.some(r => r.n === cycle.id - 1)) return cycle.id - 1;
+      }
+      return null;
+    }
+    function activeRoundNumber(t) {
+      if (!t || typeof t !== 'object') return null;
+      const rounds = validRoundsList(t.rounds);
+      if (!rounds.length) return null;
+      const stage = t.stage;
+      if (stage === 'build') {
+        let newest = null;
+        for (const r of rounds) {
+          if (r.status === 'open' || r.status === 'in progress') {
+            if (newest === null || r.n > newest) newest = r.n;
+          }
+        }
+        return newest;
+      }
+      if (stage === 'review' || stage === 'judge') {
+        const cycles = Array.isArray(t.review?.cycles) ? t.review.cycles : [];
+        if (cycles.length) {
+          const rn = cycleRoundNumber(cycles[cycles.length - 1], rounds);
+          if (rn !== null && rounds.some(r => r.n === rn)) return rn;
+        }
+        return null;
+      }
+      return null;
+    }
+    function activeDisplayStage(t) {
+      if (!t || typeof t !== 'object') return '';
+      const rn = activeRoundNumber(t);
+      if (rn !== null) return 'round-' + rn;
+      const backendRn = parseRoundStageId(t.display_stage);
+      if (
+        backendRn !== null
+        && ['build', 'review', 'judge'].includes(t.stage)
+        && !(Array.isArray(t.review?.cycles) && t.review.cycles.length)
+        && validRoundsList(t.rounds).some(r => r.n === backendRn)
+      ) {
+        return 'round-' + backendRn;
+      }
+      if (t.stage) return normalizeStageId(t.stage);
+      if (typeof t.display_stage === 'string' && t.display_stage) return normalizeStageId(t.display_stage);
+      return 'clarify';
+    }
+    function stagesForTask(t) {
+      const rounds = validRoundsList(t?.rounds);
+      if (!rounds.length) return STAGES;
+      const byN = new Map();
+      for (const r of rounds) {
+        if (!byN.has(r.n)) byN.set(r.n, r);
+      }
+      const sortedNums = Array.from(byN.keys()).sort((a, b) => a - b);
+      const roundStages = sortedNums.map(n => {
+        const r = byN.get(n);
+        return {
+          id: 'round-' + n,
+          label: 'Round ' + n,
+          isRound: true,
+          roundN: n,
+          roundKind: r?.kind || '',
+        };
+      });
+      const judgeIdx = STAGES.findIndex(s => s.id === 'judge');
+      return [
+        ...STAGES.slice(0, judgeIdx + 1),
+        ...roundStages,
+        ...STAGES.slice(judgeIdx + 1),
+      ];
+    }
+    function isValidStageForTask(t, id) {
+      if (!id) return false;
+      const norm = normalizeStageId(id);
+      return stagesForTask(t).some(s => s.id === norm);
+    }
+    function cycleForRound(t, roundN) {
+      if (!t || !Number.isInteger(roundN) || roundN < 1) return null;
+      const cycles = Array.isArray(t.review?.cycles) ? t.review.cycles : [];
+      const rounds = validRoundsList(t.rounds);
+      for (let i = cycles.length - 1; i >= 0; i--) {
+        if (cycleRoundNumber(cycles[i], rounds) === roundN) return cycles[i];
+      }
+      return null;
+    }
+    function attemptRoundNumber(att, t) {
+      if (!att || typeof att !== 'object') return null;
+      const rawSub = String(att.subkey || '').trim();
+      if (!rawSub) return null;
+      const baseSub = rawSub.replace(REPAIR_SUFFIX_RE, '');
+      const rm = SUBKEY_ROUND_RE.exec(baseSub);
+      if (rm) return Number(rm[1]);
+      let cycleId = null;
+      for (const pat of SUBKEY_CYCLE_PATTERNS) {
+        const cm = pat.exec(baseSub);
+        if (cm) {
+          cycleId = Number(cm[1]);
+          break;
+        }
+      }
+      if (cycleId === null) return null;
+      const cycles = Array.isArray(t?.review?.cycles) ? t.review.cycles : [];
+      const rounds = validRoundsList(t?.rounds);
+      const matchingCycle = cycles.find(c => c && c.id === cycleId);
+      if (matchingCycle) {
+        return cycleRoundNumber(matchingCycle, rounds);
+      }
+      if (cycleId > 1 && rounds.some(r => r.n === cycleId - 1)) {
+        return cycleId - 1;
+      }
+      return null;
+    }
+    function roundStepChip(t, stage) {
+      if (!t || !stage?.isRound) return '';
+      const rn = stage.roundN;
+      const isActive = activeRoundNumber(t) === rn && t.status === 'active';
+      if (isActive) {
+        if (t.stage === 'build') return 'build';
+        if (t.stage === 'review') return 'review';
+        if (t.stage === 'judge') {
+          const cyc = cycleForRound(t, rn);
+          const hasLiveLand = (t.live_workers || []).some(w =>
+            w && (w.role === 'lander' || String(w.subkey || '').startsWith('land-')) && attemptRoundNumber(w, t) === rn
+          ) || (t.attempts || []).some(a =>
+            a && a.status === 'running' && (a.role === 'lander' || String(a.subkey || '').startsWith('land-')) && attemptRoundNumber(a, t) === rn
+          );
+          if (hasLiveLand || (cyc && t.judge?.land?.verified && (t.judge?.verdicts || []).some(v => v.cycle === cyc.id && v.kind === 'pass'))) {
+            return 'land';
+          }
+          return 'judge';
+        }
+        return t.stage || '';
+      }
+      const cyc = cycleForRound(t, rn);
+      if (cyc?.id != null) return 'C' + cyc.id;
+      return stage.roundKind || '';
+    }
     const stageStateLabel = {
       done: 'Completed', prior: 'Prior cycle', human: 'Waiting on you', current: 'In progress',
       upcoming: 'Upcoming', skipped: 'Skipped', closed: 'Closed',
@@ -6340,8 +7026,12 @@
       'human-acceptance': 'Accept the work',
       'mr-merge': 'Confirm the merge',
     };
-    const stageLabel = (id) => STAGES.find(s => s.id === normalizeStageId(id))?.label || 'Unknown stage';
-    const checkpointLabel = (t) => checkpointLabels[t?.checkpoint || t?.checkpoint_label] || stageLabel(t?.stage);
+    const stageLabel = (id) => {
+      const rn = parseRoundStageId(id);
+      if (rn !== null) return 'Round ' + rn;
+      return STAGES.find(s => s.id === normalizeStageId(id))?.label || 'Unknown stage';
+    };
+    const checkpointLabel = (t) => checkpointLabels[t?.checkpoint || t?.checkpoint_label] || stageLabel(activeDisplayStage(t));
 
     function shellQuote(value) {
       const s = String(value || '');
@@ -7324,7 +8014,7 @@
     const phaseIds = (ids) => ids.map(n => 'P' + n).join(', ');
     const phaseCode = /^P(\d+)(?:\b|:)/;
 
-    function layoutCompactDag(phases, rounds, history, attempts, defaultExecutor, defaultRole) {
+    function layoutCompactDag(phases, rounds, history, attempts, defaultExecutor, defaultRole, taskObj = null) {
       if (!phases.length) return { nodes: [], edges: [], width: 0, height: 106, doneCount: 0 };
       const formatNodeExecutor = (att) => {
         const provider = att?.provider || defaultRole?.provider || '';
@@ -7415,6 +8105,7 @@
         }
       }
 
+      const activeRn = taskObj ? activeRoundNumber(taskObj) : null;
       const leafPhases = nodes.filter(n => !hasChildren.has(n.n));
       let prevRoundNode = null;
       (rounds || []).forEach((round, idx) => {
@@ -7422,19 +8113,28 @@
         const x = PAD_X + col * (W + COL_GAP);
         const y = Math.round((height - H) / 2);
         const att = attemptsBySubkey.get('round-' + round.n);
-        const startedAt = att?.started_at || '';
+        const roundAtts = taskObj ? (attempts || []).filter(a => attemptRoundNumber(a, taskObj) === round.n) : (att ? [att] : []);
+        const startCandidates = [round.at, att?.started_at, ...roundAtts.map(a => a.started_at)]
+          .map(ts => Date.parse(ts || ''))
+          .filter(Number.isFinite);
+        const endCandidates = [round.report?.at, att?.ended_at, ...roundAtts.map(a => a.ended_at)]
+          .map(ts => Date.parse(ts || ''))
+          .filter(Number.isFinite);
+        const startMs = startCandidates.length ? Math.min(...startCandidates) : NaN;
+        const endMs = endCandidates.length ? Math.max(...endCandidates) : NaN;
+        const startedAt = att?.started_at || round.at || '';
         const endedAt = att?.ended_at || round.report?.at || '';
-        const startMs = Date.parse(startedAt);
-        const endMs = Date.parse(endedAt);
         const dur = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
           ? formatElapsed(Math.round((endMs - startMs) / 1000))
           : { full: '', short: '' };
+        const isActiveRound = activeRn === round.n || round.status === 'open' || round.status === 'in progress';
+        const nodeStatus = isActiveRound ? 'in progress' : (round.status || 'done');
         const rNode = {
           key: 'R' + round.n, kind: 'round', n: round.n, code: '+ R' + round.n,
           title: round.kind ? statusLabel(round.kind) : ('Feedback round ' + round.n),
-          status: round.status || 'done', x, y,
+          status: nodeStatus, x, y,
           startedAt, endedAt, duration: dur.full, shortDur: dur.short,
-          executor: formatNodeExecutor(att),
+          executor: formatNodeExecutor(att || roundAtts[0]),
           commits: round.report?.commits || [], territory: [], raw: round,
         };
         nodes.push(rNode);
@@ -7446,7 +8146,7 @@
           edges.push({
             key: src.key + '-' + rNode.key, kind: 'round',
             path: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
-            stroke: 'var(--lit)', opacity: 0.85,
+            stroke: nodeStatus === 'in progress' ? 'var(--bl)' : 'var(--lit)', opacity: 0.85,
           });
         }
         prevRoundNode = rNode;
@@ -7570,13 +8270,18 @@
 
         const locationParams = () => {
           const params = new URLSearchParams(location.search);
-          return { project: params.get('project') || '', task: params.get('task') || '' };
+          return {
+            project: params.get('project') || '',
+            task: params.get('task') || '',
+            stage: params.get('stage') || '',
+          };
         };
         const initial = locationParams();
         const selectedProjectKey = ref(initial.project);
         const selectedTaskId = ref(initial.task);
         const selectedTaskUid = ref(initial.project && initial.task ? `${initial.project}:${initial.task}` : '');
         const sidebarMini = ref(Boolean(selectedTaskId.value));
+        const initialStageParam = initial.task && initial.stage ? normalizeStageId(initial.stage) : null;
 
         const readStoredTheme = () => {
           try {
@@ -7601,7 +8306,7 @@
         const autoRefresh = ref(true);
         const showArchive = ref(false);
         const archiveTouched = ref(false);
-        const selectedStage = ref(null);
+        const selectedStage = ref(initialStageParam);
         const panel = ref(null);
         const historyDrawerTab = ref('events');
         const selectedCommit = ref(null);
@@ -7656,7 +8361,7 @@
         const findingFilter = ref('all');
         const reviewCycleId = ref(null);
         const selectedPhase = ref(null);
-        const selectedRound = ref(null);
+        const selectedRound = ref(parseRoundStageId(initialStageParam));
         const selectedPrototypeId = ref('');
         const planDocMode = ref('full');
         const copyResult = ref(null);
@@ -7904,6 +8609,8 @@
             || String(t.goal || '').toLowerCase().includes(q)
             || String(t.branch || '').toLowerCase().includes(q)
             || String(t.stage || '').toLowerCase().includes(q)
+            || String(activeDisplayStage(t) || '').toLowerCase().includes(q)
+            || String(stageLabel(activeDisplayStage(t)) || '').toLowerCase().includes(q)
             || String(t.state_reason || '').toLowerCase().includes(q)
             || String(p?.name || t.project_slug || '').toLowerCase().includes(q)
             || String(t.factory || '').toLowerCase().includes(q);
@@ -7976,11 +8683,11 @@
             ? projects.value.find(p => p.key === task.value.project_key) || selectedProject.value
             : selectedProject.value
         );
-        const taskStages = computed(() => STAGES);
+        const taskStages = computed(() => stagesForTask(task.value));
         function defaultStageForTask(t) {
           if (!t) return null;
           if (t.status !== 'active' && t.final_report) return 'finish';
-          return normalizeStageId(t.stage) || null;
+          return activeDisplayStage(t) || null;
         }
         const viewedStage = computed(() => selectedStage.value || defaultStageForTask(task.value));
         const currentViewState = computed(() => task.value && stageState(task.value, viewedStage.value));
@@ -8014,12 +8721,28 @@
             skipped: st === 'skipped',
           };
         }
-        const stageHome = computed(() => ({
-          clarify: task.value?.bug ? 'Reproduction' : 'Interview',
-          build: 'Phase graph', review: 'Review evidence', judge: 'Verdicts', rounds: 'Round outcomes',
-          'human-gate': 'Guide and notes', finish: 'Integration outcome',
-        })[viewedStage.value]);
+        const stageHome = computed(() => {
+          if (parseRoundStageId(viewedStage.value) !== null) return 'Round overview';
+          return ({
+            clarify: task.value?.bug ? 'Reproduction' : 'Interview',
+            build: 'Phase graph', review: 'Review evidence', judge: 'Verdicts', rounds: 'Round outcomes',
+            'human-gate': 'Guide and notes', finish: 'Integration outcome',
+          })[viewedStage.value];
+        });
         const stageFiles = computed(() => {
+          const viewedRn = parseRoundStageId(viewedStage.value);
+          if (viewedRn !== null) {
+            const roundFiles = (task.value?.evidence?.rounds || []).filter(file => {
+              if (!file) return false;
+              const hay = String(file.id || file.path || file.name || '');
+              return new RegExp(`round-${viewedRn}(?:\\b|\\.|$)`, 'i').test(hay);
+            });
+            const cyc = cycleForRound(task.value, viewedRn);
+            const cycFiles = cyc
+              ? (task.value?.evidence?.review || []).filter(file => file && file.cycle === cyc.id)
+              : [];
+            return [...roundFiles, ...cycFiles];
+          }
           const files = task.value?.evidence?.[viewedStage.value] || [];
           if (viewedStage.value === 'plan') {
             const order = ['plan:spec.md', 'plan:summary.md', 'plan:plan.md', 'plan:run.toml'];
@@ -8036,11 +8759,19 @@
         const artifactKey = computed(() => JSON.stringify([task.value?.uid || task.value?.id, viewedStage.value]));
         const stageArtifacts = computed(() => {
           const t = task.value;
-          const records = ({
-            review: () => t?.review?.cycles?.flatMap(cycle => cycle.fixes || []),
-            build: () => t?.plan?.phases,
-            rounds: () => t?.rounds,
-          })[viewedStage.value]?.() || [];
+          const viewedRn = parseRoundStageId(viewedStage.value);
+          let records = [];
+          if (viewedRn !== null) {
+            const r = validRoundsList(t?.rounds).find(item => item.n === viewedRn);
+            const cyc = cycleForRound(t, viewedRn);
+            records = [...(r ? [r] : []), ...(cyc?.fixes || [])];
+          } else {
+            records = ({
+              review: () => t?.review?.cycles?.flatMap(cycle => cycle.fixes || []),
+              build: () => t?.plan?.phases,
+              rounds: () => t?.rounds,
+            })[viewedStage.value]?.() || [];
+          }
           const commits = new Map();
           for (const record of records) {
             for (const sha of record.report?.commits || []) {
@@ -8073,8 +8804,20 @@
             ? stageFiles.value.find(file => file.primary) || stageFiles.value.find(file => file.type === 'html') || stageFiles.value[0]
             : stageFiles.value[0];
         });
-        const stageHistory = computed(() => (task.value?.stage_history?.[viewedStage.value] || [])
-          .map(index => task.value.history[index]).filter(Boolean));
+        const stageHistory = computed(() => {
+          const viewedRn = parseRoundStageId(viewedStage.value);
+          if (viewedRn !== null) {
+            const cyc = cycleForRound(task.value, viewedRn);
+            return (task.value?.history || []).filter(ev => {
+              if (!ev) return false;
+              if (ev.round === viewedRn) return true;
+              if (cyc?.id != null && ev.cycle === cyc.id) return true;
+              return false;
+            });
+          }
+          return (task.value?.stage_history?.[viewedStage.value] || [])
+            .map(index => task.value.history[index]).filter(Boolean);
+        });
         const clarify = computed(() => task.value?.discovery?.[task.value.bug ? 'bug' : 'clarify'] || {});
         const clarifyItems = computed(() => [...(clarify.value.qa || []), ...(clarify.value.questions || [])]);
         const prototypeDiscovery = computed(() => task.value?.discovery?.prototype || {});
@@ -8245,7 +8988,8 @@
           task.value?.history || [],
           task.value?.attempts || [],
           task.value?.executors?.implementer || task.value?.executors?.default || '',
-          task.value?.roles?.implementer || task.value?.executors_raw?.default || null
+          task.value?.roles?.implementer || task.value?.executors_raw?.default || null,
+          task.value
         ));
         const activePhaseDagNode = computed(() => compactDag.value.nodes.find(n => n.kind === 'phase' && n.n === activePhaseObj.value?.n) || null);
         const activeRoundDagNode = computed(() => compactDag.value.nodes.find(n => n.kind === 'round' && n.n === activeRoundObj.value?.n) || null);
@@ -8296,18 +9040,22 @@
           const vs = viewedStage.value;
           const st = currentViewState.value;
           if (st === 'upcoming' || st === 'skipped') {
-            return normalizeStageId(task.value?.stage) || vs;
+            return activeDisplayStage(task.value) || vs;
           }
           return vs;
         });
         const showRightRail = computed(() => true);
         const showExecutorsInRightRail = computed(() =>
           ['prototype', 'plan', 'build', 'review', 'judge'].includes(effectiveRightStage.value)
+          || parseRoundStageId(effectiveRightStage.value) !== null
         );
         const stageExecutorRows = computed(() => {
           const t = task.value;
           if (!t) return [];
-          const activeSet = new Set(STAGE_ACTIVE_ROLES[effectiveRightStage.value] || []);
+          const activeRoles = parseRoundStageId(effectiveRightStage.value) !== null
+            ? ROUND_ACTIVE_ROLES
+            : (STAGE_ACTIVE_ROLES[effectiveRightStage.value] || []);
+          const activeSet = new Set(activeRoles);
           const namedRoles = EXECUTOR_ROLES.filter(r => !r.isDefault);
           return namedRoles.map(r => {
             const roleObj = t.roles?.[r.key];
@@ -8397,6 +9145,7 @@
         const buildLiveWorkers = computed(() =>
           (Array.isArray(task.value?.live_workers) ? task.value.live_workers : []).filter(w => {
             if (!w) return false;
+            if (attemptRoundNumber(w, task.value) !== null) return false;
             const st = w.stage ? normalizeStageId(w.stage) : '';
             if (st) return st === 'build';
             return w.role === 'implementer' || /^phase-\d+/i.test(String(w.subkey || ''));
@@ -8481,7 +9230,21 @@
             ? (t.live_workers || []).map(w => w.subkey || w.role).filter(Boolean).slice(0, 2).join(', ')
             : (t.status === 'merged' || t.status === 'completed' ? 'Completed' : 'Idle');
 
-          if (stage === 'review') {
+          const rn = parseRoundStageId(stage);
+          if (rn !== null) {
+            const cyc = cycleForRound(t, rn);
+            const rAtts = (t.attempts || []).filter(a => attemptRoundNumber(a, t) === rn);
+            const rLive = (t.live_workers || []).filter(w => attemptRoundNumber(w, t) === rn);
+            const rObj = validRoundsList(t.rounds).find(r => r.n === rn) || null;
+            thirdLabel = 'Round Scope';
+            thirdValue = 'R' + rn + (cyc?.id != null ? (' · C' + cyc.id) : '');
+            thirdSub = rAtts.length + (rAtts.length === 1 ? ' attempt' : ' attempts');
+            fourthLabel = 'Round Workers';
+            fourthValue = rLive.length > 0 ? (rLive.length + ' live') : (rObj?.status ? statusLabel(rObj.status) : 'Idle');
+            fourthSub = rLive.length > 0
+              ? rLive.map(w => w.subkey || w.role).filter(Boolean).slice(0, 2).join(', ')
+              : (rObj?.kind ? statusLabel(rObj.kind) : ('Round ' + rn));
+          } else if (stage === 'review') {
             const cyc = t.review?.cycles_count || 0;
             const fixedCount = (reviewCycle.value?.findings || []).filter(f => f.status === 'fixed').length;
             thirdLabel = 'Review Cycle';
@@ -8519,7 +9282,20 @@
         });
 
         const reviewCycles = computed(() => [...(task.value?.review?.cycles || [])].reverse());
-        const reviewCycle = computed(() => reviewCycles.value.find(c => c.id === reviewCycleId.value) || reviewCycles.value[0]);
+        const reviewCycle = computed(() => {
+          if (reviewCycleId.value != null) {
+            const picked = reviewCycles.value.find(c => c.id === reviewCycleId.value);
+            if (picked) return picked;
+          }
+          const t = task.value;
+          const rounds = validRoundsList(t?.rounds);
+          if (rounds.length > 0) {
+            const rawCycles = Array.isArray(t?.review?.cycles) ? t.review.cycles : [];
+            const initial = rawCycles.find(c => cycleRoundNumber(c, rounds) === null);
+            if (initial) return initial;
+          }
+          return reviewCycles.value[0];
+        });
         const latestReviewResults = computed(() => reviewCycles.value[0]?.results || []);
         const findingFilters = [
           { id: 'all', label: 'All' }, { id: 'defect', label: 'Defects' }, { id: 'convention', label: 'Conventions' },
@@ -8549,6 +9325,10 @@
           defects: (reviewCycle.value?.findings || []).filter(f => f.kind === 'defect').length,
         }));
         const verdicts = computed(() => [...(task.value?.judge?.verdicts || [])].reverse());
+        function verdictsForCycle(cycleId) {
+          if (cycleId == null) return [];
+          return verdicts.value.filter(v => v && v.cycle === cycleId);
+        }
         function verdictModelLabel(verdict) {
           if (!verdict || typeof verdict !== 'object') return '';
           const attempts = task.value?.attempts || [];
@@ -8595,13 +9375,14 @@
           for (let i = attempts.length - 1; i >= 0; i--) {
             const a = attempts[i];
             if (a?.status === 'running' && (String(a.subkey || '').startsWith('land-') || a.role === 'lander')) {
+              if (attemptRoundNumber(a, task.value) !== null) continue;
               return a;
             }
           }
           return null;
         });
 
-        // Stage 5-7 (Review, Judge, Human Gate) helpers & shared Screenshot Gallery / Checks & Done Cases
+        // Stage 5-7 (Review, Judge, Round N, Human Gate) helpers & shared Screenshot Gallery / Checks & Done Cases
         const shotFilter = ref('all');
         const shotsExpanded = ref(false);
         function setShotFilter(val) {
@@ -8610,18 +9391,24 @@
         }
         const reviewIsRunning = computed(() => {
           const t = task.value;
-          return Boolean(t && t.is_running && normalizeStageId(t.stage) === 'review');
+          return Boolean(t && t.is_running && activeDisplayStage(t) === 'review');
         });
         const reviewLiveWorkers = computed(() =>
           (Array.isArray(task.value?.live_workers) ? task.value.live_workers : []).filter(w => {
             if (!w) return false;
+            if (attemptRoundNumber(w, task.value) !== null) return false;
             const st = w.stage ? normalizeStageId(w.stage) : '';
             if (st) return st === 'review';
             return ['reviewer', 'verifier'].includes(w.role) || /^(review|verify|fix)/i.test(String(w.subkey || ''));
           })
         );
-        function findingFixCommits(finding) {
-          const cycle = reviewCycle.value;
+        function findingFileForCycle(finding, cycle) {
+          if (!finding || !cycle) return null;
+          return (task.value?.evidence?.review || []).find(
+            file => file.type === 'source' && file.cycle === cycle.id && file.finding === finding.id
+          ) || null;
+        }
+        function findingFixCommitsForCycle(finding, cycle) {
           if (!cycle || !finding) return [];
           const fid = String(finding.id || '');
           const out = [];
@@ -8637,12 +9424,11 @@
           }
           return out;
         }
-        const unmatchedReviewFixCommits = computed(() => {
-          const cycle = reviewCycle.value;
+        function unmatchedFixCommitsForCycle(cycle, findingsList) {
           if (!cycle) return [];
           const shown = new Set();
-          for (const f of visibleFindings.value) {
-            for (const fc of findingFixCommits(f)) shown.add(fc.sha);
+          for (const f of findingsList || []) {
+            for (const fc of findingFixCommitsForCycle(f, cycle)) shown.add(fc.sha);
           }
           const out = [];
           const seen = new Set();
@@ -8654,23 +9440,30 @@
             }
           }
           return out;
-        });
-        const stageChecksSummary = computed(() => {
+        }
+        function findingFixCommits(finding) {
+          return findingFixCommitsForCycle(finding, reviewCycle.value);
+        }
+        const unmatchedReviewFixCommits = computed(() =>
+          unmatchedFixCommitsForCycle(reviewCycle.value, visibleFindings.value)
+        );
+        function checksSummaryForCycle(cycle, { isActiveCycle = false, fallbackConfigured = true } = {}) {
           const t = task.value;
           if (!t) return { items: [], passed: 0, total: 0 };
           const reqSet = new Set(Array.isArray(t.checks?.required) ? t.checks.required : []);
           const fullSet = new Set(Array.isArray(t.checks?.full) ? t.checks.full : []);
-          const sourceChecks = viewedStage.value === 'review'
-            ? reviewChecks.value
-            : (() => {
-                const cyc = reviewCycles.value[0];
-                if (!cyc) return [];
-                const latest = new Map();
-                for (const c of cyc.checks || []) {
-                  if (!cyc.head || c.head === cyc.head) latest.set(c.cmd, c);
-                }
-                return (t.review?.check_commands || []).map(cmd => latest.get(cmd) || { cmd, outcome: 'missing-evidence' });
-              })();
+          let sourceChecks = [];
+          if (cycle) {
+            const head = isActiveCycle ? (t.review?.current_head || cycle.head) : cycle.head;
+            const latest = new Map();
+            for (const c of cycle.checks || []) {
+              if (!head || c.head === head) latest.set(c.cmd, c);
+            }
+            const cmds = Array.isArray(t.review?.check_commands) && t.review.check_commands.length
+              ? t.review.check_commands
+              : Array.from(latest.keys());
+            sourceChecks = cmds.map(cmd => latest.get(cmd) || { cmd, head, outcome: 'missing-evidence' });
+          }
           const items = [];
           if (sourceChecks.length) {
             for (const ch of sourceChecks) {
@@ -8686,18 +9479,18 @@
                 scope: scopes.join(' · ') || 'check',
               });
             }
-          } else {
+          } else if (fallbackConfigured) {
             for (const c of configuredChecksList.value) {
               items.push({ cmd: c.cmd, status: 'pending', detail: '', scope: c.scope });
             }
           }
           const passed = items.filter(i => i.status === 'passed').length;
           return { items, passed, total: items.length };
-        });
-        const stageDoneCasesSummary = computed(() => {
-          const results = viewedStage.value === 'review' ? (reviewCycle.value?.results || []) : latestReviewResults.value;
+        }
+        function doneCasesSummaryForResults(results) {
+          const list = Array.isArray(results) ? results : [];
           const byCase = new Map();
-          for (const r of results) {
+          for (const r of list) {
             if (r && r.case != null) byCase.set(String(r.case), r);
           }
           const items = [];
@@ -8733,7 +9526,7 @@
               badgeCls,
             });
           }
-          for (const r of results) {
+          for (const r of list) {
             const key = String(r?.case ?? '');
             if (!key || seen.has(key)) continue;
             seen.add(key);
@@ -8752,11 +9545,28 @@
           }
           const passed = items.filter(i => i.status === 'passed').length;
           return { items, passed, total: items.length };
+        }
+        const stageChecksSummary = computed(() => {
+          const t = task.value;
+          if (!t) return { items: [], passed: 0, total: 0 };
+          const cyc = viewedStage.value === 'review' ? reviewCycle.value : reviewCycles.value[0];
+          const isActiveCycle = Boolean(
+            viewedStage.value === 'review'
+            && t.status === 'active'
+            && t.stage === 'review'
+            && cyc === reviewCycles.value[0]
+          );
+          return checksSummaryForCycle(cyc, { isActiveCycle, fallbackConfigured: true });
+        });
+        const stageDoneCasesSummary = computed(() => {
+          const results = viewedStage.value === 'review' ? (reviewCycle.value?.results || []) : latestReviewResults.value;
+          return doneCasesSummaryForResults(results);
         });
         const reviewScreenshots = computed(() => {
           const t = task.value;
           if (!t) return [];
-          const results = viewedStage.value === 'review' ? (reviewCycle.value?.results || []) : latestReviewResults.value;
+          const selectedCycle = viewedStage.value === 'review' ? reviewCycle.value : reviewCycles.value[0];
+          const results = selectedCycle?.results || [];
           const out = [];
           const seenIds = new Set();
           for (let i = 0; i < results.length; i++) {
@@ -8774,8 +9584,21 @@
               caption: String(res.detail || ('Verification capture for Case #' + (caseId || (i + 1)))).trim(),
             });
           }
+          const otherCycleCaptureIds = new Set();
+          if (viewedStage.value === 'review' && selectedCycle) {
+            for (const c of t.review?.cycles || []) {
+              if (!c || c.id === selectedCycle.id) continue;
+              for (const r of c.results || []) {
+                if (r?.capture_id) otherCycleCaptureIds.add(r.capture_id);
+              }
+            }
+          }
           for (const file of t.evidence?.review || []) {
             if (!file || file.type !== 'image' || file.available === false || seenIds.has(file.id)) continue;
+            if (viewedStage.value === 'review' && selectedCycle) {
+              if (otherCycleCaptureIds.has(file.id)) continue;
+              if (file.cycle != null && file.cycle !== selectedCycle.id) continue;
+            }
             seenIds.add(file.id);
             const m = String(file.name || '').match(/case[-_]?(\d+)/i);
             const caseId = m ? m[1] : '';
@@ -8812,11 +9635,12 @@
 
         const judgeIsRunning = computed(() => {
           const t = task.value;
-          return Boolean(t && t.is_running && normalizeStageId(t.stage) === 'judge');
+          return Boolean(t && t.is_running && activeDisplayStage(t) === 'judge');
         });
         const judgeLiveWorkers = computed(() =>
           (Array.isArray(task.value?.live_workers) ? task.value.live_workers : []).filter(w => {
             if (!w) return false;
+            if (attemptRoundNumber(w, task.value) !== null) return false;
             const st = w.stage ? normalizeStageId(w.stage) : '';
             if (st) return st === 'judge';
             return ['judge', 'lander'].includes(w.role) || /^(judge|land)/i.test(String(w.subkey || ''));
@@ -8825,6 +9649,344 @@
         const latestVerdict = computed(() => verdicts.value[0] || task.value?.judge?.latest_verdict || null);
         const judgeChanges = computed(() => Array.isArray(latestVerdict.value?.changes) ? latestVerdict.value.changes : []);
         const judgeChangesStats = computed(() => verdictChangeStats(latestVerdict.value));
+        const initialJudgeVerdict = computed(() => {
+          const t = task.value;
+          if (!t) return null;
+          const rounds = validRoundsList(t.rounds);
+          if (!rounds.length) return latestVerdict.value;
+          const rawCycles = Array.isArray(t.review?.cycles) ? t.review.cycles : [];
+          const initCycle = rawCycles.find(c => cycleRoundNumber(c, rounds) === null);
+          if (initCycle) {
+            const initVerdicts = verdictsForCycle(initCycle.id);
+            if (initVerdicts.length) return initVerdicts[0];
+          }
+          const c1Verdicts = verdictsForCycle(1);
+          if (c1Verdicts.length) return c1Verdicts[0];
+          return latestVerdict.value;
+        });
+        const initialJudgeChanges = computed(() => Array.isArray(initialJudgeVerdict.value?.changes) ? initialJudgeVerdict.value.changes : []);
+        const initialJudgeChangesStats = computed(() => verdictChangeStats(initialJudgeVerdict.value));
+
+        // Stage 6b: Dynamic Round N scoped view models
+        const viewedRoundN = computed(() => parseRoundStageId(viewedStage.value));
+        const viewedRoundObj = computed(() => {
+          const rn = viewedRoundN.value;
+          if (rn === null) return null;
+          return validRoundsList(task.value?.rounds).find(r => r.n === rn) || null;
+        });
+        const viewedRoundCycle = computed(() => {
+          const rn = viewedRoundN.value;
+          if (rn === null) return null;
+          return cycleForRound(task.value, rn);
+        });
+        const viewedRoundVerdicts = computed(() => {
+          const cyc = viewedRoundCycle.value;
+          if (!cyc) return [];
+          return verdictsForCycle(cyc.id);
+        });
+        const viewedRoundLatestVerdict = computed(() => viewedRoundVerdicts.value[0] || null);
+        const viewedRoundAttempts = computed(() => {
+          const rn = viewedRoundN.value;
+          const t = task.value;
+          if (rn === null || !t) return [];
+          return (Array.isArray(t.attempts) ? t.attempts : []).filter(a => attemptRoundNumber(a, t) === rn);
+        });
+        const viewedRoundLiveWorkers = computed(() => {
+          const rn = viewedRoundN.value;
+          const t = task.value;
+          if (rn === null || !t) return [];
+          return (Array.isArray(t.live_workers) ? t.live_workers : []).filter(w => attemptRoundNumber(w, t) === rn);
+        });
+        const viewedRoundIsRunning = computed(() => {
+          const t = task.value;
+          const rn = viewedRoundN.value;
+          if (!t || rn === null) return false;
+          return Boolean(
+            (t.is_running && activeRoundNumber(t) === rn)
+            || viewedRoundLiveWorkers.value.length > 0
+          );
+        });
+        const viewedRoundNotes = computed(() => {
+          const r = viewedRoundObj.value;
+          if (!r) return [];
+          return roundNotes(r);
+        });
+        const viewedRoundTriggerVerdict = computed(() => {
+          const t = task.value;
+          const r = viewedRoundObj.value;
+          if (!t || !r) return null;
+          if (r.kind && r.kind !== 'judge') return null;
+          const rawCycles = Array.isArray(t.review?.cycles) ? t.review.cycles : [];
+          const rounds = validRoundsList(t.rounds);
+          let prevCycle = null;
+          if (r.n === 1) {
+            prevCycle = rawCycles.find(c => cycleRoundNumber(c, rounds) === null) || rawCycles[0] || null;
+          } else {
+            prevCycle = cycleForRound(t, r.n - 1);
+          }
+          if (!prevCycle || prevCycle.id === viewedRoundCycle.value?.id) return null;
+          const vs = verdictsForCycle(prevCycle.id);
+          const rework = vs.find(v => v.kind === 'rework');
+          if (rework) return rework;
+          if (vs[0] && vs[0].kind !== 'pass') return vs[0];
+          return null;
+        });
+        const viewedRoundFindings = computed(() =>
+          (viewedRoundCycle.value?.findings || []).filter(f => findingFilter.value === 'all' || f.kind === findingFilter.value)
+        );
+        const viewedRoundUnmatchedFixCommits = computed(() =>
+          unmatchedFixCommitsForCycle(viewedRoundCycle.value, viewedRoundFindings.value)
+        );
+        const viewedRoundChecks = computed(() => {
+          const t = task.value;
+          const cyc = viewedRoundCycle.value;
+          if (!t || !cyc) return { items: [], passed: 0, total: 0 };
+          const isActiveCycle = Boolean(
+            t.status === 'active'
+            && activeRoundNumber(t) === viewedRoundN.value
+            && t.stage === 'review'
+          );
+          return checksSummaryForCycle(cyc, { isActiveCycle, fallbackConfigured: false });
+        });
+        const viewedRoundDoneCases = computed(() => {
+          const cyc = viewedRoundCycle.value;
+          if (!cyc) return { items: [], passed: 0, total: 0 };
+          return doneCasesSummaryForResults(cyc.results || []);
+        });
+        const viewedRoundScreenshots = computed(() => {
+          const t = task.value;
+          const cyc = viewedRoundCycle.value;
+          if (!t || !cyc) return [];
+          const results = cyc.results || [];
+          const out = [];
+          const seenIds = new Set();
+          for (let i = 0; i < results.length; i++) {
+            const res = results[i];
+            const file = reviewCaptureFile(res);
+            if (!file || file.type !== 'image' || file.available === false) continue;
+            if (seenIds.has(file.id)) continue;
+            seenIds.add(file.id);
+            const caseId = res.case != null ? String(res.case) : '';
+            out.push({
+              id: file.id,
+              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value),
+              caseId,
+              source_case: caseId || null,
+              caption: String(res.detail || ('Verification capture for Case #' + (caseId || (i + 1)))).trim(),
+            });
+          }
+          for (const file of t.evidence?.review || []) {
+            if (!file || file.type !== 'image' || file.available === false || seenIds.has(file.id)) continue;
+            if (file.cycle !== cyc.id) continue;
+            seenIds.add(file.id);
+            const m = String(file.name || '').match(/case[-_]?(\d+)/i);
+            const caseId = m ? m[1] : '';
+            out.push({
+              id: file.id,
+              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value),
+              caseId,
+              source_case: caseId || null,
+              caption: caseId ? ('Verification screenshot for Case #' + caseId) : 'Verification screenshot',
+            });
+          }
+          return out;
+        });
+        const viewedRoundShotCases = computed(() => {
+          const set = new Set();
+          for (const s of viewedRoundScreenshots.value) {
+            if (s.caseId) set.add(s.caseId);
+          }
+          return Array.from(set).sort((a, b) => Number(a) - Number(b));
+        });
+        const activeRoundShotFilter = computed(() =>
+          shotFilter.value !== 'all' && viewedRoundShotCases.value.includes(shotFilter.value) ? shotFilter.value : 'all'
+        );
+        const filteredRoundShots = computed(() => {
+          if (activeRoundShotFilter.value === 'all') return viewedRoundScreenshots.value;
+          return viewedRoundScreenshots.value.filter(s => s.caseId === activeRoundShotFilter.value);
+        });
+        const visibleRoundShots = computed(() =>
+          shotsExpanded.value ? filteredRoundShots.value : filteredRoundShots.value.slice(0, 6)
+        );
+        const hiddenRoundShotsCount = computed(() =>
+          Math.max(0, filteredRoundShots.value.length - visibleRoundShots.value.length)
+        );
+        const viewedRoundChanges = computed(() => Array.isArray(viewedRoundLatestVerdict.value?.changes) ? viewedRoundLatestVerdict.value.changes : []);
+        const viewedRoundChangesStats = computed(() => verdictChangeStats(viewedRoundLatestVerdict.value));
+        const viewedRoundPendingQuestion = computed(() => {
+          const t = task.value;
+          const rn = viewedRoundN.value;
+          if (!t || rn === null) return null;
+          const pq = t.judge?.pending_question;
+          if (!pq) return null;
+          if (activeRoundNumber(t) === rn) return pq;
+          const cyc = viewedRoundCycle.value;
+          if (cyc && viewedRoundLatestVerdict.value?.kind === 'question' && latestVerdict.value?.cycle === cyc.id) {
+            return pq;
+          }
+          return null;
+        });
+        const viewedRoundLandInfo = computed(() => {
+          const t = task.value;
+          const rn = viewedRoundN.value;
+          if (!t || rn === null) return null;
+          const landAttempts = viewedRoundAttempts.value.filter(
+            a => a && (a.role === 'lander' || String(a.subkey || '').startsWith('land-'))
+          );
+          const liveLand = viewedRoundLiveWorkers.value.find(
+            w => w && (w.role === 'lander' || String(w.subkey || '').startsWith('land-'))
+          ) || null;
+          const runningAtt = landAttempts.find(a => a.status === 'running') || null;
+          if (liveLand || runningAtt) {
+            return {
+              status: 'running',
+              cls: 'tag-bl',
+              label: 'Running',
+              summary: liveLand?.msg || 'Preparing review guide and verifying landed commit tree',
+              treeId: '',
+              head: '',
+            };
+          }
+          const verdict = viewedRoundLatestVerdict.value;
+          const verified = t.judge?.land?.verified;
+          const isLatestPassedRound = Boolean(
+            verdict?.kind === 'pass'
+            && latestVerdict.value
+            && latestVerdict.value.cycle === verdict.cycle
+          );
+          if (verified && (isLatestPassedRound || landAttempts.some(a => a.status === 'done'))) {
+            return {
+              status: 'done',
+              cls: 'tag-ok',
+              label: 'Verified',
+              summary: 'Landed commit tree verified for Human Gate',
+              treeId: verified.actual_tree_id || verified.tree_id || '',
+              head: verified.head || '',
+            };
+          }
+          if (landAttempts.some(a => a.status === 'done')) {
+            return {
+              status: 'done',
+              cls: 'tag-ok',
+              label: 'Completed',
+              summary: 'Lander finished preparing reviewable commits',
+              treeId: '',
+              head: '',
+            };
+          }
+          if (landAttempts.some(a => a.status === 'failed')) {
+            return {
+              status: 'failed',
+              cls: 'tag-del',
+              label: 'Failed',
+              summary: 'Lander attempt failed',
+              treeId: '',
+              head: '',
+            };
+          }
+          return null;
+        });
+        const viewedRoundSubsteps = computed(() => {
+          const t = task.value;
+          const r = viewedRoundObj.value;
+          const rn = viewedRoundN.value;
+          if (!t || !r || rn === null) return [];
+          const cyc = viewedRoundCycle.value;
+          const atts = viewedRoundAttempts.value;
+          const live = viewedRoundLiveWorkers.value;
+          const isThisRoundActive = activeRoundNumber(t) === rn && t.status === 'active';
+
+          const hasLive = (pred) => live.some(pred) || atts.some(a => a?.status === 'running' && pred(a));
+          const hasDone = (pred) => atts.some(a => a?.status === 'done' && pred(a));
+          const hasFailed = (pred) => atts.some(a => a?.status === 'failed' && pred(a));
+
+          const isImpl = (x) => {
+            const sub = String(x?.subkey || '').replace(REPAIR_SUFFIX_RE, '');
+            return SUBKEY_ROUND_RE.test(sub) || (x?.role === 'implementer' && !/^fix-/i.test(sub));
+          };
+          let implStatus = 'pending';
+          if (r.status === 'done' || r.report?.became) implStatus = 'done';
+          else if (hasLive(isImpl) || r.status === 'in progress' || (isThisRoundActive && t.stage === 'build')) implStatus = 'active';
+          else if (hasFailed(isImpl)) implStatus = 'failed';
+
+          const chk = viewedRoundChecks.value;
+          const isChk = (x) => /^check-/i.test(String(x?.subkey || ''));
+          let chkStatus = 'pending';
+          if (hasLive(isChk)) chkStatus = 'active';
+          else if (chk.total > 0 && chk.items.some(i => i.status === 'failed')) chkStatus = 'failed';
+          else if (chk.total > 0 && chk.passed === chk.total) chkStatus = 'done';
+          else if (cyc && (cyc.checks || []).length > 0) chkStatus = 'done';
+
+          const isRev = (x) => x?.role === 'reviewer' || /^review-/i.test(String(x?.subkey || ''));
+          let revStatus = 'pending';
+          if (hasLive(isRev)) revStatus = 'active';
+          else if (hasDone(isRev) || (cyc && ((Array.isArray(cyc.findings) && cyc.findings.length > 0) || cyc.reviewed_at || cyc.status === 'done' || Boolean(viewedRoundLatestVerdict.value)))) revStatus = 'done';
+          else if (hasFailed(isRev)) revStatus = 'failed';
+          else if (isThisRoundActive && t.stage === 'review' && chkStatus === 'done') revStatus = 'active';
+
+          const isFix = (x) => /^fix-/i.test(String(x?.subkey || ''));
+          const hasFixStep = Boolean((cyc?.fixes || []).length > 0 || atts.some(isFix) || live.some(isFix));
+          let fixStatus = 'pending';
+          if (hasFixStep) {
+            if (hasLive(isFix)) fixStatus = 'active';
+            else if (hasDone(isFix) || (cyc?.fixes || []).some(f => f.status === 'done' || f.report)) fixStatus = 'done';
+            else if (hasFailed(isFix)) fixStatus = 'failed';
+          }
+
+          const isVer = (x) => x?.role === 'verifier' || /^verify-/i.test(String(x?.subkey || ''));
+          let verStatus = 'pending';
+          if (hasLive(isVer)) verStatus = 'active';
+          else if (hasDone(isVer) || (cyc && ((cyc.results || []).length > 0 || Boolean(viewedRoundLatestVerdict.value)))) verStatus = 'done';
+          else if (hasFailed(isVer)) verStatus = 'failed';
+
+          const isJdg = (x) => x?.role === 'judge' || /^judge-/i.test(String(x?.subkey || ''));
+          let jdgStatus = 'pending';
+          if (hasLive(isJdg)) jdgStatus = 'active';
+          else if (viewedRoundPendingQuestion.value && !viewedRoundPendingQuestion.value.answer) jdgStatus = 'waiting';
+          else if (viewedRoundLatestVerdict.value) jdgStatus = viewedRoundLatestVerdict.value.kind === 'stop' ? 'failed' : 'done';
+          else if (hasFailed(isJdg)) jdgStatus = 'failed';
+          else if (isThisRoundActive && t.stage === 'judge') jdgStatus = 'active';
+
+          const steps = [
+            { id: 'implementer', label: 'Implementer', status: implStatus },
+            { id: 'checks', label: 'Checks', status: chkStatus },
+            { id: 'reviewer', label: 'Reviewer', status: revStatus },
+          ];
+          if (hasFixStep) {
+            steps.push({ id: 'fix', label: 'Fix', status: fixStatus });
+          }
+          steps.push(
+            { id: 'verifier', label: 'Verifier', status: verStatus },
+            { id: 'judge', label: 'Judge', status: jdgStatus },
+          );
+
+          const land = viewedRoundLandInfo.value;
+          if (land || viewedRoundLatestVerdict.value?.kind === 'pass') {
+            const landStatus = land?.status === 'running' ? 'active'
+              : (land?.status === 'done' ? 'done'
+                : (land?.status === 'failed' ? 'failed' : 'pending'));
+            steps.push({ id: 'lander', label: 'Lander', status: landStatus });
+          }
+          return steps;
+        });
+        function liveWorkerForAttempt(attemptId) {
+          if (!attemptId) return null;
+          return (Array.isArray(task.value?.live_workers) ? task.value.live_workers : [])
+            .find(w => w && w.attempt_id === attemptId) || null;
+        }
+        function attemptDurationLabel(att) {
+          if (!att || typeof att !== 'object') return '';
+          if (Number.isFinite(Number(att.duration_seconds)) && Number(att.duration_seconds) >= 0) {
+            return formatElapsed(Number(att.duration_seconds)).full;
+          }
+          const startMs = Date.parse(att.started_at || '');
+          const endMs = Date.parse(att.finished_at || '');
+          if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+            return formatElapsed((endMs - startMs) / 1000).full;
+          }
+          return '';
+        }
+
         const stageLandedCommits = computed(() => {
           const lc = task.value?.landed_commits;
           if (Array.isArray(lc) && lc.length) return lc;
@@ -8873,7 +10035,7 @@
         });
         const roundNotes = (round) => (task.value?.notes || []).filter(note => round.notes?.includes(note.n) || note.round === round.n);
         const roundBrief = (round) => (task.value?.evidence?.rounds || []).find(file => file.id === 'rounds:briefs/round-' + round.n + '.md');
-        const findingFile = (finding) => (task.value?.evidence?.review || []).find(file => file.type === 'source' && file.cycle === reviewCycle.value?.id && file.finding === finding.id);
+        const findingFile = (finding) => findingFileForCycle(finding, reviewCycle.value);
         const captureFile = (result) => stageFiles.value.find(file => file.id === result.capture_id && file.available);
         const reviewCaptureFile = (result) => (task.value?.evidence?.review || []).find(file => file.id === result.capture_id && file.available);
         const commitStat = (sha) => {
@@ -9110,17 +10272,22 @@
           popoverRect.value = event.currentTarget.getBoundingClientRect();
         }
         function onDagNodeClick(node) {
-          if (viewedStage.value !== 'plan' && viewedStage.value !== 'build') return;
+          if (viewedStage.value !== 'plan' && viewedStage.value !== 'build' && viewedRoundN.value === null) return;
           hidePhasePopover(true);
           if (node.kind === 'phase') {
             selectedPhase.value = node.n;
+            if (viewedRoundN.value !== null) {
+              onStageClick('build');
+            }
           } else if (node.kind === 'round') {
             selectedRound.value = node.n;
+            onStageClick('round-' + node.n);
           }
         }
         function isDagNodeSelected(node) {
           if (popoverNode.value?.key === node.key) return true;
           if (node.kind === 'phase' && (viewedStage.value === 'plan' || viewedStage.value === 'build') && activePhaseObj.value?.n === node.n) return true;
+          if (node.kind === 'round' && viewedRoundN.value === node.n) return true;
           return false;
         }
         const popoverStyle = computed(() => {
@@ -9158,8 +10325,8 @@
             if ((nextSt === 'waiting' && prevSt !== 'waiting') || (nextSt === 'blocked' && prevSt !== 'blocked')) {
               const title = (t.plan?.title || t.id) + (nextSt === 'waiting' ? ' is waiting on you' : ' is blocked');
               const detail = nextSt === 'waiting'
-                ? (t.human_prompt || t.state_reason || checkpointLabel(t) || stageLabel(t.stage))
-                : (t.state_reason || t.build_blocker?.question || t.build_blocker?.reason || stageLabel(t.stage));
+                ? (t.human_prompt || t.state_reason || checkpointLabel(t) || stageLabel(activeDisplayStage(t)))
+                : (t.state_reason || t.build_blocker?.question || t.build_blocker?.reason || stageLabel(activeDisplayStage(t)));
               const command = nextSt === 'blocked' ? taskBlockedCommand(t) : taskApprovalCommand(t);
               const item = {
                 id: ++notificationSeq,
@@ -9224,9 +10391,18 @@
                 if (selectedTaskId.value && !selectedProjectKey.value && task.value) {
                   selectedProjectKey.value = task.value.project_key;
                   selectedTaskUid.value = task.value.uid;
-                  history.replaceState(null, '', taskHref(task.value.project_key, task.value.id));
+                  const keepStage = isValidStageForTask(task.value, selectedStage.value) ? selectedStage.value : '';
+                  history.replaceState(null, '', buildHref(task.value.project_key, task.value.id, keepStage));
                 }
-                selectedStage.value ??= defaultStageForTask(task.value);
+                if (task.value) {
+                  if (!selectedStage.value || !isValidStageForTask(task.value, selectedStage.value)) {
+                    selectedStage.value = defaultStageForTask(task.value);
+                  }
+                  const viewedRn = parseRoundStageId(selectedStage.value);
+                  if (viewedRn !== null) selectedRound.value = viewedRn;
+                } else {
+                  selectedStage.value ??= defaultStageForTask(task.value);
+                }
                 rememberSelection();
                 if (focusedGroup && !showArtifactGroups.value) {
                   nextTick(() => {
@@ -9339,13 +10515,20 @@
           }
         });
 
-        function openSelection(projectKey, taskId) {
+        function openSelection(projectKey, taskId, stageId = '') {
           activePage.value = 'workspace';
           hidePhasePopover(true);
           const nextProject = projectKey || '';
           const nextTask = taskId || '';
           const nextUid = nextProject && nextTask ? `${nextProject}:${nextTask}` : '';
+          const requestedStage = stageId ? normalizeStageId(stageId) : '';
           if (selectedProjectKey.value === nextProject && selectedTaskId.value === nextTask && selectedTaskUid.value === nextUid) {
+            if (nextTask && requestedStage && isValidStageForTask(task.value, requestedStage)) {
+              selectedStage.value = requestedStage;
+              const rn = parseRoundStageId(requestedStage);
+              if (rn !== null) selectedRound.value = rn;
+              rememberSelection();
+            }
             return;
           }
           const projectChanged = selectedProjectKey.value !== nextProject;
@@ -9358,9 +10541,12 @@
             archiveTouched.value = false;
             showArchive.value = activeTasks.value.length === 0 && archiveTasks.value.length > 0;
           }
-          selectedStage.value = defaultStageForTask(task.value);
+          const resolvedStage = (requestedStage && (!task.value || isValidStageForTask(task.value, requestedStage)))
+            ? requestedStage
+            : defaultStageForTask(task.value);
+          selectedStage.value = resolvedStage;
           selectedPhase.value = null;
-          selectedRound.value = null;
+          selectedRound.value = parseRoundStageId(resolvedStage);
           selectedPrototypeId.value = '';
           planDocMode.value = 'full';
           reviewCycleId.value = null;
@@ -9374,20 +10560,26 @@
         }
         function readLocation() {
           const params = locationParams();
-          openSelection(params.project, params.task);
+          openSelection(params.project, params.task, params.stage);
         }
-        function buildHref(projectKey, taskId) {
+        function buildHref(projectKey, taskId, stageId = '') {
           const url = new URL(location.href);
           if (projectKey) url.searchParams.set('project', projectKey);
           else url.searchParams.delete('project');
-          if (taskId) url.searchParams.set('task', taskId);
-          else url.searchParams.delete('task');
+          if (taskId) {
+            url.searchParams.set('task', taskId);
+            if (stageId) url.searchParams.set('stage', stageId);
+            else url.searchParams.delete('stage');
+          } else {
+            url.searchParams.delete('task');
+            url.searchParams.delete('stage');
+          }
           return url.href;
         }
-        function projectHref(projectKey) { return buildHref(projectKey || '', ''); }
-        function taskHref(projectKey, taskId) {
-          if (arguments.length === 1) return buildHref(selectedProjectKey.value, projectKey || '');
-          return buildHref(projectKey || '', taskId || '');
+        function projectHref(projectKey) { return buildHref(projectKey || '', '', ''); }
+        function taskHref(projectKey, taskId, stageId = '') {
+          if (arguments.length === 1) return buildHref(selectedProjectKey.value, projectKey || '', '');
+          return buildHref(projectKey || '', taskId || '', stageId || '');
         }
         function switchProjectFromCrumb(projectKey) {
           projectCrumbMenuOpen.value = false;
@@ -9454,7 +10646,8 @@
         }
 
         function stageState(t, id) {
-          const curStage = normalizeStageId(t?.stage);
+          if (!t) return 'upcoming';
+          const curStage = activeDisplayStage(t);
           const skipped = t?.skipped_stages || [];
           const hist = t?.history || [];
           if (skipped.includes(id)) return 'skipped';
@@ -9465,9 +10658,17 @@
             const lastRound = hist.find(h => h.action === 'build.round.start' || h.action === 'build.round.done');
             return curStage === 'build' && t.status === 'active' && lastRound?.action === 'build.round.start' ? 'current' : 'done';
           }
-          const targetIdx = STAGES.findIndex(s => s.id === id);
-          const activeIdx = STAGES.findIndex(s => s.id === curStage);
+          const stagesList = stagesForTask(t);
+          const targetIdx = stagesList.findIndex(s => s.id === id);
+          const activeIdx = stagesList.findIndex(s => s.id === curStage);
           if (targetIdx >= 0 && activeIdx >= 0 && targetIdx < activeIdx) return 'done';
+          const rn = parseRoundStageId(id);
+          if (rn !== null) {
+            const r = validRoundsList(t.rounds).find(item => item.n === rn);
+            const isFinishedStatus = t.status === 'completed' || t.status === 'merged';
+            if (r?.status === 'done') return isFinishedStatus ? 'done' : 'prior';
+            return 'upcoming';
+          }
           const isFinishedStatus = t.status === 'completed' || t.status === 'merged';
           if (id === 'human-gate') {
             if (t.human_gate?.acceptance || curStage === 'finish') return 'done';
@@ -9501,6 +10702,12 @@
             shotsExpanded.value = false;
           }
           selectedStage.value = next;
+          const rn = parseRoundStageId(next);
+          if (rn !== null) selectedRound.value = rn;
+          if (selectedTaskId.value) {
+            const pKey = selectedProjectKey.value || task.value?.project_key || '';
+            history.replaceState(null, '', buildHref(pKey, selectedTaskId.value, next));
+          }
           historyOpen.value = true;
           rememberSelection();
         }
@@ -10312,16 +11519,26 @@
           popoverNode, popoverPinned, popoverStyle, onDagNodeEnter, onDagNodeClick, schedulePopoverHide, cancelPopoverHide, hidePhasePopover, isDagNodeSelected,
           documentVersion,
           reviewCycles, reviewCycle, reviewCycleId, latestReviewResults, findingFilter, findingFilters, visibleFindings,
-          reviewChecks, checkHistory, reviewCounts, findingFile, captureFile, reviewCaptureFile,
-          reviewIsRunning, reviewLiveWorkers, findingFixCommits, unmatchedReviewFixCommits,
+          reviewChecks, checkHistory, reviewCounts, findingFile, findingFileForCycle, captureFile, reviewCaptureFile,
+          reviewIsRunning, reviewLiveWorkers, findingFixCommits, findingFixCommitsForCycle, unmatchedReviewFixCommits, unmatchedFixCommitsForCycle,
           stageChecksSummary, stageDoneCasesSummary,
           shotFilter, shotsExpanded, setShotFilter, activeReviewShotFilter, activeFrShotFilter,
           reviewScreenshots, reviewShotCases, filteredReviewShots, visibleReviewShots, hiddenReviewShotsCount,
-          judgeIsRunning, judgeLiveWorkers, latestVerdict, judgeChanges, judgeChangesStats, stageLandedCommits,
+          judgeIsRunning, judgeLiveWorkers, latestVerdict, judgeChanges, judgeChangesStats,
+          initialJudgeVerdict, initialJudgeChanges, initialJudgeChangesStats,
+          stageLandedCommits,
+          parseRoundStageId, cycleRoundNumber, activeRoundNumber, activeDisplayStage, stagesForTask, isValidStageForTask,
+          cycleForRound, attemptRoundNumber, roundStepChip, verdictsForCycle,
+          viewedRoundN, viewedRoundObj, viewedRoundCycle, viewedRoundVerdicts, viewedRoundLatestVerdict,
+          viewedRoundAttempts, viewedRoundLiveWorkers, viewedRoundIsRunning, viewedRoundNotes, viewedRoundTriggerVerdict,
+          viewedRoundFindings, viewedRoundUnmatchedFixCommits, viewedRoundChecks, viewedRoundDoneCases,
+          viewedRoundScreenshots, viewedRoundShotCases, activeRoundShotFilter, filteredRoundShots, visibleRoundShots, hiddenRoundShotsCount,
+          viewedRoundChanges, viewedRoundChangesStats, viewedRoundPendingQuestion, viewedRoundLandInfo, viewedRoundSubsteps,
+          liveWorkerForAttempt, attemptDurationLabel,
           humanGateRev, humanGateObservations, humanGateLimitations, humanGateMergePlan,
           verdicts, verdictModelLabel, verdictChangeStats, activeLandAttempt, roundNotes, roundBrief, allTaskCommits, landedCommit, commitStat,
           pollState, stageState, stageLabel, stageStateLabel, stageSymbol, checkpointLabel, normalizeStageId,
-          onStageClick, formatTime, formatDate, formatElapsed, finishDuration,
+          onStageClick, readLocation, buildHref, formatTime, formatDate, formatElapsed, finishDuration,
           timeZone, timeHourCycle, setTimeZone, setTimeHourCycle, timeZoneOptions, systemTimeZone,
           statusLabel, phaseCheckLabel, statusClass, checkStatus, shortSha, safeWebUrl,
           copyCommand, copyCmd, copyLabel, copyResult,

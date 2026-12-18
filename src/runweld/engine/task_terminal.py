@@ -22,6 +22,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from runweld.core.io import atomic_write_text, read_direct_bytes
+from runweld.core.machine import display_stage_label
 from runweld.core.models import TaskRef
 from runweld.core.schema import utc_now
 from runweld.engine.herdr import HERDR_SPACE, _run_bin, hc_get_terminal, hc_status, herdr_labels, herdr_terminal_name
@@ -745,12 +746,18 @@ def format_timeline_event(event: dict[str, Any]) -> tuple[str, str | None, str |
     msg = sanitize_line(str(event.get("msg") or ""), max_len=140)
 
     if kind == "run.started":
-        stage = sanitize_line(str(event.get("stage") or ""), max_len=32)
+        raw_stage = str(event.get("display_stage") or event.get("stage") or "")
+        stage = sanitize_line(display_stage_label(raw_stage), max_len=32)
         label = f"Run started ({stage})" if stage else "Run started"
         return f"[{ts}] ▶ {label}", "working", msg or label, ""
 
     if kind == "stage.changed":
-        step = sanitize_line(str(event.get("step") or event.get("stage") or ""), max_len=64)
+        raw_step = event.get("step")
+        if raw_step:
+            step = sanitize_line(str(raw_step), max_len=64)
+        else:
+            raw_disp = str(event.get("display_stage") or event.get("stage") or "")
+            step = sanitize_line(display_stage_label(raw_disp), max_len=64)
         label = f"Stage: {step}" if step else "Stage updated"
         return f"[{ts}] ◆ {label}", "working", msg or label, ""
 

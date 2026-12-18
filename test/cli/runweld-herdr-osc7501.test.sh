@@ -20,6 +20,14 @@ from unittest.mock import patch
 
 from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
 
+from runweld.core.machine import (
+    active_round_number,
+    attempt_round_number,
+    cycle_round_number,
+    display_stage_for_state,
+    display_stage_label,
+    display_stages_for_state,
+)
 from runweld.engine import task_terminal, terminal_ui, worker
 from runweld.engine.herdr import HERDR_SPACE, hc_get_terminal, herdr_terminal_name
 from runweld.engine.runner import TaskOrchestrator
@@ -1108,6 +1116,183 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
             "shell: pytest ./tests/test_end_to_end_path_shortening.py --config=~/cfg.toml -k tail_arg",
             osc_msgs,
         )
+
+    def test_round_machine_helpers_and_timeline_formatting(self):
+        # 0 rounds -> 8 base stages, no active round
+        st0 = {"stage": "build", "rounds": [], "review": {"cycles": []}}
+        self.assertIsNone(active_round_number(st0))
+        self.assertEqual(display_stage_for_state(st0), "build")
+        self.assertEqual(
+            display_stages_for_state(st0),
+            ["clarify", "prototype", "plan", "build", "review", "judge", "human-gate", "finish"],
+        )
+        self.assertEqual(display_stage_label("round-1"), "Round 1")
+        self.assertEqual(display_stage_label("build"), "build")
+
+        # Legacy spec -> plan
+        self.assertEqual(display_stage_for_state({"stage": "spec", "rounds": []}), "plan")
+
+        # Round 1 open in build -> round-1
+        rounds = [{"n": 1, "kind": "judge", "status": "in progress"}]
+        st_b = {"stage": "build", "rounds": rounds, "review": {"cycles": [{"id": 1, "round": None}]}}
+        self.assertEqual(active_round_number(st_b), 1)
+        self.assertEqual(display_stage_for_state(st_b), "round-1")
+        self.assertEqual(
+            display_stages_for_state(st_b),
+            ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "human-gate", "finish"],
+        )
+
+        # Round 1 in review & judge (Cycle 2 explicit round=1 and legacy fallback omitting round key)
+        cycles_explicit = [{"id": 1, "round": None}, {"id": 2, "round": 1}]
+        cycles_legacy = [{"id": 1}, {"id": 2}]
+        self.assertIsNone(cycle_round_number({"id": 2, "round": None}, rounds))
+        self.assertEqual(cycle_round_number({"id": 2, "round": 1}, rounds), 1)
+        self.assertEqual(cycle_round_number({"id": 2}, rounds), 1)
+        for cycles in (cycles_explicit, cycles_legacy):
+            for stage_name in ("review", "judge"):
+                st_rj = {"stage": stage_name, "rounds": [{"n": 1, "status": "done"}], "review": {"cycles": cycles}}
+                self.assertEqual(active_round_number(st_rj), 1)
+                self.assertEqual(display_stage_for_state(st_rj), "round-1")
+
+        # Attempt subkey round attribution (including -repair-1 suffixes)
+        st_full = {
+            "stage": "judge",
+            "rounds": [{"n": 1, "status": "done"}, {"n": 2, "status": "open"}],
+            "review": {"cycles": [{"id": 1, "round": None}, {"id": 2, "round": 1}]},
+        }
+        self.assertIsNone(attempt_round_number({"subkey": "phase-1"}, state=st_full))
+        self.assertIsNone(attempt_round_number({"subkey": "review-c1"}, state=st_full))
+        self.assertEqual(attempt_round_number({"subkey": "round-1"}, state=st_full), 1)
+        self.assertEqual(attempt_round_number({"subkey": "round-2-repair-1"}, state=st_full), 2)
+        self.assertEqual(attempt_round_number({"subkey": "review-c2"}, state=st_full), 1)
+        self.assertEqual(attempt_round_number({"subkey": "review-cycle-2-repair-1"}, state=st_full), 1)
+        self.assertEqual(attempt_round_number({"subkey": "check-v1-2-1"}, state=st_full), 1)
+        self.assertEqual(attempt_round_number({"subkey": "fix-c2-1"}, state=st_full), 1)
+        self.assertEqual(attempt_round_number({"subkey": "verify-c2"}, state=st_full), 1)
+        self.assertEqual(attempt_round_number({"subkey": "judge-c2"}, state=st_full), 1)
+        self.assertEqual(attempt_round_number({"subkey": "land-c2"}, state=st_full), 1)
+
+        # Timeline event formatting renders Round N labels cleanly
+        line_start, osc_st, osc_msg, _ = task_terminal.format_timeline_event(
+            {"kind": "run.started", "stage": "build", "display_stage": "round-1", "round": 1, "at": "2026-12-18T10:00:00Z"},
+        )
+        self.assertIn("Run started (Round 1)", line_start)
+        self.assertEqual(osc_st, "working")
+        self.assertEqual(osc_msg, "Run started (Round 1)")
+        for sub in ("build", "review", "judge"):
+            line_sc, osc_st_sc, osc_msg_sc, _ = task_terminal.format_timeline_event(
+                {
+                    "kind": "stage.changed",
+                    "stage": sub,
+                    "display_stage": "round-1",
+                    "round": 1,
+                    "step": f"Round 1 ({sub})",
+                    "at": "2026-12-18T10:01:00Z",
+                },
+            )
+            self.assertIn(f"Stage: Round 1 ({sub})", line_sc)
+            self.assertEqual(osc_st_sc, "working")
+            self.assertEqual(osc_msg_sc, f"Stage: Round 1 ({sub})")
+        line_fb, osc_st_fb, osc_msg_fb, _ = task_terminal.format_timeline_event(
+            {"kind": "stage.changed", "stage": "review", "display_stage": "round-1", "at": "2026-12-18T10:02:00Z"},
+        )
+        self.assertIn("Stage: Round 1", line_fb)
+        self.assertEqual(osc_st_fb, "working")
+        self.assertEqual(osc_msg_fb, "Stage: Round 1")
+
+    def test_round_worker_sets_root_stage_and_emits_round_timeline_fields(self):
+        with db.mutate_task_state(self.task.pk) as st:
+            st["stage"] = "build"
+            st["rounds"] = [{"n": 1, "kind": "judge", "status": "in progress", "notes": []}]
+            st["review"]["cycles"] = [{"id": 1, "round": None, "findings": [], "checks": [], "results": [], "fixes": []}]
+
+        fake_codex = self.root / f"fake-codex-round-{time.time_ns()}"
+        fake_codex.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'type': 'thread.started', 'thread_id': 'thr-round-1'}), flush=True)\n"
+            "print(json.dumps({'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'round ok'}}), flush=True)\n"
+            "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 12, 'output_tokens': 6}}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake_codex.chmod(0o755)
+        att = db.insert_attempt(
+            self.task.pk,
+            stage="build",
+            subkey="round-1",
+            role="implementer",
+            provider="codex",
+            model="gpt-5.4",
+            status="running",
+            owner_pid=os.getpid(),
+        )
+        req = RunRequest(
+            prompt="Run round 1",
+            cwd=self.task.worktree,
+            model="gpt-5.4",
+            binary_override=str(fake_codex),
+        )
+        res = asyncio.run(worker.run_worker(self.task, att, req, None))
+        self.assertTrue(res.ok, res)
+        meta = json.loads(task_terminal_meta_path(self.task).read_text(encoding="utf-8"))
+        spec = json.loads((task_terminal._task_terminal_dir(self.task) / "spec.json").read_text(encoding="utf-8"))
+        self.assertEqual(spec.get("stage"), "Round 1")
+
+        # Verify _finish_agent_attempt and timeline events carry display_stage="round-1" and round=1
+        orch = TaskOrchestrator(owner_kind="cli")
+        orch._finish_agent_attempt(self.task, att, res, status="done")
+        append_task_timeline(
+            self.task,
+            {
+                "kind": "stage.changed",
+                "stage": "review",
+                "display_stage": "round-1",
+                "round": 1,
+                "step": "Round 1 (review)",
+                "msg": "Stage: Round 1 (review)",
+            },
+        )
+        append_task_timeline(
+            self.task,
+            {
+                "kind": "stage.changed",
+                "stage": "judge",
+                "display_stage": "round-1",
+                "round": 1,
+                "step": "Round 1 (judge)",
+                "msg": "Stage: Round 1 (judge)",
+            },
+        )
+
+        tl_lines = [
+            json.loads(line)
+            for line in task_timeline_path(self.task).read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        wf = next(e for e in tl_lines if e.get("kind") == "worker.finished" and e.get("attempt_id") == att["id"])
+        self.assertEqual(wf.get("stage"), "build")
+        self.assertEqual(wf.get("display_stage"), "round-1")
+        self.assertEqual(wf.get("round"), 1)
+        sc_steps = [(e.get("step"), e.get("display_stage"), e.get("round")) for e in tl_lines if e.get("kind") == "stage.changed"]
+        self.assertIn(("Round 1 (review)", "round-1", 1), sc_steps)
+        self.assertIn(("Round 1 (judge)", "round-1", 1), sc_steps)
+
+        root_out_path = self.state_dir / "fake-hc" / f"{meta['address']}.out"
+        deadline = time.monotonic() + 5.0
+        root_out = ""
+        while time.monotonic() < deadline:
+            if root_out_path.exists():
+                root_out = root_out_path.read_text(encoding="utf-8")
+                if "Stage: Round 1 (judge)" in root_out:
+                    break
+            time.sleep(0.05)
+        self.assertIn("(Round 1)", root_out)
+        self.assertIn("Stage: Round 1 (review)", root_out)
+        self.assertIn("Stage: Round 1 (judge)", root_out)
+        root_osc_msgs = [rec.get("msg", "") for rec in _parse_osc7501_all(root_out)]
+        self.assertIn("Stage: Round 1 (review)", root_osc_msgs)
+        self.assertIn("Stage: Round 1 (judge)", root_osc_msgs)
 
 
 if __name__ == "__main__":

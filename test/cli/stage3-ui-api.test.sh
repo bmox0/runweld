@@ -328,6 +328,12 @@ with tempfile.TemporaryDirectory() as td:
     bare_fac = next(f for f in snap["factories"] if f["name"] == "bare")
     assert bare_fac["executors_configured"] is False
     ui_task = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
+    base_stages = ["clarify", "prototype", "plan", "build", "review", "judge", "human-gate", "finish"]
+    assert snap["stages"] == base_stages, snap["stages"]
+    assert ui_task["stage"] == "plan", ui_task["stage"]
+    assert ui_task["display_stage"] == "plan", ui_task["display_stage"]
+    assert ui_task["active_round"] is None, ui_task["active_round"]
+    assert ui_task["display_stages"] == base_stages, ui_task["display_stages"]
     assert ui_task["plan"]["review_revision"], f"expected snapshot plan.review_revision, got {ui_task['plan']}"
     assert ui_task["scouts"] == [
         {
@@ -359,6 +365,60 @@ with tempfile.TemporaryDirectory() as td:
     assert "secret123" not in snap_json
     assert "secret-nonce" not in snap_json
     assert "leaked outside" not in snap_json
+
+    # 6b. Dynamic inline Round N snapshot fields across build / review / judge / human-gate
+    run_cli(
+        ["task", "start", "ui-rounds", "--goal", "Verify round snapshot fields", "--workspace", "worktree", "--json"],
+        cwd=repo, state_dir=sdir, check=True,
+    )
+    rounds_tref = resolve_task_by_key("work/app", "ui-rounds")
+
+    # Round 1 open in build
+    with _db.mutate_task_state(rounds_tref.pk) as r_state:
+        r_state["stage"] = "build"
+        r_state["rounds"] = [{"n": 1, "kind": "judge", "status": "in progress", "notes": []}]
+        r_state["review"]["cycles"] = [{"id": 1, "round": None, "head": "abc1234", "findings": [], "checks": [], "results": [], "fixes": []}]
+    snap_r1, _ = build_global_snapshot()
+    assert snap_r1["stages"] == base_stages
+    rt = next(t for p in snap_r1["projects"] for t in p["tasks"] if t["id"] == "ui-rounds")
+    assert rt["stage"] == "build"
+    assert rt["display_stage"] == "round-1"
+    assert rt["active_round"] == 1
+    assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "human-gate", "finish"]
+
+    # Round 1 in review & judge (Cycle 2 linked to round 1)
+    with _db.mutate_task_state(rounds_tref.pk) as r_state:
+        r_state["rounds"][0]["status"] = "done"
+        r_state["review"]["cycles"].append({"id": 2, "round": 1, "head": "def5678", "findings": [], "checks": [], "results": [], "fixes": []})
+    for st_name in ("review", "judge"):
+        with _db.mutate_task_state(rounds_tref.pk) as r_state:
+            r_state["stage"] = st_name
+        snap_rc, _ = build_global_snapshot()
+        rt = next(t for p in snap_rc["projects"] for t in p["tasks"] if t["id"] == "ui-rounds")
+        assert rt["stage"] == st_name
+        assert rt["display_stage"] == "round-1"
+        assert rt["active_round"] == 1
+
+    # Round 2 active in build, then all rounds done at human-gate
+    with _db.mutate_task_state(rounds_tref.pk) as r_state:
+        r_state["stage"] = "build"
+        r_state["rounds"].append({"n": 2, "kind": "human", "status": "open", "notes": []})
+    snap_r2, _ = build_global_snapshot()
+    rt = next(t for p in snap_r2["projects"] for t in p["tasks"] if t["id"] == "ui-rounds")
+    assert rt["stage"] == "build"
+    assert rt["display_stage"] == "round-2"
+    assert rt["active_round"] == 2
+    assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "round-2", "human-gate", "finish"]
+
+    with _db.mutate_task_state(rounds_tref.pk) as r_state:
+        r_state["rounds"][1]["status"] = "done"
+        r_state["stage"] = "human-gate"
+    snap_hg, _ = build_global_snapshot()
+    rt = next(t for p in snap_hg["projects"] for t in p["tasks"] if t["id"] == "ui-rounds")
+    assert rt["stage"] == "human-gate"
+    assert rt["display_stage"] == "human-gate"
+    assert rt["active_round"] is None
+    assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "round-2", "human-gate", "finish"]
 
     # 7. Shipped dashboard HTML is strictly English, read-only, no CSRF, no SSE
     assert DASHBOARD_HTML_PATH.is_file(), f"missing dashboard at {DASHBOARD_HTML_PATH}"

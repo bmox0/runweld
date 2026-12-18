@@ -13,7 +13,7 @@ import sys
 from typing import Any, Callable
 
 from runweld.core.io import read_task_text, sha256_text
-from runweld.core.machine import record_history
+from runweld.core.machine import attempt_round_number, record_history
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor, utc_now
 from runweld.core.structured import (
@@ -274,21 +274,23 @@ class AttemptMixin:
         worker_title = format_worker_title(
             role, subkey, str(attempt.get("model") or ""), str(attempt.get("effort") or ""),
         )
-        append_task_timeline(
-            task_ref,
-            {
-                "kind": "worker.started",
-                "attempt_id": attempt["id"],
-                "stage": stage,
-                "role": role,
-                "subkey": subkey,
-                "provider": attempt["provider"],
-                "model": attempt.get("model") or "",
-                "effort": attempt.get("effort") or "",
-                "title": worker_title,
-                "msg": f"Running {worker_title}",
-            },
-        )
+        rn = attempt_round_number(attempt, state=st)
+        started_ev: dict[str, Any] = {
+            "kind": "worker.started",
+            "attempt_id": attempt["id"],
+            "stage": stage,
+            "display_stage": f"round-{rn}" if rn is not None else stage,
+            "role": role,
+            "subkey": subkey,
+            "provider": attempt["provider"],
+            "model": attempt.get("model") or "",
+            "effort": attempt.get("effort") or "",
+            "title": worker_title,
+            "msg": f"Running {worker_title}",
+        }
+        if rn is not None:
+            started_ev["round"] = rn
+        append_task_timeline(task_ref, started_ev)
 
         log_handle = log_path.open("a", encoding="utf-8")
 
@@ -388,20 +390,27 @@ class AttemptMixin:
         )
         from runweld.engine.task_terminal import append_task_timeline
 
-        append_task_timeline(
-            task_ref,
-            {
-                "kind": "worker.finished",
-                "attempt_id": finished["id"],
-                "stage": finished.get("stage") or "",
-                "role": finished.get("role") or "",
-                "subkey": finished.get("subkey") or "",
-                "status": status,
-                "summary": full_summary,
-                "error": res.error or "",
-                "msg": f"{finished.get('subkey') or finished.get('role') or 'worker'} {status}",
-            },
-        )
+        try:
+            fin_st = load_state(task_ref)
+        except (RunweldError, OSError, KeyError, ValueError):
+            fin_st = None
+        fin_stage = str(finished.get("stage") or "")
+        fin_rn = attempt_round_number(finished, state=fin_st)
+        finished_ev: dict[str, Any] = {
+            "kind": "worker.finished",
+            "attempt_id": finished["id"],
+            "stage": fin_stage,
+            "display_stage": f"round-{fin_rn}" if fin_rn is not None else fin_stage,
+            "role": finished.get("role") or "",
+            "subkey": finished.get("subkey") or "",
+            "status": status,
+            "summary": full_summary,
+            "error": res.error or "",
+            "msg": f"{finished.get('subkey') or finished.get('role') or 'worker'} {status}",
+        }
+        if fin_rn is not None:
+            finished_ev["round"] = fin_rn
+        append_task_timeline(task_ref, finished_ev)
         self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": task_ref.task_id})
         return finished
 
