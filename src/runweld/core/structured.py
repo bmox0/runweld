@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -21,6 +22,7 @@ GUIDE_CLI_COMMANDS = frozenset({
     "run",
     "stop",
     "daemon",
+    "inbox",
     "tools",
     "skills",
     "approve",
@@ -38,6 +40,82 @@ GUIDE_CLI_COMMANDS = frozenset({
     "human-gate",
     "finish",
 })
+
+_CLI_CMD_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
+def _extract_cli_slug_collection(expr: ast.expr) -> set[str]:
+    found: set[str] = set()
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Name) and expr.func.id in ("frozenset", "set", "tuple", "list") and len(expr.args) == 1:
+            found.update(_extract_cli_slug_collection(expr.args[0]))
+        return found
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+        found.update(_extract_cli_slug_collection(expr.left))
+        found.update(_extract_cli_slug_collection(expr.right))
+        return found
+    if isinstance(expr, (ast.Set, ast.List, ast.Tuple)):
+        for elt in expr.elts:
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and _CLI_CMD_SLUG_RE.fullmatch(elt.value):
+                found.add(elt.value)
+    return found
+
+
+def discover_worktree_cli_commands(worktree: Path | None) -> frozenset[str]:
+    """Statically discover top-level `runweld <cmd>` names in a Runweld worktree via stdlib AST only."""
+    if worktree is None:
+        return frozenset()
+    root = Path(worktree)
+    parser_path = root / "src" / "runweld" / "cli" / "parser.py"
+    if not parser_path.is_file():
+        return frozenset()
+
+    discovered: set[str] = set()
+    parser_files = (
+        parser_path,
+        root / "src" / "runweld" / "workflow" / "dispatch.py",
+    )
+    for path in parser_files:
+        if not path.is_file():
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_parser"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "top"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and _CLI_CMD_SLUG_RE.fullmatch(node.args[0].value)
+            ):
+                discovered.add(node.args[0].value)
+
+    structured_path = root / "src" / "runweld" / "core" / "structured.py"
+    if structured_path.is_file():
+        try:
+            tree = ast.parse(structured_path.read_text(encoding="utf-8"), filename=str(structured_path))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    if any(isinstance(t, ast.Name) and t.id == "GUIDE_CLI_COMMANDS" for t in node.targets):
+                        discovered.update(_extract_cli_slug_collection(node.value))
+                elif (
+                    isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)
+                    and node.target.id == "GUIDE_CLI_COMMANDS"
+                    and node.value is not None
+                ):
+                    discovered.update(_extract_cli_slug_collection(node.value))
+
+    return frozenset(discovered)
 
 BLOCKED_REASONS = ("needs_grant", "question", "error")
 JUDGE_VERDICTS = ("pass", "round", "question", "evidence-owed")
@@ -938,7 +1016,12 @@ def _tokenize_cli_chunk(chunk: str) -> list[str]:
         return cleaned.split()
 
 
-def _validate_runweld_tokens(tokens: list[str], errors: list[str]) -> None:
+def _validate_runweld_tokens(
+    tokens: list[str],
+    errors: list[str],
+    *,
+    allowed_commands: frozenset[str] = GUIDE_CLI_COMMANDS,
+) -> None:
     if not tokens:
         return
     head = tokens[0]
@@ -949,7 +1032,7 @@ def _validate_runweld_tokens(tokens: list[str], errors: list[str]) -> None:
     subcmd = tokens[1]
     if subcmd in ("--version", "--help", "-h"):
         return
-    if subcmd not in GUIDE_CLI_COMMANDS:
+    if subcmd not in allowed_commands:
         if subcmd == "note":
             errors.append(
                 'guide cites invalid command `runweld note`; use `runweld human-gate note add <task_id> --text "..." --cause <cause>`'
@@ -1009,11 +1092,16 @@ def _validate_runweld_tokens(tokens: list[str], errors: list[str]) -> None:
                     )
 
 
-def validate_guide_commands(guide: str) -> list[str]:
+def validate_guide_commands(
+    guide: str,
+    *,
+    extra_commands: frozenset[str] | set[str] | None = None,
+) -> list[str]:
     """Validate any `runweld ...` CLI invocations cited inside a human-gate review guide."""
     if not isinstance(guide, str) or not guide.strip():
         return []
 
+    allowed = GUIDE_CLI_COMMANDS | frozenset(extra_commands) if extra_commands else GUIDE_CLI_COMMANDS
     raw_errors: list[str] = []
     in_fence = False
     fence_char = ""
@@ -1034,10 +1122,10 @@ def validate_guide_commands(guide: str) -> list[str]:
             logical = (buf + " " + raw_line.lstrip()) if buf else raw_line
             buf = ""
             for chunk in _split_shell_commands(logical):
-                _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors)
+                _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors, allowed_commands=allowed)
         if buf:
             for chunk in _split_shell_commands(buf):
-                _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors)
+                _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors, allowed_commands=allowed)
 
     for line in guide.splitlines():
         if not in_fence:
@@ -1052,7 +1140,7 @@ def validate_guide_commands(guide: str) -> list[str]:
             for m_code in _INLINE_CODE_RE.finditer(line):
                 span = m_code.group(2)
                 for chunk in _split_shell_commands(span):
-                    _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors)
+                    _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors, allowed_commands=allowed)
             unfenced_prose_lines.append(_INLINE_CODE_RE.sub("", line))
         else:
             stripped_close = line.strip()
@@ -1184,6 +1272,7 @@ def validate_lander(
     data: Any,
     *,
     require_merge_message: bool = False,
+    extra_cli_commands: frozenset[str] | set[str] | None = None,
     raw_text: str = "",
 ) -> dict[str, Any]:
     """Validate and normalize lander (commit shaping + human review guide) output."""
@@ -1193,7 +1282,7 @@ def validate_lander(
     errors: list[str] = []
     guide = _check_nonempty_str(data.get("guide"), "guide", errors)
     if guide:
-        errors.extend(validate_guide_commands(guide))
+        errors.extend(validate_guide_commands(guide, extra_commands=extra_cli_commands))
     merge_message = _check_optional_str(data.get("merge_message"), "merge_message", errors)
     history_note = _check_optional_str(data.get("history_note"), "history_note", errors)
     if require_merge_message and not merge_message:

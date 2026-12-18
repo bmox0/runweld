@@ -22,6 +22,7 @@ import time
 import traceback
 from typing import Any, NamedTuple
 
+from runweld.core.inbox import redact_inbox_secret
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import utc_now
@@ -272,6 +273,48 @@ def pending_notifications() -> list[dict[str, Any]]:
             if is_notice_stale(task_ref, st, notice, intent=intent):
                 continue
             pending.append({k: notice[k] for k in ("task_uid", "outcome", "cause", "next_action")})
+    return pending
+
+
+def pending_coordinator_deliveries() -> list[dict[str, Any]]:
+    pending: list[dict[str, Any]] = []
+    for task_ref, st in db.list_tasks():
+        directory = notifications_dir(task_ref)
+        if not directory.is_dir():
+            continue
+        intent = _read(_intent_path(task_ref))
+        for path in sorted(directory.glob("*.json")):
+            notice = _read(path)
+            if not notice or notice.get("delivered") or "coordinator" not in notice:
+                continue
+            req_id = str(notice.get("request_id") or path.stem)
+            saved = _read(_result_path(task_ref, req_id))
+            receipt = saved.get("response") if isinstance(saved.get("response"), dict) else {}
+            if _coordinator_supersede_reason(st, intent, req_id, saved, receipt) != (None, False):
+                continue
+            coord = notice.get("coordinator") if isinstance(notice.get("coordinator"), dict) else {}
+            raw_addr = coord.get("address")
+            address = re.sub(r"[\r\n\s]+", "", str(raw_addr or ""))[:40] if isinstance(raw_addr, str) else ""
+            raw_app = coord.get("app")
+            app = re.sub(r"[\r\n\s]+", "", str(raw_app or ""))[:40] if isinstance(raw_app, str) else ""
+            raw_tries = notice.get("tries", 0)
+            tries = raw_tries if isinstance(raw_tries, int) and not isinstance(raw_tries, bool) and raw_tries >= 0 else 0
+            raw_next_at = notice.get("next_at", 0)
+            next_at = (
+                raw_next_at
+                if isinstance(raw_next_at, (int, float)) and not isinstance(raw_next_at, bool) and raw_next_at >= 0
+                else 0
+            )
+            next_action = redact_inbox_secret(str(notice.get("next_action") or "")).strip()
+            pending.append({
+                "task_uid": str(notice.get("task_uid") or task_ref.full_id),
+                "request_id": req_id,
+                "address": address,
+                "app": app,
+                "tries": tries,
+                "next_at": next_at,
+                "next_action": next_action,
+            })
     return pending
 
 
@@ -885,6 +928,41 @@ def _coordinator_supersede_reason(
     return None, False
 
 
+_COORDINATOR_LOG_STATE: dict[tuple[int, str], tuple[str, str]] = {}
+
+
+def _log_coordinator_delivery(
+    task_ref: TaskRef,
+    req_id: str,
+    session: Any,
+    outcome: str,
+    detail: dict[str, Any] | None = None,
+) -> None:
+    key = (task_ref.pk, req_id)
+    raw_addr = session.get("address") if isinstance(session, dict) else ""
+    addr = re.sub(r"[\r\n\s]+", "", str(raw_addr or "")) or "-"
+    payload = detail if isinstance(detail, dict) else {}
+    sig = redact_inbox_secret(json.dumps(payload, sort_keys=True, ensure_ascii=False))
+    if outcome in ("busy", "failed"):
+        state = (outcome, sig)
+        if _COORDINATOR_LOG_STATE.get(key) == state:
+            return
+        _COORDINATOR_LOG_STATE[key] = state
+        print(
+            f"{utc_now()} coordinator {outcome} task={task_ref.full_id} req={req_id[:8]} address={addr} detail={sig}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if _COORDINATOR_LOG_STATE.pop(key, None) is not None:
+        suffix = f" detail={sig}" if payload else ""
+        print(
+            f"{utc_now()} coordinator {outcome} task={task_ref.full_id} req={req_id[:8]} address={addr}{suffix}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def _deliver_notices(task_ref: TaskRef) -> None:
     st = load_state(task_ref)
     intent = _read(_intent_path(task_ref))
@@ -911,6 +989,11 @@ def _deliver_notices(task_ref: TaskRef) -> None:
     for path in sorted(directory.glob("*.json")):
         notice = _read(path)
         if not notice or notice.get("delivered"):
+            if notice and "coordinator" in notice:
+                req_id = str(notice.get("request_id") or path.stem)
+                dismissed = notice.get("dismissed")
+                closed_outcome = f"dismissed:{dismissed}" if dismissed else "delivered"
+                _log_coordinator_delivery(task_ref, req_id, notice.get("coordinator"), closed_outcome)
             continue
         if "coordinator" in notice:
             req_id = str(notice.get("request_id") or path.stem)
@@ -921,6 +1004,7 @@ def _deliver_notices(task_ref: TaskRef) -> None:
                 update_notification_if_pending(
                     task_ref, path, lambda cur, r=reason: {**cur, "delivered": True, "dismissed": r},
                 )
+                _log_coordinator_delivery(task_ref, req_id, notice.get("coordinator"), f"dismissed:{reason}")
                 continue
             if wait_for_receipt or notice.get("next_at", 0) > time.time():
                 continue
@@ -931,10 +1015,13 @@ def _deliver_notices(task_ref: TaskRef) -> None:
                 update_notification_if_pending(
                     task_ref, path, lambda cur, r=reason: {**cur, "delivered": True, "dismissed": r},
                 )
+                _log_coordinator_delivery(task_ref, req_id, notice.get("coordinator"), f"dismissed:{reason}")
                 continue
             if wait_for_receipt:
                 continue
-            outcome = deliver_coordinator_receipt(notice["coordinator"], receipt, task_ref=task_ref)
+            diag: dict[str, Any] = {}
+            outcome = deliver_coordinator_receipt(notice["coordinator"], receipt, task_ref=task_ref, detail=diag)
+            _log_coordinator_delivery(task_ref, req_id, notice.get("coordinator"), outcome, diag)
             if outcome == "delivered":
                 update_notification_if_pending(
                     task_ref, path, lambda cur: {**cur, "delivered": True, "tries": cur.get("tries", 0) + 1},
@@ -1037,7 +1124,11 @@ def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
 
 
 def _notice_pass() -> None:
-    for tref, _st in db.list_tasks():
+    tasks = db.list_tasks()
+    live_pks = {tref.pk for tref, _st in tasks}
+    for key in [k for k in _COORDINATOR_LOG_STATE if k[0] not in live_pks]:
+        _COORDINATOR_LOG_STATE.pop(key, None)
+    for tref, _st in tasks:
         try:
             _deliver_notices(tref)
         except (OSError, RunweldError, ValueError):
@@ -1057,7 +1148,6 @@ def _stop_pass() -> None:
 
 
 def _inbox_pass() -> None:
-    from runweld.core.inbox import redact_inbox_secret
     from runweld.engine.inbox import flush_inbox_outbox
 
     try:

@@ -13,6 +13,7 @@ import subprocess
 import time
 from typing import Any
 
+from runweld.core.inbox import redact_inbox_secret
 from runweld.core.models import TaskRef
 from runweld.errors import RunweldError
 from runweld.state.process import process_start_token
@@ -200,32 +201,56 @@ def hc_terminal_alive(hc_bin: str, terminal_name: str) -> bool:
     return terminal is not None and terminal["state"] == "live"
 
 
+_ANTIGRAVITY_NONMODAL_PERMISSION_MSGS = frozenset({"Approve plan"})
+
+
 def _coordinator_readiness(status: dict[str, Any]) -> tuple[str, bool]:
     state = status.get("state")
     if state in ("idle", "done"):
         return "ready", False
-    if status.get("app") == "antigravity" and state == "blocked" and not status.get("kind"):
-        return "ready", True
+    if status.get("app") == "antigravity" and state == "blocked":
+        kind = status.get("kind")
+        if not kind:
+            return "ready", True
+        msg = status.get("msg")
+        if kind == "permission" and isinstance(msg, str) and msg.strip() in _ANTIGRAVITY_NONMODAL_PERMISSION_MSGS:
+            return "ready", True
     return "busy", False
 
 
-def probe_coordinator_session(
-    hc_bin: str, address: str, *, submitting: bool = False,
-) -> tuple[str, dict[str, Any] | None, bool]:
-    """Probe a coordinator hc terminal and return (readiness, session, force).
+def _sanitize_coordinator_status(
+    status: dict[str, Any], *, task_ref: TaskRef | None = None,
+) -> dict[str, str]:
+    if not isinstance(status, dict):
+        return {}
+    sanitized: dict[str, str] = {}
+    for key in ("app", "state", "kind"):
+        raw = status.get(key)
+        if isinstance(raw, str):
+            cleaned = _clean_header_field(raw)
+            if cleaned:
+                sanitized[key] = cleaned[:40]
+    raw_msg = status.get("msg")
+    if isinstance(raw_msg, str):
+        cleaned_msg = _clean_header_field(raw_msg)
+        if cleaned_msg:
+            redacted = redact_inbox_secret(_redact_coordinator_text(cleaned_msg, task_ref=task_ref))
+            sanitized["msg"] = _truncate_coordinator_text(redacted, 120)
+    return sanitized
 
-    readiness is "ready", "busy", or "gone". Always returns the live session identity
-    when an agent foreground process is still alive (even if "busy") so callers can
-    detect replaced processes as "gone".
-    """
+
+def _probe_coordinator_terminal(
+    hc_bin: str, address: str, *, submitting: bool = False,
+) -> tuple[str, dict[str, Any] | None, bool, dict[str, Any]]:
     if not re.fullmatch(r"t[a-z0-9]+", address):
-        return "gone", None, False
+        return "gone", None, False, {}
     terminal = hc_get_terminal(hc_bin, address)
     if not terminal or terminal["state"] != "live" or terminal["address"] != address:
-        return "gone", None, False
-    status = terminal.get("status") or {}
+        return "gone", None, False, {}
+    raw_status = terminal.get("status")
+    status = raw_status if isinstance(raw_status, dict) else {}
     if status.get("app") not in ("antigravity", "codex", "claude", "opencode", "gemini"):
-        return "gone", None, False
+        return "gone", None, False, status
     # A shell can host several successive agent sessions at the same hc address.
     rows = _run_bin("/bin/ps", ["-axo", "pid=,ppid=,tpgid="]).stdout.splitlines()
     processes: dict[int, tuple[int, int]] = {}
@@ -241,13 +266,13 @@ def probe_coordinator_session(
     foreground = processes.get(terminal.get("pid"), (0, 0))[1]
     token = process_start_token(foreground)
     if not token:
-        return "gone", None, False
+        return "gone", None, False, status
     if submitting:
         pid = os.getpid()
         while pid > 1 and pid != foreground:
             pid = processes.get(pid, (0, 0))[0]
         if pid != foreground:
-            return "gone", None, False
+            return "gone", None, False, status
     session = {
         "address": address,
         "created_ms": terminal.get("created_ms"),
@@ -256,8 +281,21 @@ def probe_coordinator_session(
         "token": token,
     }
     if submitting:
-        return "ready", session, False
+        return "ready", session, False, status
     readiness, force = _coordinator_readiness(status)
+    return readiness, session, force, status
+
+
+def probe_coordinator_session(
+    hc_bin: str, address: str, *, submitting: bool = False,
+) -> tuple[str, dict[str, Any] | None, bool]:
+    """Probe a coordinator hc terminal and return (readiness, session, force).
+
+    readiness is "ready", "busy", or "gone". Always returns the live session identity
+    when an agent foreground process is still alive (even if "busy") so callers can
+    detect replaced processes as "gone".
+    """
+    readiness, session, force, _status = _probe_coordinator_terminal(hc_bin, address, submitting=submitting)
     return readiness, session, force
 
 
@@ -355,46 +393,84 @@ def _build_coordinator_message(receipt: dict[str, Any], *, task_ref: TaskRef | N
     )
 
 
-def _send_coordinator_message(
+def _send_coordinator_message_detail(
     binary: str, address: str, message: str, *, force: bool = False,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, str]:
     args = ["send", address, message, "--json"]
     if force:
         args.append("--force")
     proc = _run_bin(binary, args, timeout=70)
     if proc.returncode == 0:
-        return True, "delivered"
+        return True, "delivered", ""
     err = _json_dict(proc.stderr or "").get("error")
     if not isinstance(err, dict):
         err = _json_dict(proc.stdout or "").get("error")
-    kind = err.get("kind") if isinstance(err, dict) else ""
+    raw_kind = err.get("kind") if isinstance(err, dict) else ""
+    kind = _clean_header_field(raw_kind)[:40] if isinstance(raw_kind, str) else ""
     if kind in ("not_found", "finished"):
-        return False, "gone"
+        return False, "gone", kind
     if kind in ("blocked", "status_mismatch", "cancelled"):
-        return False, "busy"
-    return False, "failed"
+        return False, "busy", kind
+    return False, "failed", kind
+
+
+def _send_coordinator_message(
+    binary: str, address: str, message: str, *, force: bool = False,
+) -> tuple[bool, str]:
+    ok, outcome, _err_kind = _send_coordinator_message_detail(binary, address, message, force=force)
+    return ok, outcome
 
 
 def deliver_coordinator_receipt(
-    session: dict[str, Any], receipt: dict[str, Any], *, task_ref: TaskRef | None = None,
+    session: dict[str, Any],
+    receipt: dict[str, Any],
+    *,
+    task_ref: TaskRef | None = None,
+    detail: dict[str, Any] | None = None,
 ) -> str:
     """Deliver a receipt to a bound hc coordinator, returning 'delivered'|'busy'|'gone'|'failed'."""
+    def _record(**fields: Any) -> None:
+        if detail is None:
+            return
+        detail.clear()
+        for key, value in fields.items():
+            if value is not None and value != {} and value != "":
+                detail[key] = value
+
     binary = find_hc()
     if not binary:
+        _record(reason="hc_missing")
         return "failed"
     address = session.get("address")
-    if not isinstance(address, str) or not address:
+    if not isinstance(address, str) or not address or not re.fullmatch(r"t[a-z0-9]+", address):
+        _record(reason="invalid_address")
         return "gone"
     try:
-        state, live, force = probe_coordinator_session(binary, address)
+        state, live, force, raw_status = _probe_coordinator_terminal(binary, address)
     except RunweldError:
+        _record(reason="hc_unavailable")
         return "failed"
-    if state == "gone" or live != session:
+    sanitized_status = _sanitize_coordinator_status(raw_status, task_ref=task_ref)
+    if state == "gone":
+        _record(reason="terminal_gone", status=sanitized_status)
+        return "gone"
+    if live != session:
+        _record(reason="session_replaced", status=sanitized_status)
         return "gone"
     if state == "busy":
+        _record(reason="coordinator_status", status=sanitized_status)
         return "busy"
     message = _build_coordinator_message(receipt, task_ref=task_ref)
-    _ok, outcome = _send_coordinator_message(binary, address, message, force=force)
+    _ok, outcome, err_kind = _send_coordinator_message_detail(binary, address, message, force=force)
+    forced = True if force else None
+    if outcome == "delivered":
+        _record(status=sanitized_status, force=forced)
+    elif outcome == "busy":
+        _record(reason="hc_send_rejected", status=sanitized_status, force=forced, hc_error=err_kind)
+    elif outcome == "gone":
+        _record(reason="hc_send_gone", status=sanitized_status, force=forced, hc_error=err_kind)
+    else:
+        _record(reason="hc_send_failed", status=sanitized_status, force=forced, hc_error=err_kind)
     return outcome
 
 

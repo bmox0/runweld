@@ -55,6 +55,37 @@ FENCE_RE = re.compile(r"^\s*`{3,}")
 LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]+)\)")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 NAMESPACE_RE = re.compile(r"`runweld ([a-z][a-z0-9-]*)`")
+CLI_COMMANDS = frozenset(
+    {
+        "help",
+        "factory",
+        "project",
+        "next",
+        "task",
+        "profile",
+        "ui",
+        "run",
+        "stop",
+        "daemon",
+        "inbox",
+        "tools",
+        "skills",
+        "approve",
+        "skip",
+        "handoff",
+        "prune",
+        "update",
+        "clarify",
+        "prototype",
+        "spec",
+        "plan",
+        "build",
+        "review",
+        "judge",
+        "human-gate",
+        "finish",
+    }
+)
 RETIRED_WORDS = (
     "diagnose",
     "brainstorming",
@@ -181,34 +212,7 @@ def check_r2(path, lineno, line, findings):
         name = m.group(1)
         skill_file = SKILLS_DIR / name / "GUIDE.md"
         agent_file = AGENTS_DIR / f"{name}.md"
-        if name in {
-            "help",
-            "factory",
-            "project",
-            "next",
-            "task",
-            "profile",
-            "ui",
-            "run",
-            "stop",
-            "inbox",
-            "tools",
-            "skills",
-            "approve",
-            "skip",
-            "handoff",
-            "prune",
-            "update",
-            "clarify",
-            "prototype",
-            "spec",
-            "plan",
-            "build",
-            "review",
-            "judge",
-            "human-gate",
-            "finish",
-        }:
+        if name in CLI_COMMANDS:
             continue
         if not skill_file.is_file() and not agent_file.is_file():
             findings["R2"].append(

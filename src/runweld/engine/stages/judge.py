@@ -10,6 +10,7 @@ from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor
 from runweld.core.structured import (
+    discover_worktree_cli_commands,
     format_output_schema,
     unplanned_blocking_changes,
     validate_judge,
@@ -291,6 +292,8 @@ class JudgeStageMixin:
                 return ["'history_note' is required and must explain why the final history contains multiple commits"]
             return []
 
+        extra_cli_commands = discover_worktree_cli_commands(tree)
+
         l_att, l_res, l_parsed = await self._run_structured_attempt(
             task_ref,
             st,
@@ -300,7 +303,12 @@ class JudgeStageMixin:
             schema_kind="lander",
             prompt=land_prompt,
             brief_path=land_brief_path,
-            validator=lambda d, r: validate_lander(d, require_merge_message=require_merge_message, raw_text=r),
+            validator=lambda d, r: validate_lander(
+                d,
+                require_merge_message=require_merge_message,
+                extra_cli_commands=extra_cli_commands,
+                raw_text=r,
+            ),
             post_check=_check_lander_post,
             read_only=False,
             cycle_id=cycle["id"],

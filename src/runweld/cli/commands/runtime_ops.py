@@ -11,7 +11,15 @@ from runweld.engine.herdr import hc_status
 from runweld.engine.machine import record_history, require_active_task, require_registered
 from runweld.engine.runner import TaskOrchestrator, synthesize_deterministic_handoff
 from runweld.engine.status import classify_task_status, task_dashboard_url
-from runweld.engine.supervisor import daemon_status, pending_notifications, run_supervised, start_daemon, stop_daemon, stop_supervised
+from runweld.engine.supervisor import (
+    daemon_status,
+    pending_coordinator_deliveries,
+    pending_notifications,
+    run_supervised,
+    start_daemon,
+    stop_daemon,
+    stop_supervised,
+)
 from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
 from runweld.factory.config import DEFAULT_RETENTION_DAYS, factory_retention_days
@@ -209,6 +217,7 @@ def cmd_run(args: Any) -> int:
 def cmd_daemon(args: Any) -> int:
     result = {"start": start_daemon, "stop": stop_daemon, "status": daemon_status}[args.l2]()
     result["pending_notifications"] = pending_notifications()
+    result["pending_coordinator_deliveries"] = pending_coordinator_deliveries()
     lines = [
         f"Run daemon running (pid {result['pid']})" if result["running"] else "Run daemon stopped",
         f"Log: {result['log_path']}",
@@ -227,6 +236,16 @@ def cmd_daemon(args: Any) -> int:
         lines.append(f"  {notice['task_uid']} [{notice['outcome']}] {notice['cause']}")
         if notice["next_action"]:
             lines.append(f"    Next: {notice['next_action']}")
+    if result["pending_coordinator_deliveries"]:
+        lines.append(f"Pending coordinator deliveries: {len(result['pending_coordinator_deliveries'])}")
+        for item in result["pending_coordinator_deliveries"]:
+            target = item["address"] or "-"
+            app = f" ({item['app']})" if item.get("app") else ""
+            lines.append(
+                f"  {item['task_uid']} [coordinator {target}{app}] req={item['request_id'][:8]} tries={item['tries']}"
+            )
+            if item["next_action"]:
+                lines.append(f"    Next: {item['next_action']}")
     _emit(result, as_json=args.json, lines=lines)
     return 1 if args.l2 == "stop" and result["running"] else 0
 

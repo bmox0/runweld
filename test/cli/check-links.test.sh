@@ -100,4 +100,15 @@ run_check
 assert_contains "$out" "resources/agents/helper.md: FRONT no description" "TC-12: an agent needs a description" || fail "TC-12: $out"
 assert_contains "$out" "resources/references/VOCAB.md:1: R1 dangling link" "TC-12: resources/references/ is walked" || fail "TC-12: $out"
 
+rm -f "$tree/resources/agents/helper.md" "$tree/resources/references/VOCAB.md"
+printf 'resources/workflow/demo/GUIDE.md 40\n' > "$tree/scripts/word-budgets.txt"
+printf -- '---\nname: demo\ndescription: a demo\n---\n\nCheck `runweld daemon` and `runweld inbox`.\n' > "$tree/resources/workflow/demo/GUIDE.md"
+run_check
+assert_eq 0 "$rc" "TC-13: runweld daemon and runweld inbox pass R2" || fail "TC-13: $out"
+
+printf -- '---\nname: demo\ndescription: a demo\n---\n\nCheck `runweld nonexistent`.\n' > "$tree/resources/workflow/demo/GUIDE.md"
+run_check
+assert_eq 1 "$rc" "TC-14: unknown runweld command triggers R2" || fail "TC-14: $out"
+assert_contains "$out" "R2 unknown skill 'runweld nonexistent'" "TC-14: R2 names unknown command" || fail "TC-14: $out"
+
 exit 0

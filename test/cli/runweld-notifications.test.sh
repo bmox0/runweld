@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - "$@" <<'PY'
+import base64
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -317,18 +320,32 @@ class NotificationLifecycleTests(unittest.TestCase):
         self.assertEqual(herdr._coordinator_readiness({"app": "codex", "state": "done"}), ("ready", False))
         self.assertEqual(herdr._coordinator_readiness({"app": "antigravity", "state": "blocked"}), ("ready", True))
         self.assertEqual(
-            herdr._coordinator_readiness({"app": "antigravity", "state": "blocked", "kind": "permission"}),
-            ("busy", False),
+            herdr._coordinator_readiness(
+                {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Approve plan"}
+            ),
+            ("ready", True),
         )
         self.assertEqual(
-            herdr._coordinator_readiness({"app": "antigravity", "state": "blocked", "kind": "question"}),
-            ("busy", False),
+            herdr._coordinator_readiness(
+                {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Approve plan  \n"}
+            ),
+            ("ready", True),
         )
-        self.assertEqual(
-            herdr._coordinator_readiness({"app": "codex", "state": "blocked"}),
-            ("busy", False),
-        )
-        self.assertEqual(herdr._coordinator_readiness({"app": "codex", "state": "working"}), ("busy", False))
+        for busy_status in (
+            {"app": "antigravity", "state": "blocked", "kind": "permission"},
+            {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Approve run_command: rm -rf /"},
+            {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Approve plan: extra detail"},
+            {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Approve subagent action"},
+            {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Trust this folder?"},
+            {"app": "antigravity", "state": "blocked", "kind": "question"},
+            {"app": "antigravity", "state": "blocked", "kind": "question", "msg": "Approve plan"},
+            {"app": "antigravity", "state": "blocked", "kind": "auth", "msg": "Approve plan"},
+            {"app": "codex", "state": "blocked"},
+            {"app": "codex", "state": "blocked", "kind": "permission", "msg": "Approve plan"},
+            {"app": "codex", "state": "working"},
+            {"app": "antigravity", "state": "working", "kind": "permission", "msg": "Approve plan"},
+        ):
+            self.assertEqual(herdr._coordinator_readiness(busy_status), ("busy", False), busy_status)
 
         # End-to-end against fake_hc.py with OSC 7501 status updates.
         hc_root = self.state / "fake-hc"
@@ -384,17 +401,61 @@ class NotificationLifecycleTests(unittest.TestCase):
             self.assertNotIn("'\\''", sent_lines[0]["message"])
             self.assertIn("It's ready", sent_lines[0]["message"])
 
+            # Antigravity ReviewAvailable (kind=permission, msg="Approve plan") delivers with --force!
+            out_path.write_text("\x1b]7501;app=antigravity:state=blocked:kind=permission:msg=QXBwcm92ZSBwbGFu\x07")
+            diag_plan = {}
+            self.assertEqual(
+                herdr.deliver_coordinator_receipt(expected, receipt, task_ref=self.task, detail=diag_plan),
+                "delivered",
+            )
+            sent_lines = [json.loads(line) for line in (hc_root / "send.calls").read_text().splitlines()]
+            self.assertEqual(len(sent_lines), 2)
+            self.assertTrue(sent_lines[1]["force"])
+            self.assertTrue(diag_plan.get("force"))
+            self.assertEqual(diag_plan.get("status", {}).get("msg"), "Approve plan")
+
+            # Real tool permission prompt containing a secret -> returns "busy", never calls hc send, redacts secret!
+            secret_prompt = "Approve run_command: curl -H 'Authorization: Bearer rwi_secret_12345' https://example.com"
+            secret_b64 = base64.b64encode(secret_prompt.encode("utf-8")).decode("ascii")
+            out_path.write_text(f"\x1b]7501;app=antigravity:state=blocked:kind=permission:msg={secret_b64}\x07")
+            diag_secret = {}
+            with patch.dict(os.environ, {"TEST_API_TOKEN": "rwi_secret_12345"}):
+                self.assertEqual(
+                    herdr.deliver_coordinator_receipt(expected, receipt, task_ref=self.task, detail=diag_secret),
+                    "busy",
+                )
+            sent_after_secret = [json.loads(line) for line in (hc_root / "send.calls").read_text().splitlines()]
+            self.assertEqual(len(sent_after_secret), 2)
+            self.assertEqual(diag_secret["reason"], "coordinator_status")
+            self.assertIn("[redacted]", diag_secret["status"]["msg"])
+            self.assertNotIn("rwi_secret_12345", json.dumps(diag_secret))
+
             # When status is working with SAME pid/token -> "busy".
             out_path.write_text("\x1b]7501;app=antigravity:state=working\x07")
-            self.assertEqual(herdr.deliver_coordinator_receipt(expected, receipt, task_ref=self.task), "busy")
+            diag_work = {}
+            self.assertEqual(
+                herdr.deliver_coordinator_receipt(expected, receipt, task_ref=self.task, detail=diag_work),
+                "busy",
+            )
+            self.assertEqual(diag_work, {"reason": "coordinator_status", "status": {"app": "antigravity", "state": "working"}})
 
             # When status is working but foreground process token CHANGED -> "gone" (NOT "busy"!).
             stale_session = {**expected, "token": "different-start-token"}
-            self.assertEqual(herdr.deliver_coordinator_receipt(stale_session, receipt, task_ref=self.task), "gone")
+            diag_rep = {}
+            self.assertEqual(
+                herdr.deliver_coordinator_receipt(stale_session, receipt, task_ref=self.task, detail=diag_rep),
+                "gone",
+            )
+            self.assertEqual(diag_rep["reason"], "session_replaced")
 
             # When hc is offline -> RunweldError("hc-unavailable") maps to transient "failed" (NOT "gone"!).
+            diag_off = {}
             with patch.dict(os.environ, {"RUNWELD_TEST_HC_OFFLINE": "1"}):
-                self.assertEqual(herdr.deliver_coordinator_receipt(expected, receipt, task_ref=self.task), "failed")
+                self.assertEqual(
+                    herdr.deliver_coordinator_receipt(expected, receipt, task_ref=self.task, detail=diag_off),
+                    "failed",
+                )
+            self.assertEqual(diag_off, {"reason": "hc_unavailable"})
 
         # _send_coordinator_message error kind classification (stderr and stdout fallback).
         for kind, expected_state in (
@@ -578,6 +639,120 @@ class NotificationLifecycleTests(unittest.TestCase):
         final_doc = json.loads(op_path.read_text())
         self.assertTrue(final_doc["delivered"])
         self.assertEqual(final_doc["dismissed"], "stage_advanced")
+
+    def test_coordinator_busy_logging_dedup_and_pending_deliveries(self):
+        supervisor._COORDINATOR_LOG_STATE.clear()
+        self.addCleanup(supervisor._COORDINATOR_LOG_STATE.clear)
+
+        # Happy-path first-try delivery emits 0 stderr lines.
+        req_ok = "6" * 32
+        sess = {"address": "t12", "app": "antigravity", "pid": 999, "token": "secret-start-token"}
+        self.write_coordinator_notice(req_ok, sess)
+        supervisor._save_result(self.task, {"id": req_ok}, {"ok": True, "outcome": "waiting_human"})
+        supervisor._write(supervisor._intent_path(self.task), {"id": req_ok, "phase": "done"})
+        buf_ok = io.StringIO()
+        with redirect_stderr(buf_ok), patch.object(supervisor, "deliver_coordinator_receipt", return_value="delivered"):
+            supervisor._deliver_notices(self.task)
+        self.assertEqual(buf_ok.getvalue(), "")
+        self.assertEqual(supervisor._COORDINATOR_LOG_STATE, {})
+
+        # Ready non-superseded coordinator receipt: deduplicated busy stderr logging + zero disk churn + status surface.
+        req_busy = "7" * 32
+        busy_path = self.write_coordinator_notice(req_busy, sess)
+        supervisor._save_result(self.task, {"id": req_busy}, {"ok": True, "outcome": "waiting_human"})
+        supervisor._write(supervisor._intent_path(self.task), {"id": req_busy, "phase": "done"})
+
+        # pending_coordinator_deliveries includes this ready receipt; pending_notifications excludes it.
+        pending_cd = supervisor.pending_coordinator_deliveries()
+        self.assertEqual(len(pending_cd), 1)
+        self.assertEqual(
+            set(pending_cd[0].keys()),
+            {"task_uid", "request_id", "address", "app", "tries", "next_at", "next_action"},
+        )
+        self.assertEqual(pending_cd[0]["request_id"], req_busy)
+        self.assertEqual(pending_cd[0]["address"], "t12")
+        self.assertEqual(pending_cd[0]["app"], "antigravity")
+        self.assertNotIn("secret-start-token", json.dumps(pending_cd))
+        self.assertEqual(supervisor.pending_notifications(), [])
+
+        # `runweld daemon status` JSON & human output surface pending coordinator deliveries without token/pid.
+        ds_json = json.loads(self.cli("daemon", "status", "--json").stdout)
+        self.assertEqual(len(ds_json["pending_coordinator_deliveries"]), 1)
+        self.assertNotIn("secret-start-token", json.dumps(ds_json))
+        ds_human = self.cli("daemon", "status").stdout
+        self.assertIn("Pending coordinator deliveries: 1", ds_human)
+        self.assertIn("t12 (antigravity)", ds_human)
+
+        # Two identical busy sweeps -> exactly 1 stderr line and unchanged mtime_ns.
+        before_mtime_ns = busy_path.stat().st_mtime_ns
+
+        def fake_busy_same(_session, _receipt, *, task_ref=None, detail=None):
+            if detail is not None:
+                detail.update({
+                    "reason": "coordinator_status",
+                    "status": {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Bearer rwi_secret_12345"},
+                })
+            return "busy"
+
+        buf = io.StringIO()
+        with redirect_stderr(buf), patch.object(supervisor, "deliver_coordinator_receipt", side_effect=fake_busy_same):
+            supervisor._deliver_notices(self.task)
+            supervisor._deliver_notices(self.task)
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("coordinator busy", lines[0])
+        self.assertIn("address=t12", lines[0])
+        self.assertNotIn("rwi_secret_12345", lines[0])
+        self.assertIn("[redacted]", lines[0])
+        self.assertEqual(busy_path.stat().st_mtime_ns, before_mtime_ns)
+
+        # Changed busy status -> emits a 2nd line.
+        def fake_busy_changed(_session, _receipt, *, task_ref=None, detail=None):
+            if detail is not None:
+                detail.update({"reason": "coordinator_status", "status": {"app": "antigravity", "state": "working"}})
+            return "busy"
+
+        with redirect_stderr(buf), patch.object(supervisor, "deliver_coordinator_receipt", side_effect=fake_busy_changed):
+            supervisor._deliver_notices(self.task)
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn('"state": "working"', lines[1])
+        self.assertEqual(busy_path.stat().st_mtime_ns, before_mtime_ns)
+
+        # Eventual delivery -> emits 1 closing line and clears _COORDINATOR_LOG_STATE.
+        def fake_delivered(_session, _receipt, *, task_ref=None, detail=None):
+            if detail is not None:
+                detail.update({"status": {"app": "antigravity", "state": "idle"}})
+            return "delivered"
+
+        with redirect_stderr(buf), patch.object(supervisor, "deliver_coordinator_receipt", side_effect=fake_delivered):
+            supervisor._deliver_notices(self.task)
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("coordinator delivered", lines[2])
+        self.assertEqual(supervisor._COORDINATOR_LOG_STATE, {})
+
+        # Once delivered, pending_coordinator_deliveries is empty and daemon status human output omits the section.
+        self.assertEqual(supervisor.pending_coordinator_deliveries(), [])
+        self.assertNotIn("Pending coordinator deliveries", self.cli("daemon", "status").stdout)
+
+        # In-flight (waiting for receipt) and superseded receipts are excluded from pending_coordinator_deliveries.
+        req_inflight = "8" * 32
+        self.write_coordinator_notice(req_inflight, sess)
+        supervisor._write(supervisor._intent_path(self.task), {"id": req_inflight, "phase": "running"})
+        self.assertEqual(supervisor.pending_coordinator_deliveries(), [])
+
+        req_sup = "9" * 32
+        self.write_coordinator_notice(req_sup, sess)
+        supervisor._save_result(self.task, {"id": req_sup}, {"ok": True, "outcome": "waiting_human"})
+        supervisor._write(supervisor._intent_path(self.task), {"id": req_inflight, "phase": "running"})
+        self.assertEqual(supervisor.pending_coordinator_deliveries(), [])
+
+        # _notice_pass prunes stale task PKs from _COORDINATOR_LOG_STATE.
+        supervisor._COORDINATOR_LOG_STATE[(999999, "dead" * 8)] = ("busy", "{}")
+        with patch.object(supervisor, "_deliver_notices"):
+            supervisor._notice_pass()
+        self.assertNotIn((999999, "dead" * 8), supervisor._COORDINATOR_LOG_STATE)
 
 
 unittest.main()

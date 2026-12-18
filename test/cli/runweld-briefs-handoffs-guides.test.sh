@@ -2,20 +2,26 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
+PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - "$ROOT" <<'PY'
+import argparse
 import asyncio
 from contextlib import ExitStack
+import importlib.util
 import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 from unittest.mock import patch
 
 from runweld.cli.commands.runtime_ops import _fmt_run_lines
+from runweld.cli.parser import build_parser
 from runweld.core.io import sha256_text
 from runweld.core.structured import (
+    GUIDE_CLI_COMMANDS,
     StructuredValidationError,
+    discover_worktree_cli_commands,
     summarize_structured_result,
     validate_guide_commands,
     validate_lander,
@@ -50,8 +56,53 @@ async def main() -> None:
     # ------------------------------------------------------------------
     # Part 3: validate_guide_commands, validate_lander, and lander prompt
     # ------------------------------------------------------------------
+    assert engine_structured.GUIDE_CLI_COMMANDS is GUIDE_CLI_COMMANDS
+    assert engine_structured.discover_worktree_cli_commands is discover_worktree_cli_commands
     assert engine_structured.validate_guide_commands is validate_guide_commands
     assert engine_structured.summarize_structured_result is summarize_structured_result
+
+    # Sync check: parser top-level commands == GUIDE_CLI_COMMANDS == check-links.py CLI_COMMANDS == AST discovery
+    repo_root = Path(sys.argv[1]).resolve()
+    parser = build_parser()
+    subparsers_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    parser_cmds = frozenset(subparsers_action.choices.keys())
+    spec = importlib.util.spec_from_file_location("check_links_mod", repo_root / "scripts" / "check-links.py")
+    assert spec is not None and spec.loader is not None
+    check_links_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_links_mod)
+    assert GUIDE_CLI_COMMANDS == parser_cmds, (GUIDE_CLI_COMMANDS ^ parser_cmds)
+    assert check_links_mod.CLI_COMMANDS == parser_cmds, (check_links_mod.CLI_COMMANDS ^ parser_cmds)
+    assert discover_worktree_cli_commands(repo_root) == parser_cmds, (
+        discover_worktree_cli_commands(repo_root) ^ parser_cmds
+    )
+    assert validate_guide_commands("Inspect `runweld inbox status` and `runweld daemon status`.") == []
+
+    # AST worktree command discovery: non-Runweld dir returns empty; synthetic worktree adds new command safely
+    assert discover_worktree_cli_commands(None) == frozenset()
+    with tempfile.TemporaryDirectory() as non_rw_dir, tempfile.TemporaryDirectory() as syn_rw_dir:
+        assert discover_worktree_cli_commands(Path(non_rw_dir)) == frozenset()
+        syn_root = Path(syn_rw_dir)
+        syn_parser = syn_root / "src" / "runweld" / "cli" / "parser.py"
+        syn_parser.parent.mkdir(parents=True, exist_ok=True)
+        syn_parser.write_text(
+            'def build(top):\n    top.add_parser("widget", help="manage widgets")\n    sub.add_parser("ignored")\n',
+            encoding="utf-8",
+        )
+        syn_cmds = discover_worktree_cli_commands(syn_root)
+        assert syn_cmds == frozenset({"widget"}), syn_cmds
+        assert validate_guide_commands("Run `runweld widget status`.", extra_commands=syn_cmds) == []
+        validated_syn = validate_lander(
+            {"guide": "Run `runweld widget status`."},
+            extra_cli_commands=syn_cmds,
+        )
+        assert validated_syn["guide"] == "Run `runweld widget status`."
+        for still_bad in ("Run `runweld note my-task`.", "Run `runweld bogus status`."):
+            try:
+                validate_lander({"guide": still_bad}, extra_cli_commands=syn_cmds)
+            except StructuredValidationError:
+                pass
+            else:
+                raise AssertionError(f"validate_lander should still reject {still_bad!r}")
 
     # Valid guide commands (fenced, inline, multiline continuations, comments, quoted semicolons)
     valid_guide = """# Review Guide
