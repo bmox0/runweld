@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+os.environ.pop("RUNWELD_DISABLE_FINAL_REPORT_WAKE", None)
 from runweld.factory.config import write_local_secrets
 from runweld.state import db
 

@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BIN_RUNWELD = REPO_ROOT / "bin" / "runweld"
 os.environ["RUNWELD_HC_BIN"] = str(Path(__file__).with_name("fake_hc.py").resolve())
 os.environ["RUNWELD_HERDR_BIN"] = str(Path(__file__).with_name("disabled-herdr").resolve())
+os.environ.setdefault("RUNWELD_DISABLE_FINAL_REPORT_WAKE", "1")
 os.environ.pop("RUNWELD_SUPERVISOR_REQUEST", None)
 
 

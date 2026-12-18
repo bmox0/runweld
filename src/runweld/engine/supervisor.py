@@ -529,6 +529,8 @@ def wake_final_report_daemon(
 
     Never raises or blocks closure on reporting/daemon failures.
     """
+    if os.environ.get("RUNWELD_DISABLE_FINAL_REPORT_WAKE") == "1":
+        return False
     binaries = dict(runner_bins or {})
     for name in DEFAULT_REGISTRY.list_names():
         runner = DEFAULT_REGISTRY.get(name)
