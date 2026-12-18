@@ -253,9 +253,9 @@ def stop_test_runtime(cwd: Path, state_dir: Path) -> None:
                         pids.add(pid)
         return sorted(pids), pending_hc
 
-    deadline = time.monotonic() + 3.0
-    # Give any just-forked final-report subprocess a short window to either exit or publish its PID
-    grace_until = time.monotonic() + (0.45 if _has_active_final_report(state_dir) else 0.0)
+    deadline = time.monotonic() + 5.0
+    # Give any just-forked final-report subprocess a window to either exit or publish its PID under parallel test load
+    grace_until = time.monotonic() + (1.5 if _has_active_final_report(state_dir) else 0.0)
     signaled: set[int] = set()
     while time.monotonic() < deadline:
         live, pending_hc = _collect_live_pids()

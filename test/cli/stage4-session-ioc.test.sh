@@ -213,7 +213,7 @@ print(json.dumps({"type": "step_finish", "sessionID": "oc-1", "part": {"tokens":
 '''
 
 
-with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, ExitStack() as cleanup:
     tmp = Path(td)
     sdir = tmp / "state"
     os.environ["RUNWELD_STATE_DIR"] = str(sdir)
