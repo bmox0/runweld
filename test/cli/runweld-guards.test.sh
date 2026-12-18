@@ -2,6 +2,7 @@
 set -euo pipefail
 python3 -B - <<'PY'
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -309,6 +310,45 @@ with tempfile.TemporaryDirectory() as td:
     assert g_next["scope"] == "global" and any(t["id"] == "beta" for t in g_next["tasks"])
     g_list = json.loads(run_cli(["task", "list", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
     assert any(t["id"] == "beta" and t["project"] == "work/project" for t in g_list)
+
+    # `require_on_branch` ignores leaked GIT_DIR/GIT_WORK_TREE, names detached HEAD, and surfaces real git stderr
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from runweld.errors import RunweldError
+    from runweld.git_ops.verify import current_branch, require_on_branch
+
+    other_repo = make_repo(tmp, "other-detached")
+    git_run(["checkout", "--detach", "HEAD"], cwd=other_repo)
+    old_git_dir = os.environ.get("GIT_DIR")
+    old_git_wt = os.environ.get("GIT_WORK_TREE")
+    try:
+        os.environ["GIT_DIR"] = str(other_repo / ".git")
+        os.environ["GIT_WORK_TREE"] = str(other_repo)
+        assert current_branch(tree_bug) == "runweld/bug-clarify", current_branch(tree_bug)
+        require_on_branch(tree_bug, "runweld/bug-clarify")
+    finally:
+        if old_git_dir is None:
+            os.environ.pop("GIT_DIR", None)
+        else:
+            os.environ["GIT_DIR"] = old_git_dir
+        if old_git_wt is None:
+            os.environ.pop("GIT_WORK_TREE", None)
+        else:
+            os.environ["GIT_WORK_TREE"] = old_git_wt
+
+    try:
+        require_on_branch(other_repo, "main")
+        raise AssertionError("expected wrong-branch on detached HEAD")
+    except RunweldError as exc:
+        assert exc.code == "wrong-branch" and "detached HEAD at" in exc.message, (exc.code, exc.message)
+
+    not_a_repo = tmp / "not-a-repo"
+    not_a_repo.mkdir()
+    try:
+        require_on_branch(not_a_repo, "main")
+        raise AssertionError("expected git-error outside a git repository")
+    except RunweldError as exc:
+        assert exc.code == "git-error" and "cannot determine Git branch" in exc.message, (exc.code, exc.message)
+
     stop_test_runtime(repo, sdir)
 
 print("ok")

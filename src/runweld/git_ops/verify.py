@@ -2,17 +2,41 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 
 from runweld.core.io import sha256_text
 from runweld.errors import RunweldError
 
+GIT_REPO_ENV_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_SUPER_PREFIX",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_CEILING_DIRECTORIES",
+)
+
+
+def _clean_git_env(cwd: Path | None) -> dict[str, str] | None:
+    if cwd is None or not any(k in os.environ for k in GIT_REPO_ENV_VARS):
+        return None
+    env = dict(os.environ)
+    for k in GIT_REPO_ENV_VARS:
+        env.pop(k, None)
+    return env
+
 
 def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         ["git", *args],
         cwd=str(cwd) if cwd else None,
+        env=_clean_git_env(cwd),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -101,13 +125,33 @@ def current_branch(tree: Path) -> str | None:
 def require_on_branch(tree: Path, expected_branch: str) -> None:
     if not tree.is_dir():
         raise RunweldError("tree-gone", f"task worktree {tree} does not exist", "restore the worktree or recreate it")
-    actual = current_branch(tree)
-    if actual != expected_branch:
-        raise RunweldError(
-            "wrong-branch",
-            f"worktree {tree} is on branch {actual!r}, expected {expected_branch!r}",
-            f"checkout `{expected_branch}` in `{tree}`",
-        )
+    proc = git("symbolic-ref", "--short", "-q", "HEAD", cwd=tree, check=False)
+    if proc.returncode == 0:
+        actual = proc.stdout.strip()
+        if actual == expected_branch:
+            return
+    else:
+        stderr = (proc.stderr or "").strip()
+        if stderr:
+            raise RunweldError(
+                "git-error",
+                f"cannot determine Git branch in worktree {tree}: {stderr}",
+                f"inspect `{tree}` with `git status` and ensure Git can access the worktree",
+            )
+        head_proc = git("rev-parse", "--short", "--verify", "HEAD", cwd=tree, check=False)
+        if head_proc.returncode != 0:
+            detail = (head_proc.stderr or head_proc.stdout).strip() or f"exit {head_proc.returncode}"
+            raise RunweldError(
+                "git-error",
+                f"cannot inspect HEAD in worktree {tree}: {detail}",
+                f"inspect `{tree}` with `git status` and restore the worktree if needed",
+            )
+        actual = f"detached HEAD at {head_proc.stdout.strip()}"
+    raise RunweldError(
+        "wrong-branch",
+        f"worktree {tree} is on branch {actual!r}, expected {expected_branch!r}",
+        f"checkout `{expected_branch}` in `{tree}`",
+    )
 
 
 def status_porcelain(tree: Path) -> list[str]:

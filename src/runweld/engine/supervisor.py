@@ -32,7 +32,7 @@ from runweld.engine.status import (
     record_run_failure, recover_waiting_notice, run_inspection, run_log_path, task_dashboard_url, worker_result, write_run_status,
 )
 from runweld.errors import RunweldError
-from runweld.git_ops.verify import head_sha, require_clean_tree, require_on_branch
+from runweld.git_ops.verify import GIT_REPO_ENV_VARS, head_sha, require_clean_tree, require_on_branch
 from runweld.runners import DEFAULT_REGISTRY
 from runweld.runners.base import resolve_binary, terminate_process_group
 from runweld.state import db
@@ -648,6 +648,8 @@ def _request_worker_stops(task_ref: TaskRef) -> set[Path]:
 def _launch_driver(task_ref: TaskRef, st: dict[str, Any], intent: dict[str, Any], env: dict[str, str]) -> subprocess.Popen[bytes]:
     env = {**env, "RUNWELD_STATE_DIR": str(state_dir()), "RUNWELD_SUPERVISOR_REQUEST": intent["id"]}
     env.pop("RUNWELD_HERDR_TERMINAL", None)
+    for git_var in GIT_REPO_ENV_VARS:
+        env.pop(git_var, None)
     if intent.get("hc_bin"):
         env["RUNWELD_HC_BIN"] = intent["hc_bin"]
     log_path = run_log_path(task_ref)
