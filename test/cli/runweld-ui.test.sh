@@ -116,6 +116,28 @@ with tempfile.TemporaryDirectory() as td:
         assert "inline blob" not in lightbox_tpl and "sha256:" not in lightbox_tpl and "mime_type" not in lightbox_tpl, (
             "lightbox must omit MIME, size, filename, and sha256 clutter"
         )
+        # Markdown rendering across Task workspace prose slots (inline & block) + mobile-safe wrapping
+        assert ".md-inline" in html_text and "overflow-wrap: anywhere" in html_text
+        tpl_head = html_text.split('<div id="app"', 1)[1].rsplit("<script>", 1)[0]
+        plan_tpl = tpl_head.split("<!-- STAGE 3: Plan", 1)[1].split("<!-- STAGE 4: Build", 1)[0]
+        build_tpl = tpl_head.split("<!-- STAGE 4: Build", 1)[1].split("<!-- STAGE 5: Review", 1)[0]
+        review_tpl = tpl_head.split("<!-- STAGE 5: Review", 1)[1].split("<!-- STAGE 6: Judge", 1)[0]
+        judge_tpl = tpl_head.split("<!-- STAGE 6: Judge", 1)[1].split("<!-- STAGE 7: Human Gate", 1)[0]
+        hgate_tpl = tpl_head.split("<!-- STAGE 7: Human Gate", 1)[1].split("<!-- STAGE 8: Finish", 1)[0]
+        assert 'renderInlineMarkdown(dc.text)' in plan_tpl and "{{ dc.text }}" not in plan_tpl
+        assert 'renderInlineMarkdown(p.description || p.report?.became' in plan_tpl
+        assert 'renderMarkdown(p.description)' in build_tpl and 'renderInlineMarkdown(d.question)' in build_tpl
+        assert 'renderMarkdown(d.answer)' in build_tpl and 'renderInlineMarkdown(dc.text)' in build_tpl
+        assert 'renderInlineMarkdown(dc.label)' in review_tpl and 'renderInlineMarkdown(dc.detail)' in review_tpl
+        assert 'renderInlineMarkdown(sh.caption, false)' in review_tpl
+        assert "{{ dc.label }}" not in review_tpl and "{{ dc.detail }}" not in review_tpl
+        assert 'renderInlineMarkdown(c.behavior)' in judge_tpl and 'renderInlineMarkdown(c.why.trim())' in judge_tpl
+        assert 'renderInlineMarkdown(r.report?.became' in judge_tpl
+        assert 'renderMarkdown(task.goal ||' in hgate_tpl and 'renderInlineMarkdown(c.behavior)' in hgate_tpl
+        assert 'renderInlineMarkdown(dc.label)' in hgate_tpl and 'renderInlineMarkdown(dc.detail)' in hgate_tpl
+        assert 'renderInlineMarkdown(lim.title)' in hgate_tpl and 'renderInlineMarkdown(lim.detail)' in hgate_tpl
+        assert "{{ dc.label }}" not in hgate_tpl and "{{ c.behavior }}" not in hgate_tpl
+        assert "{{ ch.cmd }}" in review_tpl and "{{ ch.cmd }}" in hgate_tpl, "commands must stay literal plain code"
 
         st, _h, hz = http_get(f"{base_url}/healthz")
         assert st == 200 and json.loads(hz)["ok"] is True
@@ -1306,6 +1328,38 @@ try {
     assert.equal(ui.judgeChangesStats.value.mapped, 2);
     assert.equal(ui.stageLandedCommits.value.length, 1);
     assert.equal(ui.stageLandedCommits.value[0].sha, sha);
+
+    // Markdown rendering helpers (inline & block) + XSS sanitization on Done Cases, Judge changes, and Review/Human Gate prose
+    assert.equal(typeof ui.renderInlineMarkdown, 'function', 'renderInlineMarkdown must be exposed');
+    const inlineRich = ui.renderInlineMarkdown('Verify `scripts/check` with **bold**, *italic*, and [Docs](https://example.test)');
+    assert.equal(
+      inlineRich,
+      'Verify <code>scripts/check</code> with <strong>bold</strong>, <em>italic</em>, and <a target="_blank" rel="noopener noreferrer" href="https://example.test">Docs</a>',
+    );
+    assert.ok(!inlineRich.includes('<p>'), 'renderInlineMarkdown must not wrap output in block <p>');
+    assert.equal(
+      ui.renderInlineMarkdown('Line 1 `a`\nLine 2 *b*'),
+      'Line 1 <code>a</code><br>Line 2 <em>b</em>',
+    );
+    assert.equal(
+      ui.renderInlineMarkdown('Line 1 `a`\nLine 2 *b*', false, { singleLine: true }),
+      'Line 1 <code>a</code> Line 2 <em>b</em>',
+    );
+    const noLinkInBtn = ui.renderInlineMarkdown('See [Plan](plan.md) & `code`', false);
+    assert.ok(!noLinkInBtn.includes('<a ') && noLinkInBtn.includes('<code>code</code>'), noLinkInBtn);
+    const noImgInline = ui.renderInlineMarkdown('Shot ![alt](artifacts/shot-1.png) ok');
+    assert.ok(!/<img\b|<figure\b/i.test(noImgInline), 'renderInlineMarkdown must never emit block figures or images');
+
+    const xssPayload = 'Check `<img src=x onerror=alert(1)>` <script>alert(1)</script> <img src=x onerror=alert(1)> <svg onload=alert(1)> [click](javascript:alert(1)) [data](data:text/html,<script>x</script>)';
+    const safeInline = ui.renderInlineMarkdown(xssPayload);
+    const safeBlock = ui.renderMarkdown(xssPayload);
+    for (const rendered of [safeInline, safeBlock]) {
+      assert.ok(!/<script\b|<img\b|<svg\b/i.test(rendered), 'raw HTML tags must be escaped: ' + rendered);
+      assert.ok(!/href\s*=\s*["']\s*(?:javascript|data|vbscript):/i.test(rendered), 'unsafe URL schemes must be blocked: ' + rendered);
+      assert.ok(rendered.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), rendered);
+      assert.ok(rendered.includes('&lt;img src=x onerror=alert(1)&gt;'), rendered);
+      assert.ok(rendered.includes('&lt;svg onload=alert(1)&gt;'), rendered);
+    }
   });
 } finally {
   ui.selectTask('');

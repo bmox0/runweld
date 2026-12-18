@@ -485,6 +485,23 @@ with tempfile.TemporaryDirectory() as td:
         ]
         m_positions = [mobile_block.index(f'<span class="fr-sec-tag">{sec}</span>') for sec in m_order]
         assert m_positions == sorted(m_positions), f"ui#finish-layout: Mobile M1 section order must be preserved, got {m_positions}"
+        # Markdown rendering across Desktop Finish and Mobile M1 Clean Reader prose slots (keeping commands/branches literal)
+        for label, block in (("desktop", desk_block), ("mobile", mobile_block)):
+            assert "renderMarkdown(frSections.summary.text)" in block, f"{label}: Summary must render Markdown"
+            assert "renderMarkdown(frGoalOriginal)" in block, f"{label}: Original Goal must render Markdown"
+            assert "renderInlineMarkdown(line)" in block, f"{label}: What Changed bullets must render inline Markdown"
+            assert "renderMarkdown(frSections.changes.narrative)" in block, f"{label}: What Changed narrative must render Markdown"
+            assert "renderInlineMarkdown(v.label)" in block and "renderInlineMarkdown(v.detail)" in block, f"{label}: Done Cases must render inline Markdown"
+            assert "renderInlineMarkdown(d.question)" in block and "renderMarkdown(d.answer)" in block, f"{label}: Decisions must render Markdown"
+            assert "renderInlineMarkdown(r.summary)" in block, f"{label}: Follow-up Rounds must render inline Markdown"
+            assert "renderInlineMarkdown(lim.title)" in block and "renderInlineMarkdown(lim.detail)" in block, f"{label}: Limitations must render inline Markdown"
+            assert "renderInlineMarkdown(shot.unavailable_reason" in block, f"{label}: unavailable screenshot reason must render inline Markdown"
+            assert "{{ frSections.summary.text }}" not in block and "{{ frGoalOriginal }}" not in block, f"{label}: no raw Summary/Goal interpolation"
+            assert "{{ v.label }}" not in block and "{{ v.detail }}" not in block, f"{label}: no raw Done Case interpolation"
+            assert "{{ c.command }}" in block, f"{label}: check commands must remain literal"
+        assert "renderInlineMarkdown(sh.caption, false)" in desk_block, "desktop: screenshot tile caption inside button disables nested links"
+        assert "renderInlineMarkdown(shot.caption)" in mobile_block, "mobile: screenshot caption renders inline Markdown"
+        assert "renderInlineMarkdown(frIntegration.reason)" in finish_rail, "desktop right rail: integration reason renders inline Markdown"
 
         # Run Node VM behavioral tests against dashboard.html
         node_script = r"""
@@ -689,6 +706,28 @@ vm.runInContext(mainScript, sandbox);
   assert.ok(exposed.reportLightboxZoom.value > 1);
   exposed.closeReportLightbox();
   assert.equal(exposed.reportLightbox.value, null, 'lightbox dismissed');
+
+  // Final Report Markdown formatting & XSS safety (Goal, Captions, Done Cases, What Changed bullets)
+  const goalHtml = exposed.renderMarkdown(repA1.sections[1].original);
+  assert.ok(!/<img\b/i.test(goalHtml) && goalHtml.includes('&lt;img src=x onerror=alert(1)&gt;'), 'Final Report goal escapes raw HTML: ' + goalHtml);
+  const capHtml = exposed.renderInlineMarkdown(repA1.sections[3].items[0].caption, false);
+  assert.ok(!/<script\b/i.test(capHtml) && capHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'Final Report caption escapes script tag: ' + capHtml);
+  const dcHtml = exposed.renderInlineMarkdown('Verify `final-report.json` with **safe** [link](javascript:alert(1)) & <svg onload=alert(1)>');
+  assert.ok(dcHtml.includes('<code>final-report.json</code>') && dcHtml.includes('<strong>safe</strong>'), dcHtml);
+  assert.ok(!/<svg\b/i.test(dcHtml) && !/href\s*=\s*["']\s*javascript:/i.test(dcHtml), 'Done Case XSS payload blocked: ' + dcHtml);
+  // frChangeLines strips bullet markers while preserving leading **bold** / *italic* Markdown
+  const origChanges = exposed.activeFinalReport.value.sections[2].narrative;
+  exposed.activeFinalReport.value.sections[2].narrative = '- Added `renderInlineMarkdown`\n**Phase 2:** Updated *Final Report* reader\n* Fixed `frChangeLines`';
+  assert.deepEqual(Array.from(exposed.frChangeLines.value), [
+    'Added `renderInlineMarkdown`',
+    '**Phase 2:** Updated *Final Report* reader',
+    'Fixed `frChangeLines`',
+  ]);
+  assert.equal(
+    exposed.renderInlineMarkdown(exposed.frChangeLines.value[1]),
+    '<strong>Phase 2:</strong> Updated <em>Final Report</em> reader',
+  );
+  exposed.activeFinalReport.value.sections[2].narrative = origChanges;
 
   console.log('NODE_VM_OK');
 })().catch(err => {

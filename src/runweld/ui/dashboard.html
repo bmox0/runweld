@@ -729,18 +729,23 @@
     .md-text ul { list-style: disc; }
     .md-text ol { list-style: decimal; }
     .md-text strong { font-weight: 650; color: var(--c); }
-    .md-text code { font-family: var(--mono); font-size: 11.8px; padding: 1px 5px; border-radius: 5px; background: var(--b2); border: 1px solid var(--line); color: var(--ac); }
-    .md-text pre { margin: 7px 0; padding: 9px 11px; border-radius: 10px; background: var(--b2); border: 1px solid var(--line); overflow-x: auto; font: 11.8px/1.5 var(--mono); color: var(--c); }
-    .md-text pre code { padding: 0; border: 0; background: transparent; color: inherit; font-size: inherit; }
+    .md-text code {
+      font-family: var(--mono); font-size: 0.9em; padding: 0.08em 0.36em; border-radius: 5px;
+      background: color-mix(in oklch, var(--c) 8%, transparent); border: 1px solid var(--line);
+      color: var(--ac); overflow-wrap: anywhere; word-break: break-word;
+    }
+    .md-text pre { margin: 7px 0; padding: 9px 11px; border-radius: 10px; background: var(--b2); border: 1px solid var(--line); max-width: 100%; overflow-x: auto; font: 11.8px/1.5 var(--mono); color: var(--c); }
+    .md-text pre code { padding: 0; border: 0; background: transparent; color: inherit; font-size: inherit; overflow-wrap: normal; word-break: normal; }
     .md-text blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--line-strong); color: var(--muted); }
-    .md-text a { color: var(--bl); text-decoration: underline; }
-    .md-text a.md-worktree-chip, .markdown a.md-worktree-chip {
+    .md-text a { color: var(--bl); text-decoration: underline; overflow-wrap: anywhere; }
+    .md-text a.md-worktree-chip, .markdown a.md-worktree-chip, .md-doc a.md-worktree-chip, .md-inline a.md-worktree-chip {
       display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 6px;
       border: 1px solid color-mix(in srgb, var(--bl) 35%, var(--line));
       background: color-mix(in srgb, var(--bl) 10%, var(--b2));
-      color: var(--bl); font-family: var(--mono); font-size: 11.8px; text-decoration: none;
+      color: var(--bl); font-family: var(--mono); font-size: 0.9em; text-decoration: none;
+      max-width: 100%; overflow-wrap: anywhere;
     }
-    .md-text a.md-worktree-chip:hover, .markdown a.md-worktree-chip:hover {
+    .md-text a.md-worktree-chip:hover, .markdown a.md-worktree-chip:hover, .md-doc a.md-worktree-chip:hover, .md-inline a.md-worktree-chip:hover {
       background: color-mix(in srgb, var(--bl) 18%, var(--b2));
       border-color: color-mix(in srgb, var(--bl) 55%, var(--line));
     }
@@ -1620,29 +1625,58 @@
       display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--muted);
     }
     .md-doc {
-      display: flex; flex-direction: column; gap: 9px;
+      display: flex; flex-direction: column; gap: 9px; min-width: 0;
       font-size: 13.5px; line-height: 1.62; color: var(--c); overflow-wrap: anywhere;
     }
+    .md-doc.ink-muted { color: var(--muted); }
+    .md-doc.build-phase-desc { font-size: 13px; color: var(--muted); line-height: 1.56; gap: 6px; }
+    .md-doc.fr-lead { font-size: 15px; line-height: 1.65; white-space: normal; gap: 8px; }
+    .md-doc.fr-m-lead { font-size: 15px; line-height: 1.62; white-space: normal; gap: 8px; }
+    .md-doc.fr-m-sub { font-size: 13px; line-height: 1.48; color: var(--muted); gap: 6px; }
+    .md-doc.fr-goal-quote { font-size: 13.5px; line-height: 1.52; gap: 6px; }
+    .fr-card-soft .md-doc, .fr-m-row .md-doc { gap: 6px; }
     .md-doc h1, .md-doc h2 {
       font-size: 16px; font-weight: 700; letter-spacing: -0.02em;
       padding-bottom: 6px; border-bottom: 1px solid var(--line);
     }
     .md-doc h3 { font-size: 14px; font-weight: 700; margin-top: 4px; color: var(--c); }
+    .md-doc :is(h4, h5, h6) { font-size: 13.2px; font-weight: 650; color: var(--c); }
+    .md-doc strong { font-weight: 650; color: var(--c); }
+    .md-doc em { font-style: italic; }
+    .md-doc a { color: var(--bl); text-decoration: underline; overflow-wrap: anywhere; }
     .md-doc ul, .md-doc ol { display: flex; flex-direction: column; gap: 5px; padding-left: 18px; }
     .md-doc ul { list-style: disc; }
     .md-doc ol { list-style: decimal; }
     .md-doc code {
-      font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 5px;
-      background: var(--b2); border: 1px solid var(--line);
+      font-family: var(--mono); font-size: 0.9em; padding: 0.08em 0.36em; border-radius: 5px;
+      background: color-mix(in oklch, var(--c) 8%, transparent); border: 1px solid var(--line);
+      color: var(--ac); overflow-wrap: anywhere; word-break: break-word;
     }
     .md-doc pre {
       background: var(--b2); border: 1px solid var(--line); border-radius: 9px;
-      padding: 10px 12px; overflow-x: auto; font-size: 12px;
+      padding: 10px 12px; max-width: 100%; overflow-x: auto; font-size: 12px;
     }
-    .md-doc pre code { background: transparent; border: 0; padding: 0; }
+    .md-doc pre code {
+      background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit;
+      overflow-wrap: normal; word-break: normal;
+    }
     .md-doc blockquote {
       margin: 0; padding: 8px 12px; border-left: 3px solid var(--bl);
       background: var(--b2); border-radius: 0 8px 8px 0; color: var(--muted);
+    }
+    .md-doc table { border-collapse: collapse; margin: 2px 0; font-size: 12px; display: block; overflow-x: auto; max-width: 100%; }
+    .md-doc :is(th, td) { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
+    .md-inline { overflow-wrap: anywhere; word-break: break-word; }
+    .md-inline strong { font-weight: 650; color: var(--c); }
+    .md-inline em { font-style: italic; }
+    .md-inline a { color: var(--bl); text-decoration: underline; overflow-wrap: anywhere; }
+    .md-inline code {
+      font-family: var(--mono); font-size: 0.9em; padding: 0.08em 0.36em; border-radius: 5px;
+      background: color-mix(in oklch, var(--c) 8%, transparent); border: 1px solid var(--line);
+      color: var(--ac); overflow-wrap: anywhere; word-break: break-word;
+    }
+    :is(.phase-row-desc, .phase-row-title, .dag-node-sub, .task-head-sub).md-inline code {
+      padding: 0 4px;
     }
     .rw-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .rw-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -3661,7 +3695,8 @@
               </span>
               <div class="task-head-main">
                 <div class="task-head-title">
-                  <span>{{ task.plan?.title || task.id }}</span>
+                  <span v-if="task.plan?.title" class="md-inline" v-html="renderInlineMarkdown(task.plan.title, false, { singleLine: true })"></span>
+                  <span v-else>{{ task.id }}</span>
                   <span class="tag tag-mono" style="gap:4px;">
                     <span>{{ task.id }}</span>
                     <button type="button" class="copy-inline-btn" style="width:18px;height:18px;"
@@ -3679,7 +3714,7 @@
                   <span v-if="task.bug" class="tag tag-wn">Bug</span>
                   <span v-if="task.profile" class="tag tag-mono">{{ task.profile }}</span>
                 </div>
-                <div v-if="task.goal" class="task-head-sub" :title="task.goal">{{ task.goal }}</div>
+                <div v-if="task.goal" class="task-head-sub md-inline" :title="task.goal" v-html="renderInlineMarkdown(task.goal, false, { singleLine: true })"></div>
               </div>
             </div>
 
@@ -3707,25 +3742,25 @@
           </header>
 
           <!-- 2. Contextual Status & Revision-Bound Terminal Command Bar -->
-          <section v-if="['waiting', 'blocked', 'running', 'idle'].includes(taskState(task))" class="status-strip" :class="'state-' + taskState(task)">
+          <section v-if="['waiting', 'blocked', 'running', 'idle'].includes(taskState(task))" class="status-strip" :class="'state-' + taskState(task)" @click="onMarkdownClick">
             <div class="status-strip-main">
               <template v-if="taskState(task) === 'waiting'">
                 <span class="tag tag-ac">{{ checkpointLabel(task) }}</span>
-                <span class="status-strip-text">{{ waitingStripText }}</span>
+                <span class="status-strip-text md-inline" v-html="renderInlineMarkdown(waitingStripText)"></span>
               </template>
               <template v-else-if="taskState(task) === 'blocked'">
                 <span class="tag tag-del">Blocked</span>
-                <span class="status-strip-text">{{ task.state_reason || task.build_blocker?.question || task.build_blocker?.reason || 'Task stopped with a blocker.' }}</span>
+                <span class="status-strip-text md-inline" v-html="renderInlineMarkdown(task.state_reason || task.build_blocker?.question || task.build_blocker?.reason || 'Task stopped with a blocker.')"></span>
               </template>
               <template v-else-if="taskState(task) === 'running'">
                 <span class="tag tag-bl"><span class="status-dot dot-bl pulse"></span>Running · {{ stageLabel(task.stage) }}</span>
                 <span v-if="taskPhaseProgress(task)" class="tag tag-mono">Phases {{ taskPhaseProgress(task) }}</span>
                 <span v-if="activeAttemptSummary(task)" class="tag tag-mono">{{ activeAttemptSummary(task) }}</span>
-                <span v-if="task.state_reason" class="status-strip-text ink-muted">{{ task.state_reason }}</span>
+                <span v-if="task.state_reason" class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason)"></span>
               </template>
               <template v-else>
                 <span class="tag tag-muted">Idle · {{ stageLabel(task.stage) }}</span>
-                <span class="status-strip-text ink-muted">{{ task.state_reason || 'No active worker running.' }}</span>
+                <span class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason || 'No active worker running.')"></span>
               </template>
             </div>
 
@@ -3849,7 +3884,7 @@
                           <div v-if="clarifyContextText(q)" class="md-doc ink-muted" style="font-size:12.4px;margin-bottom:8px;" v-html="renderMarkdown(clarifyContextText(q))"></div>
                           <div v-if="clarifyOptionEntries(q).length" class="rw-col" style="gap:6px;">
                             <div v-for="(opt, oIdx) in clarifyOptionEntries(q)" :key="oIdx" class="option-chip" :class="{ rec: opt.recommended }">
-                              <span>{{ opt.label }}</span>
+                              <span class="md-inline" v-html="renderInlineMarkdown(opt.label)"></span>
                               <span v-if="opt.recommended" class="tag tag-ac">Recommended</span>
                             </div>
                           </div>
@@ -3961,7 +3996,7 @@
                         <div v-if="clarifyContextText(q)" class="md-doc ink-muted" style="font-size:12.4px;margin-top:6px;" v-html="renderMarkdown(clarifyContextText(q))"></div>
                         <div v-if="clarifyOptionEntries(q).length" class="rw-col" style="gap:6px;margin-top:8px;">
                           <div v-for="(opt, oIdx) in clarifyOptionEntries(q)" :key="oIdx" class="option-chip" :class="{ rec: opt.recommended }">
-                            <span>{{ opt.label }}</span>
+                            <span class="md-inline" v-html="renderInlineMarkdown(opt.label)"></span>
                             <span v-if="opt.recommended" class="tag tag-ac">Recommended</span>
                           </div>
                         </div>
@@ -4039,7 +4074,7 @@
                             </span>
                             <span v-if="node.shortDur" style="color:var(--muted);font-weight:500;">{{ node.shortDur }}</span>
                           </div>
-                          <div class="dag-node-sub">{{ node.title }}</div>
+                          <div class="dag-node-sub md-inline" v-html="renderInlineMarkdown(node.title, false, { singleLine: true })"></div>
                         </button>
                       </div>
                     </div>
@@ -4050,8 +4085,8 @@
                         :class="{ selected: activePhaseObj?.n === p.n }" @click="selectedPhase = p.n">
                         <span class="phase-row-left">
                           <span class="tag tag-mono">P{{ p.n }}</span>
-                          <span class="phase-row-title">{{ p.title }}</span>
-                          <span v-if="p.description || p.report?.became" class="phase-row-desc">{{ p.description || p.report?.became }}</span>
+                          <span class="phase-row-title md-inline" v-html="renderInlineMarkdown(p.title, false, { singleLine: true })"></span>
+                          <span v-if="p.description || p.report?.became" class="phase-row-desc md-inline" v-html="renderInlineMarkdown(p.description || p.report?.became, false, { singleLine: true })"></span>
                         </span>
                         <span class="ink-faint mono" style="font-size:11px;flex:none;">{{ p.waits?.length ? ('after ' + p.waits.map(w => 'P' + w).join(', ')) : 'root' }}</span>
                       </button>
@@ -4101,7 +4136,7 @@
                         <div class="ac-row-left">
                           <span class="ac-num">#{{ dc.n || (idx + 1) }}</span>
                           <div class="ac-body">
-                            <div class="ac-title">{{ dc.text }}</div>
+                            <div class="ac-title md-inline" v-html="renderInlineMarkdown(dc.text)"></div>
                           </div>
                         </div>
                         <span class="tag" :class="dc.manual ? 'tag-muted' : 'tag-bl'">{{ dc.manual ? 'Manual' : 'Automated' }}</span>
@@ -4166,7 +4201,7 @@
                             </span>
                             <span v-if="node.shortDur" style="color:var(--muted);font-weight:500;">{{ node.shortDur }}</span>
                           </div>
-                          <div class="dag-node-sub">{{ node.title }}</div>
+                          <div class="dag-node-sub md-inline" v-html="renderInlineMarkdown(node.title, false, { singleLine: true })"></div>
                         </button>
                       </div>
                     </div>
@@ -4182,8 +4217,8 @@
                           <span v-else-if="p.status === 'in progress' || liveWorkerForPhase(p.n)" class="status-dot dot-bl" :class="{ pulse: Boolean(liveWorkerForPhase(p.n)) || taskState(task) === 'running' }" style="margin:0 4px;"></span>
                           <span v-else class="status-dot" style="background:var(--faint);margin:0 4px;"></span>
                           <span class="tag tag-mono">P{{ p.n }}</span>
-                          <span class="phase-row-title">{{ p.title }}</span>
-                          <span v-if="p.description || p.report?.became" class="phase-row-desc">{{ p.description || p.report?.became }}</span>
+                          <span class="phase-row-title md-inline" v-html="renderInlineMarkdown(p.title, false, { singleLine: true })"></span>
+                          <span v-if="p.description || p.report?.became" class="phase-row-desc md-inline" v-html="renderInlineMarkdown(p.description || p.report?.became, false, { singleLine: true })"></span>
                         </span>
                         <span class="rw-row" style="flex:none;gap:7px;">
                           <button v-if="p.report?.commits?.length" type="button" class="btn btn-xs btn-bl mono"
@@ -4213,12 +4248,12 @@
                             <span v-else-if="p.status === 'in progress' || liveWorkerForPhase(p.n)" class="status-dot dot-bl" :class="{ pulse: Boolean(liveWorkerForPhase(p.n)) || taskState(task) === 'running' }" style="margin:0 4px;"></span>
                             <span v-else class="status-dot" style="background:var(--faint);margin:0 4px;"></span>
                             <span class="tag tag-mono">P{{ p.n }}</span>
-                            <strong style="font-size:13.8px;">{{ p.title }}</strong>
+                            <strong class="md-inline" style="font-size:13.8px;" v-html="renderInlineMarkdown(p.title)"></strong>
                           </div>
                           <span v-if="phaseDurationLabel(p)" class="mono ink-faint" style="font-size:11.5px;flex:none;">{{ phaseDurationLabel(p) }}</span>
                         </div>
 
-                        <div v-if="p.description" class="build-phase-desc">{{ p.description }}</div>
+                        <div v-if="p.description" class="md-doc build-phase-desc" v-html="renderMarkdown(p.description)"></div>
                         <div v-if="p.report?.became && p.report.became !== p.description" class="md-doc" style="font-size:12.8px;" v-html="renderMarkdown(p.report.became)"></div>
 
                         <!-- Checks sub-block -->
@@ -4310,15 +4345,17 @@
                       <span class="fr-sec-tag">Build Decisions <span class="fr-sec-count">{{ buildDecisions.length }}</span></span>
                     </div>
                     <div class="rw-col" style="gap:8px;">
-                      <div v-for="(d, idx) in buildDecisions" :key="'bd-' + (d.id || idx)" class="fr-card-soft">
-                        <div class="rw-row" style="margin-bottom:4px;">
+                      <div v-for="(d, idx) in buildDecisions" :key="'bd-' + (d.id || idx)" class="fr-card-soft rw-col" style="gap:5px;">
+                        <div class="rw-row" style="gap:7px;">
                           <span v-if="d.phase != null" class="tag tag-bl tag-mono">P{{ d.phase }}</span>
                           <span v-else-if="d.source" class="tag tag-mono">{{ d.source }}</span>
-                          <strong style="font-size:12.8px;">{{ d.question }}</strong>
+                          <strong class="md-inline" style="font-size:12.8px;" v-html="renderInlineMarkdown(d.question)"></strong>
                         </div>
-                        <p style="font-size:12.5px;line-height:1.5;">
-                          {{ d.answer }}<span v-if="d.why" class="ink-muted"> — {{ d.why }}</span>
-                        </p>
+                        <div v-if="d.context" class="md-doc ink-muted" style="font-size:12px;line-height:1.48;" v-html="renderMarkdown(d.context)"></div>
+                        <div v-if="d.answer" class="md-doc" style="font-size:12.5px;line-height:1.5;" v-html="renderMarkdown(d.answer)"></div>
+                        <div v-if="d.why" class="md-doc ink-muted" style="font-size:12.2px;line-height:1.48;" v-html="renderMarkdown(d.why)"></div>
+                        <div v-if="d.cost" class="ink-faint md-inline" style="font-size:11.8px;line-height:1.45;"><strong>Cost:</strong> <span v-html="renderInlineMarkdown(d.cost)"></span></div>
+                        <div v-if="d.words || d.human_words" class="decision-words md-doc" style="font-size:12.2px;" v-html="renderMarkdown(d.words || d.human_words)"></div>
                       </div>
                     </div>
                   </section>
@@ -4333,7 +4370,7 @@
                         <div class="ac-row-left">
                           <span class="ac-num">#{{ dc.n || (idx + 1) }}</span>
                           <div class="ac-body">
-                            <div class="ac-title">{{ dc.text }}</div>
+                            <div class="ac-title md-inline" v-html="renderInlineMarkdown(dc.text)"></div>
                           </div>
                         </div>
                         <span class="tag" :class="dc.manual ? 'tag-muted' : 'tag-bl'">{{ dc.manual ? 'Manual' : 'Automated' }}</span>
@@ -4492,8 +4529,8 @@
                               <span v-else class="status-dot dot-ac" style="margin:4px 4px 0;"></span>
                             </span>
                             <div class="rw-col" style="gap:2px;">
-                              <div style="font-size:13px;font-weight:600;color:var(--c);"><span class="mono ink-faint" style="margin-right:6px;">#{{ dc.id }}</span>{{ dc.label }}</div>
-                              <div v-if="dc.detail" class="ink-muted" style="font-size:12.2px;line-height:1.45;">{{ dc.detail }}</div>
+                              <div class="md-inline" style="font-size:13px;font-weight:600;color:var(--c);"><span class="mono ink-faint" style="margin-right:6px;">#{{ dc.id }}</span><span v-html="renderInlineMarkdown(dc.label)"></span></div>
+                              <div v-if="dc.detail" class="ink-muted md-inline" style="font-size:12.2px;line-height:1.45;" v-html="renderInlineMarkdown(dc.detail)"></div>
                             </div>
                           </div>
                           <span class="tag" :class="dc.badgeCls" style="flex:none;">{{ dc.badgeLabel }}</span>
@@ -4521,7 +4558,7 @@
                           <span v-if="sh.caseId" class="shot-case-badge">Case #{{ sh.caseId }}</span>
                           <span class="shot-zoom">Zoom</span>
                         </div>
-                        <div class="shot-tile-cap">{{ sh.caption }}</div>
+                        <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(sh.caption, false)"></div>
                       </button>
                     </div>
                     <div v-if="hiddenReviewShotsCount > 0" style="margin-top:11px;display:flex;justify-content:center;">
@@ -4635,9 +4672,9 @@
                             </span>
                             <span v-else-if="c.unplanned_ok === true" class="status-dot dot-ac" style="margin:0 4px;"></span>
                             <span v-else class="status-dot dot-del" style="margin:0 4px;"></span>
-                            <span style="font-size:12.8px;color:var(--c);overflow-wrap:anywhere;">
-                              {{ c.behavior }}
-                              <span v-if="!(typeof c.plan_ref === 'string' && c.plan_ref.trim()) && typeof c.why === 'string' && c.why.trim()" class="ink-faint"> — {{ c.why.trim() }}</span>
+                            <span class="md-inline" style="font-size:12.8px;color:var(--c);overflow-wrap:anywhere;">
+                              <span v-html="renderInlineMarkdown(c.behavior)"></span>
+                              <span v-if="!(typeof c.plan_ref === 'string' && c.plan_ref.trim()) && typeof c.why === 'string' && c.why.trim()" class="ink-faint"> — <span v-html="renderInlineMarkdown(c.why.trim())"></span></span>
                             </span>
                           </div>
                           <span v-if="typeof c.plan_ref === 'string' && c.plan_ref.trim()" class="tag tag-mono" style="flex:none;">{{ c.plan_ref.trim() }}</span>
@@ -4661,7 +4698,7 @@
                             </span>
                             <span v-else class="status-dot dot-bl pulse" style="margin:0 4px;"></span>
                             <span class="tag tag-mono">Round {{ r.n }}</span>
-                            <span style="font-size:12.6px;color:var(--c);">{{ r.report?.became || r.summary || statusLabel(r.kind || r.status) }}</span>
+                            <span class="md-inline" style="font-size:12.6px;color:var(--c);" v-html="renderInlineMarkdown(r.report?.became || r.summary || statusLabel(r.kind || r.status))"></span>
                           </div>
                           <template v-if="(r.report?.commits || []).length">
                             <button v-for="sha in r.report.commits" :key="'jrc-' + sha" type="button"
@@ -4722,7 +4759,7 @@
 
                     <div class="fr-goal-quote" style="margin-bottom:14px;">
                       <div class="ink-faint mono" style="font-size:10.5px;margin-bottom:3px;">ORIGINAL GOAL</div>
-                      <p>{{ task.goal || 'No goal recorded.' }}</p>
+                      <div class="md-doc" style="font-size:13.5px;line-height:1.52;" v-html="renderMarkdown(task.goal || 'No goal recorded.')"></div>
                     </div>
 
                     <document-view v-if="gateGuide" :key="(task.uid || task.id) + ':guide'"
@@ -4745,7 +4782,10 @@
                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                           </span>
                           <span v-else class="status-dot dot-ac" style="margin:0 4px;"></span>
-                          <span style="font-size:12.8px;color:var(--c);overflow-wrap:anywhere;">{{ c.behavior }}</span>
+                          <span class="md-inline" style="font-size:12.8px;color:var(--c);overflow-wrap:anywhere;">
+                            <span v-html="renderInlineMarkdown(c.behavior)"></span>
+                            <span v-if="!(typeof c.plan_ref === 'string' && c.plan_ref.trim()) && typeof c.why === 'string' && c.why.trim()" class="ink-faint"> — <span v-html="renderInlineMarkdown(c.why.trim())"></span></span>
+                          </span>
                         </div>
                         <span v-if="typeof c.plan_ref === 'string' && c.plan_ref.trim()" class="tag tag-mono" style="flex:none;">{{ c.plan_ref.trim() }}</span>
                         <span v-else-if="c.unplanned_ok === true" class="tag tag-warn" style="flex:none;">unplanned ok</span>
@@ -4818,8 +4858,8 @@
                               <span v-else class="status-dot dot-ac" style="margin:4px 4px 0;"></span>
                             </span>
                             <div class="rw-col" style="gap:2px;">
-                              <div style="font-size:13px;font-weight:600;color:var(--c);"><span class="mono ink-faint" style="margin-right:6px;">#{{ dc.id }}</span>{{ dc.label }}</div>
-                              <div v-if="dc.detail" class="ink-muted" style="font-size:12.2px;line-height:1.45;">{{ dc.detail }}</div>
+                              <div class="md-inline" style="font-size:13px;font-weight:600;color:var(--c);"><span class="mono ink-faint" style="margin-right:6px;">#{{ dc.id }}</span><span v-html="renderInlineMarkdown(dc.label)"></span></div>
+                              <div v-if="dc.detail" class="ink-muted md-inline" style="font-size:12.2px;line-height:1.45;" v-html="renderInlineMarkdown(dc.detail)"></div>
                             </div>
                           </div>
                           <span class="tag" :class="dc.badgeCls" style="flex:none;">{{ dc.badgeLabel }}</span>
@@ -4847,7 +4887,7 @@
                           <span v-if="sh.caseId" class="shot-case-badge">Case #{{ sh.caseId }}</span>
                           <span class="shot-zoom">Zoom</span>
                         </div>
-                        <div class="shot-tile-cap">{{ sh.caption }}</div>
+                        <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(sh.caption, false)"></div>
                       </button>
                     </div>
                     <div v-if="hiddenReviewShotsCount > 0" style="margin-top:11px;display:flex;justify-content:center;">
@@ -4870,15 +4910,17 @@
                         <span class="qa-group-count" style="color:var(--muted);">{{ buildDecisions.length }}</span>
                       </div>
                       <div class="rw-col" style="gap:7px;">
-                        <div v-for="(d, idx) in buildDecisions" :key="'hgd-' + (d.id || idx)" class="fr-card-soft rw-col" style="gap:4px;">
+                        <div v-for="(d, idx) in buildDecisions" :key="'hgd-' + (d.id || idx)" class="fr-card-soft rw-col" style="gap:5px;">
                           <div class="rw-row" style="gap:7px;">
                             <span v-if="d.phase != null" class="tag tag-mono">P{{ d.phase }}</span>
                             <span v-else-if="d.source" class="tag tag-mono">{{ d.source }}</span>
-                            <strong style="font-size:12.8px;">{{ d.question }}</strong>
+                            <strong class="md-inline" style="font-size:12.8px;" v-html="renderInlineMarkdown(d.question)"></strong>
                           </div>
-                          <p style="font-size:12.6px;line-height:1.5;">
-                            {{ d.answer }}<span v-if="d.why" class="ink-muted"> — {{ d.why }}</span>
-                          </p>
+                          <div v-if="d.context" class="md-doc ink-muted" style="font-size:12px;line-height:1.48;" v-html="renderMarkdown(d.context)"></div>
+                          <div v-if="d.answer" class="md-doc" style="font-size:12.6px;line-height:1.5;" v-html="renderMarkdown(d.answer)"></div>
+                          <div v-if="d.why" class="md-doc ink-muted" style="font-size:12.2px;line-height:1.48;" v-html="renderMarkdown(d.why)"></div>
+                          <div v-if="d.cost" class="ink-faint md-inline" style="font-size:11.8px;line-height:1.45;"><strong>Cost:</strong> <span v-html="renderInlineMarkdown(d.cost)"></span></div>
+                          <div v-if="d.words || d.human_words" class="decision-words md-doc" style="font-size:12.2px;" v-html="renderMarkdown(d.words || d.human_words)"></div>
                         </div>
                       </div>
                     </div>
@@ -4897,7 +4939,7 @@
                             </span>
                             <span v-else class="status-dot dot-bl pulse" style="margin:0 4px;"></span>
                             <span class="tag tag-mono">Round {{ r.n }}</span>
-                            <span style="font-size:12.6px;color:var(--c);">{{ r.report?.became || r.summary || statusLabel(r.kind || r.status) }}</span>
+                            <span class="md-inline" style="font-size:12.6px;color:var(--c);" v-html="renderInlineMarkdown(r.report?.became || r.summary || statusLabel(r.kind || r.status))"></span>
                           </div>
                           <template v-if="(r.report?.commits || []).length">
                             <button v-for="sha in r.report.commits" :key="'hgrc-' + sha" type="button"
@@ -4929,10 +4971,11 @@
                     <div class="rw-col" style="gap:8px;">
                       <div v-for="(lim, idx) in humanGateLimitations" :key="'hglim-' + idx" class="fr-limit-item">
                         <div class="rw-row" style="margin-bottom:3px;">
-                          <strong>{{ lim.title }}</strong>
+                          <strong v-if="lim.cmd">Check failed · <code>{{ lim.cmd }}</code></strong>
+                          <strong v-else class="md-inline" v-html="renderInlineMarkdown(lim.title)"></strong>
                           <span v-if="lim.badge" class="tag tag-muted">{{ lim.badge }}</span>
                         </div>
-                        <p>{{ lim.detail }}</p>
+                        <div class="md-inline" v-html="renderInlineMarkdown(lim.detail)"></div>
                       </div>
                     </div>
                   </section>
@@ -4983,7 +5026,7 @@
                           <span v-if="task.human_gate?.acceptance && frLifecycle !== 'cancelled'" class="tag tag-muted">Accepted by {{ task.human_gate.acceptance.by }}</span>
                           <span v-if="frTimestamp" class="mono ink-faint" style="font-size:11.5px;margin-left:auto;">{{ formatTime(frTimestamp) }}</span>
                         </div>
-                        <div class="fr-title">{{ frTitle }}</div>
+                        <div class="fr-title md-inline" v-html="renderInlineMarkdown(frTitle, false)"></div>
                         <p v-if="frLifecycle === 'generating'" style="font-size:13px;color:var(--muted);">
                           Closure is recorded. The read-only <code>reporter</code> worker is assembling the narrative asynchronously from durable snapshots.
                         </p>
@@ -5007,7 +5050,7 @@
                         </template>
                         <template v-else-if="frLifecycle === 'cancelled'">
                           <p v-if="frIntegration.by || frIntegration.reason" style="font-size:13px;">
-                            Cancelled<template v-if="frIntegration.by"> by <strong>{{ frIntegration.by }}</strong></template><template v-if="frIntegration.reason">: {{ frIntegration.reason }}</template>
+                            Cancelled<template v-if="frIntegration.by"> by <strong>{{ frIntegration.by }}</strong></template><template v-if="frIntegration.reason">: <span class="md-inline" v-html="renderInlineMarkdown(frIntegration.reason)"></span></template>
                           </p>
                           <div class="fr-cmd-box">
                             <span>runweld finish report {{ task.id }}</span>
@@ -5027,7 +5070,7 @@
                               @click="copyCommand('runweld finish report check ' + task.id, 'Check command')">{{ copyLabel('runweld finish report check ' + task.id) }} check cmd</button>
                           </div>
                         </div>
-                        <p v-if="frReady && frSections.summary?.text" class="fr-lead" style="margin-bottom:12px;">{{ frSections.summary.text }}</p>
+                        <div v-if="frReady && frSections.summary?.text" class="fr-lead md-doc" style="margin-bottom:12px;" v-html="renderMarkdown(frSections.summary.text)"></div>
                         <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
                           <div class="fr-skel" style="width:94%;"></div>
                           <div class="fr-skel" style="width:72%;"></div>
@@ -5036,9 +5079,9 @@
                         <p v-else class="fr-m-sub" style="margin-bottom:10px;">{{ frPlaceholderText('Summary') }}</p>
                         <div class="fr-goal-quote" style="margin-top:10px;">
                           <div class="ink-faint mono" style="font-size:10.5px;margin-bottom:3px;">ORIGINAL GOAL</div>
-                          <p>{{ frGoalOriginal }}</p>
-                          <p v-if="frReady && frSections.goal?.scope_note" class="ink-muted" style="font-size:12px;margin-top:6px;">
-                            <strong>Scope note:</strong> {{ frSections.goal.scope_note }}
+                          <div class="md-doc" style="font-size:13.5px;line-height:1.52;" v-html="renderMarkdown(frGoalOriginal)"></div>
+                          <p v-if="frReady && frSections.goal?.scope_note" class="ink-muted md-inline" style="font-size:12px;margin-top:6px;">
+                            <strong>Scope note:</strong> <span v-html="renderInlineMarkdown(frSections.goal.scope_note)"></span>
                           </p>
                         </div>
                       </section>
@@ -5050,9 +5093,9 @@
                         </div>
                         <template v-if="frReady && frSections.changes">
                           <ul v-if="frChangeLines.length > 1" class="fr-change-list" style="margin-bottom:14px;">
-                            <li v-for="(line, idx) in frChangeLines" :key="'dch-' + idx">{{ line }}</li>
+                            <li v-for="(line, idx) in frChangeLines" :key="'dch-' + idx" class="md-inline" v-html="renderInlineMarkdown(line)"></li>
                           </ul>
-                          <p v-else-if="frSections.changes.narrative" class="fr-lead" style="font-size:14px;margin-bottom:14px;">{{ frSections.changes.narrative }}</p>
+                          <div v-else-if="frSections.changes.narrative" class="fr-lead md-doc" style="font-size:14px;margin-bottom:14px;" v-html="renderMarkdown(frSections.changes.narrative)"></div>
                         </template>
                         <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
                           <div class="fr-skel" style="width:90%;"></div>
@@ -5129,12 +5172,12 @@
                                   <span v-else class="status-dot dot-ac" style="margin:4px 4px 0;"></span>
                                 </span>
                                 <div class="rw-col" style="gap:2px;">
-                                  <div style="font-size:13px;font-weight:600;color:var(--c);">
-                                    <span class="mono ink-faint" style="margin-right:6px;">#{{ v.id }}</span>{{ v.label }}
+                                  <div class="md-inline" style="font-size:13px;font-weight:600;color:var(--c);">
+                                    <span class="mono ink-faint" style="margin-right:6px;">#{{ v.id }}</span><span v-html="renderInlineMarkdown(v.label)"></span>
                                     <span v-if="v.attachment_unavailable" class="tag tag-warn" style="margin-left:6px;">ATTACHMENT UNAVAILABLE</span>
                                   </div>
-                                  <div v-if="v.detail" class="ink-muted" style="font-size:12.2px;line-height:1.45;">{{ v.detail }}</div>
-                                  <div v-if="v.attachment_unavailable && v.attachment_note" class="ink-muted" style="font-size:11.8px;">{{ v.attachment_note }}</div>
+                                  <div v-if="v.detail" class="ink-muted md-inline" style="font-size:12.2px;line-height:1.45;" v-html="renderInlineMarkdown(v.detail)"></div>
+                                  <div v-if="v.attachment_unavailable && v.attachment_note" class="ink-muted md-inline" style="font-size:11.8px;" v-html="renderInlineMarkdown(v.attachment_note)"></div>
                                 </div>
                               </div>
                               <span class="tag" :class="frCheckBadgeClass(v.status)" style="flex:none;">{{ frCheckBadgeLabel(v.status) }}</span>
@@ -5164,7 +5207,7 @@
                                 <span v-if="sh.caseId" class="shot-case-badge">Case #{{ sh.caseId }}</span>
                                 <span class="shot-zoom">Zoom</span>
                               </div>
-                              <div class="shot-tile-cap">{{ sh.caption }}</div>
+                              <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(sh.caption, false)"></div>
                             </button>
                           </div>
                           <div v-if="hiddenFrShotsCount > 0" style="margin-top:11px;display:flex;justify-content:center;">
@@ -5179,11 +5222,11 @@
                                 <span class="tag tag-warn">Attachment Unavailable</span>
                                 <span v-if="shot.source_case" class="tag tag-mono">Case #{{ shot.source_case }}</span>
                               </div>
-                              <p v-if="shot.caption" style="font-size:12.8px;">{{ shot.caption }}</p>
-                              <p class="ink-muted" style="font-size:11.8px;">{{ shot.unavailable_reason || 'Screenshot bytes are unavailable.' }}</p>
+                              <p v-if="shot.caption" class="md-inline" style="font-size:12.8px;" v-html="renderInlineMarkdown(shot.caption)"></p>
+                              <p class="ink-muted md-inline" style="font-size:11.8px;" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
                             </div>
                           </div>
-                          <p v-if="!frScreenshots.length" class="fr-m-sub">{{ frSections.screenshots?.note || 'No screenshots recorded for this task.' }}</p>
+                          <p v-if="!frScreenshots.length" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No screenshots recorded for this task.')"></p>
                         </template>
                         <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;">
                           <div class="fr-skel" style="width:88%;"></div>
@@ -5197,7 +5240,7 @@
                         <div class="fr-sec-head">
                           <span class="fr-sec-tag">Key Decisions &amp; Follow-up Rounds <span v-if="frDecisions.length + frRounds.length" class="fr-sec-count">{{ frDecisions.length + frRounds.length }}</span></span>
                         </div>
-                        <p v-if="frReady && frSections.decisions_and_rounds?.narrative" class="fr-m-sub" style="margin-bottom:10px;color:var(--c);">{{ frSections.decisions_and_rounds.narrative }}</p>
+                        <div v-if="frReady && frSections.decisions_and_rounds?.narrative" class="fr-m-sub md-doc" style="margin-bottom:10px;color:var(--c);" v-html="renderMarkdown(frSections.decisions_and_rounds.narrative)"></div>
                         <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;">
                           <div class="fr-skel" style="width:92%;"></div>
                           <div class="fr-skel" style="width:65%;"></div>
@@ -5211,11 +5254,10 @@
                             <div v-for="(d, idx) in frDecisions" :key="'dd-' + idx" class="fr-card-soft rw-col" style="gap:4px;">
                               <div class="rw-row" style="gap:7px;">
                                 <span v-if="d.source" class="tag tag-mono">{{ d.source }}</span>
-                                <strong style="font-size:12.8px;">{{ d.question }}</strong>
+                                <strong class="md-inline" style="font-size:12.8px;" v-html="renderInlineMarkdown(d.question)"></strong>
                               </div>
-                              <p style="font-size:12.6px;line-height:1.5;">
-                                {{ d.answer }}<span v-if="d.why" class="ink-muted"> — {{ d.why }}</span>
-                              </p>
+                              <div v-if="d.answer" class="md-doc" style="font-size:12.6px;line-height:1.5;" v-html="renderMarkdown(d.answer)"></div>
+                              <div v-if="d.why" class="md-doc ink-muted" style="font-size:12.2px;line-height:1.48;" v-html="renderMarkdown(d.why)"></div>
                             </div>
                           </div>
                         </div>
@@ -5233,7 +5275,7 @@
                                 </span>
                                 <span class="tag tag-mono">Round {{ r.id }}</span>
                                 <span v-if="r.source" class="tag tag-muted">{{ r.source }}</span>
-                                <span style="font-size:12.6px;color:var(--c);">{{ r.summary }}</span>
+                                <span class="md-inline" style="font-size:12.6px;color:var(--c);" v-html="renderInlineMarkdown(r.summary)"></span>
                               </div>
                             </div>
                           </div>
@@ -5250,17 +5292,17 @@
                           <div v-if="frLimitations.length" class="rw-col" style="gap:8px;">
                             <div v-for="(lim, idx) in frLimitations" :key="'dl-' + idx" class="fr-limit-item">
                               <div class="rw-row" style="margin-bottom:2px;">
-                                <strong>{{ lim.title }}</strong>
+                                <strong class="md-inline" v-html="renderInlineMarkdown(lim.title)"></strong>
                                 <span v-if="lim.kind" class="tag tag-muted">{{ statusLabel(lim.kind) }}</span>
                               </div>
-                              <div>{{ lim.detail }}</div>
+                              <div class="md-inline" v-html="renderInlineMarkdown(lim.detail)"></div>
                             </div>
                           </div>
-                          <p v-else class="fr-m-sub">{{ frSections.limitations?.summary || 'No remaining limitations recorded.' }}</p>
+                          <div v-else class="fr-m-sub md-doc" v-html="renderMarkdown(frSections.limitations?.summary || 'No remaining limitations recorded.')"></div>
                         </template>
                         <div v-else-if="frLimitations.length" class="rw-col" style="gap:8px;">
-                          <div v-for="(lim, idx) in frLimitations" :key="'dlf-' + idx" class="fr-limit-item">
-                            <strong>{{ lim.title }}</strong>: {{ lim.detail }}
+                          <div v-for="(lim, idx) in frLimitations" :key="'dlf-' + idx" class="fr-limit-item md-inline">
+                            <strong v-html="renderInlineMarkdown(lim.title)"></strong>: <span v-html="renderInlineMarkdown(lim.detail)"></span>
                           </div>
                         </div>
                         <p v-else class="fr-m-sub">{{ frPlaceholderText('Remaining Limitations') }}</p>
@@ -5277,7 +5319,7 @@
                         </span>
                         <span v-if="frTimestamp" class="mono ink-faint" style="font-size:11px;margin-left:auto;">{{ formatTime(frTimestamp) }}</span>
                       </div>
-                      <h2 class="fr-m-title">{{ frTitle }}</h2>
+                      <h2 class="fr-m-title md-inline" v-html="renderInlineMarkdown(frTitle, false)"></h2>
                       <template v-if="frLifecycle === 'failed'">
                         <p class="fr-m-sub">{{ frErrorMessage }}</p>
                         <div class="fr-m-cmd">
@@ -5304,7 +5346,7 @@
                             <button v-if="frIntegration.merge_sha" type="button" class="fr-commit-pill" @click="inspectCommit(frIntegration.merge_sha)">{{ shortSha(frIntegration.merge_sha) }} ↗</button>
                           </div>
                           <div v-if="frIntegration.by || frIntegration.reason">
-                            <strong v-if="frIntegration.by">{{ frIntegration.by }}:</strong> {{ frIntegration.reason }}
+                            <strong v-if="frIntegration.by">{{ frIntegration.by }}:</strong> <span v-if="frIntegration.reason" class="md-inline" v-html="renderInlineMarkdown(frIntegration.reason)"></span>
                           </div>
                           <div v-if="frIntegration.branch" class="fr-int-row"><strong>Branch:</strong> <code>{{ frIntegration.branch }}</code></div>
                           <div class="fr-int-row"><strong>Cleanup:</strong> <span>{{ frCleanupLabel }}</span></div>
@@ -5320,7 +5362,7 @@
                     <!-- 1. Summary -->
                     <section class="fr-m-sec">
                       <div class="fr-sec-head"><span class="fr-sec-tag">Summary</span></div>
-                      <p v-if="frReady && frSections.summary?.text" class="fr-m-lead">{{ frSections.summary.text }}</p>
+                      <div v-if="frReady && frSections.summary?.text" class="fr-m-lead md-doc" v-html="renderMarkdown(frSections.summary.text)"></div>
                       <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;">
                         <div class="fr-skel" style="width:94%;"></div>
                         <div class="fr-skel" style="width:72%;"></div>
@@ -5331,9 +5373,9 @@
                     <!-- 2. Original Goal -->
                     <section class="fr-m-sec">
                       <div class="fr-sec-head"><span class="fr-sec-tag">Original Goal</span></div>
-                      <div class="fr-goal-quote">{{ frGoalOriginal }}</div>
-                      <p v-if="frReady && frSections.goal?.scope_note" class="fr-m-sub">
-                        <strong>Scope note:</strong> {{ frSections.goal.scope_note }}
+                      <div class="fr-goal-quote md-doc" v-html="renderMarkdown(frGoalOriginal)"></div>
+                      <p v-if="frReady && frSections.goal?.scope_note" class="fr-m-sub md-inline">
+                        <strong>Scope note:</strong> <span v-html="renderInlineMarkdown(frSections.goal.scope_note)"></span>
                       </p>
                     </section>
 
@@ -5342,9 +5384,9 @@
                       <div class="fr-sec-head"><span class="fr-sec-tag">What Changed</span></div>
                       <template v-if="frReady && frSections.changes">
                         <ul v-if="frChangeLines.length > 1" class="fr-change-list">
-                          <li v-for="(line, idx) in frChangeLines" :key="'mch-' + idx">{{ line }}</li>
+                          <li v-for="(line, idx) in frChangeLines" :key="'mch-' + idx" class="md-inline" v-html="renderInlineMarkdown(line)"></li>
                         </ul>
-                        <p v-else-if="frSections.changes.narrative" class="fr-m-lead" style="font-size:13.8px;">{{ frSections.changes.narrative }}</p>
+                        <div v-else-if="frSections.changes.narrative" class="fr-m-lead md-doc" style="font-size:13.8px;" v-html="renderMarkdown(frSections.changes.narrative)"></div>
                       </template>
                       <p v-else class="fr-m-sub">{{ frPlaceholderText('What Changed') }}</p>
                       <div v-if="frCommits.length" class="fr-m-list">
@@ -5377,7 +5419,7 @@
                               <span class="fr-shot-zoom-hint">Tap to zoom</span>
                             </button>
                             <div class="fr-m-slide-cap">
-                              <p style="font-size:13.5px;line-height:1.45;">{{ shot.caption }}</p>
+                              <p class="md-inline" style="font-size:13.5px;line-height:1.45;" v-html="renderInlineMarkdown(shot.caption)"></p>
                               <span class="mono ink-faint" style="font-size:11px;">
                                 <template v-if="shot.source_case">Case #{{ shot.source_case }} · </template>{{ formatReportBytes(shot.size_bytes) }}
                               </span>
@@ -5389,9 +5431,9 @@
                             <span class="tag tag-warn">Attachment Unavailable</span>
                             <span class="mono ink-faint" style="font-size:11px;">{{ shot.name }}</span>
                           </div>
-                          <p class="fr-m-sub">{{ shot.unavailable_reason || 'Screenshot bytes are unavailable.' }}</p>
+                          <p class="fr-m-sub md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
                         </div>
-                        <p v-if="!frScreenshots.length" class="fr-m-sub">{{ frSections.screenshots?.note || 'No screenshots recorded for this task.' }}</p>
+                        <p v-if="!frScreenshots.length" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No screenshots recorded for this task.')"></p>
                       </template>
                       <p v-else class="fr-m-sub">{{ frPlaceholderText('Relevant Screenshots') }}</p>
                     </section>
@@ -5409,11 +5451,12 @@
                         </div>
                         <div v-for="v in frDoneCases" :key="'mdc-' + v.id" class="fr-m-row">
                           <div class="fr-m-row-top">
-                            <span style="font-size:13.5px;font-weight:500;"><span class="mono ink-faint">#{{ v.id }}</span> {{ v.label }}</span>
-                            <span class="tag" :class="frCheckBadgeClass(v.status)">{{ frCheckBadgeLabel(v.status) }}</span>
+                            <span class="md-inline" style="font-size:13.5px;font-weight:500;min-width:0;flex:1;"><span class="mono ink-faint">#{{ v.id }}</span> <span v-html="renderInlineMarkdown(v.label)"></span></span>
+                            <span class="tag" :class="frCheckBadgeClass(v.status)" style="flex:none;">{{ frCheckBadgeLabel(v.status) }}</span>
                           </div>
                           <div v-if="v.attachment_unavailable"><span class="tag tag-warn">ATTACHMENT UNAVAILABLE</span></div>
-                          <span v-if="v.detail" class="fr-m-sub">{{ v.detail }}</span>
+                          <span v-if="v.detail" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(v.detail)"></span>
+                          <span v-if="v.attachment_unavailable && v.attachment_note" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(v.attachment_note)"></span>
                         </div>
                       </div>
                       <p v-else class="fr-m-sub">No checks or verification cases recorded.</p>
@@ -5422,22 +5465,22 @@
                     <!-- 6. Key Decisions & Follow-up Rounds -->
                     <section class="fr-m-sec">
                       <div class="fr-sec-head"><span class="fr-sec-tag">Key Decisions &amp; Follow-up Rounds</span></div>
-                      <p v-if="frReady && frSections.decisions_and_rounds?.narrative" class="fr-m-sub" style="color:var(--c);">{{ frSections.decisions_and_rounds.narrative }}</p>
+                      <div v-if="frReady && frSections.decisions_and_rounds?.narrative" class="fr-m-sub md-doc" style="color:var(--c);" v-html="renderMarkdown(frSections.decisions_and_rounds.narrative)"></div>
                       <div v-if="frDecisions.length || frRounds.length" class="fr-m-list">
                         <div v-for="(d, idx) in frDecisions" :key="'md-' + idx" class="fr-m-row">
                           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                             <span v-if="d.source" class="tag tag-bl">{{ d.source }}</span>
-                            <strong style="font-size:13.5px;">{{ d.question }}</strong>
+                            <strong class="md-inline" style="font-size:13.5px;" v-html="renderInlineMarkdown(d.question)"></strong>
                           </div>
-                          <p class="fr-m-sub" style="color:var(--c);">{{ d.answer }}</p>
-                          <p v-if="d.why" class="fr-m-sub">{{ d.why }}</p>
+                          <div v-if="d.answer" class="fr-m-sub md-doc" style="color:var(--c);" v-html="renderMarkdown(d.answer)"></div>
+                          <div v-if="d.why" class="fr-m-sub md-doc ink-muted" v-html="renderMarkdown(d.why)"></div>
                         </div>
                         <div v-for="r in frRounds" :key="'mr-' + r.id" class="fr-m-row">
                           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                             <span class="tag tag-lit tag-mono">Round {{ r.id }}</span>
                             <span class="tag" :class="statusClass(r.status)">{{ statusLabel(r.status) }}</span>
                           </div>
-                          <p class="fr-m-sub">{{ r.summary }}</p>
+                          <p class="fr-m-sub md-inline" v-html="renderInlineMarkdown(r.summary)"></p>
                         </div>
                       </div>
                       <p v-else-if="!frSections.decisions_and_rounds?.narrative" class="fr-m-sub">No decisions or follow-up rounds recorded.</p>
@@ -5447,11 +5490,11 @@
                     <section class="fr-m-sec">
                       <div class="fr-sec-head"><span class="fr-sec-tag">Remaining Limitations</span></div>
                       <div v-if="frLimitations.length" style="display:flex;flex-direction:column;gap:8px;">
-                        <div v-for="(lim, idx) in frLimitations" :key="'ml-' + idx" class="fr-limit-item">
-                          <strong>{{ lim.title }}</strong>: {{ lim.detail }}
+                        <div v-for="(lim, idx) in frLimitations" :key="'ml-' + idx" class="fr-limit-item md-inline">
+                          <strong v-html="renderInlineMarkdown(lim.title)"></strong>: <span v-html="renderInlineMarkdown(lim.detail)"></span>
                         </div>
                       </div>
-                      <p v-else class="fr-m-sub">{{ frSections.limitations?.summary || 'No remaining limitations recorded.' }}</p>
+                      <div v-else class="fr-m-sub md-doc" v-html="renderMarkdown(frSections.limitations?.summary || 'No remaining limitations recorded.')"></div>
                     </section>
 
                     <!-- 8. Run Statistics (starts with Duration, Checks, Tokens cards + includes Retro link) -->
@@ -5590,7 +5633,7 @@
                       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                         <div style="display:flex;align-items:center;gap:7px;">
                           <span class="tag tag-mono">P{{ phase.n }}</span>
-                          <strong>{{ phase.title }}</strong>
+                          <strong class="md-inline" v-html="renderInlineMarkdown(phase.title)"></strong>
                         </div>
                         <span class="tag" :class="statusClass(phase.status)">{{ statusLabel(phase.status) }}</span>
                       </div>
@@ -5642,7 +5685,7 @@
                         <div class="decision-title">
                           <span v-if="d.id" class="tag tag-mono">{{ d.id }}</span>
                           <span v-if="d.phase != null" class="tag tag-mono">P{{ d.phase }}</span>
-                          <span>{{ d.question }}</span>
+                          <span class="md-inline" v-html="renderInlineMarkdown(d.question)"></span>
                         </div>
                         <span v-if="d.at" class="mono ink-faint" style="font-size:11px;">{{ formatTime(d.at) }}</span>
                       </div>
@@ -5711,7 +5754,7 @@
               </div>
 
               <!-- Right Telemetry Rail (Sticky, scroll-free, stage-aware) -->
-              <aside v-if="showRightRail" class="telemetry-rail" aria-label="Stage context">
+              <aside v-if="showRightRail" class="telemetry-rail" aria-label="Stage context" @click="onMarkdownClick">
                 <!-- Clarify Right Rail: Original Goal + Reconnaissance Scouts (No Executors) -->
                 <template v-if="effectiveRightStage === 'clarify'">
                   <section class="fr-card">
@@ -5721,7 +5764,7 @@
                         {{ normalizeStageId(task.stage) === 'clarify' ? 'Clarifying' : 'Settled' }}
                       </span>
                     </div>
-                    <p style="font-size:13.5px;line-height:1.58;color:var(--c);overflow-wrap:anywhere;">{{ task.goal || 'No goal recorded.' }}</p>
+                    <div class="md-doc" style="font-size:13.5px;line-height:1.58;" v-html="renderMarkdown(task.goal || 'No goal recorded.')"></div>
 
                     <div style="margin-top:12px;padding-top:11px;border-top:1px solid var(--line);">
                       <div class="rw-row" style="gap:8px;">
@@ -5869,7 +5912,7 @@
                         <span class="ink-faint mono" style="font-size:10px;letter-spacing:.05em;">JUDGE PREDICTION</span>
                         <span class="tag" :class="statusClass(latestVerdict.kind)" style="padding:1px 6px;font-size:10px;">{{ latestVerdict.kind }}</span>
                       </div>
-                      <p class="ink-muted" style="font-size:11.8px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;">{{ latestVerdict.report }}</p>
+                      <div class="ink-muted md-inline" style="font-size:11.8px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;" v-html="renderInlineMarkdown(latestVerdict.report)"></div>
                     </div>
 
                     <div style="margin-top:4px;padding-top:8px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:11.8px;">
@@ -5936,7 +5979,7 @@
                         </span>
                       </div>
                       <div v-if="frIntegration.by || frIntegration.reason" style="font-size:12px;padding:2px 2px 0;">
-                        <strong v-if="frIntegration.by">{{ frIntegration.by }}:</strong> {{ frIntegration.reason }}
+                        <strong v-if="frIntegration.by">{{ frIntegration.by }}:</strong> <span v-if="frIntegration.reason" class="md-inline" v-html="renderInlineMarkdown(frIntegration.reason)"></span>
                       </div>
                       <div style="display:flex;flex-direction:column;gap:5px;padding:4px 2px 0;font-size:12px;">
                         <div v-if="task.human_gate?.acceptance?.by" class="fr-int-row" style="justify-content:space-between;">
@@ -6043,7 +6086,7 @@
             <div class="fr-lightbox-head">
               <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
                 <span class="tag tag-mono">{{ lightboxCaseLabel }}</span>
-                <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ reportLightbox.caption || 'Screenshot' }}</strong>
+                <strong class="md-inline" style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" v-html="renderInlineMarkdown(reportLightbox.caption || 'Screenshot', false, { singleLine: true })"></strong>
               </div>
               <div style="display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;">
                 <template v-if="reportLightboxList.length > 1">
@@ -6060,8 +6103,8 @@
             <div class="fr-lightbox-stage">
               <img :src="lightboxImageSrc(reportLightbox)" :alt="reportLightbox.caption || 'Screenshot'" :style="{ transform: 'scale(' + reportLightboxZoom + ')' }" />
             </div>
-            <div v-if="reportLightbox.caption" class="fr-lightbox-foot">
-              <span>{{ reportLightbox.caption }}</span>
+            <div v-if="reportLightbox.caption" class="fr-lightbox-foot" @click="onMarkdownClick">
+              <span class="md-inline" v-html="renderInlineMarkdown(reportLightbox.caption)"></span>
             </div>
           </div>
         </div>
@@ -6074,7 +6117,7 @@
       @mouseenter="cancelPopoverHide" @mouseleave="schedulePopoverHide" @click.stop>
       <div class="pop-head">
         <div style="min-width:0;flex:1;">
-          <div class="pop-title"><span class="mono" style="color:var(--ac);">{{ popoverNode.code }}</span> · {{ popoverNode.title }}</div>
+          <div class="pop-title"><span class="mono" style="color:var(--ac);">{{ popoverNode.code }}</span> · <span class="md-inline" v-html="renderInlineMarkdown(popoverNode.title, false, { singleLine: true })"></span></div>
           <div class="pop-meta-row" style="margin-top:6px;">
             <span class="tag" :class="popoverNode.kind === 'round' ? 'tag-lit' : statusClass(popoverNode.status)">
               {{ popoverNode.kind === 'round' ? 'Round · ' + statusLabel(popoverNode.status) : statusLabel(popoverNode.status) }}
@@ -6650,48 +6693,74 @@
       '\\[(' + linkText + ')\\]\\(([^)\\s]+)\\)',
     ].join('|'), 'g');
 
-    function markdown(text, resolver) {
-      const resolveTarget = typeof resolver === 'function'
+    function createMarkdownResolver(resolver) {
+      if (resolver === false) return () => null;
+      return typeof resolver === 'function'
         ? resolver
         : (raw) => (safeWebUrl(raw) ? { kind: 'external', href: raw } : null);
-      const renderInlineImage = (alt, resolved) => {
-        const altEsc = htmlEscape(alt || '');
-        return '<figure class="md-inline-img"><a href="' + htmlEscape(resolved.href || resolved.src)
-          + '" data-rw-evidence="' + htmlEscape(resolved.id) + '">'
-          + '<img src="' + htmlEscape(resolved.src) + '" alt="' + altEsc + '" loading="lazy"></a>'
-          + (altEsc ? '<figcaption>' + altEsc + '</figcaption>' : '') + '</figure>';
-      };
-      const inline = (line, links = true) => {
+    }
+
+    function renderMarkdownInlineImage(alt, resolved) {
+      const altEsc = htmlEscape(alt || '');
+      return '<figure class="md-inline-img"><a href="' + htmlEscape(resolved.href || resolved.src)
+        + '" data-rw-evidence="' + htmlEscape(resolved.id) + '">'
+        + '<img src="' + htmlEscape(resolved.src) + '" alt="' + altEsc + '" loading="lazy"></a>'
+        + (altEsc ? '<figcaption>' + altEsc + '</figcaption>' : '') + '</figure>';
+    }
+
+    function renderMarkdownInlineLine(line, resolveTarget, { links = true, allowImages = true } = {}) {
+      const walk = (segment, allowLinks) => {
         let out = '', end = 0;
-        for (const match of line.matchAll(markdownTokens)) {
+        for (const match of segment.matchAll(markdownTokens)) {
           const [whole, code, bold, italic, imgAlt, imgUrl, label, url] = match;
-          out += htmlEscape(line.slice(end, match.index));
+          out += htmlEscape(segment.slice(end, match.index));
           if (code) out += '<code>' + htmlEscape(code) + '</code>';
-          else if (bold) out += '<strong>' + inline(bold, links) + '</strong>';
-          else if (italic) out += '<em>' + inline(italic, links) + '</em>';
+          else if (bold) out += '<strong>' + walk(bold, allowLinks) + '</strong>';
+          else if (italic) out += '<em>' + walk(italic, allowLinks) + '</em>';
           else if (imgUrl !== undefined) {
-            const resolved = links ? resolveTarget(imgUrl) : null;
-            if (resolved?.kind === 'evidence-image') out += renderInlineImage(imgAlt, resolved);
+            const resolved = (allowLinks && allowImages) ? resolveTarget(imgUrl) : null;
+            if (resolved?.kind === 'evidence-image') out += renderMarkdownInlineImage(imgAlt, resolved);
             else out += htmlEscape(whole);
           } else if (url !== undefined) {
-            const resolved = links ? resolveTarget(url) : null;
+            const resolved = allowLinks ? resolveTarget(url) : null;
             if (resolved?.kind === 'external' || resolved?.kind === 'evidence-html') {
-              out += '<a target="_blank" rel="noopener noreferrer" href="' + htmlEscape(resolved.href) + '">' + inline(label, false) + '</a>';
+              out += '<a target="_blank" rel="noopener noreferrer" href="' + htmlEscape(resolved.href) + '">' + walk(label, false) + '</a>';
             } else if (resolved?.kind === 'nav') {
-              out += '<a href="#' + htmlEscape(resolved.nav) + '" class="md-task-link" data-rw-nav="' + htmlEscape(resolved.nav) + '">' + inline(label, false) + '</a>';
+              out += '<a href="#' + htmlEscape(resolved.nav) + '" class="md-task-link" data-rw-nav="' + htmlEscape(resolved.nav) + '">' + walk(label, false) + '</a>';
             } else if (resolved?.kind === 'evidence-image' || resolved?.kind === 'evidence-modal') {
               const href = resolved.href ? htmlEscape(resolved.href) : '#evidence';
-              out += '<a href="' + href + '" class="md-task-link" data-rw-evidence="' + htmlEscape(resolved.id) + '">' + inline(label, false) + '</a>';
+              out += '<a href="' + href + '" class="md-task-link" data-rw-evidence="' + htmlEscape(resolved.id) + '">' + walk(label, false) + '</a>';
             } else if (resolved?.kind === 'worktree') {
-              out += '<a href="#copy-worktree" class="md-worktree-chip" data-rw-copy-cd="1" title="' + htmlEscape('Copy: ' + resolved.copyCmd) + '">' + inline(label, false) + '</a>';
+              out += '<a href="#copy-worktree" class="md-worktree-chip" data-rw-copy-cd="1" title="' + htmlEscape('Copy: ' + resolved.copyCmd) + '">' + walk(label, false) + '</a>';
             } else {
               out += htmlEscape(whole);
             }
           } else out += htmlEscape(whole);
           end = match.index + whole.length;
         }
-        return out + htmlEscape(line.slice(end));
+        return out + htmlEscape(segment.slice(end));
       };
+      return walk(String(line || ''), links);
+    }
+
+    function inlineMarkdown(text, resolver, opts = {}) {
+      const str = String(text ?? '');
+      if (!str) return '';
+      const links = resolver !== false && opts.links !== false;
+      const resolveTarget = createMarkdownResolver(links ? resolver : false);
+      if (opts.singleLine) {
+        const collapsed = str.replace(/\s*\r?\n\s*/g, ' ').trim();
+        return renderMarkdownInlineLine(collapsed, resolveTarget, { links, allowImages: false });
+      }
+      return str
+        .split(/\r?\n/)
+        .map(line => renderMarkdownInlineLine(line, resolveTarget, { links, allowImages: false }))
+        .join('<br>');
+    }
+
+    function markdown(text, resolver) {
+      const resolveTarget = createMarkdownResolver(resolver);
+      const inline = (line, links = true) => renderMarkdownInlineLine(line, resolveTarget, { links, allowImages: true });
       const lines = text.split(/\r?\n/);
       const out = [];
       const listItem = /^([*+-]|\d+\.)\s+(.+)/;
@@ -6737,7 +6806,7 @@
         else if (/^([-*_])\1{2,}$/.test(line)) out.push('<hr>');
         else if (standaloneImg) {
           const resolved = resolveTarget(standaloneImg[2]);
-          if (resolved?.kind === 'evidence-image') out.push(renderInlineImage(standaloneImg[1], resolved));
+          if (resolved?.kind === 'evidence-image') out.push(renderMarkdownInlineImage(standaloneImg[1], resolved));
           else out.push('<p>' + inline(line) + '</p>');
         } else out.push('<p>' + inline(line) + '</p>');
       }
@@ -8788,6 +8857,7 @@
             if (ch.status === 'failed') {
               out.push({
                 title: 'Check failed · ' + ch.cmd,
+                cmd: ch.cmd,
                 badge: ch.scope,
                 detail: ch.detail || 'Required check did not pass.',
               });
@@ -8852,8 +8922,9 @@
         });
         const documentVersion = (file) => file?.path && task.value?.artifacts?.[file.path.replace('.', '_')];
         function renderMarkdown(text, resolver) {
-          const str = String(text || '');
+          const str = String(text ?? '');
           if (arguments.length >= 2) {
+            if (resolver === false) return markdown(str, false);
             if (typeof resolver === 'function') return markdown(str, resolver);
             if (resolver && typeof resolver === 'object') {
               return markdown(str, (raw) => resolveTaskMarkdownTarget(raw, resolver));
@@ -8867,6 +8938,23 @@
           }
           return markdown(str);
         }
+        function renderInlineMarkdown(text, resolver, opts) {
+          const str = String(text ?? '');
+          if (arguments.length >= 2) {
+            if (resolver === false) return inlineMarkdown(str, false, opts);
+            if (typeof resolver === 'function') return inlineMarkdown(str, resolver, opts);
+            if (resolver && typeof resolver === 'object') {
+              return inlineMarkdown(str, (raw) => resolveTaskMarkdownTarget(raw, resolver), opts);
+            }
+            return inlineMarkdown(str, null, opts);
+          }
+          if (activePage.value === 'workspace' && task.value) {
+            const t = task.value;
+            const refVal = evidenceRefresh.value;
+            return inlineMarkdown(str, (raw) => resolveTaskMarkdownTarget(raw, t, refVal), opts);
+          }
+          return inlineMarkdown(str, null, opts);
+        }
         function onMarkdownClick(event) {
           const target = event?.target;
           const el = target && typeof target.closest === 'function'
@@ -8878,6 +8966,7 @@
             event.preventDefault();
             closeModal();
             closePanel();
+            closeReportLightbox();
             if (nav === 'plan:full') { planDocMode.value = 'full'; onStageClick('plan'); }
             else if (nav === 'plan:summary') { planDocMode.value = 'summary'; onStageClick('plan'); }
             else if (nav === 'plan:spec') { planDocMode.value = 'spec'; onStageClick('plan'); }
@@ -8893,7 +8982,10 @@
             }
             event.preventDefault();
             const item = Object.values(task.value?.evidence || {}).flat().find(f => f && f.id === evId);
-            if (item) openEvidenceModal(item, item.name);
+            if (item) {
+              closeReportLightbox();
+              openEvidenceModal(item, item.name);
+            }
             return;
           }
           if (el.getAttribute?.('data-rw-copy-cd')) {
@@ -9887,7 +9979,7 @@
 
         const frChangeLines = computed(() => {
           const raw = frSections.value.changes?.narrative || '';
-          return raw.split(/\r?\n/).map(s => s.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
+          return raw.split(/\r?\n/).map(s => s.trim().replace(/^(?:[-•]\s+|\*\s+)/, '').trim()).filter(Boolean);
         });
 
         const frPhases = computed(() => {
@@ -10208,7 +10300,7 @@
           openFactorySettings, factoryData, factoryTab, factoryProjectsList, factoryDefinedRows, factoryProfileNames,
           formatProfileExecutor, formatProfileOverrides, factoryRoleSource, effectiveFactoryRole,
           openToolsDrawer, loadTools, toolsList, toolsHealth, toolsLoading, herdrInfo, herdrServerRunning, herdrCoreName,
-          renderMarkdown, resolveTaskMarkdownTarget, onMarkdownClick, selectedCommit, inspectCommit, stageContent, historyOpen,
+          renderMarkdown, renderInlineMarkdown, resolveTaskMarkdownTarget, onMarkdownClick, selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
           artifact, stageHistory, clarify, clarifyItems, prototypeDiscovery, prototypeItems, clarifyQuestionText, clarifyContextText, clarifyOptions, clarifyAnswerText, waitingStripText,
           manifest, manifestStatus,
