@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
 from runweld.engine.runner import TaskOrchestrator
+from runweld.engine.supervisor import _check_input_stamp
 from runweld.errors import RunweldError
 from runweld.state import db
 from runweld.state.store import sha256_text
@@ -106,6 +107,134 @@ class ShellWork(unittest.TestCase):
             self.assertTrue((tmp / "executed").is_file(), "the actual command must run")
             self.assertEqual(db.load_task_state(ref.pk)["review"]["cycles"][0]["checks"], [],
                              "a check recorded green on inputs that changed and returned to clean")
+
+    def test_ignored_pycache_created_during_required_check_passes(self):
+        """run#mandatory-checks"""
+        for ignore_rule in ("__pycache__/\n", "*.pyc\n"):
+            with self.subTest(ignore_rule=ignore_rule.strip()), fixture() as (_, _, ref):
+                (ref.worktree / ".gitignore").write_text(ignore_rule, encoding="utf-8")
+                (ref.worktree / "test" / "cli").mkdir(parents=True)
+                (ref.worktree / "test" / "cli" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+                git_run(["add", ".gitignore", "test/cli/mod.py"], cwd=ref.worktree)
+                git_run(["commit", "-m", "add gitignore and test/cli/mod.py"], cwd=ref.worktree)
+                with patch.dict(os.environ, {"GIT_DIR": "/nonexistent/git-dir"}):
+                    stamp = _check_input_stamp(ref.worktree)
+                    self.assertIn(ref.worktree / "test" / "cli" / "mod.py", stamp.files)
+                run = self.check_runner(
+                    ref,
+                    "mkdir -p test/cli/__pycache__ && printf 'bc' > test/cli/__pycache__/mod.cpython-314.pyc",
+                )
+                self.assertEqual(run()["exit"], 0)
+                self.assertTrue((ref.worktree / "test" / "cli" / "__pycache__" / "mod.cpython-314.pyc").is_file())
+                checks = db.load_task_state(ref.pk)["review"]["cycles"][0]["checks"]
+                self.assertEqual(len(checks), 1)
+                self.assertEqual(checks[0]["exit_code"], 0)
+
+    def test_root_ignored_file_and_concurrent_checks_with_pycache_pass(self):
+        """run#mandatory-checks"""
+        with fixture() as (tmp, _, ref):
+            (ref.worktree / ".gitignore").write_text(".coverage\n__pycache__/\n", encoding="utf-8")
+            (ref.worktree / "sub").mkdir()
+            (ref.worktree / "sub" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+            git_run(["add", ".gitignore", "sub/mod.py"], cwd=ref.worktree)
+            git_run(["commit", "-m", "add gitignore and sub/mod.py"], cwd=ref.worktree)
+
+            # Creating a root ignored file passes.
+            self.assertEqual(self.check_runner(ref, "printf 'v1' > .coverage")()["exit"], 0)
+            self.assertTrue((ref.worktree / ".coverage").is_file())
+
+            # Replacing an existing root ignored file (unlink + recreate) passes.
+            self.assertEqual(self.check_runner(ref, "rm .coverage && printf 'v2' > .coverage")()["exit"], 0)
+            self.assertEqual((ref.worktree / ".coverage").read_text(encoding="utf-8"), "v2")
+
+            # Two concurrent required checks where one creates sub/__pycache__/ both pass.
+            head = git_run(["rev-parse", "HEAD"], cwd=ref.worktree)
+            reader_started = shlex.quote(str(tmp / "reader-started"))
+            writer_done = shlex.quote(str(tmp / "writer-done"))
+            cmd_writer = (
+                f"while test ! -f {reader_started}; do sleep 0.02; done; "
+                f"mkdir -p sub/__pycache__ && printf 'bc' > sub/__pycache__/mod.cpython-314.pyc && touch {writer_done}"
+            )
+            cmd_reader = f"touch {reader_started}; while test ! -f {writer_done}; do sleep 0.02; done"
+            with db.mutate_task_state(ref.pk) as state:
+                state["stage"] = "review"
+                state["review"]["cycles"] = [{"id": 1, "fixes": [], "checks": []}]
+                state["run"]["checks"]["full"] = [cmd_writer, cmd_reader]
+                state["run"]["checks"]["required"] = [cmd_writer, cmd_reader]
+
+            orch = TaskOrchestrator(owner_kind="cli")
+            ok, _ = db.acquire_task_lease(ref.pk, owner_pid=os.getpid(), worktree_path=str(ref.worktree))
+            self.assertTrue(ok)
+
+            async def run_both():
+                st = db.load_task_state(ref.pk)
+                cancel = asyncio.Event()
+                return await asyncio.gather(
+                    orch._run_shell_check(ref, st, cycle_id=1, cmd_str=cmd_writer, cur_head=head, cancel_event=cancel),
+                    orch._run_shell_check(ref, st, cycle_id=1, cmd_str=cmd_reader, cur_head=head, cancel_event=cancel),
+                )
+
+            try:
+                results = asyncio.run(run_both())
+            finally:
+                db.release_task_lease(ref.pk, owner_pid=os.getpid())
+
+            self.assertEqual([r["exit"] for r in results], [0, 0])
+            self.assertTrue((ref.worktree / "sub" / "__pycache__" / "mod.cpython-314.pyc").is_file())
+            checks = db.load_task_state(ref.pk)["review"]["cycles"][0]["checks"]
+            self.assertEqual({c["cmd"] for c in checks}, {cmd_writer, cmd_reader})
+            self.assertTrue(all(c["exit_code"] == 0 for c in checks))
+
+    def test_tamper_detection_rejects_transient_non_ignored_file_with_existing_pycache(self):
+        """run#mandatory-checks"""
+        with fixture() as (tmp, _, ref):
+            (ref.worktree / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+            (ref.worktree / "sub").mkdir()
+            (ref.worktree / "sub" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+            git_run(["add", ".gitignore", "sub/mod.py"], cwd=ref.worktree)
+            git_run(["commit", "-m", "add gitignore and sub/mod.py"], cwd=ref.worktree)
+            (ref.worktree / "sub" / "__pycache__").mkdir()
+            (ref.worktree / "sub" / "__pycache__" / "existing.pyc").write_bytes(b"bc")
+
+            evidence = shlex.quote(str(tmp / "executed"))
+            run = self.check_runner(ref, f"touch {evidence}; touch sub/flag; test -f sub/flag; rm sub/flag")
+            with self.assertRaisesRegex(RunweldError, "Worktree inputs changed"):
+                run()
+            self.assertTrue((tmp / "executed").is_file())
+            self.assertEqual(db.load_task_state(ref.pk)["review"]["cycles"][0]["checks"], [])
+
+    def test_tamper_detection_rejects_transient_tracked_edit_even_with_new_pycache(self):
+        """run#mandatory-checks"""
+        with fixture() as (tmp, _, ref):
+            (ref.worktree / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+            (ref.worktree / "sub").mkdir()
+            (ref.worktree / "sub" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+            git_run(["add", ".gitignore", "sub/mod.py"], cwd=ref.worktree)
+            git_run(["commit", "-m", "add gitignore and sub/mod.py"], cwd=ref.worktree)
+
+            backup = shlex.quote(str(tmp / "mod.py.orig"))
+            cmd = (
+                f"mkdir -p sub/__pycache__ && printf 'bc' > sub/__pycache__/mod.cpython-314.pyc && "
+                f"cp sub/mod.py {backup} && printf 'VALUE = 2\\n' > sub/mod.py && cp {backup} sub/mod.py"
+            )
+            run = self.check_runner(ref, cmd)
+            with self.assertRaisesRegex(RunweldError, "Worktree inputs changed"):
+                run()
+            self.assertEqual((ref.worktree / "sub" / "mod.py").read_text(encoding="utf-8"), "VALUE = 1\n")
+            self.assertEqual(db.load_task_state(ref.pk)["review"]["cycles"][0]["checks"], [])
+
+    def test_tamper_detection_rejects_non_ignored_empty_directory(self):
+        """run#mandatory-checks"""
+        with fixture() as (_, _, ref):
+            (ref.worktree / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+            git_run(["add", ".gitignore"], cwd=ref.worktree)
+            git_run(["commit", "-m", "add gitignore"], cwd=ref.worktree)
+
+            run = self.check_runner(ref, "mkdir stray_dir")
+            with self.assertRaisesRegex(RunweldError, "Worktree inputs changed"):
+                run()
+            self.assertTrue((ref.worktree / "stray_dir").is_dir())
+            self.assertEqual(db.load_task_state(ref.pk)["review"]["cycles"][0]["checks"], [])
 
     def test_cached_result_is_applied_once_after_recovery(self):
         """build#attempt-result"""

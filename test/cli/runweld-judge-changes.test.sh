@@ -3,7 +3,9 @@ set -euo pipefail
 python3 -B - <<'PY'
 import asyncio
 import json
+import os
 from pathlib import Path
+import shlex
 import stat
 import sys
 import tempfile
@@ -1135,6 +1137,184 @@ else:
         assert "Phase 99999" in (jdg_atts[0].get("error") or ""), jdg_atts[0]
         assert jdg_atts[1]["applied_at"] is not None, jdg_atts[1]
         assert (tree_imp / ".judge-diag.tmp").is_file()
+
+        # ------------------------------------------------------------------
+        # 8. Regression: Phase A1 required checks (creating ignored __pycache__/)
+        #    run BEFORE Phase A2 full-access Reviewer (untracked fixture + tracked repair)
+        #    with zero dirty-tree/check-input-changed collision; and a failing
+        #    required check (exit 1) still lets Reviewer run before Fix 1 batches both.
+        # ------------------------------------------------------------------
+        tree_ser, tdir_ser, ref_ser = setup_approved_task(
+            repo, sdir, "review-serial", "Verify checks serialize before full-access reviewer",
+        )
+        (tree_ser / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+        (tree_ser / "src" / "app.py").write_text("def greet():\n    return 'serial'\n", encoding="utf-8")
+        git_run(["add", ".gitignore", "src/app.py"], cwd=tree_ser)
+        git_run(["commit", "-m", "feat: serial review fixture"], cwd=tree_ser)
+        head_ser = git_run(["rev-parse", "HEAD"], cwd=tree_ser)
+        order_log = tdir_ser / ".phase-a-order"
+        ser_check_cmd = (
+            f"mkdir -p src/__pycache__ && printf 'bc' > src/__pycache__/app.cpython-314.pyc && "
+            f"printf 'check\\n' >> {shlex.quote(str(order_log))}"
+        )
+        with mutate_state(ref_ser) as st:
+            st["stage"] = "review"
+            st["run"]["checks"] = {"full": [ser_check_cmd], "required": [ser_check_cmd]}
+            st["review"]["cycles"] = [{
+                "id": 1, "round": None, "head": head_ser,
+                "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
+            }]
+
+        fake_codex_serial = write_exec(
+            bins / "fake-codex-serial",
+            r'''
+import json, os, subprocess, sys
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("codex 0.175.0")
+    sys.exit(0)
+
+args = sys.argv[1:]
+out_file = Path(args[args.index("-o") + 1]) if "-o" in args else None
+prompt = sys.stdin.read()
+cwd = Path.cwd()
+tdir = Path(os.environ["RUNWELD_TASK_PATH"])
+order_log = tdir / ".phase-a-order"
+
+def emit(obj, sid):
+    text = "```json\n" + json.dumps(obj) + "\n```"
+    if out_file:
+        out_file.write_text(text, encoding="utf-8")
+    print(json.dumps({"type": "thread.started", "thread_id": sid}), flush=True)
+    print(json.dumps({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": text}}), flush=True)
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 10}}), flush=True)
+
+assert (cwd / "src" / "__pycache__" / "app.cpython-314.pyc").is_file(), "check must complete before reviewer starts"
+if not (tdir / ".rev-turn1-done").is_file():
+    (tdir / ".rev-turn1-done").write_text("1", encoding="utf-8")
+    with order_log.open("a", encoding="utf-8") as fh:
+        fh.write("reviewer-t1\n")
+    (cwd / "src" / "app.py").write_text("def greet():\n    return 'mutated'\n", encoding="utf-8")
+    emit({"summary": "Clean review", "findings": []}, sid="01ser000-0000-7000-8000-000000000001")
+else:
+    with order_log.open("a", encoding="utf-8") as fh:
+        fh.write("reviewer-t2\n")
+    subprocess.run(["git", "checkout", "--", "src/app.py"], cwd=cwd, check=True)
+    (cwd / ".diag-fixture.tmp").write_text("diagnostic ok\n", encoding="utf-8")
+    emit({"summary": "Clean review after restoring tracked file", "findings": []}, sid="01ser000-0000-7000-8000-000000000002")
+''',
+        )
+        orch_ser = TaskOrchestrator(binary_overrides={"codex": str(fake_codex_serial)})
+        ok_lease, _ = db.acquire_task_lease(ref_ser.pk, owner_pid=os.getpid(), worktree_path=str(tree_ser))
+        assert ok_lease
+        try:
+            # Step 1: Phase A1 runs checks only.
+            step1 = await orch_ser._drive_review_step(ref_ser, load_state(ref_ser), asyncio.Event())
+            assert step1 == "continue", step1
+            st_ser1 = load_state(ref_ser)
+            assert len(st_ser1["review"]["cycles"][0]["checks"]) == 1, st_ser1["review"]["cycles"][0]["checks"]
+            assert st_ser1["review"]["cycles"][0]["checks"][0]["exit_code"] == 0
+            assert st_ser1["review"]["cycles"][0]["reviews"] == [], "reviewer must not run in Phase A1"
+            assert [a["role"] for a in db.list_attempts(ref_ser.pk)] == ["checks"]
+
+            # Step 2: Phase A2 runs full-access Reviewer (turn 1 tracked edit rejected -> turn 2 repair + untracked fixture).
+            step2 = await orch_ser._drive_review_step(ref_ser, load_state(ref_ser), asyncio.Event())
+            assert step2 == "continue", step2
+            st_ser2 = load_state(ref_ser)
+            assert len(st_ser2["review"]["cycles"][0]["reviews"]) == 1, st_ser2["review"]["cycles"][0]["reviews"]
+            assert (tree_ser / ".diag-fixture.tmp").is_file()
+            assert order_log.read_text(encoding="utf-8").splitlines() == ["check", "reviewer-t1", "reviewer-t2"]
+            all_ser_atts = db.list_attempts(ref_ser.pk)
+            assert [a["role"] for a in all_ser_atts] == ["checks", "reviewer", "reviewer"], all_ser_atts
+            assert all(
+                "dirty-tree" not in (a.get("error") or "") and "check-input-changed" not in (a.get("error") or "")
+                for a in all_ser_atts
+            ), all_ser_atts
+        finally:
+            db.release_task_lease(ref_ser.pk, owner_pid=os.getpid())
+
+        # 8b. A required check exiting 1 is recorded cleanly, Reviewer still runs next tick,
+        #     and Fix 1 batches BOTH the failed check and the reviewer defect together.
+        tree_bf, tdir_bf, ref_bf = setup_approved_task(
+            repo, sdir, "review-batch-fix", "Verify failing check + reviewer defect batch into Fix 1",
+        )
+        (tree_bf / "src" / "app.py").write_text("def greet():\n    return 'broken'\n", encoding="utf-8")
+        git_run(["add", "src/app.py"], cwd=tree_bf)
+        git_run(["commit", "-m", "feat: failing check fixture"], cwd=tree_bf)
+        head_bf = git_run(["rev-parse", "HEAD"], cwd=tree_bf)
+        fail_cmd = "echo failing check >&2; exit 1"
+        with mutate_state(ref_bf) as st:
+            st["stage"] = "review"
+            st["run"]["checks"] = {"full": [fail_cmd], "required": [fail_cmd]}
+            st["review"]["cycles"] = [{
+                "id": 1, "round": None, "head": head_bf,
+                "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
+            }]
+
+        fake_codex_defect = write_exec(
+            bins / "fake-codex-defect",
+            r'''
+import json, sys
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("codex 0.175.0")
+    sys.exit(0)
+
+args = sys.argv[1:]
+out_file = Path(args[args.index("-o") + 1]) if "-o" in args else None
+_ = sys.stdin.read()
+payload = {
+    "summary": "Found one defect.",
+    "findings": [
+        {
+            "kind": "defect",
+            "text": "greet() returns broken greeting",
+            "where": "src/app.py:2",
+            "source": None,
+            "again": None,
+        }
+    ],
+}
+text = "```json\n" + json.dumps(payload) + "\n```"
+if out_file:
+    out_file.write_text(text, encoding="utf-8")
+print(json.dumps({"type": "thread.started", "thread_id": "01def000-0000-7000-8000-000000000001"}), flush=True)
+print(json.dumps({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": text}}), flush=True)
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 10}}), flush=True)
+''',
+        )
+        orch_bf = TaskOrchestrator(binary_overrides={"codex": str(fake_codex_defect)})
+        ok_lease, _ = db.acquire_task_lease(ref_bf.pk, owner_pid=os.getpid(), worktree_path=str(tree_bf))
+        assert ok_lease
+        try:
+            # Tick 1: failing required check executes and records exit_code=1.
+            bf_step1 = await orch_bf._drive_review_step(ref_bf, load_state(ref_bf), asyncio.Event())
+            assert bf_step1 == "continue", bf_step1
+            st_bf1 = load_state(ref_bf)
+            assert len(st_bf1["review"]["cycles"][0]["checks"]) == 1
+            assert st_bf1["review"]["cycles"][0]["checks"][0]["exit_code"] == 1
+            assert st_bf1["review"]["cycles"][0]["reviews"] == []
+            assert st_bf1["review"]["cycles"][0]["fixes"] == []
+
+            # Tick 2: Reviewer still runs despite the failed required check.
+            bf_step2 = await orch_bf._drive_review_step(ref_bf, load_state(ref_bf), asyncio.Event())
+            assert bf_step2 == "continue", bf_step2
+            st_bf2 = load_state(ref_bf)
+            assert len(st_bf2["review"]["cycles"][0]["reviews"]) == 1
+            assert len(st_bf2["review"]["cycles"][0]["findings"]) == 1
+            assert st_bf2["review"]["cycles"][0]["fixes"] == []
+
+            # Tick 3: Fix 1 opens with BOTH the failed check and the reviewer defect batched together.
+            bf_step3 = await orch_bf._drive_review_step(ref_bf, load_state(ref_bf), asyncio.Event())
+            assert bf_step3 == "continue", bf_step3
+            st_bf3 = load_state(ref_bf)
+            fixes_bf = st_bf3["review"]["cycles"][0]["fixes"]
+            assert len(fixes_bf) == 1 and fixes_bf[0]["status"] == "open", fixes_bf
+            assert {item["kind"] for item in fixes_bf[0]["items"]} == {"check", "defect"}, fixes_bf[0]["items"]
+        finally:
+            db.release_task_lease(ref_bf.pk, owner_pid=os.getpid())
 
 asyncio.run(main())
 print("ok")

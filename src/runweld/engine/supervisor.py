@@ -14,12 +14,13 @@ import re
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 import traceback
-from typing import Any
+from typing import Any, NamedTuple
 
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
 from runweld.core.models import TaskRef, state_dir
@@ -1048,32 +1049,91 @@ def require_shell_check_head(cwd: Path, head: str, *, required: bool) -> None:
         require_clean_tree(cwd)
 
 
-def _check_input_stamp(cwd: Path) -> dict[Path, tuple[int, int, int, int]]:
+class _CheckInputStamp(NamedTuple):
+    files: dict[Path, tuple[int, int, int, int]]
+    dirs: dict[Path, tuple[int, int, int, int]]
+    ignored_children: dict[Path, dict[str, tuple[int, int, float | None]]]
+
+
+def _check_input_stamp(cwd: Path) -> _CheckInputStamp:
     def index_paths(*flags: str) -> list[str]:
-        result = subprocess.run(["git", "ls-files", "-z", *flags], cwd=cwd, capture_output=True)
+        env = None
+        if any(k in os.environ for k in GIT_REPO_ENV_VARS):
+            env = {k: v for k, v in os.environ.items() if k not in GIT_REPO_ENV_VARS}
+        result = subprocess.run(["git", "ls-files", "-z", *flags], cwd=cwd, env=env, capture_output=True)
         if result.returncode:
             raise RunweldError("git-error", os.fsdecode(result.stderr).strip())
         return os.fsdecode(result.stdout).split("\0")
 
-    tracked = index_paths("--cached")
-    ignored = set(index_paths("--others", "--ignored", "--exclude-standard", "--directory"))
-    paths = {cwd / path for path in tracked if path}
-    # Directory timestamps also catch transient untracked inputs removed before the end.
-    for root, dirs, _ in os.walk(cwd):
-        directory = Path(root)
-        paths.add(directory)
-        dirs[:] = [
-            name for name in dirs
-            if name != ".git" and f"{(directory / name).relative_to(cwd).as_posix()}/" not in ignored
-        ]
-    stamp = {}
-    for path in paths:
+    tracked = [p for p in index_paths("--cached") if p]
+    tracked_dirs: set[Path] = {cwd}
+    files: dict[Path, tuple[int, int, int, int]] = {}
+    for rel in tracked:
+        path = cwd / rel
+        parent = path.parent
+        while parent != cwd and parent != parent.parent and parent not in tracked_dirs:
+            tracked_dirs.add(parent)
+            parent = parent.parent
         try:
-            stat = path.lstat()
+            st = path.lstat()
         except FileNotFoundError:
             continue
-        stamp[path] = (stat.st_ino, stat.st_mode, stat.st_mtime_ns, stat.st_ctime_ns)
-    return stamp
+        files[path] = (st.st_ino, st.st_mode, st.st_mtime_ns, st.st_ctime_ns)
+
+    ignored_raw = [p for p in index_paths("--others", "--ignored", "--exclude-standard", "--directory") if p]
+    ignored_dirs: set[Path] = set()
+    ignored_children: dict[Path, dict[str, tuple[int, int, float | None]]] = {}
+    for rel in ignored_raw:
+        path = cwd / rel.rstrip("/")
+        if rel.endswith("/") and path not in tracked_dirs:
+            ignored_dirs.add(path)
+        cur = path
+        while cur != cwd and cur.parent != cur and cur.parent not in tracked_dirs:
+            ignored_dirs.add(cur.parent)
+            cur = cur.parent
+        if cur != cwd and cur.parent in tracked_dirs:
+            if cur.name in ignored_children.get(cur.parent, ()):
+                continue
+            try:
+                st = cur.lstat()
+            except FileNotFoundError:
+                continue
+            ignored_children.setdefault(cur.parent, {})[cur.name] = (
+                st.st_ino,
+                stat.S_IFMT(st.st_mode),
+                getattr(st, "st_birthtime", None),
+            )
+
+    # Directory timestamps also catch transient untracked inputs removed before the end.
+    dirs: dict[Path, tuple[int, int, int, int]] = {}
+    for root, subdirs, _ in os.walk(cwd):
+        directory = Path(root)
+        subdirs[:] = [
+            name for name in subdirs
+            if name != ".git" and (directory / name) not in ignored_dirs
+        ]
+        try:
+            st = directory.lstat()
+        except FileNotFoundError:
+            continue
+        dirs[directory] = (st.st_ino, st.st_mode, st.st_mtime_ns, st.st_ctime_ns)
+    return _CheckInputStamp(files=files, dirs=dirs, ignored_children=ignored_children)
+
+
+def _check_inputs_unchanged(before: _CheckInputStamp, after: _CheckInputStamp) -> bool:
+    if before.files != after.files:
+        return False
+    if before.dirs.keys() != after.dirs.keys():
+        return False
+    for directory, b_stat in before.dirs.items():
+        a_stat = after.dirs[directory]
+        if b_stat == a_stat:
+            continue
+        if b_stat[:2] != a_stat[:2]:
+            return False
+        if before.ignored_children.get(directory, {}) == after.ignored_children.get(directory, {}):
+            return False
+    return True
 
 
 def apply_shell_check(
@@ -1229,7 +1289,7 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
                 print("Check timed out", flush=True)
         require_on_branch(cwd, state["branch"])
         require_shell_check_head(cwd, head, required=required)
-        if required and _check_input_stamp(cwd) != before:
+        if required and before is not None and not _check_inputs_unchanged(before, _check_input_stamp(cwd)):
             raise RunweldError("check-input-changed", "Worktree inputs changed while the required check was running")
         db.finish_attempt(
             attempt_id, status="done" if code == 0 else "failed", summary=f"exit {code}: {cmd}",

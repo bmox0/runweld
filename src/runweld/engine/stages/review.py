@@ -29,7 +29,6 @@ from runweld.git_ops.verify import (
 )
 from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
-from runweld.runners import RunResult
 from runweld.state.store import task_worktree_path
 from runweld.workflow.review import (
     MAX_FIXES_PER_CYCLE,
@@ -45,7 +44,7 @@ class ReviewStageMixin:
     """Mixin for Stage 5 (`review`) orchestration."""
 
     async def _drive_review_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute one autonomous step in Stage 5 (`review`): fast checks + RO reviewer, fix loop, then deferred verifier."""
+        """Execute one autonomous step in Stage 5 (`review`): shell checks, then full-access reviewer, fix loop, and deferred verifier."""
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id
@@ -168,14 +167,33 @@ class ReviewStageMixin:
             missing_case_objs = [c for c in auto_cases if c["n"] not in rec_cases]
         missing_cases = [c["n"] for c in missing_case_objs]
 
-        # Phase A: run fast shell checks and read-only reviewer in parallel first;
-        # defer heavy E2E verifier until checks + reviewer are clean (or fix budget is exhausted).
-        fast_jobs: list[Awaitable[dict[str, Any]]] = []
-        for cmd_str in missing_chk:
-            fast_jobs.append(
-                self._run_shell_check(task_ref, st, cycle_id=cycle["id"], cmd_str=cmd_str, cur_head=cur_head, cancel_event=cancel)
-            )
+        # Phase A1: run missing shell checks in parallel first while the worktree is untouched,
+        # before the full-access reviewer runs and may create untracked diagnostic fixtures.
+        if missing_chk:
+            check_jobs: list[Awaitable[dict[str, Any]]] = [
+                self._run_shell_check(
+                    task_ref,
+                    st,
+                    cycle_id=cycle["id"],
+                    cmd_str=cmd_str,
+                    cur_head=cur_head,
+                    cancel_event=cancel,
+                )
+                for cmd_str in missing_chk
+            ]
+            settled = await asyncio.gather(*check_jobs, return_exceptions=True)
+            if cancel.is_set():
+                return "stopped"
+            for item in settled:
+                if isinstance(item, Exception):
+                    raise item
+            for item in settled:
+                if isinstance(item, BaseException):
+                    raise item
+            return "continue"
 
+        # Phase A2: run full-access reviewer once shell checks are recorded on this HEAD;
+        # defer heavy E2E verifier until checks + reviewer are clean (or fix budget is exhausted).
         if not reviewed:
             ec = resolve_role_executor(st["run"], "reviewer")
             r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
@@ -209,74 +227,53 @@ class ReviewStageMixin:
                     ]
                 return []
 
-            async def _do_review() -> dict[str, Any]:
-                attempt, res, parsed = await self._run_structured_attempt(
-                    task_ref,
-                    st,
-                    stage="review",
-                    subkey=f"review-{exp_assign}",
-                    role="reviewer",
-                    schema_kind="reviewer",
-                    prompt=r_prompt,
-                    brief_path=r_brief_path,
-                    validator=lambda d, r: validate_reviewer(d, raw_text=r),
-                    post_check=_check_reviewer_post,
-                    read_only=False,
-                    full_access=True,
-                    cycle_id=cycle["id"],
-                    cancel_event=cancel,
-                    target_head=cur_head,
-                )
-                return {"kind": "reviewer", "attempt": attempt, "res": res, "parsed": parsed}
-
-            fast_jobs.append(_do_review())
-
-        if fast_jobs:
-            settled = await asyncio.gather(*fast_jobs, return_exceptions=True)
-            if cancel.is_set():
+            attempt, r_res, r_parsed = await self._run_structured_attempt(
+                task_ref,
+                st,
+                stage="review",
+                subkey=f"review-{exp_assign}",
+                role="reviewer",
+                schema_kind="reviewer",
+                prompt=r_prompt,
+                brief_path=r_brief_path,
+                validator=lambda d, r: validate_reviewer(d, raw_text=r),
+                post_check=_check_reviewer_post,
+                read_only=False,
+                full_access=True,
+                cycle_id=cycle["id"],
+                cancel_event=cancel,
+                target_head=cur_head,
+            )
+            if cancel.is_set() or r_res.stopped:
                 return "stopped"
-            for item in settled:
-                if isinstance(item, Exception):
-                    raise item
-            outcomes = [item for item in settled if not isinstance(item, BaseException)]
-            for o in outcomes:
-                res = o.get("res")
-                if isinstance(res, RunResult):
-                    if res.stopped:
-                        return "stopped"
-                    if not res.ok or o.get("parsed") is None:
-                        self._last_errors[task_ref.full_id] = res.error or f"{o.get('kind')} runner failed"
-                        return "failed"
+            if not r_res.ok or r_parsed is None:
+                self._last_errors[task_ref.full_id] = r_res.error or "reviewer runner failed"
+                return "failed"
 
-            for o in outcomes:
-                if o.get("kind") == "reviewer":
-                    parsed = o["parsed"]
-                    commands = []
-                    for f in parsed.get("findings") or []:
-                        f_args = [
-                            "review",
-                            "finding",
-                            tid,
-                            "--assignment",
-                            exp_assign,
-                            "--range",
-                            exp_range,
-                            "--kind",
-                            f["kind"],
-                            "--text",
-                            f["text"],
-                        ]
-                        if f.get("where"):
-                            f_args.extend(["--where", f["where"]])
-                        if f.get("source"):
-                            f_args.extend(["--source", f["source"]])
-                        if f.get("again"):
-                            f_args.extend(["--again", f["again"]])
-                        commands.append(f_args)
-                    commands.append(["review", "complete", tid, "--assignment", exp_assign, "--range", exp_range])
-                    apply_result(task_ref, o["attempt"], commands)
-            if any(isinstance(item, asyncio.CancelledError) for item in settled):
-                raise asyncio.CancelledError
+            commands = []
+            for f in r_parsed.get("findings") or []:
+                f_args = [
+                    "review",
+                    "finding",
+                    tid,
+                    "--assignment",
+                    exp_assign,
+                    "--range",
+                    exp_range,
+                    "--kind",
+                    f["kind"],
+                    "--text",
+                    f["text"],
+                ]
+                if f.get("where"):
+                    f_args.extend(["--where", f["where"]])
+                if f.get("source"):
+                    f_args.extend(["--source", f["source"]])
+                if f.get("again"):
+                    f_args.extend(["--again", f["again"]])
+                commands.append(f_args)
+            commands.append(["review", "complete", tid, "--assignment", exp_assign, "--range", exp_range])
+            apply_result(task_ref, attempt, commands)
             return "continue"
 
         open_items = open_defects_and_failures(st, cycle, cur_head)
