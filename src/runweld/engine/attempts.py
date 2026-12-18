@@ -20,6 +20,7 @@ from runweld.core.structured import (
     StructuredValidationError,
     extract_json_object,
     format_repair_prompt,
+    summarize_structured_result,
     validate_planner_turn,
 )
 from runweld.engine.results import (
@@ -360,13 +361,11 @@ class AttemptMixin:
         recover_stopped: bool = False,
         reject_unapplied: bool = False,
     ) -> dict[str, Any]:
-        text = next((result[k] for k in ("summary", "settled", "became", "reply")
-                     if result and isinstance(result.get(k), str) and result[k]), res.text)
-        full_summary = text.splitlines()[0] if text else ""
-        summary = full_summary[:180]
-        if result and result.get("status") == "blocked":
-            full_summary = f"blocked ({result.get('reason') or 'question'}): {str(result.get('question') or '')}"
-            summary = f"blocked ({result.get('reason') or 'question'}): {str(result.get('question') or '')[:140]}"
+        full_summary, summary = summarize_structured_result(
+            result,
+            raw_text=res.text,
+            error=res.error or "",
+        )
         finished = db.finish_attempt(
             attempt["id"],
             status=status,

@@ -448,7 +448,9 @@ class TaskOrchestrator(
                         if evidence.get("log_path"):
                             error = f"{error.rstrip('.')}. Attempt #{evidence['id']} log: {evidence['log_path']}"
                     failure_state = run_step_checkpoint(step_state, final_st, attempt_stage=evidence["stage"] if evidence else None)
-                    failure = record_run_failure(task_ref, step_name, error, state=failure_state)
+                    failure = record_run_failure(
+                        task_ref, step_name, error, state=failure_state, workers_started=len(attempted),
+                    )
                 elif outcome == "paused":
                     write_run_status(task_ref, {"outcome": outcome, "step": step_name, **identity}, state=final_st)
                 elif outcome == "waiting_human":
@@ -499,6 +501,8 @@ class TaskOrchestrator(
             "error": failure.get("error"),
             "log_path": str(run_log_path(task_ref)),
         }
+        if outcome == "failed" and failure.get("workers_started") is not None:
+            result["workers_started"] = failure["workers_started"]
         if revision:
             result["revision"] = revision
         if isinstance(last_turn, dict):
@@ -547,16 +551,16 @@ class TaskOrchestrator(
             }
             final_state, final_kind = state_map.get(outcome, ("idle", ""))
             final_msg = str(result.get("error") or result.get("reason") or outcome)
-            append_task_timeline(
-                task_ref,
-                {
-                    "kind": "run.finished",
-                    "outcome": outcome,
-                    "stage": final_st["stage"],
-                    "state": final_state,
-                    "msg": final_msg,
-                },
-            )
+            timeline_event: dict[str, Any] = {
+                "kind": "run.finished",
+                "outcome": outcome,
+                "stage": final_st["stage"],
+                "state": final_state,
+                "msg": final_msg,
+            }
+            if outcome == "failed" and failure.get("workers_started") is not None:
+                timeline_event["workers_started"] = failure["workers_started"]
+            append_task_timeline(task_ref, timeline_event)
             try:
                 close_task_terminal(
                     task_ref,

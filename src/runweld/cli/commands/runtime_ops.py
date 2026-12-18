@@ -171,6 +171,8 @@ def _fmt_run_lines(run: dict[str, Any]) -> list[str]:
         term = f" (hc:{w['terminal']})" if w.get("terminal") else ""
         parts.append(f"#{w.get('attempt_id')} {label}{term}")
     lines = [f"  workers: {', '.join(parts)}"] if parts else []
+    if not parts and run.get("outcome") == "failed" and run.get("workers_started") == 0:
+        lines.append("  workers: 0 started")
     if run.get("delivery"):
         lines.append(f"  request: {run['request_id']} ({run['delivery']})")
     return lines

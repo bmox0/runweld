@@ -342,7 +342,7 @@ supervisor._main()
         self.cli("stop", "recover")
         status = json.loads(self.cli("task", "status", "recover", "--json").stdout)["display_status"]
         self.assertEqual((status["state"], status["outcome"], status["next_action"]),
-                         ("idle", "stopped", "runweld run recover"))
+                         ("idle", "stopped", "runweld run recover --detach"))
 
     def test_daemon_stop_is_bounded_while_dispatch_lock_is_held(self):
         self.cli("daemon", "start")

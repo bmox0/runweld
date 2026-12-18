@@ -33,7 +33,11 @@
 ### 2. Author the human review guide
 
 - Write a clear, actionable Markdown guide in the human's conversation language.
-- State the exact URL, artifact, screenshot, or worktree path to open, how to inspect it, and how to respond.
+- State the exact URL, artifact, screenshot, or worktree path to open and how to inspect it.
+- Describe how to respond in plain language (accept or request a feedback round). If you cite `runweld` commands, **only** use these exact valid forms for `{{task_id}}` (never invent subcommands or omit required flags):
+  - Inspect revision / next step: `runweld next {{task_id}}`
+  - Accept: `runweld approve {{task_id}} --revision <rev> --by "<Human>" --words "<acceptance>"`
+  - Record feedback note: `runweld human-gate note add {{task_id}} --text "<feedback>" --cause <cause>` (valid causes: `bug`, `off-plan`, `proto-mismatch`, `clarify-miss`, `proto-miss`, `feel-ui`, `code-taste`, `task`), then `runweld build round start {{task_id}} --run --detach`
 - When linking to task documents, prototypes, or screenshots in Markdown, ALWAYS use **task-relative links** (e.g., `[Prototype](artifacts/prototypes/demo.html)`, `![Screenshot](artifacts/case-1.png)`, `[Plan](plan.md)`, `[Spec](spec.md)`) so links and inline images render cleanly in the read-only dashboard — NEVER write machine-local absolute `/Users/...` or `/home/...` paths and NEVER add a `sandbox:` URL prefix.
 - Include two level-four (`####`) Markdown headings:
   1. **Checks for the human:** list each manual check on its own line as `- **Done N** action → visible result`. Cover every manual Done case listed above, and add `Check N` entries for notable behavior decided during implementation. Use `- —` if there are none.

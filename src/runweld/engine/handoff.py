@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from runweld.core.io import atomic_write_text
+from runweld.core.io import atomic_write_text, sha256_text
 from runweld.core.machine import question_text, record_history
 from runweld.core.models import TaskRef
 from runweld.core.schema import utc_now
@@ -193,14 +193,36 @@ def _format_durable_discovery_context(st: dict[str, Any]) -> str:
     return "## Durable task context (from state.json)\n\n" + "\n\n".join(sections)
 
 
+def is_state_synthesized_handoff(task_ref: TaskRef, st: dict[str, Any], handoff_text: str) -> bool:
+    """Return True when `<task>/handoff.md` is an unmodified deterministic render of `state.json`."""
+    if not handoff_text or not handoff_text.strip():
+        return False
+    ho = st.get("handoff") if isinstance(st.get("handoff"), dict) else {}
+    custom = ho.get("custom")
+    if custom is True:
+        return False
+    if custom is False:
+        digest = ho.get("digest")
+        if not digest:
+            return True
+        return sha256_text(handoff_text.rstrip() + "\n") == str(digest)
+    return (
+        int(ho.get("count") or 0) > 0
+        and handoff_text.startswith(f"# Handoff — {task_ref.task_id} ({task_ref.project.key})")
+        and "\n## Spec & Plan Status\n" in handoff_text
+    )
+
+
 def render_durable_handoff_markdown(
     task_ref: TaskRef,
     st: dict[str, Any],
     *,
     extra_summary: str | None = None,
+    from_stage: str | None = None,
 ) -> tuple[str, str]:
     """Deterministically build `<task>/handoff.md` and a concise summary directly from durable `state.json`."""
     stage = str(st.get("stage") or "clarify")
+    summary_stage = from_stage or stage
     goal = str(st.get("goal") or "").strip()
     tdir = task_ref.task_dir
     discovery = st.get("discovery") or {}
@@ -311,11 +333,11 @@ def render_durable_handoff_markdown(
 
     summary = clean_extra
     if not summary:
-        if stage == "clarify":
+        if summary_stage == "clarify":
             summary = ((bug.get("result") if st.get("bug") else clarify.get("result")) or "").strip()
-        elif stage == "prototype":
+        elif summary_stage == "prototype":
             summary = (proto.get("result") or "").strip()
-        elif stage == "spec" and sp.get("none"):
+        elif summary_stage == "spec" and sp.get("none"):
             summary = (sp.get("none_reason") or "No lasting product rules change").strip()
     if not summary:
         settled = (
@@ -325,7 +347,7 @@ def render_durable_handoff_markdown(
         if settled:
             summary = settled[:180]
         else:
-            summary = f"Handoff from {stage}: {goal[:140]}" if goal else f"Handoff from {stage}"
+            summary = f"Handoff from {summary_stage}: {goal[:140]}" if goal else f"Handoff from {summary_stage}"
 
     markdown = "\n\n".join(blocks).rstrip() + "\n"
     return markdown, summary[:240]
@@ -336,17 +358,20 @@ def write_durable_handoff(
     *,
     custom_markdown: str | None = None,
     extra_summary: str | None = None,
+    from_stage: str | None = None,
     to_stage: str | None = None,
     reason: str = "manual",
 ) -> dict[str, Any]:
     """Atomically write `<task>/handoff.md` and record durable handoff metadata in SQLite state."""
     st = load_state(task_ref)
-    stage = str(st.get("stage") or "clarify")
-    target_stage = to_stage or stage
+    cur_stage = str(st.get("stage") or "clarify")
+    origin_stage = from_stage or cur_stage
+    target_stage = to_stage or cur_stage
+    clean_extra = (extra_summary or "").strip()
 
     if custom_markdown is not None:
         md_text = custom_markdown.rstrip() + "\n"
-        summary = (extra_summary or "").strip()
+        summary = clean_extra
         if not summary:
             for raw_line in custom_markdown.splitlines():
                 cleaned = raw_line.strip().lstrip("#").lstrip("-*").strip()
@@ -354,9 +379,11 @@ def write_durable_handoff(
                     summary = cleaned[:240]
                     break
         if not summary:
-            summary = f"Handoff from {stage}"
+            summary = f"Handoff from {origin_stage}"
     else:
-        md_text, summary = render_durable_handoff_markdown(task_ref, st, extra_summary=extra_summary)
+        md_text, summary = render_durable_handoff_markdown(
+            task_ref, st, extra_summary=extra_summary, from_stage=origin_stage,
+        )
 
     handoff_path = task_ref.task_dir / "handoff.md"
     atomic_write_text(handoff_path, md_text)
@@ -365,25 +392,31 @@ def write_durable_handoff(
         prev_ho = int((mst.get("handoff") or {}).get("count") or 0)
         prev_ps = int((mst.get("planner_session") or {}).get("handoff_count") or 0)
         count = max(prev_ho, prev_ps) + 1
-        mst["handoff"] = {
+        ho_meta: dict[str, Any] = {
             "count": count,
             "at": utc_now(),
-            "from_stage": stage,
+            "from_stage": origin_stage,
+            "to_stage": target_stage,
             "summary": summary,
+            "custom": custom_markdown is not None,
+            "digest": sha256_text(md_text),
         }
+        if clean_extra:
+            ho_meta["extra_summary"] = clean_extra
+        mst["handoff"] = ho_meta
         cur_ps = _normalize_planner_session(mst)
         cur_ps["stage"] = target_stage
         cur_ps["session_id"] = ""
         cur_ps["handoff_count"] = count
         mst["planner_session"] = cur_ps
-        detail = f"{stage} -> {target_stage}" if target_stage != stage else stage
+        detail = f"{origin_stage} -> {target_stage}" if target_stage != origin_stage else origin_stage
         record_history(mst, "handoff", f"{detail} ({reason}): {summary[:100]}")
 
     return {
         "ok": True,
         "task_uid": task_ref.full_id,
         "task_id": task_ref.task_id,
-        "from_stage": stage,
+        "from_stage": origin_stage,
         "to_stage": target_stage,
         "handoff_count": count,
         "path": str(handoff_path),

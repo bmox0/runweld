@@ -24,6 +24,7 @@ from runweld.engine.handoff import (
     _format_durable_discovery_context,
     _knowledge_block,
     _normalize_planner_session,
+    is_state_synthesized_handoff,
     write_durable_handoff,
 )
 from runweld.engine.results import apply_result, run_commands
@@ -837,10 +838,15 @@ class DraftingStageMixin:
                     break
 
                 handoff_parts: list[str] = []
+                durable_ctx = _format_durable_discovery_context(st)
                 handoff_text = self._read_handoff_text(tdir)
                 if handoff_text:
-                    handoff_parts.append(f"## Handoff from previous context\n\n{handoff_text}")
-                durable_ctx = _format_durable_discovery_context(st)
+                    if is_state_synthesized_handoff(task_ref, st, handoff_text):
+                        extra = str((st.get("handoff") or {}).get("extra_summary") or "").strip()
+                        if extra and extra not in durable_ctx:
+                            handoff_parts.append(f"## Handoff Summary\n\n{extra}")
+                    else:
+                        handoff_parts.append(f"## Handoff from previous context\n\n{handoff_text}")
                 if durable_ctx:
                     handoff_parts.append(durable_ctx)
                 scout_block = _load_scout_reports_block(tdir)
@@ -1463,6 +1469,7 @@ class DraftingStageMixin:
         self,
         task_ref: TaskRef,
         *,
+        from_stage: str | None = None,
         to_stage: str | None = None,
         reason: str = "manual",
         custom_markdown: str | None = None,
@@ -1473,6 +1480,7 @@ class DraftingStageMixin:
             task_ref,
             custom_markdown=custom_markdown,
             extra_summary=extra_summary,
+            from_stage=from_stage,
             to_stage=to_stage,
             reason=reason,
         )
@@ -1519,11 +1527,7 @@ class DraftingStageMixin:
                         "missing-bug-evidence",
                         "bug clarify approval requires both reproduction command (`--command`) and red-test artifact (`--artifact`)",
                     )
-                if do_handoff:
-                    handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
-                    if not handoff_res["ok"]:
-                        raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
-                res_txt = reason or st["discovery"]["bug"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
+                res_txt = reason or st["discovery"]["bug"].get("result") or words
                 _c, out, _e = await self._run_cli(
                     [
                         "clarify",
@@ -1546,36 +1550,55 @@ class DraftingStageMixin:
                     env_extra=env,
                 )
                 cli_res = json.loads(out) if out.strip() else {}
+                if do_handoff:
+                    handoff_res = await self.generate_handoff(
+                        task_ref,
+                        from_stage=stage,
+                        to_stage=cli_res.get("stage") or next_stage,
+                        reason="stage-transition",
+                    )
+                    if not handoff_res["ok"]:
+                        raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
             else:
                 if st["discovery"]["clarify"]["status"] == "pending":
                     await self._run_cli(["clarify", "start", tid], cwd=tree, env_extra=env)
                     st = load_state(task_ref)
-                if do_handoff:
-                    handoff_res = await self.generate_handoff(task_ref, to_stage=next_stage, reason="stage-transition")
-                    if not handoff_res["ok"]:
-                        raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
-                res_txt = reason or st["discovery"]["clarify"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
+                res_txt = reason or st["discovery"]["clarify"].get("result") or words
                 _c, out, _e = await self._run_cli(
                     ["clarify", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"],
                     cwd=tree,
                     env_extra=env,
                 )
                 cli_res = json.loads(out) if out.strip() else {}
+                if do_handoff:
+                    handoff_res = await self.generate_handoff(
+                        task_ref,
+                        from_stage=stage,
+                        to_stage=cli_res.get("stage") or next_stage,
+                        reason="stage-transition",
+                    )
+                    if not handoff_res["ok"]:
+                        raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
         elif stage == "prototype":
             if st["discovery"]["prototype"]["status"] == "pending":
                 await self._run_cli(["prototype", "start", tid], cwd=tree, env_extra=env)
                 st = load_state(task_ref)
             art = artifact or st["discovery"]["prototype"].get("artifact")
-            if do_handoff:
-                handoff_res = await self.generate_handoff(task_ref, to_stage="plan", reason="stage-transition")
-                if not handoff_res["ok"]:
-                    raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
-            res_txt = reason or st["discovery"]["prototype"].get("result") or (handoff_res["summary"] if handoff_res else None) or words
+            res_txt = reason or st["discovery"]["prototype"].get("result") or words
             args = ["prototype", "done", tid, "--result", res_txt, "--by", by, "--words", words, "--json"]
             if art:
                 args.extend(["--artifact", art])
             _c, out, _e = await self._run_cli(args, cwd=tree, env_extra=env)
             cli_res = json.loads(out) if out.strip() else {}
+            if do_handoff:
+                handoff_res = await self.generate_handoff(
+                    task_ref,
+                    from_stage=stage,
+                    to_stage=cli_res.get("stage") or "plan",
+                    reason="stage-transition",
+                )
+                if not handoff_res["ok"]:
+                    raise RunweldError("handoff-failed", handoff_res.get("error") or "handoff failed")
         elif stage in ("plan", "spec"):
             rev = str(revision or "").strip()
             if not rev:
@@ -1672,6 +1695,17 @@ class DraftingStageMixin:
             cur_ps["session_id"] = ""
             cur_ps["reset_count"] = int(cur_ps.get("reset_count") or 0) + 1
             mst["planner_session"] = cur_ps
+
+        handoff_path = task_ref.task_dir / "handoff.md"
+        if handoff_path.is_file():
+            existing_text = handoff_path.read_text(encoding="utf-8", errors="replace").strip()
+            if existing_text and is_state_synthesized_handoff(task_ref, after_st, existing_text):
+                await self.generate_handoff(
+                    task_ref,
+                    from_stage=stage,
+                    to_stage=after_st["stage"],
+                    reason="stage-skip",
+                )
 
         run_res: dict[str, Any] | None = None
         if auto_run and after_st["status"] == "active" and after_st["stage"] in ("spec", "plan", "build", "review", "judge"):

@@ -11,7 +11,12 @@ from urllib.parse import quote
 
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
 from runweld.core.models import TaskRef
-from runweld.core.structured import StructuredValidationError, extract_json_object, validate_planner_turn
+from runweld.core.structured import (
+    StructuredValidationError,
+    extract_json_object,
+    summarize_structured_result,
+    validate_planner_turn,
+)
 from runweld.errors import RunweldError
 from runweld.state import db
 from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS, notification_lock, notifications_dir
@@ -118,6 +123,21 @@ def run_inspection(
 
 def inspection_command(task_ref: TaskRef) -> str:
     return f"runweld run {task_ref.task_id} --clear-blocker"
+
+
+def default_resume_command(task_id: str, stage: str, *, step: str = "") -> str:
+    step_norm = step.strip().lower()
+    is_prep_step = (
+        step_norm.startswith("prep")
+        or "/prep" in step_norm
+        or step_norm.startswith(("scout", "prototyper", "planner"))
+        or "/scout" in step_norm
+        or "/prototyper" in step_norm
+        or "/planner" in step_norm
+    )
+    if stage in ("clarify", "prototype") and is_prep_step:
+        return f"runweld run {task_id} --prep --detach"
+    return f"runweld run {task_id} --detach"
 
 
 def acknowledged_legacy_attempt_ids(record: dict[str, Any]) -> set[int]:
@@ -352,20 +372,28 @@ def _redact(task_ref: TaskRef, detail: str) -> str:
 def record_run_failure(
     task_ref: TaskRef, step: str, error: str, *, next_action: str = "",
     state: dict[str, Any] | None = None,
+    workers_started: int | None = None,
 ) -> dict[str, Any]:
 
     st = state or load_state(task_ref)
     inspection = run_inspection(task_ref, st, read_run_status_record(task_ref))
     log_path = run_log_path(task_ref)
-    failure = {
+    failure: dict[str, Any] = {
         "step": step, "error": _redact(task_ref, error) or "Engine failed without an error message",
         "log_path": str(log_path),
-        "next_action": next_action or (inspection_command(task_ref) if inspection else f"runweld run {task_ref.task_id}"),
+        "next_action": next_action or (
+            inspection_command(task_ref)
+            if inspection
+            else default_resume_command(task_ref.task_id, st["stage"], step=step)
+        ),
     }
+    if workers_started is not None:
+        failure["workers_started"] = workers_started
     write_run_status(task_ref, {"outcome": "failed", **failure}, state=st)
     log_path.parent.mkdir(exist_ok=True)
+    prefix = f"{step} failed (0 workers started)" if (workers_started == 0 and not inspection) else f"{step} failed"
     with log_path.open("a", encoding="utf-8") as log:
-        log.write(f"{step} failed: {failure['error']}\nNext: {failure['next_action']}\n")
+        log.write(f"{prefix}: {failure['error']}\nNext: {failure['next_action']}\n")
     queue_run_notice(task_ref, "blocked", failure["error"], failure["next_action"], state=st)
     return failure
 
@@ -458,15 +486,24 @@ def classify_task_status(
         step = str(runtime.get("step") or inspection.get("step") or stage)
         error = str(runtime.get("error") or inspection.get("error") or "Supervisor exited before recording the outcome")
         log_path = str(runtime.get("log_path") or run_log_path(task_ref))
-        next_action = str(runtime.get("next_action") or (inspection_command(task_ref) if inspection else f"runweld run {tid}"))
-        return {
-            **_result("blocked", f"{step} failed: {error.rstrip('.')}. Log: {log_path}. Next: {next_action}",
+        next_action = str(
+            runtime.get("next_action")
+            or (inspection_command(task_ref) if inspection else default_resume_command(tid, stage, step=step))
+        )
+        zero_workers = runtime.get("workers_started") == 0 and not inspection
+        prefix = f"{step} failed (0 workers started)" if zero_workers else f"{step} failed"
+        out: dict[str, Any] = {
+            **_result("blocked", f"{prefix}: {error.rstrip('.')}. Log: {log_path}. Next: {next_action}",
                       outcome="failed", next_action=next_action),
             "step": step, "error": error, "log_path": log_path,
         }
+        if zero_workers:
+            out["workers_started"] = 0
+        return out
     if run_outcome == "stopped":
-        return _result("idle", f"Stopped by user during {runtime.get('step') or stage}",
-                       outcome="stopped", next_action=f"runweld run {tid}")
+        step = str(runtime.get("step") or stage)
+        return _result("idle", f"Stopped by user during {step}",
+                       outcome="stopped", next_action=default_resume_command(tid, stage, step=step))
 
     # Resolve routed actions lazily if caller did not supply them
     if routed is None:
@@ -540,25 +577,26 @@ def classify_task_status(
     for act in actions:
         summary = str(act.get("summary") or "")
         if summary.startswith("Mandatory check(s) failed"):
-            return _result("blocked", summary, outcome="check_failed", next_action=f"runweld run {tid}")
+            return _result("blocked", summary, outcome="check_failed", next_action=default_resume_command(tid, stage))
 
     latest_att = _latest_stage_attempt(attempts, stage)
     if latest_att is not None and latest_att.get("status") == "failed":
         err = str(latest_att.get("error") or "").strip()
-        sub = latest_att.get("subkey") or latest_att.get("role") or stage
+        sub = str(latest_att.get("subkey") or latest_att.get("role") or stage)
         reason = f"{stage}/{sub} failed: {err}" if err else f"{stage}/{sub} failed"
-        return _result("blocked", reason, outcome="failed", next_action=f"runweld run {tid}")
+        return _result("blocked", reason, outcome="failed", next_action=default_resume_command(tid, stage, step=sub))
 
     # 6. Idle (active, no live worker, no required human decision, no blocker)
     if run_outcome == "paused":
         return _result("idle", "Coordination paused", outcome="paused", next_action="runweld daemon start")
 
     if latest_att is not None and latest_att.get("status") == "stopped":
+        sub = str(latest_att.get("subkey") or latest_att.get("role") or stage)
         return _result(
             "idle",
             f"Stopped during {stage}; ready to resume",
             outcome="stopped",
-            next_action=f"runweld run {tid}",
+            next_action=default_resume_command(tid, stage, step=sub),
         )
 
     first_any = actions[0] if actions else {}
@@ -567,7 +605,10 @@ def classify_task_status(
         "idle",
         reason,
         outcome="idle",
-        next_action=str(first_any.get("command") or (f"runweld run {tid}" if stage in ("build", "review", "judge") else f"runweld next {tid}")),
+        next_action=str(
+            first_any.get("command")
+            or (default_resume_command(tid, stage) if stage in ("build", "review", "judge") else f"runweld next {tid}")
+        ),
     )
 
 
@@ -627,11 +668,14 @@ def worker_result(task_ref: TaskRef, attempt: dict[str, Any]) -> dict[str, Any]:
                 worker_status = "done"
         except (RunweldError, StructuredValidationError):
             pass
+    raw_summary = str(attempt.get("summary") or "").strip()
+    if raw_summary.startswith("```"):
+        raw_summary = ""
     result = {
         "attempt_id": attempt["id"], "stage": attempt["stage"], "subkey": attempt["subkey"],
         "worker_status": worker_status,
         "applied": bool(attempt.get("applied_at")),
-        "summary": _redact(task_ref, attempt.get("summary") or ""),
+        "summary": _redact(task_ref, raw_summary),
         "error": _redact(task_ref, attempt.get("error") or ""),
     }
     for key in ("reply", "settled", "summary", "became", "stage_action", "reason", "question", "application_error"):
@@ -641,8 +685,11 @@ def worker_result(task_ref: TaskRef, attempt: dict[str, Any]) -> dict[str, Any]:
         result["questions"] = [_redact(task_ref, q) for q in data["questions"] if isinstance(q, str)]
     if data.get("status") == "blocked":
         result["worker_status"] = "blocked"
-    if not result["summary"]:
-        result["summary"] = result.get("settled") or result.get("became") or result.get("reply", "")
+    if not result["summary"] or result["summary"].lstrip().startswith("```"):
+        fallback = summarize_structured_result(data, error=str(attempt.get("error") or ""))[1]
+        result["summary"] = _redact(task_ref, fallback) if fallback else (
+            result.get("settled") or result.get("became") or result.get("reply", "")
+        )
     if attempt["status"] == "done" and result["error"] and not result["applied"]:
         result["application_error"] = result["error"]
     return result
@@ -724,7 +771,7 @@ def task_runtime_diagnostics(
     inspection = run_inspection(task_ref, st, runtime, attempts=attempts) if is_active else {}
     run_log = run_log_path(task_ref)
     log_path = disp.get("log_path") or (str(run_log) if run_log.is_file() else None)
-    return {
+    diag: dict[str, Any] = {
         "state": str(disp.get("state") or ""),
         "outcome": str(disp.get("outcome") or ""),
         "reason": str(disp.get("reason") or ""),
@@ -743,3 +790,6 @@ def task_runtime_diagnostics(
         "runtime_outcome": str(runtime["outcome"]) if runtime.get("outcome") else None,
         "runtime_step": str(runtime["step"]) if runtime.get("step") else None,
     }
+    if runtime.get("workers_started") is not None:
+        diag["workers_started"] = runtime["workers_started"]
+    return diag

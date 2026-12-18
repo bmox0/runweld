@@ -11,6 +11,7 @@ Write in the human's conversation language. Keep it scannable and concrete:
 3. **Key decisions:** summarize decisions recorded during build (`question -> answer`, rationale, and cost if wrong).
 4. **Deferred / open items:** list any finding let through by the judge or any `not-reached` E2E case with why it was deferred.
 5. **Commit walkthrough:** one-line summary of the landed commits and (for `no-ff` or `merge-request` finish modes) the proposed merge/PR message.
+6. **How to respond:** state in plain language how to accept or request a feedback round; if citing commands, only use exact forms (`runweld next [TASK_ID]`, `runweld approve [TASK_ID] --revision <rev> --by "<Human>" --words "<acceptance>"`, `runweld human-gate note add [TASK_ID] --text "<feedback>" --cause <cause>`, `runweld build round start [TASK_ID] --run --detach`) — see [rounds.md](rounds.md).
 
 ## Publishing and inspecting
 

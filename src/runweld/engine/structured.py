@@ -2,6 +2,7 @@
 
 from runweld.core.structured import (
     BLOCKED_REASONS,
+    GUIDE_CLI_COMMANDS,
     JUDGE_DECISION_ACTIONS,
     JUDGE_OWED_KINDS,
     JUDGE_VERDICTS,
@@ -16,8 +17,10 @@ from runweld.core.structured import (
     format_output_schema,
     format_repair_prompt,
     normalize_judge_changes,
+    summarize_structured_result,
     unplanned_accepted_changes,
     unplanned_blocking_changes,
+    validate_guide_commands,
     validate_handoff,
     validate_implementer_fix,
     validate_implementer_phase,
@@ -33,6 +36,7 @@ from runweld.core.structured import (
 
 __all__ = [
     "BLOCKED_REASONS",
+    "GUIDE_CLI_COMMANDS",
     "JUDGE_DECISION_ACTIONS",
     "JUDGE_OWED_KINDS",
     "JUDGE_VERDICTS",
@@ -47,8 +51,10 @@ __all__ = [
     "format_output_schema",
     "format_repair_prompt",
     "normalize_judge_changes",
+    "summarize_structured_result",
     "unplanned_accepted_changes",
     "unplanned_blocking_changes",
+    "validate_guide_commands",
     "validate_handoff",
     "validate_implementer_fix",
     "validate_implementer_phase",

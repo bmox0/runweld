@@ -5,9 +5,39 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import shlex
 from typing import Any
 
 from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
+
+GUIDE_CLI_COMMANDS = frozenset({
+    "help",
+    "factory",
+    "project",
+    "next",
+    "task",
+    "profile",
+    "ui",
+    "run",
+    "stop",
+    "daemon",
+    "tools",
+    "skills",
+    "approve",
+    "skip",
+    "handoff",
+    "prune",
+    "update",
+    "clarify",
+    "prototype",
+    "spec",
+    "plan",
+    "build",
+    "review",
+    "judge",
+    "human-gate",
+    "finish",
+})
 
 BLOCKED_REASONS = ("needs_grant", "question", "error")
 JUDGE_VERDICTS = ("pass", "round", "question", "evidence-owed")
@@ -815,6 +845,341 @@ def validate_judge(
     }
 
 
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_INLINE_CODE_RE = re.compile(r"(`+)([^`\n]+?)\1")
+_UNFENCED_RUNWELD_NOTE_RE = re.compile(r"\brunweld\s+note\b")
+_TRAILING_CONT_RE = re.compile(r"(?<!\\)\\$")
+
+
+def _split_shell_commands(line: str) -> list[str]:
+    """Split a shell line on unquoted `&&`, `||`, or `;` and stop at unquoted `#` comments."""
+    chunks: list[str] = []
+    cur: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            cur.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            cur.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch == "#" and (not cur or cur[-1].isspace()):
+                break
+            if ch == ";" or (ch == "&" and i + 1 < n and line[i + 1] == "&") or (
+                ch == "|" and i + 1 < n and line[i + 1] == "|"
+            ):
+                chunk = "".join(cur).strip()
+                if chunk:
+                    chunks.append(chunk)
+                cur = []
+                i += 1 if ch == ";" else 2
+                continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        chunks.append(tail)
+    return chunks
+
+
+def _extract_flag_value(args: list[str], flag: str) -> tuple[bool, str | None]:
+    for idx, tok in enumerate(args):
+        if tok == flag:
+            if idx + 1 < len(args) and not args[idx + 1].startswith("--"):
+                val = args[idx + 1].strip()
+                return True, (val if val else None)
+            return True, None
+        if tok.startswith(flag + "="):
+            val = tok.split("=", 1)[1].strip()
+            return True, (val if val else None)
+    return False, None
+
+
+def _is_cli_placeholder(val: str) -> bool:
+    s = val.strip()
+    if not s:
+        return False
+    if (
+        (s.startswith("<") and s.endswith(">"))
+        or (s.startswith("[") and s.endswith("]"))
+        or (s.startswith("{") and s.endswith("}"))
+    ):
+        return True
+    return s.startswith("$") or "|" in s
+
+
+def _tokenize_cli_chunk(chunk: str) -> list[str]:
+    cleaned = re.sub(r"^\s*\$\s+", "", chunk).strip()
+    if not cleaned:
+        return []
+    try:
+        return shlex.split(cleaned)
+    except ValueError:
+        return cleaned.split()
+
+
+def _validate_runweld_tokens(tokens: list[str], errors: list[str]) -> None:
+    if not tokens:
+        return
+    head = tokens[0]
+    if head != "runweld" and not head.endswith("/runweld"):
+        return
+    if len(tokens) < 2:
+        return
+    subcmd = tokens[1]
+    if subcmd in ("--version", "--help", "-h"):
+        return
+    if subcmd not in GUIDE_CLI_COMMANDS:
+        if subcmd == "note":
+            errors.append(
+                'guide cites invalid command `runweld note`; use `runweld human-gate note add <task_id> --text "..." --cause <cause>`'
+            )
+        else:
+            errors.append(f"guide cites unknown command `runweld {subcmd}`")
+        return
+
+    rest = tokens[2:]
+    if subcmd == "approve":
+        missing = [f for f in ("--revision", "--by", "--words") if not _extract_flag_value(rest, f)[1]]
+        if missing:
+            errors.append(f"guide cites `runweld approve` missing required flag(s): {', '.join(missing)}")
+        return
+
+    if subcmd == "human-gate":
+        pos_idx = 0
+        while pos_idx < len(rest) and rest[pos_idx].startswith("-"):
+            tok = rest[pos_idx]
+            if tok in ("-f", "--factory", "-p", "--project") and pos_idx + 1 < len(rest):
+                pos_idx += 2
+            else:
+                pos_idx += 1
+        if pos_idx >= len(rest):
+            return
+        l2 = rest[pos_idx]
+        l2_rest = rest[pos_idx + 1 :]
+        if l2 == "accept":
+            missing = [f for f in ("--page-revision", "--by", "--words") if not _extract_flag_value(l2_rest, f)[1]]
+            if missing:
+                errors.append(
+                    f"guide cites `runweld human-gate accept` missing required flag(s): {', '.join(missing)}"
+                )
+        elif l2 == "note":
+            l3 = l2_rest[0] if l2_rest else ""
+            if l3 not in ("add", "edit", "drop"):
+                errors.append(
+                    "guide cites `runweld human-gate note` without a valid subcommand (`add`, `edit`, or `drop`)"
+                )
+            elif l3 == "add":
+                add_args = l2_rest[1:]
+                _has_text, text_val = _extract_flag_value(add_args, "--text")
+                _has_cause, cause_val = _extract_flag_value(add_args, "--cause")
+                missing = []
+                if not text_val:
+                    missing.append("--text")
+                if not cause_val:
+                    missing.append("--cause")
+                if missing:
+                    errors.append(
+                        f"guide cites `runweld human-gate note add` missing required flag(s): {', '.join(missing)}"
+                    )
+                elif not _is_cli_placeholder(cause_val) and cause_val not in NOTE_CAUSES:
+                    errors.append(
+                        f"guide cites `runweld human-gate note add` with invalid `--cause` {cause_val!r} "
+                        f"(expected one of {', '.join(NOTE_CAUSES)})"
+                    )
+
+
+def validate_guide_commands(guide: str) -> list[str]:
+    """Validate any `runweld ...` CLI invocations cited inside a human-gate review guide."""
+    if not isinstance(guide, str) or not guide.strip():
+        return []
+
+    raw_errors: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_lines: list[str] = []
+    unfenced_prose_lines: list[str] = []
+
+    def _process_fenced_block(lines: list[str]) -> None:
+        buf = ""
+        for raw_line in lines:
+            if not buf and raw_line.lstrip().startswith("#"):
+                continue
+            stripped = raw_line.rstrip()
+            if _TRAILING_CONT_RE.search(stripped):
+                piece = stripped[:-1]
+                buf = (buf + " " + piece.lstrip()) if buf else piece
+                continue
+            logical = (buf + " " + raw_line.lstrip()) if buf else raw_line
+            buf = ""
+            for chunk in _split_shell_commands(logical):
+                _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors)
+        if buf:
+            for chunk in _split_shell_commands(buf):
+                _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors)
+
+    for line in guide.splitlines():
+        if not in_fence:
+            m_open = _FENCE_OPEN_RE.match(line)
+            if m_open:
+                marker = m_open.group(1)
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                fence_lines = []
+                continue
+            for m_code in _INLINE_CODE_RE.finditer(line):
+                span = m_code.group(2)
+                for chunk in _split_shell_commands(span):
+                    _validate_runweld_tokens(_tokenize_cli_chunk(chunk), raw_errors)
+            unfenced_prose_lines.append(_INLINE_CODE_RE.sub("", line))
+        else:
+            stripped_close = line.strip()
+            if (
+                len(stripped_close) >= fence_len
+                and set(stripped_close) == {fence_char}
+            ):
+                _process_fenced_block(fence_lines)
+                in_fence = False
+                fence_lines = []
+            else:
+                fence_lines.append(line)
+
+    if in_fence and fence_lines:
+        _process_fenced_block(fence_lines)
+
+    prose = "\n".join(unfenced_prose_lines)
+    if _UNFENCED_RUNWELD_NOTE_RE.search(prose):
+        raw_errors.append(
+            'guide cites invalid command `runweld note`; use `runweld human-gate note add <task_id> --text "..." --cause <cause>`'
+        )
+
+    return list(dict.fromkeys(raw_errors))
+
+
+def _first_nonempty_line(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    for line in value.splitlines():
+        cleaned = line.strip()
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def summarize_structured_result(
+    result: dict[str, Any] | None,
+    *,
+    raw_text: str = "",
+    error: str = "",
+) -> tuple[str, str]:
+    """Return `(full_summary, short_summary)` for a worker attempt without raw JSON fences."""
+    res = result if isinstance(result, dict) else None
+
+    # 1. Blocked implementer payload
+    if res is not None and res.get("status") == "blocked":
+        reason = str(res.get("reason") or "question")
+        question = str(res.get("question") or "")
+        full = f"blocked ({reason}): {question}"
+        short = f"blocked ({reason}): {question[:140]}"
+        return full, short
+
+    # 2. Direct narrative summary keys
+    if res is not None:
+        for key in ("summary", "settled", "became", "reply"):
+            line = _first_nonempty_line(res.get(key))
+            if line:
+                return line, line[:180]
+
+    # 3. Judge verdict payload
+    if res is not None and isinstance(res.get("verdict"), str) and res["verdict"].strip():
+        verdict = res["verdict"].strip()
+        report_line = _first_nonempty_line(res.get("report"))
+        full = f"{verdict}: {report_line}" if report_line else verdict
+        return full, full[:180]
+
+    # 4. Lander payload
+    if res is not None and ("guide" in res or "history_note" in res or "merge_message" in res):
+        history_line = _first_nonempty_line(res.get("history_note"))
+        if history_line:
+            return history_line, history_line[:180]
+        merge_line = _first_nonempty_line(res.get("merge_message"))
+        if merge_line:
+            return merge_line, merge_line[:180]
+        guide_line = _first_nonempty_line(res.get("guide")).lstrip("#").strip()
+        if guide_line:
+            return guide_line, guide_line[:180]
+        full = "Landed commits and drafted human review guide"
+        return full, full[:180]
+
+    # 5. Verifier payload
+    if res is not None and isinstance(res.get("results"), list):
+        items = [r for r in res["results"] if isinstance(r, dict)]
+        total = len(items)
+        passed = sum(1 for r in items if r.get("outcome") == "passed")
+        failed = sum(1 for r in items if r.get("outcome") == "failed")
+        not_reached = sum(1 for r in items if r.get("outcome") == "not-reached")
+        extras: list[str] = []
+        if failed:
+            extras.append(f"{failed} failed")
+        if not_reached:
+            extras.append(f"{not_reached} not-reached")
+        suffix = f" ({', '.join(extras)})" if extras else ""
+        full = f"Verified {passed}/{total} Done case(s){suffix}"
+        return full, full[:180]
+
+    # 6. Failure dicts (application_error / repair_errors) — never leak raw text/JSON
+    if res is not None and ("application_error" in res or "repair_errors" in res):
+        app_line = _first_nonempty_line(res.get("application_error"))
+        if app_line:
+            return app_line, app_line[:180]
+        err_line = _first_nonempty_line(error)
+        if err_line:
+            return err_line, err_line[:180]
+        rep_errs = res.get("repair_errors")
+        if isinstance(rep_errs, list):
+            for item in rep_errs:
+                line = _first_nonempty_line(item)
+                if line:
+                    return line, line[:180]
+        return "", ""
+
+    # 7. Fallback on raw_text (strip fenced blocks; skip fence markers and bare JSON punctuation)
+    if isinstance(raw_text, str) and raw_text.strip():
+        stripped = _LINE_FENCED_RE.sub("", raw_text)
+        stripped = _ANY_FENCED_RE.sub("", stripped)
+        for line in stripped.splitlines():
+            cleaned = line.strip()
+            if not cleaned:
+                continue
+            if cleaned.startswith("```") or cleaned in ("{", "}", "[", "]", "},", "],"):
+                continue
+            return cleaned, cleaned[:180]
+
+    return "", ""
+
+
 def validate_lander(
     data: Any,
     *,
@@ -827,6 +1192,8 @@ def validate_lander(
 
     errors: list[str] = []
     guide = _check_nonempty_str(data.get("guide"), "guide", errors)
+    if guide:
+        errors.extend(validate_guide_commands(guide))
     merge_message = _check_optional_str(data.get("merge_message"), "merge_message", errors)
     history_note = _check_optional_str(data.get("history_note"), "history_note", errors)
     if require_merge_message and not merge_message:

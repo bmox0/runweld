@@ -764,7 +764,7 @@ def _reconcile(
                     env = forwarded.pop((task_ref.pk, intent["id"]), None) or _runtime_env()
                     child = _launch_driver(task_ref, st, updated, env)
             except (OSError, RunweldError) as exc:
-                failure = record_run_failure(task_ref, st["stage"], str(exc), state=st)
+                failure = record_run_failure(task_ref, st["stage"], str(exc), state=st, workers_started=0)
                 result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
             else:
                 children[child.pid] = child
@@ -1527,7 +1527,12 @@ def _main() -> None:
     except Exception as exc:
         traceback.print_exc()
         step = read_run_status(task_ref).get("step") or load_state(task_ref)["stage"]
-        failure = record_run_failure(task_ref, step, str(exc))
+        failure = record_run_failure(
+            task_ref,
+            step,
+            str(exc),
+            workers_started=sum(1 for a in db.list_attempts(task_ref.pk) if a["id"] > request.get("after_attempt", 0)),
+        )
         result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
         from runweld.engine.task_terminal import append_task_timeline, close_task_terminal
 
