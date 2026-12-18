@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socketserver
 import threading
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -102,6 +103,13 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
     class Server(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
+
+        def server_bind(self) -> None:
+            # Avoid `HTTPServer.server_bind()` calling blocking reverse DNS (`socket.getfqdn`) on 127.0.0.1.
+            socketserver.TCPServer.server_bind(self)
+            host, bound_port = self.server_address[:2]
+            self.server_name = str(host)
+            self.server_port = int(bound_port)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
