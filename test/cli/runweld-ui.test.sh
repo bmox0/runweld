@@ -106,6 +106,16 @@ with tempfile.TemporaryDirectory() as td:
         assert (drawer.get("position"), drawer.get("top"), drawer.get("right"), drawer.get("height")) == (
             "fixed", "0", "0", "100%",
         ), "ui#stage-workspace: the task drawer docks on the right at full height"
+        # Redesigned 3-column desktop Task workspace & Prototype 4 invariants
+        assert ".stages-rail" in html_text and ".stage-vline" in html_text and ".stage-mark.done" in html_text
+        assert ".telemetry-rail" in html_text and ".report-shell" in html_text
+        assert ".shot-gallery" in html_text and "minmax(220px, 1fr)" in html_text
+        assert "reportLightboxPrev()" in html_text and "reportLightboxNext()" in html_text
+        assert "openStageBrief(" not in html_text.split("<script>", 1)[0], "no Brief buttons in stage workspace"
+        lightbox_tpl = html_text.split("fr-lightbox-backdrop", 1)[1].split("<!-- Floating Phase Graph Popover", 1)[0]
+        assert "inline blob" not in lightbox_tpl and "sha256:" not in lightbox_tpl and "mime_type" not in lightbox_tpl, (
+            "lightbox must omit MIME, size, filename, and sha256 clutter"
+        )
 
         st, _h, hz = http_get(f"{base_url}/healthz")
         assert st == 200 and json.loads(hz)["ok"] is True
@@ -432,13 +442,13 @@ await direct.pollState();
 assert.equal(direct.task.value.id, 'feat-build');
 assert.equal(direct.viewedStage.value, 'build');
 assert.equal(direct.sidebarMini.value, true);
-assert.deepEqual(Array.from(direct.taskStages.value.slice(-4), stage => stage.id),
-  ['judge', 'rounds', 'human-gate', 'finish']);
+assert.deepEqual(Array.from(direct.taskStages.value, stage => stage.id),
+  ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'human-gate', 'finish'],
+  'ui#stage-workspace-and-evidence: 8-stage vertical stepper omits separate rounds tab even when rounds exist');
 const build = workProj.tasks.find(task => task.id === 'feat-build');
 assert.equal(build.notes[0].text, 'Keep this note — 原文');
 assert.equal(build.history[build.stage_history['human-gate'][0]].action, 'human-gate.note.add');
-build.history.unshift({ action: 'build.round.start' });
-assert.equal(direct.stageState(direct.task.value, 'rounds'), 'current');
+assert.equal(direct.normalizeStageId('rounds'), 'judge');
 build.stage = 'review';
 await direct.pollState(true);
 assert.equal(direct.task.value.stage, 'review');
@@ -1012,6 +1022,12 @@ const pipelineFixture = {
         by: 'Oleg',
         planner_executor: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
       },
+      {
+        revision: 'rev9999999999new',
+        at: '2026-12-17T09:15:00Z',
+        by: 'Oleg',
+        planner_executor: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
+      },
     ],
     phases: [],
     done_cases: [],
@@ -1047,7 +1063,9 @@ try {
     assert.equal(ui.activePlanFile.value?.id, 'plan:imported/plan.md');
     assert.equal(ui.scoutReportFiles.value.length, 1);
     assert.equal(ui.handoffFile.value?.id, 'plan:handoff.md');
-    assert.equal(ui.planRevisions.value.length, 1);
+    assert.equal(ui.planRevisions.value.length, 2);
+    assert.equal(ui.planRevisions.value[0].revision, 'rev9999999999new', 'D5: newest revision must be first (Latest)');
+    assert.equal(ui.planRevisions.value[1].revision, 'rev1234567890abc', 'D5: oldest revision must be last (Superseded)');
     assert.equal(ui.planRevisionFile('rev1234567890abc')?.id, 'plan:revisions/rev1234567890abc/plan.md');
     assert.ok(!/^runweld approve\b/.test(ui.taskApprovalCommand(pipelineFixture)));
 
@@ -1070,6 +1088,228 @@ try {
 } finally {
   ui.selectTask('');
   workProj.tasks.splice(idxPipeline, 1);
+  await ui.pollState();
+}
+
+// Phase 3 UI Redesign: 8-stage stepper, 9-role stage-aware Executors, live workers,
+// Review/Judge/Human Gate views, and scalable Screenshot Gallery + Prev/Next Lightbox
+const redesignFixture = {
+  ...workProj.tasks[0],
+  id: 'feat-redesign-vm',
+  uid: 'work/project:feat-redesign-vm',
+  stage: 'human-gate',
+  status: 'active',
+  state: 'waiting',
+  is_running: false,
+  needs_human: true,
+  goal: 'Redesign 8-stage workspace with scalable gallery',
+  roles: {
+    scout: { provider: 'agy', model: 'gemini-4-neon', effort: 'medium' },
+    planner: { provider: 'agy', model: 'gemini-4-neon', effort: 'high' },
+    prototyper: { provider: 'agy', model: 'gemini-4-neon', effort: 'medium' },
+    implementer: { provider: 'agy', model: 'gemini-4-neon', effort: 'medium' },
+    reviewer: { provider: 'agy', model: 'gemini-4-neon', effort: 'high' },
+    verifier: { provider: 'agy', model: 'gemini-4-neon', effort: 'medium' },
+    judge: { provider: 'agy', model: 'gemini-4-neon', effort: 'high' },
+    lander: { provider: 'agy', model: 'gemini-4-neon', effort: 'medium' },
+    reporter: { provider: 'agy', model: 'gemini-4-neon', effort: 'medium' },
+  },
+  checks: {
+    phase: ['scripts/check'],
+    full: ['scripts/check', 'scripts/test'],
+    required: ['scripts/check', 'scripts/test'],
+  },
+  live_workers: [
+    { attempt_id: 11, stage: 'build', subkey: 'phase-1', role: 'implementer', model: 'gemini-4-neon', effort: 'medium', terminal: 'rw-p1', msg: 'Implementing phase 1' },
+    { attempt_id: 12, stage: 'review', subkey: 'verify-c1', role: 'verifier', model: 'gemini-4-neon', effort: 'medium', terminal: 'rw-verify', msg: 'Capturing browser evidence' },
+    { attempt_id: 13, stage: 'judge', subkey: 'judge-c1', role: 'judge', model: 'gemini-4-neon', effort: 'high', terminal: 'rw-judge', msg: 'Auditing changes[]' },
+    { attempt_id: 14, stage: 'review', subkey: 'fix-c1-1', role: 'implementer', model: 'gemini-4-neon', effort: 'medium', terminal: 'rw-fix', msg: 'Fixing defect D1' },
+  ],
+  plan: {
+    ...workProj.tasks[0].plan,
+    done_cases: [
+      { n: 1, text: 'Indexed search works', manual: false },
+      { n: 2, text: 'Keyboard UX works', manual: false },
+      { n: 3, text: 'VoiceOver check — you check', manual: true },
+    ],
+  },
+  review: {
+    cycles_count: 1,
+    check_commands: ['scripts/check', 'scripts/test'],
+    cycles: [
+      {
+        id: 1,
+        head: sha,
+        checks: [
+          { cmd: 'scripts/check', head: sha, exit_code: 0 },
+          { cmd: 'scripts/test', head: sha, exit_code: 0 },
+        ],
+        findings: [
+          { id: 'F1', kind: 'defect', status: 'fixed', where: 'src/app.py', text: 'Fixed stale debounce' },
+          { id: 'F2', kind: 'observation', status: 'noted', where: 'src/db.py', text: 'Transaction is idempotent' },
+        ],
+        fixes: [
+          { n: 1, status: 'done', items: [{ id: 'F1', summary: 'Cancel timer' }], report: { commits: [sha], became: 'Cancelled timer' } },
+        ],
+        results: Array.from({ length: 8 }, (_, i) => ({
+          case: i < 3 ? 1 : 2,
+          outcome: 'passed',
+          detail: 'Shot ' + (i + 1) + ' verified',
+          capture_id: 'review:artifacts/shot-' + (i + 1) + '.png',
+        })),
+      },
+    ],
+  },
+  judge: {
+    verdicts_count: 1,
+    latest_verdict: {
+      kind: 'pass',
+      cycle: 1,
+      report: 'All checks green and changes mapped.',
+      changes: [
+        { behavior: 'Structured search tokens', plan_ref: 'P1 · Done #1' },
+        { behavior: 'Keyboard shortcut focus', plan_ref: 'P2 · Done #2' },
+      ],
+    },
+    verdicts: [
+      {
+        kind: 'pass',
+        cycle: 1,
+        report: 'All checks green and changes mapped.',
+        changes: [
+          { behavior: 'Structured search tokens', plan_ref: 'P1 · Done #1' },
+          { behavior: 'Keyboard shortcut focus', plan_ref: 'P2 · Done #2' },
+        ],
+      },
+    ],
+    land: { verified: { actual_tree_id: 'abcdef1234567890' } },
+  },
+  rounds_count: 1,
+  rounds: [{ n: 1, status: 'done', kind: 'judge', report: { commits: [sha], became: 'Closed debounce flash' } }],
+  landed_commits: [{ sha, short_sha: sha.slice(0, 8), subject: 'feat: landed clean stack' }],
+  human_gate: { page: { revision: 'hg1234567890' } },
+  notes: [{ n: 1, author: 'judge', cause: 'bug', status: 'resolved', round: 1, text: 'Resolved debounce issue' }],
+  evidence: {
+    review: Array.from({ length: 8 }, (_, i) => ({
+      id: 'review:artifacts/shot-' + (i + 1) + '.png',
+      name: 'shot-' + (i + 1) + '.png',
+      type: 'image',
+      available: true,
+    })),
+    'human-gate': [{ id: 'human-gate:guide.md', name: 'guide.md', path: 'guide.md', type: 'markdown', available: true }],
+  },
+};
+const idxRedesign = workProj.tasks.push(redesignFixture) - 1;
+try {
+  await ui.pollState();
+  ui.selectTask('work/project', 'feat-redesign-vm');
+  regression('Phase 3 [ui#stage-workspace-and-evidence] 8-stage stepper, 9-role stage-aware Executors, live workers, and scalable gallery + Prev/Next lightbox', () => {
+    assert.deepEqual(Array.from(ui.taskStages.value, s => s.id),
+      ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'human-gate', 'finish']);
+
+    // Human Gate omits Executors & shows Sign-off/Merge + Limitations + Observations
+    assert.equal(ui.viewedStage.value, 'human-gate');
+    assert.equal(ui.showRightRail.value, true);
+    assert.equal(ui.showExecutorsInRightRail.value, false);
+    assert.equal(ui.humanGateRev.value, 'hg123456');
+    assert.equal(ui.humanGateObservations.value.length, 1);
+    assert.equal(ui.humanGateLimitations.value.length, 1);
+
+    // Executors active role highlighting per stage (9 named roles, no default row)
+    const activeRolesFor = (stage) => {
+      ui.onStageClick(stage);
+      assert.equal(ui.stageExecutorRows.value.length, 9);
+      assert.equal(ui.stageExecutorRows.value.some(r => r.role === 'default'), false);
+      return Array.from(ui.stageExecutorRows.value.filter(r => r.active), r => r.role);
+    };
+    assert.deepEqual(activeRolesFor('review'), ['implementer', 'reviewer', 'verifier']);
+    assert.equal(ui.showExecutorsInRightRail.value, true);
+    assert.deepEqual(activeRolesFor('judge'), ['judge', 'lander']);
+    assert.equal(ui.showExecutorsInRightRail.value, true);
+    ui.onStageClick('clarify');
+    assert.equal(ui.showExecutorsInRightRail.value, false);
+
+    // Live workers per stage (D3: review-stage implementer fix worker must not leak into Build)
+    assert.equal(ui.buildLiveWorkers.value.length, 1);
+    assert.equal(ui.unmatchedBuildWorkers.value.length, 0);
+    assert.equal(ui.buildProgressSummary.value.runningWorkers, 1);
+    assert.equal(ui.reviewLiveWorkers.value.length, 2);
+    assert.equal(ui.judgeLiveWorkers.value.length, 1);
+
+    // D2: Build live worker attach command must include --observe
+    assert.equal(ui.herdrObserveCommand('rw-p1'), 'hc attach --observe rw-p1');
+
+    // D4: specHasChanges treats draft spec.md ending with "## Spec\nnone" as no spec changes
+    const prevSpec = redesignFixture.spec;
+    const prevSpecMd = redesignFixture.artifacts?.spec_md;
+    redesignFixture.spec = {};
+    redesignFixture.artifacts = { ...(redesignFixture.artifacts || {}), spec_md: '# Task Spec\n\n## Spec\nnone' };
+    assert.equal(ui.specHasChanges.value, false, 'D4: trailing ## Spec\\nnone must not require literal Z');
+    redesignFixture.artifacts = { ...redesignFixture.artifacts, spec_md: '# Task Spec\n\n## Spec\nAdd API endpoint' };
+    assert.equal(ui.specHasChanges.value, true);
+    redesignFixture.spec = prevSpec;
+    redesignFixture.artifacts = { ...redesignFixture.artifacts, spec_md: prevSpecMd };
+
+    // Fix 2: runStats.agentTime and formatElapsed must format rounded human-readable strings (never raw JSON objects)
+    const prevTotals = redesignFixture.totals;
+    redesignFixture.totals = { ...(prevTotals || {}), agent_seconds: 43027.300000000000291, runs_count: 5 };
+    assert.equal(typeof ui.runStats.value.agentTime, 'string', 'runStats.agentTime must be a string, not a {full,short} object');
+    assert.equal(ui.runStats.value.agentTime, '11h 57m');
+    redesignFixture.totals = { ...(prevTotals || {}), agent_seconds: 300, runs_count: 2 };
+    assert.equal(ui.runStats.value.agentTime, '5m 0s');
+    assert.equal(ui.formatElapsed(45.4).full, '45s');
+    assert.equal(ui.formatElapsed(43027.300000000000291).full, '717m 07s');
+    redesignFixture.totals = prevTotals;
+
+    // Review stage: Findings + fix commits + Checks & Done Cases + 8-shot Gallery fold & filter + Prev/Next Lightbox
+    ui.onStageClick('review');
+    assert.equal(ui.findingFixCommits(redesignFixture.review.cycles[0].findings[0]).length, 1);
+    assert.equal(ui.stageChecksSummary.value.passed, 2);
+    assert.equal(ui.stageDoneCasesSummary.value.total, 3);
+    assert.equal(ui.reviewScreenshots.value.length, 8);
+    assert.deepEqual(Array.from(ui.reviewShotCases.value), ['1', '2']);
+    assert.equal(ui.visibleReviewShots.value.length, 6, 'gallery folds at 6 tiles by default');
+    assert.equal(ui.hiddenReviewShotsCount.value, 2);
+    ui.shotsExpanded.value = true;
+    assert.equal(ui.visibleReviewShots.value.length, 8);
+    ui.setShotFilter('1');
+    assert.equal(ui.shotsExpanded.value, false);
+    assert.equal(ui.filteredReviewShots.value.length, 3);
+    // D6: switching stage resets shotFilter, and absent case IDs clamp to all shots instead of empty gallery
+    ui.setShotFilter('2');
+    assert.equal(ui.filteredReviewShots.value.length, 5);
+    ui.onStageClick('finish');
+    assert.equal(ui.shotFilter.value, 'all', 'D6: switching stages resets shotFilter');
+    ui.onStageClick('review');
+    ui.setShotFilter('999');
+    assert.equal(ui.filteredReviewShots.value.length, 8, 'D6: absent case ID clamps to all shots');
+    ui.setShotFilter('all');
+
+    // Lightbox Prev/Next + Zoom
+    ui.openReportLightbox(ui.filteredReviewShots.value[0], ui.filteredReviewShots.value);
+    assert.equal(ui.reportLightboxIndex.value, 0);
+    assert.equal(ui.lightboxCaseLabel.value, 'Case #1');
+    ui.reportLightboxNext();
+    assert.equal(ui.reportLightboxIndex.value, 1);
+    ui.reportLightboxPrev();
+    assert.equal(ui.reportLightboxIndex.value, 0);
+    ui.reportLightboxPrev();
+    assert.equal(ui.reportLightboxIndex.value, 7, 'Prev wraps around to last screenshot');
+    ui.reportLightboxZoomIn();
+    assert.ok(ui.reportLightboxZoom.value > 1);
+    ui.closeReportLightbox();
+    assert.equal(ui.reportLightbox.value, null);
+
+    // Judge stage: Observable changes & landed commits
+    ui.onStageClick('judge');
+    assert.equal(ui.judgeChanges.value.length, 2);
+    assert.equal(ui.judgeChangesStats.value.mapped, 2);
+    assert.equal(ui.stageLandedCommits.value.length, 1);
+    assert.equal(ui.stageLandedCommits.value[0].sha, sha);
+  });
+} finally {
+  ui.selectTask('');
+  workProj.tasks.splice(idxRedesign, 1);
   await ui.pollState();
 }
 
@@ -1179,6 +1419,24 @@ assert.deepEqual(failures, []);
         dash_text = dash_body.decode("utf-8")
         assert "{ id: 'clarify', label: 'Clarify' }" in dash_text
         assert "grill" not in dash_text.lower()
+        assert "herdrAttachCommand(liveWorkerForPhase(" not in dash_text, "D2: Build phase worker must use --observe"
+        assert "herdrAttachCommand(w.terminal)" not in dash_text, "D2: Unmatched build worker must use --observe"
+        assert "herdrObserveCommand(liveWorkerForPhase(" in dash_text
+        assert "herdrObserveCommand(w.terminal)" in dash_text
+        assert "formatElapsed(s.duration_seconds) :" not in dash_text, "Fix 2: scout duration must render string (.full/.short), not raw object"
+        assert "formatElapsed(agentSec) :" not in dash_text, "Fix 2: runStats.agentTime must render string, not raw object"
+        # D7 & D8: Mobile <= 760px topbar breadcrumb flex-none protection and compact status pills
+        media_760_idx = dash_text.find("@media (max-width: 760px)")
+        assert media_760_idx != -1, "missing @media (max-width: 760px) block"
+        media_760_block = dash_text[media_760_idx:dash_text.find("@media (max-width: 720px)", media_760_idx)]
+        assert ".crumbs > .crumb-btn" in media_760_block and "flex: none" in media_760_block, "D7: fixed breadcrumb controls must keep flex: none"
+        assert ".crumb-slash" in media_760_block and ".crumb-drop-btn" in media_760_block, "D7: slash and dropdown button must stay fixed on mobile"
+        assert ".status-pill-label" in media_760_block and "display: none" in media_760_block, "D8: verbose status pill labels must hide on <= 760px"
+        assert '<span class="status-pill-label">Waiting · </span>' in dash_text, "D8: Waiting pill label must be wrapped for mobile compaction"
+        assert '<span class="status-pill-label">Blocked · </span>' in dash_text, "D8: Blocked pill label must be wrapped for mobile compaction"
+        assert '<span class="status-pill-label">Running · </span>' in dash_text, "D8: Running pill label must be wrapped for mobile compaction"
+        assert '<span class="status-pill-label">Disconnected</span>' in dash_text, "D8: Disconnected pill label must be wrapped for mobile compaction"
+        assert 'class="status-pill-short"' in dash_text, "D8: Disconnected pill must provide compact mobile label"
     finally:
         proc.send_signal(signal.SIGINT)
         rc = proc.wait(timeout=5)

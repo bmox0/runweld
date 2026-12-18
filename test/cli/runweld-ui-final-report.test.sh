@@ -466,6 +466,25 @@ with tempfile.TemporaryDirectory() as td:
         assert "flex: 0 0 88%" in html_text and "margin: 0 -16px" in html_text, "Note #2(3): Mobile carousel must match v3 88% edge-bleed peeking layout"
         assert ".fr-btn {" in html_text and ".fr-btn-ghost {" in html_text, "Note #2(4): Final Report must use v3 subtle rectangular .fr-btn / .fr-btn-ghost styles"
         assert ".tag-warn {" in html_text, "Note #2(4): .tag-warn amber badge style must be defined"
+        # Phase 3 desktop 3-column Finish layout & Mobile M1 preservation
+        assert '<div class="fr-desk-cards">' in html_text, "ui#finish-layout: Desktop Finish renders inside 3-column .fr-desk-cards"
+        desk_block = html_text.split('<div class="fr-desk-cards">', 1)[1].split("<!-- MOBILE: Settled M1 Clean Reader", 1)[0]
+        assert "Checks &amp; Done Cases" in desk_block, "ui#finish-layout: Desktop Checks & Done Cases sits in center column"
+        assert "shot-gallery" in desk_block, "ui#finish-layout: Desktop Relevant Screenshots uses scalable .shot-gallery"
+        assert "commit-counts" not in desk_block and "diff-add" not in desk_block, "ui#finish-layout: Desktop Finish commit rows omit +/- line counts"
+        finish_rail = html_text.split("<!-- Finish Right Rail:", 1)[1].split("</aside>", 1)[0]
+        assert "Integration Outcome" in finish_rail and "Run Statistics" in finish_rail, "ui#finish-layout: Desktop Finish right rail has Integration Outcome and Run Statistics"
+        assert finish_rail.index("Integration Outcome") < finish_rail.index("Run Statistics"), "ui#finish-layout: Integration Outcome precedes Run Statistics"
+        assert "Checks &amp; Done Cases" not in finish_rail, "ui#finish-layout: Finish right rail stays scroll-free without Checks & Done Cases"
+        assert "Open report.md" in finish_rail, "ui#finish-layout: Finish right rail includes Retro link"
+        mobile_block = html_text.split("<!-- MOBILE: Settled M1 Clean Reader", 1)[1].split("<!-- Legacy Finish View", 1)[0]
+        m_order = [
+            "Summary", "Original Goal", "What Changed", "Relevant Screenshots",
+            "Checks &amp; Done Cases", "Key Decisions &amp; Follow-up Rounds",
+            "Remaining Limitations", "Run Statistics",
+        ]
+        m_positions = [mobile_block.index(f'<span class="fr-sec-tag">{sec}</span>') for sec in m_order]
+        assert m_positions == sorted(m_positions), f"ui#finish-layout: Mobile M1 section order must be preserved, got {m_positions}"
 
         # Run Node VM behavioral tests against dashboard.html
         node_script = r"""
@@ -656,9 +675,16 @@ vm.runInContext(mainScript, sandbox);
     { label: '1 NOT REACHED', cls: 'tag-warn' },
   ]);
 
-  // Lightbox zoom open & dismiss
+  // Desktop Finish right rail is active without Executors, and gallery/lightbox Prev/Next work
+  assert.equal(exposed.showRightRail.value, true, 'Finish uses 3-column right rail on desktop');
+  assert.equal(exposed.showExecutorsInRightRail.value, false, 'Finish omits Executors from right rail');
+  assert.equal(exposed.frGalleryShots.value.length, 1);
+  assert.equal(exposed.visibleFrShots.value.length, 1);
+
+  // Lightbox zoom open, Prev/Next, & dismiss
   exposed.openReportLightbox(repA1.sections[3].items[0]);
   assert.ok(exposed.reportLightbox.value, 'lightbox opened');
+  assert.equal(exposed.lightboxCaseLabel.value, 'Case #1');
   exposed.reportLightboxZoomIn();
   assert.ok(exposed.reportLightboxZoom.value > 1);
   exposed.closeReportLightbox();
