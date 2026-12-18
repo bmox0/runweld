@@ -1198,7 +1198,7 @@ def require_shell_check_head(cwd: Path, head: str, *, required: bool) -> None:
 class _CheckInputStamp(NamedTuple):
     files: dict[Path, tuple[int, int, int, int]]
     dirs: dict[Path, tuple[int, int, int, int]]
-    ignored_children: dict[Path, dict[str, tuple[int, int, float | None]]]
+    ignored_children: dict[Path, dict[str, tuple[int, int, int | float | None, int | None]]]
 
 
 def _check_input_stamp(cwd: Path) -> _CheckInputStamp:
@@ -1228,7 +1228,7 @@ def _check_input_stamp(cwd: Path) -> _CheckInputStamp:
 
     ignored_raw = [p for p in index_paths("--others", "--ignored", "--exclude-standard", "--directory") if p]
     ignored_dirs: set[Path] = set()
-    ignored_children: dict[Path, dict[str, tuple[int, int, float | None]]] = {}
+    ignored_children: dict[Path, dict[str, tuple[int, int, int | float | None, int | None]]] = {}
     for rel in ignored_raw:
         path = cwd / rel.rstrip("/")
         if rel.endswith("/") and path not in tracked_dirs:
@@ -1244,11 +1244,17 @@ def _check_input_stamp(cwd: Path) -> _CheckInputStamp:
                 st = cur.lstat()
             except FileNotFoundError:
                 continue
-            ignored_children.setdefault(cur.parent, {})[cur.name] = (
-                st.st_ino,
-                stat.S_IFMT(st.st_mode),
-                getattr(st, "st_birthtime", None),
-            )
+            mode_kind = stat.S_IFMT(st.st_mode)
+            if stat.S_ISDIR(st.st_mode):
+                child_sig: tuple[int, int, int | float | None, int | None] = (
+                    st.st_ino,
+                    mode_kind,
+                    getattr(st, "st_birthtime", None),
+                    None,
+                )
+            else:
+                child_sig = (st.st_ino, mode_kind, st.st_ctime_ns, st.st_mtime_ns)
+            ignored_children.setdefault(cur.parent, {})[cur.name] = child_sig
 
     # Directory timestamps also catch transient untracked inputs removed before the end.
     dirs: dict[Path, tuple[int, int, int, int]] = {}

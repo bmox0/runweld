@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
 from runweld.engine.runner import TaskOrchestrator
-from runweld.engine.supervisor import _check_input_stamp
+from runweld.engine.supervisor import _check_input_stamp, _check_inputs_unchanged
 from runweld.errors import RunweldError
 from runweld.state import db
 from runweld.state.store import sha256_text
@@ -143,9 +143,54 @@ class ShellWork(unittest.TestCase):
             self.assertEqual(self.check_runner(ref, "printf 'v1' > .coverage")()["exit"], 0)
             self.assertTrue((ref.worktree / ".coverage").is_file())
 
-            # Replacing an existing root ignored file (unlink + recreate) passes.
+            # Replacing an existing root ignored file (unlink + recreate) passes,
+            # even when Linux ext4 reuses the freed inode and omits st_birthtime.
             self.assertEqual(self.check_runner(ref, "rm .coverage && printf 'v2' > .coverage")()["exit"], 0)
             self.assertEqual((ref.worktree / ".coverage").read_text(encoding="utf-8"), "v2")
+
+            cov_path = ref.worktree / ".coverage"
+            orig_lstat = Path.lstat
+
+            class _Ext4Stat:
+                def __init__(self, st, *, ino, ctime_ns, mtime_ns):
+                    self.st_ino = ino
+                    self.st_mode = st.st_mode
+                    self.st_ctime_ns = ctime_ns
+                    self.st_mtime_ns = mtime_ns
+
+            real_dir = orig_lstat(ref.worktree)
+            real_cov = orig_lstat(cov_path)
+            fake_cov_ino = 999999
+
+            def _lstat_before(p):
+                if p == ref.worktree:
+                    return _Ext4Stat(real_dir, ino=real_dir.st_ino, ctime_ns=100, mtime_ns=100)
+                if p == cov_path:
+                    return _Ext4Stat(real_cov, ino=fake_cov_ino, ctime_ns=100, mtime_ns=100)
+                return orig_lstat(p)
+
+            def _lstat_after_recreate(p):
+                if p == ref.worktree:
+                    return _Ext4Stat(real_dir, ino=real_dir.st_ino, ctime_ns=200, mtime_ns=200)
+                if p == cov_path:
+                    return _Ext4Stat(real_cov, ino=fake_cov_ino, ctime_ns=200, mtime_ns=200)
+                return orig_lstat(p)
+
+            def _lstat_after_untouched_cov(p):
+                if p == ref.worktree:
+                    return _Ext4Stat(real_dir, ino=real_dir.st_ino, ctime_ns=200, mtime_ns=200)
+                if p == cov_path:
+                    return _Ext4Stat(real_cov, ino=fake_cov_ino, ctime_ns=100, mtime_ns=100)
+                return orig_lstat(p)
+
+            with patch.object(Path, "lstat", _lstat_before):
+                stamp_before = _check_input_stamp(ref.worktree)
+            with patch.object(Path, "lstat", _lstat_after_recreate):
+                stamp_after_recreate = _check_input_stamp(ref.worktree)
+            with patch.object(Path, "lstat", _lstat_after_untouched_cov):
+                stamp_after_untouched = _check_input_stamp(ref.worktree)
+            self.assertTrue(_check_inputs_unchanged(stamp_before, stamp_after_recreate))
+            self.assertFalse(_check_inputs_unchanged(stamp_before, stamp_after_untouched))
 
             # Two concurrent required checks where one creates sub/__pycache__/ both pass.
             head = git_run(["rev-parse", "HEAD"], cwd=ref.worktree)
