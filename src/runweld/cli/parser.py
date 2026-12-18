@@ -6,10 +6,11 @@ import argparse
 from typing import Any
 
 from runweld import __version__
-from runweld.cli.commands import base, build_review, factory, judge_finish, runtime_ops, skills
+from runweld.cli.commands import base, build_review, factory, inbox, judge_finish, runtime_ops, skills
 from runweld.cli.commands.next import cmd_next
 from runweld.cli.common import cli_handler
 from runweld.cli.help import TreeParser, cmd_help
+from runweld.core.inbox import INBOX_ALLOWED_FIELDS, INBOX_ATTACHMENT_MODES
 from runweld.core.schema import FINISH_MODES, NAMED_AGENT_ROLES, WORKSPACE_MODES
 from runweld.ui.server import cmd_ui
 from runweld.workflow.dispatch import register_stage_subparsers
@@ -488,11 +489,72 @@ Examples:
     for action, help_text in (
         ("start", "start the daemon and reconcile authorized runs across tasks"),
         ("stop", "stop coordination while live hc workers continue. Use `runweld stop [TASK_ID]` to stop a task"),
-        ("status", "show daemon status, log path and pending notifications with causes and next actions"),
+        ("status", "show daemon status, log path, Inbox outbox counts, and pending notifications with causes and next actions"),
     ):
         p_daemon_action = s_daemon.add_parser(action, help=help_text, description=help_text)
         _add_json(p_daemon_action)
         p_daemon_action.set_defaults(handler=runtime_ops.cmd_daemon)
+
+    # 9. inbox {configure|status|test|sync|disable|schema}
+    p_inb = top.add_parser(
+        "inbox",
+        help="configure and manage opt-in one-way Runweld Inbox publication",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  runweld inbox schema --json
+  printf '%s' "$INBOX_TOKEN" | runweld inbox configure -f personal --url https://inbox.example.com --recipient alex --token-stdin
+  runweld inbox test -f personal --json
+  runweld inbox status --json
+  runweld inbox sync -f personal --json
+  runweld inbox disable -p personal/my-project
+  runweld inbox disable -f personal --clear-token""",
+    )
+    s_inb = p_inb.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_inb_cfg = s_inb.add_parser("configure", help="configure portable [inbox] policy in factory.toml and optional 0600 local bearer token")
+    p_inb_cfg.add_argument("-f", "--factory", help="factory name (auto-detected from cwd or single factory)")
+    p_inb_cfg.add_argument("--url", help="Inbox base URL (https:// required outside loopback)")
+    p_inb_cfg.add_argument("--recipient", help="Inbox recipient identifier")
+    p_inb_cfg.add_argument(
+        "--fields",
+        action="append",
+        help=f"allowlisted Session fields (comma-separated or repeatable; allowed: {', '.join(INBOX_ALLOWED_FIELDS)})",
+    )
+    p_inb_cfg.add_argument("--attachments", choices=INBOX_ATTACHMENT_MODES, help="Final Report screenshot mode (inline|none)")
+    p_inb_cfg.add_argument("--enabled", action=argparse.BooleanOptionalAction, default=None, help="enable or disable factory Inbox publication")
+    tok_g = p_inb_cfg.add_mutually_exclusive_group()
+    tok_g.add_argument("--token-stdin", action="store_true", help="read bearer token from stdin and store in 0600 local/<factory>/inbox.toml")
+    tok_g.add_argument("--token-env", metavar="VAR", help="read bearer token from environment variable VAR and store in 0600 local/<factory>/inbox.toml")
+    _add_json(p_inb_cfg)
+    p_inb_cfg.set_defaults(handler=inbox.cmd_inbox_configure)
+
+    p_inb_st = s_inb.add_parser("status", help="show effective Inbox policy, opted-out projects, token presence, outbox counts, and recent errors")
+    p_inb_st.add_argument("-f", "--factory", help="filter by factory name")
+    _add_json(p_inb_st)
+    p_inb_st.set_defaults(handler=inbox.cmd_inbox_status)
+
+    p_inb_tst = s_inb.add_parser("test", help="probe GET /v1/ingest/ping without mutating tasks or creating letters")
+    p_inb_tst.add_argument("-f", "--factory", help="factory name (auto-detected from cwd or single factory)")
+    p_inb_tst.add_argument("--timeout", type=float, default=None, help="HTTP timeout in seconds (default: 8.0)")
+    _add_json(p_inb_tst)
+    p_inb_tst.set_defaults(handler=inbox.cmd_inbox_test)
+
+    p_inb_sync = s_inb.add_parser("sync", help="enqueue and synchronously flush Inbox updates for selected tasks")
+    _add_opt_id(p_inb_sync)
+    p_inb_sync.add_argument("--timeout", type=float, default=None, help="per-request HTTP timeout in seconds (default: 8.0)")
+    p_inb_sync.add_argument("--limit", type=int, default=200, help="maximum outbox items to flush (default: 200)")
+    _add_json(p_inb_sync)
+    p_inb_sync.set_defaults(handler=inbox.cmd_inbox_sync)
+
+    p_inb_dis = s_inb.add_parser("disable", help="disable Inbox publication for a factory or opt out a single project (-p)")
+    _add_project_flags(p_inb_dis)
+    p_inb_dis.add_argument("--clear-token", action="store_true", help="also delete machine-local 0600 bearer token file (factory scope only)")
+    _add_json(p_inb_dis)
+    p_inb_dis.set_defaults(handler=inbox.cmd_inbox_disable)
+
+    p_inb_sch = s_inb.add_parser("schema", help="print the offline Runweld Inbox Ingest v1 contract descriptor")
+    _add_json(p_inb_sch)
+    p_inb_sch.set_defaults(handler=inbox.cmd_inbox_schema)
 
     # 10. tools (inspect, list models, and test installed CLI agent runners: agy, codex, opencode)
     p_tools = top.add_parser("tools", help="inspect, list models, and test installed CLI agent runners (agy, codex, opencode)")

@@ -12,6 +12,7 @@ from runweld.core.models import ProjectRef, TaskRef
 from runweld.core.schema import utc_now
 from runweld.errors import RunweldError
 from runweld.state.connection import _decode_state, readonly, transaction
+from runweld.state.repos.inbox import enqueue_inbox_in_tx
 from runweld.state.repos.registry import _row_to_project
 
 _TASK_SELECT = """
@@ -100,6 +101,14 @@ def insert_task(
                     str(ev.get("detail") or ""),
                 ),
             )
+        enqueue_inbox_in_tx(
+            conn,
+            task_pk=pk,
+            kind="session",
+            factory_config_path=project.factory.config_path,
+            project_config_path=project.config_path,
+            now=now,
+        )
         row = conn.execute(_TASK_SELECT + " WHERE t.pk = ?", (pk,)).fetchone()
         return _row_to_task(row)
 
@@ -251,6 +260,7 @@ def mutate_task_state(task_pk: int, *, db_file: Path | None = None) -> Iterator[
                         str(ev.get("detail") or ""),
                     ),
                 )
+        enqueue_inbox_in_tx(conn, task_pk=task_pk, kind="session", now=now)
 
 
 def allocate_port_db(

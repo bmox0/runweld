@@ -10,6 +10,7 @@ from typing import Any
 
 from runweld.core.schema import utc_now
 from runweld.state.connection import readonly, transaction
+from runweld.state.repos.inbox import enqueue_inbox_in_tx
 
 _META_COLUMNS = """
 task_pk, status, revision, mode, generated_at, error,
@@ -148,6 +149,9 @@ def upsert_final_report_record(
                 now,
             ),
         )
+        if status == "ready":
+            enqueue_inbox_in_tx(conn, task_pk=task_pk, kind="final_report", now=now)
+            enqueue_inbox_in_tx(conn, task_pk=task_pk, kind="session", now=now)
         row = conn.execute(
             f"SELECT {_META_COLUMNS} FROM task_final_reports WHERE task_pk = ?",
             (task_pk,),

@@ -98,7 +98,18 @@ One execution daemon holds an exclusive lock per `RUNWELD_STATE_DIR` and coordin
 
 - `runweld daemon start [--json]` — start the local coordinator. At startup and periodically, it reconciles active tasks with run intent, adopts confirmed live workers and applies eligible saved results once. It skips tasks that were never requested, were explicitly stopped, need a human decision or are complete.
 - `runweld daemon stop [--json]` — stop coordination while live `hc` workers keep running. Start the daemon again to reconcile eligible work across all tasks.
-- `runweld daemon status [--json]` — inspect the local coordinator, its log path and pending notifications, even when the UI or coordinator is stopped. Each entry in `pending_notifications` includes `task_uid`, `outcome`, `cause` and `next_action`. Use `runweld task status [TASK_ID] --details` to inspect an individual task.
+- `runweld daemon status [--json]` — inspect the local coordinator, its log path, lightweight secret-free Inbox outbox counts (`inbox`), and pending notifications, even when the UI or coordinator is stopped. Each entry in `pending_notifications` includes `task_uid`, `outcome`, `cause` and `next_action`. Use `runweld task status [TASK_ID] --details` to inspect an individual task.
+
+### `inbox`
+
+Opt-in, strictly one-way HTTPS publication of sanitized canonical task Session status and ready Final Reports to an external Runweld Inbox (`[inbox]` in `factory.toml`, disabled by default; project opt-out via `[inbox].enabled = false` in `project.toml`; `0600` bearer token stored exclusively in `$RUNWELD_STATE_DIR/local/<factory>/inbox.toml`):
+
+- `runweld inbox configure [-f FACTORY] [--url URL] [--recipient NAME] [--fields LIST ...] [--attachments inline|none] [--enabled | --no-enabled] [--token-stdin | --token-env VAR] [--json]` — validate and save portable `[inbox]` policy in `factory.toml` (HTTPS required outside loopback; secrets rejected in `factory.toml`/`project.toml`) and optionally write the `0600` machine-local bearer token via stdin or an environment variable
+- `runweld inbox status [-f FACTORY] [--json]` — show effective Inbox policy, opted-out projects, token presence (never its value), outbox counts, and recent sanitized errors
+- `runweld inbox test [-f FACTORY] [--timeout SECONDS] [--json]` — probe `GET <url>/v1/ingest/ping` with `Authorization: Bearer` and `X-Runweld-Contract-Version: 1` without mutating tasks or creating letters
+- `runweld inbox sync [TASK_ID] [-p PROJECT] [-f FACTORY] [--timeout SECONDS] [--limit N] [--json]` — enqueue and synchronously flush Inbox updates for a task, project, factory, or all factories with bounded timeouts
+- `runweld inbox disable [-f FACTORY] [-p PROJECT] [--clear-token] [--json]` — disable Inbox publication for a factory (and optionally delete the local token with `--clear-token`), or opt out a single project with `-p`
+- `runweld inbox schema [--json]` — print the complete offline Runweld Inbox Ingest v1 contract descriptor (endpoints, percent-encoded `<letter_id>` rule, allowed fields, `notify_hint` values, `attachments` modes, and forbidden data rules)
 
 ### `run`
 

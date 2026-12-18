@@ -1,0 +1,1098 @@
+"""Versioned Runweld Inbox v1 ingest contract, policy validation, and payload builders (Layer 0)."""
+
+from __future__ import annotations
+
+import copy
+import datetime
+import json
+from pathlib import Path
+import re
+import tomllib
+from typing import Any
+import urllib.parse
+
+from runweld.core.final_report import (
+    FINAL_REPORT_STATUSES,
+    find_local_paths,
+    sanitize_text,
+    validate_final_report,
+)
+from runweld.core.io import sha256_text
+from runweld.core.schema import STAGES, utc_now
+from runweld.errors import RunweldError
+
+INBOX_CONTRACT_VERSION = 1
+
+INBOX_HEADER_CONTRACT_VERSION = "X-Runweld-Contract-Version"
+INBOX_HEADER_DELIVERY_ID = "X-Runweld-Delivery-Id"
+
+INBOX_ALLOWED_FIELDS = (
+    "goal",
+    "reason",
+    "progress",
+    "questions",
+    "summary",
+    "integration",
+    "stats",
+)
+INBOX_DEFAULT_FIELDS = INBOX_ALLOWED_FIELDS
+
+INBOX_ATTACHMENT_MODES = ("inline", "none")
+INBOX_DEFAULT_ATTACHMENTS = "inline"
+
+INBOX_SESSION_NOTIFY_HINTS = (
+    "none",
+    "waiting_human",
+    "blocked",
+    "completed",
+    "cancelled",
+)
+INBOX_NOTIFY_HINTS = (
+    *INBOX_SESSION_NOTIFY_HINTS,
+    "final_report_ready",
+)
+
+INBOX_TASK_STATUSES = ("active", "completed", "cancelled", "merged")
+INBOX_DISPLAY_STATES = ("running", "waiting", "blocked", "idle", "completed", "cancelled")
+
+INBOX_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+INBOX_FORBIDDEN_SECRET_KEYS = frozenset(
+    {
+        "token",
+        "bearer_token",
+        "secret",
+        "api_key",
+        "password",
+        "authorization",
+    }
+)
+
+INBOX_FACTORY_ALLOWED_KEYS = frozenset({"enabled", "url", "recipient", "fields", "attachments"})
+INBOX_PROJECT_ALLOWED_KEYS = frozenset({"enabled"})
+
+INBOX_SESSION_ENVELOPE_FIELDS = (
+    "contract_version",
+    "kind",
+    "letter_id",
+    "recipient",
+    "factory",
+    "project",
+    "task_id",
+    "folder",
+    "seq",
+    "sent_at",
+    "status",
+    "stage",
+    "display_state",
+    "updated_at",
+    "created_at",
+    "last_activity_at",
+    "final_report_status",
+    "final_report_revision",
+    "notify_hint",
+    "notify_key",
+)
+
+INBOX_FINAL_REPORT_ENVELOPE_FIELDS = (
+    "contract_version",
+    "kind",
+    "letter_id",
+    "recipient",
+    "factory",
+    "project",
+    "task_id",
+    "folder",
+    "seq",
+    "sent_at",
+    "attachments_mode",
+    "notify_hint",
+    "notify_key",
+    "final_report",
+)
+
+_FORBIDDEN_PAYLOAD_KEYS = frozenset(
+    {
+        "pid",
+        "pids",
+        "worktree",
+        "task_dir",
+        "checkout",
+        "log_path",
+        "terminal",
+        "terminals",
+        "hc_session",
+        "command",
+        "commands",
+        "token",
+        "bearer_token",
+        "secret",
+        "api_key",
+        "password",
+        "authorization",
+    }
+)
+
+_BEARER_HEADER_RE = re.compile(r"(Authorization\s*:\s*Bearer\s+)(\S+)", re.IGNORECASE)
+_BEARER_TOKEN_RE = re.compile(r"(\bBearer\s+)([A-Za-z0-9._~+/=-]{8,})", re.IGNORECASE)
+
+
+def _is_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_nonempty_str(val: Any) -> bool:
+    return isinstance(val, str) and bool(val.strip())
+
+
+def _is_single_line_str(val: Any) -> bool:
+    return isinstance(val, str) and bool(val.strip()) and "\n" not in val and "\r" not in val and "\0" not in val
+
+
+def _is_iso_utc(val: Any) -> bool:
+    if not isinstance(val, str) or not val.strip():
+        return False
+    text = val.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return dt.tzinfo is not None
+
+
+def redact_inbox_secret(text: Any, *secrets: str | None) -> str:
+    """Scrub bearer tokens and Authorization headers from text before logging or persistence."""
+    if text is None:
+        return ""
+    out = text if isinstance(text, str) else str(text)
+    if not out:
+        return ""
+    unique_secrets = sorted(
+        {s.strip() for s in secrets if isinstance(s, str) and s.strip()},
+        key=len,
+        reverse=True,
+    )
+    for sec in unique_secrets:
+        out = out.replace(sec, "[redacted]")
+        encoded = urllib.parse.quote(sec, safe="")
+        if encoded != sec:
+            out = out.replace(encoded, "[redacted]")
+    out = _BEARER_HEADER_RE.sub(r"\1[redacted]", out)
+    out = _BEARER_TOKEN_RE.sub(r"\1[redacted]", out)
+    return out
+
+
+def validate_inbox_url(url: Any) -> str:
+    """Validate and normalize an Inbox base URL.
+
+    Non-loopback URLs must use `https://` with no embedded credentials, query string, or fragment.
+    `http://` is permitted only for loopback hosts (`127.0.0.1`, `localhost`, `[::1]`).
+    """
+    if not _is_single_line_str(url):
+        raise RunweldError(
+            "bad-inbox-url",
+            f"invalid Inbox URL {url!r} (expected a non-empty single-line URL)",
+            "provide an https:// URL (or http:// for localhost/127.0.0.1/[::1])",
+        )
+    assert isinstance(url, str)
+    cleaned = url.strip()
+    if any(ch.isspace() for ch in cleaned):
+        raise RunweldError(
+            "bad-inbox-url",
+            f"invalid Inbox URL {cleaned!r} (whitespace is not allowed)",
+            "provide a valid URL without whitespace",
+        )
+    if "?" in cleaned or "#" in cleaned:
+        raise RunweldError(
+            "bad-inbox-url",
+            f"Inbox URL must not include a query string or fragment: {cleaned!r}",
+            "remove any `?query` or `#fragment` from the Inbox base URL",
+        )
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError as exc:
+        raise RunweldError(
+            "bad-inbox-url",
+            f"malformed Inbox URL {cleaned!r}: {exc}",
+            "provide a valid https:// URL",
+        ) from None
+
+    scheme = parsed.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise RunweldError(
+            "bad-inbox-url",
+            f"unsupported Inbox URL scheme {parsed.scheme!r} (expected https://)",
+            "use https:// (http:// is allowed only for loopback hosts)",
+        )
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise RunweldError(
+            "bad-inbox-url",
+            "Inbox URL must not embed credentials",
+            "remove user:password@ from the URL and store the bearer token via `--token-stdin` or `--token-env`",
+        )
+    if parsed.query or parsed.fragment:
+        raise RunweldError(
+            "bad-inbox-url",
+            f"Inbox URL must not include a query string or fragment: {cleaned!r}",
+            "remove any `?query` or `#fragment` from the Inbox base URL",
+        )
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise RunweldError(
+            "bad-inbox-url",
+            f"Inbox URL is missing a hostname: {cleaned!r}",
+            "provide a full URL like `https://inbox.example.com`",
+        )
+    try:
+        port = parsed.port
+    except ValueError:
+        raise RunweldError(
+            "bad-inbox-url",
+            f"Inbox URL has an invalid port: {cleaned!r}",
+            "use a valid TCP port (1-65535)",
+        ) from None
+    if port is not None and not (1 <= port <= 65535):
+        raise RunweldError(
+            "bad-inbox-url",
+            f"Inbox URL port out of range: {port}",
+            "use a valid TCP port (1-65535)",
+        )
+
+    is_loopback = host in INBOX_LOOPBACK_HOSTS
+    if scheme == "http" and not is_loopback:
+        raise RunweldError(
+            "bad-inbox-url",
+            f"non-loopback Inbox URL must use https:// (got {cleaned!r})",
+            "use https:// for remote hosts (`http://` is permitted only for 127.0.0.1, localhost, or [::1])",
+        )
+
+    return cleaned.rstrip("/")
+
+
+def _check_forbidden_secret_keys(mapping: dict[str, Any], *, location: str) -> None:
+    for key in mapping:
+        if isinstance(key, str) and key.strip().lower() in INBOX_FORBIDDEN_SECRET_KEYS:
+            raise RunweldError(
+                "forbidden-inbox-secret",
+                f"secret key {key!r} is forbidden in {location}",
+                "store Inbox bearer tokens only in machine-local `$RUNWELD_STATE_DIR/local/<factory>/inbox.toml` via `runweld inbox configure --token-stdin`",
+            )
+
+
+def validate_factory_inbox_policy(raw: Any) -> dict[str, Any]:
+    """Validate and normalize portable `[inbox]` policy from `factory.toml`."""
+    if raw is None or raw == {}:
+        return {
+            "enabled": False,
+            "url": None,
+            "recipient": None,
+            "fields": list(INBOX_DEFAULT_FIELDS),
+            "attachments": INBOX_DEFAULT_ATTACHMENTS,
+        }
+    if not isinstance(raw, dict):
+        raise RunweldError(
+            "bad-inbox-config",
+            "[inbox] must be a TOML table",
+            "configure `[inbox]` with `enabled`, `url`, `recipient`, `fields`, and `attachments`",
+        )
+
+    _check_forbidden_secret_keys(raw, location="factory.toml [inbox]")
+
+    unknown = sorted(set(raw.keys()) - INBOX_FACTORY_ALLOWED_KEYS)
+    if unknown:
+        raise RunweldError(
+            "bad-inbox-config",
+            f"unknown [inbox] key(s) in factory.toml: {', '.join(unknown)}",
+            f"allowed [inbox] keys: {', '.join(sorted(INBOX_FACTORY_ALLOWED_KEYS))}",
+        )
+
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise RunweldError(
+            "bad-inbox-config",
+            f"invalid [inbox].enabled {enabled!r} (expected boolean)",
+            "set `[inbox].enabled` to `true` or `false`",
+        )
+
+    raw_url = raw.get("url")
+    if raw_url is None or raw_url == "":
+        url: str | None = None
+    else:
+        url = validate_inbox_url(raw_url)
+
+    raw_recipient = raw.get("recipient")
+    if raw_recipient is None or raw_recipient == "":
+        recipient: str | None = None
+    elif _is_single_line_str(raw_recipient):
+        recipient = raw_recipient.strip()
+        if len(recipient) > 128:
+            raise RunweldError(
+                "bad-inbox-config",
+                "[inbox].recipient exceeds 128 characters",
+                "use a short recipient identifier",
+            )
+    else:
+        raise RunweldError(
+            "bad-inbox-config",
+            f"invalid [inbox].recipient {raw_recipient!r} (expected non-empty single-line string)",
+            "set `[inbox].recipient` to a non-empty single-line identifier",
+        )
+
+    if enabled:
+        if url is None:
+            raise RunweldError(
+                "bad-inbox-config",
+                "[inbox].url is required when [inbox].enabled = true",
+                "set `[inbox].url` to an https:// endpoint (or loopback http:// for local testing)",
+            )
+        if recipient is None:
+            raise RunweldError(
+                "bad-inbox-config",
+                "[inbox].recipient is required when [inbox].enabled = true",
+                "set `[inbox].recipient` to the target Inbox recipient identifier",
+            )
+
+    raw_fields = raw.get("fields")
+    if raw_fields is None:
+        fields = list(INBOX_DEFAULT_FIELDS)
+    else:
+        if not isinstance(raw_fields, list):
+            raise RunweldError(
+                "bad-inbox-config",
+                "[inbox].fields must be a list of allowed field names",
+                f"allowed fields: {', '.join(INBOX_ALLOWED_FIELDS)}",
+            )
+        fields = []
+        for item in raw_fields:
+            if not isinstance(item, str) or item not in INBOX_ALLOWED_FIELDS:
+                raise RunweldError(
+                    "bad-inbox-config",
+                    f"invalid [inbox].fields entry {item!r} (allowed: {', '.join(INBOX_ALLOWED_FIELDS)})",
+                    f"choose from: {', '.join(INBOX_ALLOWED_FIELDS)}",
+                )
+            if item not in fields:
+                fields.append(item)
+
+    raw_attachments = raw.get("attachments")
+    if raw_attachments is None:
+        attachments = INBOX_DEFAULT_ATTACHMENTS
+    elif isinstance(raw_attachments, str) and raw_attachments in INBOX_ATTACHMENT_MODES:
+        attachments = raw_attachments
+    else:
+        raise RunweldError(
+            "bad-inbox-config",
+            f"invalid [inbox].attachments {raw_attachments!r} (expected {' | '.join(INBOX_ATTACHMENT_MODES)})",
+            "set `[inbox].attachments` to `\"inline\"` or `\"none\"`",
+        )
+
+    return {
+        "enabled": enabled,
+        "url": url,
+        "recipient": recipient,
+        "fields": fields,
+        "attachments": attachments,
+    }
+
+
+def validate_project_inbox_override(raw: Any) -> dict[str, Any]:
+    """Validate optional `[inbox]` override in `projects/<slug>/project.toml`."""
+    if raw is None or raw == {}:
+        return {}
+    if not isinstance(raw, dict):
+        raise RunweldError(
+            "bad-inbox-config",
+            "project [inbox] must be a TOML table",
+            "set `[inbox]` with `enabled = false` in project.toml to opt out",
+        )
+
+    _check_forbidden_secret_keys(raw, location="project.toml [inbox]")
+
+    unknown = sorted(set(raw.keys()) - INBOX_PROJECT_ALLOWED_KEYS)
+    if unknown:
+        raise RunweldError(
+            "bad-inbox-config",
+            f"unsupported project [inbox] key(s): {', '.join(unknown)}",
+            "projects only support `[inbox].enabled = false` to opt out of factory Inbox publication",
+        )
+
+    enabled = raw.get("enabled")
+    if not isinstance(enabled, bool):
+        raise RunweldError(
+            "bad-inbox-config",
+            f"invalid project [inbox].enabled {enabled!r} (expected boolean)",
+            "set `[inbox].enabled = false` to opt out",
+        )
+    return {"enabled": enabled}
+
+
+def is_inbox_enabled_for_paths(
+    factory_config_path: Path,
+    project_config_path: Path | None = None,
+) -> bool:
+    """Pure Layer-0 check whether Inbox publication is effectively enabled for given config paths.
+
+    Designed for atomic Layer-1 state enqueue hooks: never raises on missing or malformed files.
+    """
+    try:
+        if factory_config_path.is_symlink() or not factory_config_path.is_file():
+            return False
+        fdata = tomllib.loads(factory_config_path.read_text(encoding="utf-8"))
+        if not isinstance(fdata, dict):
+            return False
+        _check_forbidden_secret_keys(fdata, location="factory.toml")
+        fpolicy = validate_factory_inbox_policy(fdata.get("inbox"))
+        if not fpolicy["enabled"]:
+            return False
+    except (OSError, tomllib.TOMLDecodeError, RunweldError):
+        return False
+
+    if project_config_path is not None and (project_config_path.exists() or project_config_path.is_symlink()):
+        try:
+            if project_config_path.is_symlink() or not project_config_path.is_file():
+                return False
+            pdata = tomllib.loads(project_config_path.read_text(encoding="utf-8"))
+            if not isinstance(pdata, dict):
+                return False
+            _check_forbidden_secret_keys(pdata, location="project.toml")
+            poverride = validate_project_inbox_override(pdata.get("inbox"))
+            if poverride.get("enabled") is False:
+                return False
+        except (OSError, tomllib.TOMLDecodeError, RunweldError):
+            return False
+
+    return True
+
+
+def build_letter_id(factory: str, project_slug: str, folder: str) -> str:
+    """Build the canonical dated `letter_id`: `<factory>/<project>:<YYYY-MM-DD>-<task_id>`."""
+    f = str(factory).strip()
+    p = str(project_slug).strip()
+    fld = str(folder).strip()
+    if not f or "/" in f or ":" in f:
+        raise RunweldError("bad-letter-id", f"invalid factory name {factory!r} for letter_id")
+    if not p or "/" in p or ":" in p:
+        raise RunweldError("bad-letter-id", f"invalid project slug {project_slug!r} for letter_id")
+    if not fld or "/" in fld or ":" in fld:
+        raise RunweldError("bad-letter-id", f"invalid task folder {folder!r} for letter_id")
+    return f"{f}/{p}:{fld}"
+
+
+def encode_letter_id_segment(letter_id: str) -> str:
+    """RFC 3986 percent-encode `letter_id` as a single path segment (`/` -> `%2F`, `:` -> `%3A`)."""
+    if not _is_nonempty_str(letter_id):
+        raise RunweldError("bad-letter-id", "letter_id must be a non-empty string")
+    return urllib.parse.quote(letter_id, safe="")
+
+
+def compute_session_notify(
+    *,
+    letter_id: str,
+    display_state: str,
+    stage: str,
+    status: str = "active",
+    checkpoint: str | None = None,
+    outcome: str | None = None,
+    reason: str | None = None,
+    questions: list[str] | None = None,
+) -> tuple[str, str]:
+    """Compute deterministic `(notify_hint, notify_key)` for a Session update."""
+    if display_state == "waiting":
+        norm_questions = [str(q).strip() for q in (questions or []) if str(q).strip()]
+        basis: dict[str, Any] = {
+            "stage": stage,
+            "checkpoint": str(checkpoint or ""),
+            "questions": norm_questions,
+        }
+        if not norm_questions and reason:
+            basis["reason"] = str(reason).strip()
+        fp = sha256_text(json.dumps(basis, sort_keys=True, ensure_ascii=False))[:12]
+        return ("waiting_human", f"session:{letter_id}:waiting_human:{stage}:{checkpoint or 'ask'}:{fp}")
+
+    if display_state == "blocked":
+        basis = {
+            "stage": stage,
+            "outcome": str(outcome or ""),
+            "reason": str(reason or "").strip(),
+        }
+        fp = sha256_text(json.dumps(basis, sort_keys=True, ensure_ascii=False))[:12]
+        return ("blocked", f"session:{letter_id}:blocked:{stage}:{outcome or 'blocked'}:{fp}")
+
+    if display_state == "completed" or status in ("completed", "merged"):
+        eff_outcome = str(outcome or status or "completed").strip()
+        return ("completed", f"session:{letter_id}:completed:{eff_outcome}")
+
+    if display_state == "cancelled" or status == "cancelled":
+        return ("cancelled", f"session:{letter_id}:cancelled")
+
+    return ("none", f"session:{letter_id}:none:{stage}:{display_state}")
+
+
+def compute_final_report_notify(
+    *,
+    letter_id: str,
+    generated_at: str,
+) -> tuple[str, str]:
+    """Compute deterministic `(notify_hint, notify_key)` for a ready Final Report.
+
+    Keyed to `generated_at` so cleanup-only refreshes that preserve `generated_at`
+    reuse the same `notify_key` without firing duplicate notifications.
+    """
+    gen = str(generated_at or "").strip()
+    if not gen or not _is_iso_utc(gen):
+        raise RunweldError(
+            "invalid-inbox-payload",
+            f"generated_at must be a valid ISO-8601 UTC timestamp (got {generated_at!r})",
+        )
+    return ("final_report_ready", f"final_report:{letter_id}:{gen}")
+
+
+def _sanitize_value(
+    value: Any,
+    *,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
+) -> Any:
+    if isinstance(value, str):
+        cleaned = sanitize_text(value, forbidden_roots=forbidden_roots)
+        return redact_inbox_secret(cleaned, *(secrets or ()))
+    if isinstance(value, list):
+        return [_sanitize_value(item, forbidden_roots=forbidden_roots, secrets=secrets) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(k): _sanitize_value(v, forbidden_roots=forbidden_roots, secrets=secrets)
+            for k, v in value.items()
+        }
+    return value
+
+
+def _check_payload_safety_recursive(
+    value: Any,
+    *,
+    path: str,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
+    skip_keys: frozenset[str] = frozenset(),
+    check_forbidden_keys: bool = True,
+) -> list[str]:
+    errors: list[str] = []
+    if isinstance(value, str):
+        hits = find_local_paths(value, forbidden_roots=forbidden_roots)
+        if hits:
+            errors.append(f"{path}: contains forbidden local path ({hits[0]!r})")
+        for sec in secrets or ():
+            if isinstance(sec, str) and sec.strip() and sec.strip() in value:
+                errors.append(f"{path}: contains forbidden secret value")
+                break
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            kstr = str(k)
+            child_path = f"{path}.{kstr}" if path else kstr
+            if check_forbidden_keys and kstr.lower() in _FORBIDDEN_PAYLOAD_KEYS:
+                errors.append(f"{child_path}: forbidden payload key {kstr!r}")
+            khits = find_local_paths(kstr, forbidden_roots=forbidden_roots)
+            if khits:
+                errors.append(f"{child_path}: key contains forbidden local path ({khits[0]!r})")
+            if kstr in skip_keys:
+                continue
+            errors.extend(
+                _check_payload_safety_recursive(
+                    v,
+                    path=child_path,
+                    forbidden_roots=forbidden_roots,
+                    secrets=secrets,
+                    skip_keys=skip_keys,
+                    check_forbidden_keys=check_forbidden_keys,
+                )
+            )
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            errors.extend(
+                _check_payload_safety_recursive(
+                    item,
+                    path=f"{path}[{idx}]",
+                    forbidden_roots=forbidden_roots,
+                    secrets=secrets,
+                    skip_keys=skip_keys,
+                    check_forbidden_keys=check_forbidden_keys,
+                )
+            )
+    return errors
+
+
+def validate_session_payload(
+    payload: Any,
+    *,
+    allowed_fields: list[str] | tuple[str, ...] | None = None,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    """Strictly validate a Session v1 ingest payload and return all violations."""
+    if not isinstance(payload, dict):
+        return ["payload: must be a JSON object"]
+
+    errors: list[str] = []
+    env_set = set(INBOX_SESSION_ENVELOPE_FIELDS)
+    opt_allowed = set(INBOX_ALLOWED_FIELDS if allowed_fields is None else allowed_fields)
+    unknown_opt = opt_allowed - set(INBOX_ALLOWED_FIELDS)
+    if unknown_opt:
+        errors.append(f"allowed_fields: unknown field(s) {sorted(unknown_opt)}")
+
+    for req in INBOX_SESSION_ENVELOPE_FIELDS:
+        if req not in payload:
+            errors.append(f"payload: missing required envelope field {req!r}")
+    for extra in sorted(set(payload.keys()) - env_set - opt_allowed):
+        errors.append(f"payload: unexpected or disallowed field {extra!r}")
+
+    if errors:
+        return errors
+
+    if not _is_int(payload["contract_version"]) or payload["contract_version"] != INBOX_CONTRACT_VERSION:
+        errors.append(
+            f"contract_version: expected integer {INBOX_CONTRACT_VERSION}, got {payload['contract_version']!r}"
+        )
+    if payload["kind"] != "session":
+        errors.append(f"kind: expected 'session', got {payload['kind']!r}")
+
+    for field in ("letter_id", "recipient", "factory", "project", "task_id", "folder", "notify_key"):
+        if not _is_nonempty_str(payload[field]):
+            errors.append(f"{field}: must be a non-empty string")
+
+    if _is_nonempty_str(payload["project"]) and _is_nonempty_str(payload["factory"]):
+        if "/" not in payload["project"] or not payload["project"].startswith(f"{payload['factory']}/"):
+            errors.append("project: must have format `<factory>/<slug>` matching `factory`")
+    if _is_nonempty_str(payload["project"]) and _is_nonempty_str(payload["folder"]):
+        expected_lid = f"{payload['project']}:{payload['folder']}"
+        if payload["letter_id"] != expected_lid:
+            errors.append(f"letter_id: expected {expected_lid!r}, got {payload['letter_id']!r}")
+
+    if not _is_int(payload["seq"]) or payload["seq"] < 1:
+        errors.append(f"seq: must be an integer >= 1, got {payload['seq']!r}")
+
+    for ts_field in ("sent_at", "updated_at", "created_at"):
+        if not _is_iso_utc(payload[ts_field]):
+            errors.append(f"{ts_field}: must be an ISO-8601 UTC timestamp")
+    if payload["last_activity_at"] is not None and not _is_iso_utc(payload["last_activity_at"]):
+        errors.append("last_activity_at: must be an ISO-8601 UTC timestamp or null")
+
+    if payload["status"] not in INBOX_TASK_STATUSES:
+        errors.append(f"status: must be one of {INBOX_TASK_STATUSES}, got {payload['status']!r}")
+    if payload["stage"] not in STAGES:
+        errors.append(f"stage: must be one of {STAGES}, got {payload['stage']!r}")
+    if payload["display_state"] not in INBOX_DISPLAY_STATES:
+        errors.append(
+            f"display_state: must be one of {INBOX_DISPLAY_STATES}, got {payload['display_state']!r}"
+        )
+
+    fr_status = payload["final_report_status"]
+    if fr_status is not None and fr_status not in FINAL_REPORT_STATUSES:
+        errors.append(f"final_report_status: must be one of {FINAL_REPORT_STATUSES} or null, got {fr_status!r}")
+    fr_rev = payload["final_report_revision"]
+    if fr_rev is not None and (not _is_int(fr_rev) or fr_rev < 1):
+        errors.append(f"final_report_revision: must be an integer >= 1 or null, got {fr_rev!r}")
+
+    if payload["notify_hint"] not in INBOX_SESSION_NOTIFY_HINTS:
+        errors.append(
+            f"notify_hint: must be one of {INBOX_SESSION_NOTIFY_HINTS}, got {payload['notify_hint']!r}"
+        )
+
+    # Validate optional allowlisted fields if present
+    for str_opt in ("goal", "reason", "summary"):
+        if str_opt in payload and payload[str_opt] is not None and not isinstance(payload[str_opt], str):
+            errors.append(f"{str_opt}: must be a string or null")
+    for dict_opt in ("progress", "integration", "stats"):
+        if dict_opt in payload and payload[dict_opt] is not None and not isinstance(payload[dict_opt], dict):
+            errors.append(f"{dict_opt}: must be an object or null")
+    if "questions" in payload:
+        qs = payload["questions"]
+        if not isinstance(qs, list) or not all(_is_nonempty_str(q) for q in qs):
+            errors.append("questions: must be a list of non-empty strings")
+
+    errors.extend(
+        _check_payload_safety_recursive(
+            payload,
+            path="",
+            forbidden_roots=forbidden_roots,
+            secrets=secrets,
+            check_forbidden_keys=True,
+        )
+    )
+    return errors
+
+
+def build_session_payload(
+    *,
+    factory: str,
+    project: str,
+    task_id: str,
+    folder: str,
+    recipient: str,
+    seq: int,
+    status: str,
+    stage: str,
+    display_state: str,
+    created_at: str,
+    updated_at: str | None = None,
+    last_activity_at: str | None = None,
+    final_report_status: str | None = None,
+    final_report_revision: int | None = None,
+    sent_at: str | None = None,
+    letter_id: str | None = None,
+    checkpoint: str | None = None,
+    outcome: str | None = None,
+    notify_hint: str | None = None,
+    notify_key: str | None = None,
+    selected_fields: list[str] | tuple[str, ...] | None = None,
+    goal: str | None = None,
+    reason: str | None = None,
+    progress: dict[str, Any] | None = None,
+    questions: list[str] | None = None,
+    summary: str | None = None,
+    integration: dict[str, Any] | None = None,
+    stats: dict[str, Any] | None = None,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Assemble, sanitize, and strictly validate a Session v1 ingest payload."""
+    now = sent_at or utc_now()
+    eff_updated = updated_at or now
+    if letter_id is None:
+        if "/" in project:
+            proj_slug = project.split("/", 1)[1]
+        else:
+            proj_slug = project
+        lid = build_letter_id(factory, proj_slug, folder)
+    else:
+        lid = letter_id
+
+    fields = list(INBOX_DEFAULT_FIELDS if selected_fields is None else selected_fields)
+    sanitized_goal = _sanitize_value(goal, forbidden_roots=forbidden_roots, secrets=secrets) if goal is not None else None
+    sanitized_reason = _sanitize_value(reason, forbidden_roots=forbidden_roots, secrets=secrets) if reason is not None else None
+    sanitized_questions = [
+        cleaned
+        for q in (questions or [])
+        if (cleaned := _sanitize_value(str(q), forbidden_roots=forbidden_roots, secrets=secrets).strip())
+    ]
+
+    if notify_hint is None or notify_key is None:
+        comp_hint, comp_key = compute_session_notify(
+            letter_id=lid,
+            display_state=display_state,
+            stage=stage,
+            status=status,
+            checkpoint=checkpoint,
+            outcome=outcome,
+            reason=sanitized_reason,
+            questions=sanitized_questions,
+        )
+        eff_hint = notify_hint or comp_hint
+        eff_key = notify_key or comp_key
+    else:
+        eff_hint = notify_hint
+        eff_key = notify_key
+
+    payload: dict[str, Any] = {
+        "contract_version": INBOX_CONTRACT_VERSION,
+        "kind": "session",
+        "letter_id": lid,
+        "recipient": recipient,
+        "factory": factory,
+        "project": project,
+        "task_id": task_id,
+        "folder": folder,
+        "seq": seq,
+        "sent_at": now,
+        "status": status,
+        "stage": stage,
+        "display_state": display_state,
+        "updated_at": eff_updated,
+        "created_at": created_at,
+        "last_activity_at": last_activity_at,
+        "final_report_status": final_report_status,
+        "final_report_revision": final_report_revision,
+        "notify_hint": eff_hint,
+        "notify_key": eff_key,
+    }
+
+    optional_values: dict[str, Any] = {
+        "goal": sanitized_goal,
+        "reason": sanitized_reason,
+        "progress": _sanitize_value(copy.deepcopy(progress), forbidden_roots=forbidden_roots, secrets=secrets)
+        if progress is not None
+        else None,
+        "questions": sanitized_questions,
+        "summary": _sanitize_value(summary, forbidden_roots=forbidden_roots, secrets=secrets)
+        if summary is not None
+        else None,
+        "integration": _sanitize_value(copy.deepcopy(integration), forbidden_roots=forbidden_roots, secrets=secrets)
+        if integration is not None
+        else None,
+        "stats": _sanitize_value(copy.deepcopy(stats), forbidden_roots=forbidden_roots, secrets=secrets)
+        if stats is not None
+        else None,
+    }
+
+    for field in fields:
+        if field in optional_values:
+            payload[field] = optional_values[field]
+
+    errors = validate_session_payload(
+        payload,
+        allowed_fields=fields,
+        forbidden_roots=forbidden_roots,
+        secrets=secrets,
+    )
+    if errors:
+        raise RunweldError("invalid-inbox-payload", "; ".join(errors))
+    return payload
+
+
+def _strip_report_attachments(report: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a ready final-report.json with screenshot bytes stripped to valid `unavailable` entries."""
+    out = copy.deepcopy(report)
+    sections = out.get("sections")
+    if isinstance(sections, list):
+        for sec in sections:
+            if isinstance(sec, dict) and sec.get("id") == "screenshots" and isinstance(sec.get("items"), list):
+                for item in sec["items"]:
+                    if isinstance(item, dict) and item.get("status") == "available":
+                        item["status"] = "unavailable"
+                        item["unavailable_reason"] = "Omitted by Inbox policy (attachments = none)"
+                        item["mime_type"] = None
+                        item["size_bytes"] = None
+                        item["sha256"] = None
+                        item["data_base64"] = None
+    return out
+
+
+def validate_final_report_envelope(
+    envelope: Any,
+    *,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    """Strictly validate a Final Report v1 ingest envelope and its embedded final-report.json."""
+    if not isinstance(envelope, dict):
+        return ["envelope: must be a JSON object"]
+
+    errors: list[str] = []
+    allowed = set(INBOX_FINAL_REPORT_ENVELOPE_FIELDS)
+    for req in INBOX_FINAL_REPORT_ENVELOPE_FIELDS:
+        if req not in envelope:
+            errors.append(f"envelope: missing required field {req!r}")
+    for extra in sorted(set(envelope.keys()) - allowed):
+        errors.append(f"envelope: unexpected field {extra!r}")
+    if errors:
+        return errors
+
+    if not _is_int(envelope["contract_version"]) or envelope["contract_version"] != INBOX_CONTRACT_VERSION:
+        errors.append(
+            f"contract_version: expected integer {INBOX_CONTRACT_VERSION}, got {envelope['contract_version']!r}"
+        )
+    if envelope["kind"] != "final_report":
+        errors.append(f"kind: expected 'final_report', got {envelope['kind']!r}")
+
+    for field in ("letter_id", "recipient", "factory", "project", "task_id", "folder", "notify_key"):
+        if not _is_nonempty_str(envelope[field]):
+            errors.append(f"{field}: must be a non-empty string")
+
+    if _is_nonempty_str(envelope["project"]) and _is_nonempty_str(envelope["factory"]):
+        if "/" not in envelope["project"] or not envelope["project"].startswith(f"{envelope['factory']}/"):
+            errors.append("project: must have format `<factory>/<slug>` matching `factory`")
+    if _is_nonempty_str(envelope["project"]) and _is_nonempty_str(envelope["folder"]):
+        expected_lid = f"{envelope['project']}:{envelope['folder']}"
+        if envelope["letter_id"] != expected_lid:
+            errors.append(f"letter_id: expected {expected_lid!r}, got {envelope['letter_id']!r}")
+
+    if not _is_int(envelope["seq"]) or envelope["seq"] < 1:
+        errors.append(f"seq: must be an integer >= 1, got {envelope['seq']!r}")
+    if not _is_iso_utc(envelope["sent_at"]):
+        errors.append("sent_at: must be an ISO-8601 UTC timestamp")
+    if envelope["attachments_mode"] not in INBOX_ATTACHMENT_MODES:
+        errors.append(
+            f"attachments_mode: must be one of {INBOX_ATTACHMENT_MODES}, got {envelope['attachments_mode']!r}"
+        )
+    if envelope["notify_hint"] != "final_report_ready":
+        errors.append(f"notify_hint: expected 'final_report_ready', got {envelope['notify_hint']!r}")
+
+    report = envelope["final_report"]
+    if not isinstance(report, dict):
+        errors.append("final_report: must be an object")
+    else:
+        if report.get("status") != "ready":
+            errors.append(f"final_report.status: must be 'ready' for Inbox publication, got {report.get('status')!r}")
+        report_errors = validate_final_report(
+            report,
+            expected_task_id=envelope["task_id"] if _is_nonempty_str(envelope["task_id"]) else None,
+            expected_project=envelope["project"] if _is_nonempty_str(envelope["project"]) else None,
+            forbidden_roots=forbidden_roots,
+        )
+        errors.extend(f"final_report.{err}" for err in report_errors)
+
+        if envelope["attachments_mode"] == "none" and isinstance(report.get("sections"), list):
+            for sec in report["sections"]:
+                if isinstance(sec, dict) and sec.get("id") == "screenshots" and isinstance(sec.get("items"), list):
+                    for idx, item in enumerate(sec["items"]):
+                        if isinstance(item, dict) and (
+                            item.get("status") == "available" or item.get("data_base64") is not None
+                        ):
+                            errors.append(
+                                f"final_report.sections.screenshots[{idx}]: inline image bytes must be stripped when attachments_mode is 'none'"
+                            )
+
+    # Check envelope metadata & secret leaks across the whole payload (skip base64 bytes).
+    env_meta = {k: v for k, v in envelope.items() if k != "final_report"}
+    errors.extend(
+        _check_payload_safety_recursive(
+            env_meta,
+            path="",
+            forbidden_roots=forbidden_roots,
+            secrets=secrets,
+            check_forbidden_keys=True,
+        )
+    )
+    if secrets:
+        errors.extend(
+            _check_payload_safety_recursive(
+                report,
+                path="final_report",
+                forbidden_roots=forbidden_roots,
+                secrets=secrets,
+                skip_keys=frozenset({"data_base64"}),
+                check_forbidden_keys=False,
+            )
+        )
+    return errors
+
+
+def build_final_report_envelope(
+    *,
+    factory: str,
+    project: str,
+    task_id: str,
+    folder: str,
+    recipient: str,
+    seq: int,
+    final_report: dict[str, Any],
+    attachments: str = INBOX_DEFAULT_ATTACHMENTS,
+    sent_at: str | None = None,
+    letter_id: str | None = None,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Wrap a validated `ready` Final Report v1 document into an Inbox v1 envelope."""
+    if attachments not in INBOX_ATTACHMENT_MODES:
+        raise RunweldError(
+            "invalid-inbox-payload",
+            f"unsupported attachments mode {attachments!r} (expected {' | '.join(INBOX_ATTACHMENT_MODES)})",
+        )
+    if not isinstance(final_report, dict) or final_report.get("status") != "ready":
+        raise RunweldError(
+            "invalid-inbox-payload",
+            f"Final Report must have status 'ready' before Inbox publication (got {final_report.get('status') if isinstance(final_report, dict) else type(final_report).__name__!r})",
+        )
+
+    if letter_id is None:
+        proj_slug = project.split("/", 1)[1] if "/" in project else project
+        lid = build_letter_id(factory, proj_slug, folder)
+    else:
+        lid = letter_id
+
+    report_copy = _strip_report_attachments(final_report) if attachments == "none" else copy.deepcopy(final_report)
+    notify_hint, notify_key = compute_final_report_notify(
+        letter_id=lid,
+        generated_at=str(report_copy.get("generated_at") or ""),
+    )
+
+    envelope: dict[str, Any] = {
+        "contract_version": INBOX_CONTRACT_VERSION,
+        "kind": "final_report",
+        "letter_id": lid,
+        "recipient": recipient,
+        "factory": factory,
+        "project": project,
+        "task_id": task_id,
+        "folder": folder,
+        "seq": seq,
+        "sent_at": sent_at or utc_now(),
+        "attachments_mode": attachments,
+        "notify_hint": notify_hint,
+        "notify_key": notify_key,
+        "final_report": report_copy,
+    }
+
+    errors = validate_final_report_envelope(
+        envelope,
+        forbidden_roots=forbidden_roots,
+        secrets=secrets,
+    )
+    if errors:
+        raise RunweldError("invalid-inbox-payload", "; ".join(errors))
+    return envelope
+
+
+def inbox_contract_schema() -> dict[str, Any]:
+    """Return the complete machine-readable offline contract descriptor for Runweld Inbox Ingest v1."""
+    return {
+        "contract_version": INBOX_CONTRACT_VERSION,
+        "direction": "one-way-push",
+        "transport": {
+            "non_loopback_scheme": "https",
+            "loopback_http_hosts": sorted(INBOX_LOOPBACK_HOSTS),
+            "forbids_url_credentials": True,
+            "forbids_url_query_and_fragment": True,
+            "redirects": "disabled",
+            "auth": {
+                "header": "Authorization",
+                "scheme": "Bearer",
+            },
+            "headers": {
+                INBOX_HEADER_CONTRACT_VERSION: str(INBOX_CONTRACT_VERSION),
+                INBOX_HEADER_DELIVERY_ID: "<per-delivery-trace-id>",
+            },
+        },
+        "letter_id": {
+            "format": "<factory>/<project>:<YYYY-MM-DD>-<task_id>",
+            "percent_encoding": "RFC 3986 single path segment (`urllib.parse.quote(letter_id, safe='')` so `/` -> `%2F` and `:` -> `%3A`)",
+        },
+        "endpoints": {
+            "session": {
+                "method": "PUT",
+                "path": "/v1/ingest/tasks/<encoded_letter_id>/session",
+                "idempotent": True,
+            },
+            "final_report": {
+                "method": "PUT",
+                "path": "/v1/ingest/tasks/<encoded_letter_id>/final-report",
+                "idempotent": True,
+            },
+            "ping": {
+                "method": "GET",
+                "path": "/v1/ingest/ping",
+                "read_only": True,
+                "authenticated": True,
+            },
+        },
+        "session_envelope_fields": list(INBOX_SESSION_ENVELOPE_FIELDS),
+        "allowed_fields": list(INBOX_ALLOWED_FIELDS),
+        "default_fields": list(INBOX_DEFAULT_FIELDS),
+        "final_report_envelope_fields": list(INBOX_FINAL_REPORT_ENVELOPE_FIELDS),
+        "attachments_modes": list(INBOX_ATTACHMENT_MODES),
+        "default_attachments": INBOX_DEFAULT_ATTACHMENTS,
+        "notify_hints": list(INBOX_NOTIFY_HINTS),
+        "secret_isolation": {
+            "local_token_path": "$RUNWELD_STATE_DIR/local/<factory>/inbox.toml",
+            "local_token_mode": "0600",
+            "forbidden_config_keys": sorted(INBOX_FORBIDDEN_SECRET_KEYS),
+        },
+        "forbidden_data": {
+            "forbids_raw_api_state": True,
+            "forbids_local_paths": True,
+            "forbids_shell_commands": True,
+            "forbids_logs": True,
+            "forbids_process_ids": True,
+            "forbids_hc_terminals": True,
+            "forbids_secrets": True,
+        },
+    }

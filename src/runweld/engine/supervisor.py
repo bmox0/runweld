@@ -239,7 +239,23 @@ def report_dispatch_permit() -> Iterator[None]:
 
 def daemon_status() -> dict[str, Any]:
     pid = _live_pid(_read(_daemon_record()))
-    return {"running": pid is not None, "pid": pid, "log_path": str(state_dir() / "run-daemon.log")}
+    inbox_summary: dict[str, int] = {
+        "total": 0,
+        "pending": 0,
+        "due": 0,
+        "delivered": 0,
+        "paused": 0,
+        "failed": 0,
+    }
+    if db.db_path().is_file():
+        with suppress(OSError, RunweldError, ValueError):
+            inbox_summary = db.summarize_inbox_outbox()
+    return {
+        "running": pid is not None,
+        "pid": pid,
+        "log_path": str(state_dir() / "run-daemon.log"),
+        "inbox": inbox_summary,
+    }
 
 
 def pending_notifications() -> list[dict[str, Any]]:
@@ -573,6 +589,61 @@ def wake_final_report_daemon(
             _receive(sock)
         return True
     except (OSError, ValueError, KeyError):
+        return False
+
+
+_INBOX_WAKE_EVENT = threading.Event()
+
+
+def wake_inbox_daemon() -> bool:
+    """Non-blockingly wake (or detached-start) the execution daemon to drain due Inbox outbox rows.
+
+    Never raises and never blocks local CLI commands or autonomous execution.
+    """
+    if os.environ.get("RUNWELD_DISABLE_INBOX_WAKE") == "1":
+        return False
+    try:
+        control = _read(_daemon_record())
+        live_pid = _live_pid(control)
+        if live_pid == os.getpid():
+            _INBOX_WAKE_EVENT.set()
+            return True
+        port = control.get("port")
+        auth = control.get("auth")
+        if live_pid is not None and port and auth:
+            try:
+                with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5) as sock:
+                    sock.settimeout(0.5)
+                    _send(sock, {"token": auth, "inbox_wake": True})
+                    _receive(sock)
+                return True
+            except (OSError, ValueError, KeyError):
+                pass
+
+        root = state_dir()
+        root.mkdir(parents=True, exist_ok=True)
+        env = _runtime_env()
+        pinned = _read(root / "run-daemon-binaries.json")
+        for key, resolve in _DAEMON_BINARIES.items():
+            explicit = os.environ.get(key)
+            binary = (resolve(explicit) or explicit) if explicit else (
+                (resolve(pinned[key]) if pinned.get(key) else None) or resolve()
+            )
+            if binary:
+                env[key] = str(Path(binary).expanduser().absolute())
+        log_path = root / "run-daemon.log"
+        with log_path.open("ab") as log:
+            subprocess.Popen(
+                [*_PYTHON_ENTRY, "daemon"],
+                cwd=root,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+                env=env,
+            )
+        return True
+    except Exception:
         return False
 
 
@@ -985,6 +1056,16 @@ def _stop_pass() -> None:
             continue
 
 
+def _inbox_pass() -> None:
+    from runweld.core.inbox import redact_inbox_secret
+    from runweld.engine.inbox import flush_inbox_outbox
+
+    try:
+        flush_inbox_outbox(limit=20)
+    except Exception:
+        print(redact_inbox_secret(traceback.format_exc()), file=sys.stderr, flush=True)
+
+
 def _launch_report_driver(
     task_ref: TaskRef,
     generation_id: str,
@@ -1096,6 +1177,9 @@ def _serve_daemon() -> None:
         cleaned: set[int] = set()
         cursor = [0]
         notices = cleanup = stops = None
+        inbox_flush: threading.Thread | None = None
+        inbox_wake_requested = False
+        _INBOX_WAKE_EVENT.clear()
         next_maintenance = 0.0
         try:
             while not stopping and meta.is_file():
@@ -1109,7 +1193,10 @@ def _serve_daemon() -> None:
                         try:
                             message = _receive(client)
                             if not stopping and secrets.compare_digest(message.get("token", ""), token):
-                                if "final_report" in message:
+                                if "inbox_wake" in message:
+                                    inbox_wake_requested = True
+                                    _send(client, {"ok": True})
+                                elif "final_report" in message:
                                     req_fr = message["final_report"]
                                     tref = resolve_task_ref(project_slug=req_fr["project"], task_id=req_fr["task_id"])
                                     hc_cand = req_fr.get("hc_bin")
@@ -1158,6 +1245,14 @@ def _serve_daemon() -> None:
                     if stops is None or not stops.is_alive():
                         stops = threading.Thread(target=_stop_pass, daemon=True)
                         stops.start()
+                    inbox_wake_requested = True
+                if _INBOX_WAKE_EVENT.is_set():
+                    _INBOX_WAKE_EVENT.clear()
+                    inbox_wake_requested = True
+                if inbox_wake_requested and (inbox_flush is None or not inbox_flush.is_alive()):
+                    inbox_wake_requested = False
+                    inbox_flush = threading.Thread(target=_inbox_pass, daemon=True)
+                    inbox_flush.start()
                 all_tasks = db.list_tasks()
                 tasks_by_pk = {tref.pk: (tref, st) for tref, st in all_tasks}
                 for tref, st in all_tasks:

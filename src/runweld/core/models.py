@@ -82,6 +82,10 @@ class FactoryRef:
     def shared_lessons_path(self) -> Path:
         return self.shared_dir / "lessons.md"
 
+    @property
+    def local_inbox_path(self) -> Path:
+        return state_dir() / "local" / self.name / "inbox.toml"
+
 
 @dataclass(frozen=True)
 class ProjectRef:

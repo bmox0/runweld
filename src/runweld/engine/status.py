@@ -214,6 +214,17 @@ def write_run_status(task_ref: TaskRef, status: dict[str, Any], *, state: dict[s
         "request_id": os.environ.get("RUNWELD_SUPERVISOR_REQUEST"),
     }
     atomic_write_text(task_ref.task_dir / ".run-status.json", json.dumps(record) + "\n", mode=0o600)
+    try:
+        enqueued = db.enqueue_inbox_for_task(task_ref.pk, kind="session")
+    except Exception:
+        enqueued = False
+    if enqueued:
+        try:
+            from runweld.engine.supervisor import wake_inbox_daemon
+
+            wake_inbox_daemon()
+        except Exception:
+            pass
 
 
 def queue_run_notice(

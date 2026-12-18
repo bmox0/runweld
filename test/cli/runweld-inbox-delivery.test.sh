@@ -1,0 +1,732 @@
+#!/usr/bin/env bash
+# Phase 3: Non-blocking HTTPS publisher, transport policies, backoff, and execution daemon integration.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$here/../.." && pwd)"
+export PYTHONPATH="$repo_root/src:$here"
+
+python3 -B - <<'PY'
+from __future__ import annotations
+
+import base64
+import datetime
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import time
+from typing import Any
+import urllib.parse
+
+from runweld.core.final_report import FINAL_REPORT_FILENAME
+from runweld.core.inbox import (
+    INBOX_CONTRACT_VERSION,
+    INBOX_HEADER_CONTRACT_VERSION,
+    INBOX_HEADER_DELIVERY_ID,
+    build_letter_id,
+    encode_letter_id_segment,
+    validate_final_report_envelope,
+    validate_session_payload,
+)
+from runweld.core.schema import initial_task_state
+from runweld.engine.inbox import (
+    flush_inbox_outbox,
+    get_inbox_status,
+    probe_inbox_connection,
+    sync_inbox_scope,
+)
+from runweld.engine.status import write_run_status
+from runweld.engine.supervisor import daemon_status, stop_daemon, wake_inbox_daemon
+from runweld.factory.config import (
+    clear_factory_inbox_secret,
+    write_factory_config,
+    write_factory_inbox_secret,
+    write_project_file,
+)
+from runweld.state import db
+from runweld.workflow.final_report import (
+    publish_final_report_document,
+    refresh_final_report_cleanup,
+)
+
+# Minimal valid 1x1 PNG bytes
+PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+PNG_B64 = base64.b64encode(PNG_1X1).decode("ascii")
+TOKEN = "rw_tok_super_secret_phase3_987654321"
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class MockInboxServer:
+    def __init__(self, port: int = 0) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.lock = threading.Lock()
+        self.mode: str = "ok"
+        self.retry_after: str | None = None
+        self.redirect_target: str = "http://127.0.0.1:1/steal"
+        self.delay_seconds: float = 0.0
+        self.fail_once_status: int | None = None
+
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _handle(self, method: str) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw_body = self.rfile.read(length) if length > 0 else b""
+                body_json = None
+                if raw_body:
+                    try:
+                        body_json = json.loads(raw_body.decode("utf-8"))
+                    except ValueError:
+                        body_json = None
+
+                with parent.lock:
+                    parent.requests.append(
+                        {
+                            "method": method,
+                            "path": self.path,
+                            "headers": {k.lower(): v for k, v in self.headers.items()},
+                            "body": body_json,
+                        }
+                    )
+                    mode = parent.mode
+                    retry_after = parent.retry_after
+                    redirect_target = parent.redirect_target
+                    delay = parent.delay_seconds
+                    fail_once = parent.fail_once_status
+                    if fail_once is not None:
+                        parent.fail_once_status = None
+
+                if delay > 0:
+                    time.sleep(delay)
+
+                if fail_once is not None:
+                    self.send_response(fail_once)
+                    if retry_after:
+                        self.send_header("Retry-After", retry_after)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"error": f"transient {fail_once}"}).encode("utf-8"))
+                    return
+
+                if mode == "ok":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"ok": True}).encode("utf-8"))
+                elif mode == "401":
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    # Echo token to verify Runweld redacts it everywhere
+                    self.wfile.write(f"unauthorized for Bearer {TOKEN}".encode("utf-8"))
+                elif mode == "400":
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"bad payload schema"}')
+                elif mode == "503":
+                    self.send_response(503)
+                    if retry_after:
+                        self.send_header("Retry-After", retry_after)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"overloaded"}')
+                elif mode == "302":
+                    self.send_response(302)
+                    self.send_header("Location", redirect_target)
+                    self.end_headers()
+                else:
+                    self.send_response(500)
+                    self.end_headers()
+
+            def do_GET(self) -> None:
+                self._handle("GET")
+
+            def do_PUT(self) -> None:
+                self._handle("PUT")
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.port = int(self.httpd.server_address[1])
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def clear(self) -> None:
+        with self.lock:
+            self.requests.clear()
+
+
+def make_task_state(task_id: str, folder: str, goal: str, worktree: Path) -> dict[str, Any]:
+    return initial_task_state(
+        task_id=task_id,
+        folder=folder,
+        goal=goal,
+        bug=False,
+        branch=f"runweld/{task_id}",
+        base="0" * 40,
+        worktree=str(worktree),
+        run_config={},
+    )
+
+
+def make_recorded_facts(*, cleanup_status: str = "pending", cleanup_pending: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "goal": "Publish inbox delivery cleanly",
+        "phases": [],
+        "commits": [],
+        "decisions": [],
+        "rounds": [],
+        "commands": [],
+        "done_cases": [],
+        "limitations": [],
+        "integration": {
+            "outcome": "merged",
+            "at": "2026-12-18T10:00:00Z",
+            "stage": "finish",
+            "mode": "ff-only",
+            "target": "main",
+            "branch": "runweld/task-a",
+            "merge_sha": "abcdef1234567890abcdef1234567890abcdef12",
+            "merge_sha_known": True,
+            "request_url": None,
+            "cleanup_status": cleanup_status,
+            "cleanup_pending": list(cleanup_pending or []),
+            "by": None,
+            "reason": None,
+        },
+        "stats": {
+            "elapsed_seconds": 12.0,
+            "agent_seconds": 5.0,
+            "tokens": {"input": 10, "cached": 0, "output": 5, "total": 15},
+            "counts": {"phases": 0, "cycles": 0, "rounds": 0, "attempts": 0},
+            "models": [],
+        },
+    }
+
+
+def make_candidate() -> dict[str, Any]:
+    import hashlib
+
+    return {
+        "id": "case-1",
+        "name": "verify.png",
+        "status": "available",
+        "source_case": "1",
+        "unavailable_reason": None,
+        "mime_type": "image/png",
+        "size_bytes": len(PNG_1X1),
+        "sha256": hashlib.sha256(PNG_1X1).hexdigest(),
+        "data_base64": PNG_B64,
+        "data_bytes": PNG_1X1,
+    }
+
+
+def make_narrative() -> dict[str, Any]:
+    return {
+        "summary": "Delivered inbox publisher.",
+        "scope_note": None,
+        "changes_narrative": "Added non-blocking HTTPS publisher and daemon wake.",
+        "screenshots": [{"id": "case-1", "caption": "Verification screenshot"}],
+        "screenshots_note": None,
+        "decisions_and_rounds_narrative": "No follow-up rounds.",
+        "limitations_summary": "None.",
+        "caveats": [],
+    }
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_path = Path(tmp)
+    state_dir = tmp_path / "state"
+    os.environ["RUNWELD_STATE_DIR"] = str(state_dir)
+    os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = "1"
+    db_file = state_dir / "runweld.db"
+
+    # Reserve a port while server is STOPPED to test offline behavior first
+    offline_port = find_free_port()
+    inbox_url = f"http://127.0.0.1:{offline_port}"
+
+    fac_root = state_dir / "factories" / "personal"
+    fac_root.mkdir(parents=True, exist_ok=True)
+    fac = db.register_factory("personal", fac_root, db_file=db_file)
+    write_factory_config(
+        fac,
+        {
+            "name": "personal",
+            "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
+            "inbox": {
+                "enabled": True,
+                "url": inbox_url,
+                "recipient": "oleg",
+                "fields": ["goal", "reason", "progress", "questions", "summary", "integration", "stats"],
+                "attachments": "inline",
+            },
+        },
+    )
+
+    proj_a_checkout = tmp_path / "repo-a"
+    proj_b_checkout = tmp_path / "repo-b"
+    proj_a_checkout.mkdir()
+    proj_b_checkout.mkdir()
+    proj_a = db.register_project(fac.name, "app-a", proj_a_checkout, db_file=db_file)
+    proj_b = db.register_project(fac.name, "app-b", proj_b_checkout, db_file=db_file)
+    write_project_file(proj_a, {"slug": "app-a"})
+    write_project_file(proj_b, {"slug": "app-b", "inbox": {"enabled": False}})
+
+    # --- 1. Missing token behavior (probe + flush) ---
+    probe_no_tok = probe_inbox_connection(fac)
+    assert probe_no_tok["ok"] is False
+    assert probe_no_tok["error_code"] == "missing_token"
+    assert probe_no_tok["token_present"] is False
+
+    t_a_dir = proj_a.tasks_root / "2026-12-18-task-a"
+    t_a_dir.mkdir(parents=True, exist_ok=True)
+    t_a = db.insert_task(
+        proj_a,
+        task_id="task-a",
+        folder="2026-12-18-task-a",
+        task_dir=t_a_dir,
+        worktree=proj_a.trees_root / "task-a",
+        state=make_task_state(
+            "task-a",
+            "2026-12-18-task-a",
+            f"Fix secret path {tmp_path}/local/file.py without leaking it",
+            proj_a.trees_root / "task-a",
+        ),
+        db_file=db_file,
+    )
+
+    # Flush with missing token -> paused without HTTP
+    res_no_tok = flush_inbox_outbox(db_file=db_file)
+    assert res_no_tok["paused"] == 1
+    assert res_no_tok["delivered"] == 0
+    rows = db.list_inbox_outbox(task_pk=t_a.pk, db_file=db_file)
+    assert rows[0]["status"] == "paused"
+    assert rows[0]["last_error_code"] == "missing_token"
+
+    # --- 2. Configure token; test offline unreachable host + write_run_status enqueue ---
+    write_factory_inbox_secret(fac, TOKEN)
+    write_run_status(t_a, {"outcome": "running", "step": "build"})
+    rows = db.list_inbox_outbox(task_pk=t_a.pk, kind="session", db_file=db_file)
+    assert rows[0]["status"] == "pending"
+    assert rows[0]["seq"] == 2
+
+    # Publish ready Final Report with inline PNG
+    publish_final_report_document(
+        t_a,
+        status="ready",
+        revision=1,
+        recorded_facts=make_recorded_facts(cleanup_status="pending", cleanup_pending=["worktree"]),
+        candidates=[make_candidate()],
+        narrative=make_narrative(),
+        mode="agent",
+        generated_at="2026-12-18T10:05:00Z",
+        db_file=db_file,
+    )
+    assert (t_a.task_dir / FINAL_REPORT_FILENAME).is_file()
+
+    # Flush while server is offline -> bounded retry without raising
+    t0 = time.monotonic()
+    res_offline = flush_inbox_outbox(timeout_seconds=2.0, db_file=db_file)
+    assert time.monotonic() - t0 < 5.0
+    assert res_offline["retried"] == 2
+    assert res_offline["delivered"] == 0
+    for r in db.list_inbox_outbox(task_pk=t_a.pk, db_file=db_file):
+        assert r["status"] == "pending"
+        assert r["attempts"] == 1
+        assert r["last_error_code"] in ("network_error", "timeout")
+        assert TOKEN not in r["last_error"]
+
+    # --- 3. Start loopback server on offline_port; test probe, 503 Retry-After, 401, 400, 302 ---
+    redirect_sink = MockInboxServer(0)
+    redirect_sink.start()
+    server = MockInboxServer(offline_port)
+    server.redirect_target = f"{redirect_sink.url}/stolen"
+    server.start()
+    try:
+        # Probe OK
+        probe_ok = probe_inbox_connection(fac)
+        assert probe_ok["ok"] is True
+        assert probe_ok["http_status"] == 200
+        assert TOKEN not in json.dumps(probe_ok)
+        assert len(server.requests) == 1
+        ping_req = server.requests[0]
+        assert ping_req["method"] == "GET"
+        assert ping_req["path"] == "/v1/ingest/ping"
+        assert ping_req["headers"]["authorization"] == f"Bearer {TOKEN}"
+        assert ping_req["headers"][INBOX_HEADER_CONTRACT_VERSION.lower()] == str(INBOX_CONTRACT_VERSION)
+        assert ping_req["headers"].get(INBOX_HEADER_DELIVERY_ID.lower())
+        server.clear()
+
+        # Probe 401 redacts echoed token
+        server.mode = "401"
+        probe_401 = probe_inbox_connection(fac)
+        assert probe_401["ok"] is False
+        assert probe_401["http_status"] == 401
+        assert probe_401["error_code"] == "http_401"
+        assert TOKEN not in json.dumps(probe_401)
+        server.clear()
+
+        # Probe 302 refused and redirect sink never touched
+        server.mode = "302"
+        probe_302 = probe_inbox_connection(fac)
+        assert probe_302["ok"] is False
+        assert probe_302["error_code"] == "redirect_blocked"
+        assert redirect_sink.requests == []
+        server.clear()
+
+        # 503 with Retry-After: 45
+        server.mode = "503"
+        server.retry_after = "45"
+        db.reset_inbox_outbox_backoff(task_pk=t_a.pk, now="2026-12-18T12:00:00Z", db_file=db_file)
+        res_503 = flush_inbox_outbox(now="2026-12-18T12:00:00Z", db_file=db_file)
+        assert res_503["retried"] == 2
+        for r in db.list_inbox_outbox(task_pk=t_a.pk, db_file=db_file):
+            assert r["status"] == "pending"
+            assert r["last_http_status"] == 503
+            assert r["next_attempt_at"] >= "2026-12-18T12:00:45Z"
+        first_attempt_session = next(r for r in server.requests if r["path"].endswith("/session"))
+        first_notify_key = first_attempt_session["body"]["notify_key"]
+        server.clear()
+
+        # 401 pauses outbox and redacts echoed token
+        server.mode = "401"
+        db.reset_inbox_outbox_backoff(task_pk=t_a.pk, now="2026-12-18T12:05:00Z", db_file=db_file)
+        res_401 = flush_inbox_outbox(now="2026-12-18T12:05:00Z", db_file=db_file)
+        assert res_401["paused"] == 2
+        for r in db.list_inbox_outbox(task_pk=t_a.pk, db_file=db_file):
+            assert r["status"] == "paused"
+            assert r["last_http_status"] == 401
+            assert r["last_error_code"] == "http_401"
+            assert TOKEN not in r["last_error"]
+        server.clear()
+
+        # 400 records permanent failure
+        server.mode = "400"
+        db.reset_inbox_outbox_backoff(task_pk=t_a.pk, now="2026-12-18T12:06:00Z", db_file=db_file)
+        res_400 = flush_inbox_outbox(now="2026-12-18T12:06:00Z", db_file=db_file)
+        assert res_400["failed"] == 2
+        for r in db.list_inbox_outbox(task_pk=t_a.pk, db_file=db_file):
+            assert r["status"] == "failed"
+            assert r["last_http_status"] == 400
+        server.clear()
+
+        # 302 records redirect_blocked failure without following redirect
+        server.mode = "302"
+        db.reset_inbox_outbox_backoff(task_pk=t_a.pk, now="2026-12-18T12:07:00Z", db_file=db_file)
+        res_302 = flush_inbox_outbox(now="2026-12-18T12:07:00Z", db_file=db_file)
+        assert res_302["failed"] == 2
+        assert redirect_sink.requests == []
+        for r in db.list_inbox_outbox(task_pk=t_a.pk, db_file=db_file):
+            assert r["status"] == "failed"
+            assert r["last_error_code"] == "redirect_blocked"
+        server.clear()
+
+        # Timeout records transient retry with bounded timeout
+        server.mode = "ok"
+        server.delay_seconds = 1.2
+        db.reset_inbox_outbox_backoff(task_pk=t_a.pk, kind="session", now="2026-12-18T12:08:00Z", db_file=db_file)
+        t_to = time.monotonic()
+        res_timeout = flush_inbox_outbox(
+            task_pk=t_a.pk,
+            kind="session",
+            timeout_seconds=0.5,
+            now="2026-12-18T12:08:00Z",
+            db_file=db_file,
+        )
+        assert time.monotonic() - t_to < 2.0
+        assert res_timeout["retried"] == 1
+        sess_to = db.list_inbox_outbox(task_pk=t_a.pk, kind="session", db_file=db_file)[0]
+        assert sess_to["status"] == "pending"
+        assert sess_to["last_error_code"] == "timeout"
+        server.delay_seconds = 0.0
+        server.clear()
+
+        # --- 4. Execution daemon non-blocking wake & delivery ---
+        server.mode = "ok"
+        os.environ.pop("RUNWELD_DISABLE_INBOX_WAKE", None)
+        db.reset_inbox_outbox_backoff(task_pk=t_a.pk, db_file=db_file)
+
+        # Wake daemon (must return quickly without blocking)
+        t_wake = time.monotonic()
+        woke = wake_inbox_daemon()
+        assert woke is True
+        assert time.monotonic() - t_wake < 2.0
+
+        # Wait for daemon background thread to deliver both session and final_report
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            summary = db.summarize_inbox_outbox(db_file=db_file)
+            if summary["delivered"] == 2 and summary["pending"] == 0:
+                break
+            time.sleep(0.15)
+
+        summary = db.summarize_inbox_outbox(db_file=db_file)
+        assert summary["delivered"] == 2, f"expected 2 delivered, got {summary}"
+
+        # daemon_status includes secret-free inbox counts
+        dstat = daemon_status()
+        assert dstat["running"] is True
+        assert dstat["inbox"]["delivered"] == 2
+        assert TOKEN not in json.dumps(dstat)
+
+        # Verify daemon log contains zero token leaks
+        daemon_log = Path(dstat["log_path"])
+        if daemon_log.is_file():
+            assert TOKEN not in daemon_log.read_text(encoding="utf-8", errors="replace")
+
+        # Verify delivered PUT paths, headers, sanitization, notify_key idempotency, and inline PNG
+        letter_id = build_letter_id("personal", "app-a", "2026-12-18-task-a")
+        enc_lid = encode_letter_id_segment(letter_id)
+        assert "%2F" in enc_lid and "%3A" in enc_lid
+
+        sess_reqs = [r for r in server.requests if r["path"] == f"/v1/ingest/tasks/{enc_lid}/session"]
+        fr_reqs = [r for r in server.requests if r["path"] == f"/v1/ingest/tasks/{enc_lid}/final-report"]
+        assert len(sess_reqs) == 1, f"unexpected session requests: {[r['path'] for r in server.requests]}"
+        assert len(fr_reqs) == 1, f"unexpected final-report requests: {[r['path'] for r in server.requests]}"
+
+        sess_body = sess_reqs[0]["body"]
+        assert validate_session_payload(sess_body, secrets=[TOKEN]) == []
+        assert str(tmp_path) not in json.dumps(sess_body)
+        assert sess_body["notify_key"] == first_notify_key
+
+        fr_body = fr_reqs[0]["body"]
+        assert validate_final_report_envelope(fr_body, secrets=[TOKEN]) == []
+        assert fr_body["attachments_mode"] == "inline"
+        first_fr_notify_key = fr_body["notify_key"]
+        shot_sec = next(s for s in fr_body["final_report"]["sections"] if s["id"] == "screenshots")
+        assert shot_sec["items"][0]["status"] == "available"
+        assert shot_sec["items"][0]["data_base64"] == PNG_B64
+        server.clear()
+
+        # --- 5. Post-ready cleanup refresh preserves generated_at notify_key ---
+        refresh_final_report_cleanup(
+            t_a,
+            {"status": "merged", "finish": {"cleanup_pending": []}},
+            db_file=db_file,
+        )
+        wake_inbox_daemon()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if any(r["path"].endswith("/final-report") for r in server.requests):
+                break
+            time.sleep(0.15)
+        fr_refresh = [r for r in server.requests if r["path"].endswith("/final-report")]
+        assert len(fr_refresh) == 1
+        assert fr_refresh[0]["body"]["notify_key"] == first_fr_notify_key
+        assert fr_refresh[0]["body"]["final_report"]["revision"] == 2
+        server.clear()
+
+        # --- 6. attachments = "none" strips PNG bytes into valid unavailable entries via sync_inbox_scope ---
+        stop_daemon()
+        os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = "1"
+        write_factory_config(
+            fac,
+            {
+                "name": "personal",
+                "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
+                "inbox": {
+                    "enabled": True,
+                    "url": inbox_url,
+                    "recipient": "oleg",
+                    "fields": ["goal", "summary"],
+                    "attachments": "none",
+                },
+            },
+        )
+        # Also create a task in opted-out project B to verify sync skips it
+        t_b_dir = proj_b.tasks_root / "2026-12-18-task-b"
+        t_b_dir.mkdir(parents=True, exist_ok=True)
+        db.insert_task(
+            proj_b,
+            task_id="task-b",
+            folder="2026-12-18-task-b",
+            task_dir=t_b_dir,
+            worktree=proj_b.trees_root / "task-b",
+            state=make_task_state("task-b", "2026-12-18-task-b", "Opted out", proj_b.trees_root / "task-b"),
+            db_file=db_file,
+        )
+
+        sync_res = sync_inbox_scope(factory_name="personal", db_file=db_file)
+        assert sync_res["ok"] is True
+        assert sync_res["skipped"] == 1
+        assert sync_res["delivered"] == 2
+        fr_none = [r for r in server.requests if r["path"].endswith("/final-report")]
+        assert len(fr_none) == 1
+        assert fr_none[0]["body"]["attachments_mode"] == "none"
+        assert validate_final_report_envelope(fr_none[0]["body"], secrets=[TOKEN]) == []
+        shot_sec_none = next(s for s in fr_none[0]["body"]["final_report"]["sections"] if s["id"] == "screenshots")
+        assert shot_sec_none["items"][0]["status"] == "unavailable"
+        assert shot_sec_none["items"][0]["data_base64"] is None
+
+        # --- 7. get_inbox_status reports policy, opted_out_projects, token_present, counts without secrets ---
+        st_info = get_inbox_status(factory_name="personal", db_file=db_file)
+        assert len(st_info["factories"]) == 1
+        fac_info = st_info["factories"][0]
+        assert fac_info["factory"] == "personal"
+        assert fac_info["enabled"] is True
+        assert fac_info["token_present"] is True
+        assert fac_info["opted_out_projects"] == ["app-b"]
+        assert fac_info["outbox"]["delivered"] == 2
+        assert TOKEN not in json.dumps(st_info)
+
+        clear_factory_inbox_secret(fac)
+        st_info2 = get_inbox_status(factory_name="personal", db_file=db_file)
+        assert st_info2["factories"][0]["token_present"] is False
+
+        # --- 8. D7: flush_inbox_outbox samples fresh utc_now() after blocking HTTP timeout ---
+        from runweld.core.schema import utc_now
+        write_factory_inbox_secret(fac, TOKEN)
+        server.mode = "ok"
+        server.delay_seconds = 1.6
+        assert db.enqueue_inbox_for_task(t_a.pk, kind="session", force=True, db_file=db_file) is True
+        t_pre_utc = utc_now()
+        res_fresh = flush_inbox_outbox(
+            task_pk=t_a.pk,
+            kind="session",
+            timeout_seconds=1.1,
+            db_file=db_file,
+        )
+        t_post_utc = utc_now()
+        server.delay_seconds = 0.0
+        assert res_fresh["retried"] == 1
+        row_fresh = db.list_inbox_outbox(task_pk=t_a.pk, kind="session", db_file=db_file)[0]
+        assert row_fresh["last_attempt_at"] >= t_pre_utc
+        # Backoff is at least 5s from post-timeout clock, so next_attempt_at must be strictly after t_post_utc
+        from datetime import datetime
+        dt_post = datetime.fromisoformat(t_post_utc.replace("Z", "+00:00"))
+        dt_next = datetime.fromisoformat(row_fresh["next_attempt_at"].replace("Z", "+00:00"))
+        dt_last = datetime.fromisoformat(row_fresh["last_attempt_at"].replace("Z", "+00:00"))
+        dt_pre = datetime.fromisoformat(t_pre_utc.replace("Z", "+00:00"))
+        assert (dt_last - dt_pre).total_seconds() >= 1.0, (
+            f"last_attempt_at was stale pre-timeout timestamp: pre={t_pre_utc}, last={row_fresh['last_attempt_at']}"
+        )
+        assert (dt_next - dt_post).total_seconds() >= 4.0, (
+            f"next_attempt_at bypassed backoff using stale pre-timeout timestamp: post={t_post_utc}, next={row_fresh['next_attempt_at']}"
+        )
+
+        # --- 8b. D8: sync_inbox_scope uses fresh post-timeout timestamps while not re-claiming retried items ---
+        server.mode = "ok"
+        server.delay_seconds = 1.6
+        t_pre_sync = utc_now()
+        res_sync_to = sync_inbox_scope(
+            task_ref=t_a,
+            timeout_seconds=1.1,
+            db_file=db_file,
+        )
+        t_post_sync = utc_now()
+        server.delay_seconds = 0.0
+        assert res_sync_to["claimed"] == 2, f"expected 2 claimed without re-claim: {res_sync_to}"
+        assert res_sync_to["retried"] == 2, f"expected 2 retried: {res_sync_to}"
+        dt_pre_s = datetime.fromisoformat(t_pre_sync.replace("Z", "+00:00"))
+        dt_post_s = datetime.fromisoformat(t_post_sync.replace("Z", "+00:00"))
+        for row_s in db.list_inbox_outbox(task_pk=t_a.pk, db_file=db_file):
+            dt_last_s = datetime.fromisoformat(row_s["last_attempt_at"].replace("Z", "+00:00"))
+            dt_next_s = datetime.fromisoformat(row_s["next_attempt_at"].replace("Z", "+00:00"))
+            assert (dt_last_s - dt_pre_s).total_seconds() >= 1.0, (
+                f"sync_inbox_scope recorded stale pre-timeout last_attempt_at: pre={t_pre_sync}, row={row_s}"
+            )
+            assert (dt_next_s - dt_post_s).total_seconds() >= 2.0, (
+                f"sync_inbox_scope computed stale next_attempt_at: post={t_post_sync}, row={row_s}"
+            )
+
+        # --- 8c. D9: stale claim_now anchors in-flight lease to wall-clock so concurrent claim cannot double-claim ---
+        stale_ts = "2020-01-01T00:00:00Z"
+        assert db.enqueue_inbox_for_task(t_a.pk, kind="session", now=stale_ts, force=True, db_file=db_file) is True
+        db.reset_inbox_outbox_backoff(task_pk=t_a.pk, kind="session", now=stale_ts, db_file=db_file)
+        server.mode = "ok"
+        server.delay_seconds = 0.8
+        server.clear()
+        flush_box: dict[str, Any] = {}
+        def _run_stale_claim_flush() -> None:
+            flush_box["res"] = flush_inbox_outbox(
+                task_pk=t_a.pk,
+                kind="session",
+                claim_now=stale_ts,
+                timeout_seconds=3.0,
+                db_file=db_file,
+            )
+        t_flush = threading.Thread(target=_run_stale_claim_flush)
+        t_flush.start()
+        # Wait until the request is in-flight on the server (so claim_due_inbox_items has committed its lease)
+        deadline_inf = time.monotonic() + 2.0
+        while time.monotonic() < deadline_inf:
+            if any(r["path"].endswith("/session") for r in server.requests):
+                break
+            time.sleep(0.02)
+        in_flight_row = db.list_inbox_outbox(task_pk=t_a.pk, kind="session", db_file=db_file)[0]
+        wall_now = utc_now()
+        assert in_flight_row["next_attempt_at"] > wall_now, (
+            f"in-flight lease was anchored to stale claim_now instead of wall-clock: "
+            f"wall_now={wall_now}, next_attempt_at={in_flight_row['next_attempt_at']}"
+        )
+        concurrent_claims = db.claim_due_inbox_items(
+            task_pk=t_a.pk,
+            kind="session",
+            db_file=db_file,
+        )
+        assert concurrent_claims == [], f"concurrent wall-clock claim double-claimed in-flight item: {concurrent_claims}"
+        t_flush.join(timeout=5.0)
+        server.delay_seconds = 0.0
+        assert flush_box.get("res", {}).get("delivered") == 1, f"expected delivery to succeed: {flush_box}"
+
+        # --- 9. D5: wake_inbox_daemon() inside daemon process does not deadlock or spawn duplicate daemon ---
+        import subprocess
+        from runweld.engine import supervisor as sup
+        os.environ.pop("RUNWELD_DISABLE_INBOX_WAKE", None)
+        # Create a listening socket that is NOT accepting (simulates main thread inside _reconcile)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as unaccepted:
+            unaccepted.bind(("127.0.0.1", 0))
+            unaccepted.listen(1)
+            fake_port = int(unaccepted.getsockname()[1])
+            sup._write(
+                sup._daemon_record(),
+                {
+                    "pid": os.getpid(),
+                    "token": db.process_start_token(os.getpid()),
+                    "port": fake_port,
+                    "auth": "self-auth-token",
+                },
+            )
+            spawned = []
+            orig_popen = subprocess.Popen
+            def _fail_popen(*args, **kwargs):
+                spawned.append((args, kwargs))
+                raise AssertionError("wake_inbox_daemon() must not spawn a duplicate daemon from inside daemon PID")
+            subprocess.Popen = _fail_popen
+            try:
+                t_self = time.monotonic()
+                ok_self = sup.wake_inbox_daemon()
+                elapsed_self = time.monotonic() - t_self
+            finally:
+                subprocess.Popen = orig_popen
+                sup._daemon_record().unlink(missing_ok=True)
+            assert ok_self is True
+            assert spawned == [], f"spurious daemon spawned: {spawned}"
+            assert elapsed_self < 0.25, f"wake_inbox_daemon() deadlocked on self-ping ({elapsed_self:.3f}s)"
+    finally:
+        stop_daemon()
+        server.stop()
+        redirect_sink.stop()
+
+print("ok")
+PY

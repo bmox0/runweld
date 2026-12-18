@@ -13,10 +13,10 @@ from runweld.cli.parser import build_parser
 from runweld.state.schema import NOTE_CAUSES, STAGES
 from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
-# 1. Exact 26-branch tree (17 base + OpenSpec `spec` helpers + 8 stages) and zero removed/legacy commands
+# 1. Exact 27-branch tree (18 base + OpenSpec `spec` helpers + 8 stages) and zero removed/legacy commands
 parser = build_parser()
 expected_l1 = {
-    "help", "factory", "project", "next", "task", "profile", "ui", "daemon", "run", "stop", "tools",
+    "help", "factory", "project", "next", "task", "profile", "ui", "daemon", "inbox", "run", "stop", "tools",
     "skills", "approve", "skip", "handoff", "prune", "update",
     "clarify", "prototype", "spec", "plan", "build", "review", "judge", "human-gate", "finish",
 }

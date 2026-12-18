@@ -338,7 +338,12 @@ def _publish_validated_result(
             save_candidates=False,
             mark_attempt_applied=attempt_id,
         )
-        return meta
+    if db.consume_inbox_wake_needed():
+        with suppress(Exception):
+            from runweld.engine.supervisor import wake_inbox_daemon
+
+            wake_inbox_daemon()
+    return meta
 
 
 def _read_self_check(task_ref: TaskRef, attempt_id: int) -> dict[str, Any] | None:

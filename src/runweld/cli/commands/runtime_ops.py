@@ -213,6 +213,16 @@ def cmd_daemon(args: Any) -> int:
         f"Run daemon running (pid {result['pid']})" if result["running"] else "Run daemon stopped",
         f"Log: {result['log_path']}",
     ]
+    inbox = result.get("inbox")
+    if isinstance(inbox, dict):
+        lines.append(
+            "Inbox outbox: "
+            f"pending={inbox.get('pending', 0)} "
+            f"due={inbox.get('due', 0)} "
+            f"delivered={inbox.get('delivered', 0)} "
+            f"paused={inbox.get('paused', 0)} "
+            f"failed={inbox.get('failed', 0)}"
+        )
     for notice in result["pending_notifications"]:
         lines.append(f"  {notice['task_uid']} [{notice['outcome']}] {notice['cause']}")
         if notice["next_action"]:

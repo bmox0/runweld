@@ -8,6 +8,11 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
+from runweld.core.inbox import (
+    INBOX_FORBIDDEN_SECRET_KEYS,
+    validate_factory_inbox_policy,
+    validate_project_inbox_override,
+)
 from runweld.core.io import (
     atomic_write_text as _atomic_write,
     toml_str as _toml_str,
@@ -28,6 +33,32 @@ from runweld.errors import RunweldError
 
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_MAX_AUTO_ROUNDS = 1
+
+
+def _reject_top_level_secrets(cfg: dict[str, Any], *, location: str) -> None:
+    for key in cfg:
+        if isinstance(key, str) and key.strip().lower() in INBOX_FORBIDDEN_SECRET_KEYS:
+            raise RunweldError(
+                "forbidden-inbox-secret",
+                f"secret key {key!r} is forbidden in {location}",
+                "store Inbox bearer tokens only in machine-local `$RUNWELD_STATE_DIR/local/<factory>/inbox.toml` via `runweld inbox configure --token-stdin`",
+            )
+
+
+def parse_factory_inbox(cfg: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract and validate portable `[inbox]` policy from a parsed factory config."""
+    if not isinstance(cfg, dict):
+        return validate_factory_inbox_policy(None)
+    _reject_top_level_secrets(cfg, location="factory.toml")
+    return validate_factory_inbox_policy(cfg.get("inbox"))
+
+
+def parse_project_inbox(cfg: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract and validate optional `[inbox]` override from a parsed project config."""
+    if not isinstance(cfg, dict):
+        return {}
+    _reject_top_level_secrets(cfg, location="project.toml")
+    return validate_project_inbox_override(cfg.get("inbox"))
 
 
 def parse_max_auto_rounds(cfg: dict[str, Any] | None) -> int:
@@ -185,6 +216,21 @@ def format_factory_toml(cfg: dict[str, Any]) -> str:
     lines.append("[cleanup]")
     lines.append(f"retention_days = {_toml_val(retention_days)}")
     lines.append("")
+
+    _reject_top_level_secrets(cfg, location="factory.toml")
+    if "inbox" in cfg and cfg["inbox"] is not None:
+        inbox = parse_factory_inbox(cfg)
+        if cfg["inbox"] != {} or inbox["enabled"]:
+            lines.append("[inbox]")
+            lines.append(f"enabled = {_toml_val(bool(inbox['enabled']))}")
+            if inbox.get("url"):
+                lines.append(f"url = {_toml_val(str(inbox['url']))}")
+            if inbox.get("recipient"):
+                lines.append(f"recipient = {_toml_val(str(inbox['recipient']))}")
+            lines.append(f"fields = {_toml_val(list(inbox['fields']))}")
+            lines.append(f"attachments = {_toml_val(str(inbox['attachments']))}")
+            lines.append("")
+
     return "\n".join(lines)
 
 
@@ -243,6 +289,14 @@ def format_project_toml(cfg: dict[str, Any]) -> str:
     lines.append(f"delete_branch = {_toml_val(bool(finish.get('delete_branch', True)))}")
     lines.append("")
 
+    _reject_top_level_secrets(cfg, location="project.toml")
+    if "inbox" in cfg and cfg["inbox"] is not None:
+        proj_inbox = parse_project_inbox(cfg)
+        if proj_inbox:
+            lines.append("[inbox]")
+            lines.append(f"enabled = {_toml_val(bool(proj_inbox['enabled']))}")
+            lines.append("")
+
     return "\n".join(lines)
 
 
@@ -299,6 +353,9 @@ def read_factory_config(factory: FactoryRef, *, required: bool = True) -> dict[s
     data["default_profile"] = default_profile
     data["pipeline"] = {"max_auto_rounds": parse_max_auto_rounds(data)}
     data["cleanup"] = {"retention_days": parse_retention_days(data)}
+    _reject_top_level_secrets(data, location="factory.toml")
+    if "inbox" in data:
+        data["inbox"] = parse_factory_inbox(data)
     return data
 
 
@@ -354,6 +411,13 @@ def read_project_file(project: ProjectRef, *, required: bool = True) -> dict[str
             f"invalid project profile {raw_profile!r} (expected profile slug string)",
             f"fix `profile` in {path}",
         )
+    _reject_top_level_secrets(data, location="project.toml")
+    if "inbox" in data:
+        proj_inbox = parse_project_inbox(data)
+        if proj_inbox:
+            data["inbox"] = proj_inbox
+        else:
+            data.pop("inbox", None)
     return data
 
 
@@ -450,6 +514,87 @@ def write_local_secrets(
     path = project.local_secrets_path
     _atomic_write(path, "\n".join(lines), mode=0o600)
     return path
+
+
+def resolve_effective_inbox_policy(
+    factory: FactoryRef,
+    project: ProjectRef | None = None,
+    *,
+    fcfg: dict[str, Any] | None = None,
+    pcfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve effective Inbox policy for a factory (and optional project opt-out)."""
+    factory_cfg = read_factory_config(factory, required=False) if fcfg is None else fcfg
+    factory_policy = parse_factory_inbox(factory_cfg)
+    if project is not None:
+        project_cfg = read_project_file(project, required=False) if pcfg is None else pcfg
+        project_override = parse_project_inbox(project_cfg)
+    else:
+        project_override = {}
+    project_opted_out = project_override.get("enabled") is False
+    effective_enabled = bool(factory_policy["enabled"]) and not project_opted_out
+    return {
+        "enabled": effective_enabled,
+        "factory_enabled": bool(factory_policy["enabled"]),
+        "project_opted_out": project_opted_out,
+        "url": factory_policy["url"],
+        "recipient": factory_policy["recipient"],
+        "fields": list(factory_policy["fields"]),
+        "attachments": factory_policy["attachments"],
+    }
+
+
+def read_factory_inbox_secret(factory: FactoryRef) -> str | None:
+    """Read the machine-local Inbox bearer token from `$RUNWELD_STATE_DIR/local/<factory>/inbox.toml`."""
+    path = factory.local_inbox_path
+    if not path.exists() and not path.is_symlink():
+        return None
+    data = _read_toml_file(
+        path,
+        code="bad-inbox-secret",
+        fix=f"re-run `runweld inbox configure -f {factory.name} --token-stdin`",
+    )
+    raw = data.get("bearer_token")
+    if raw is None and isinstance(data.get("auth"), dict):
+        raw = data["auth"].get("bearer_token")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or "\n" in raw or "\r" in raw or "\0" in raw:
+        raise RunweldError(
+            "bad-inbox-secret",
+            f"invalid bearer_token in {path}",
+            f"re-run `runweld inbox configure -f {factory.name} --token-stdin`",
+        )
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def write_factory_inbox_secret(factory: FactoryRef, bearer_token: str) -> Path:
+    """Atomically write the machine-local Inbox bearer token with strict 0600 permissions."""
+    if not isinstance(bearer_token, str) or not bearer_token.strip() or "\n" in bearer_token or "\r" in bearer_token or "\0" in bearer_token:
+        raise RunweldError(
+            "bad-inbox-secret",
+            "Inbox bearer token must be a non-empty single-line string",
+            "pass a valid single-line token via `--token-stdin` or `--token-env`",
+        )
+    cleaned = bearer_token.strip()
+    lines = [
+        f"# Machine-local Runweld Inbox bearer token for {factory.name} (mode 0600, never committed)",
+        f"bearer_token = {_toml_str(cleaned)}",
+        "",
+    ]
+    path = factory.local_inbox_path
+    _atomic_write(path, "\n".join(lines), mode=0o600)
+    return path
+
+
+def clear_factory_inbox_secret(factory: FactoryRef) -> bool:
+    """Remove the machine-local Inbox bearer token file if present."""
+    path = factory.local_inbox_path
+    if path.is_symlink() or path.exists():
+        path.unlink()
+        return True
+    return False
 
 
 def _merge_executors(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

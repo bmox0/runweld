@@ -285,6 +285,8 @@ def cmd_factory_init(args: Any) -> int:
         cfg["default_profile"] = existing_cfg["default_profile"]
     if existing_cfg.get("pipeline"):
         cfg["pipeline"] = existing_cfg["pipeline"]
+    if existing_cfg.get("inbox"):
+        cfg["inbox"] = existing_cfg["inbox"]
     cfg_path = write_factory_config(fref, cfg)
 
     remote_arg = getattr(args, "remote", None)
@@ -615,6 +617,7 @@ def cmd_project_onboard(args: Any) -> int:
         },
         "runtime": runtime,
         "finish": finish,
+        **({"inbox": existing_pcfg["inbox"]} if existing_pcfg.get("inbox") else {}),
     }
 
     pref = db.register_project(fref.name, slug, checkout, remote_url=pcfg["remote"])

@@ -191,6 +191,7 @@ def check_r2(path, lineno, line, findings):
             "ui",
             "run",
             "stop",
+            "inbox",
             "tools",
             "skills",
             "approve",

@@ -1263,7 +1263,8 @@ def refresh_final_report_cleanup(
 ) -> dict[str, Any] | None:
     """Update recorded cleanup outcome in SQLite and `<task>/final-report.json` without enqueuing a reporter.
 
-    Serialized via `db.transaction(db_file)` with publication.
+    Serialized via `db.transaction(db_file)` with publication. When refreshing a `ready` report,
+    the transactional `db.upsert_final_report_record` call atomically coalesces Inbox outbox updates.
     """
     forbidden_roots = task_forbidden_roots(task_ref, state)
     raw_pending = (state.get("finish") or {}).get("cleanup_pending")

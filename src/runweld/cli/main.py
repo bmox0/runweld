@@ -5,7 +5,9 @@ from __future__ import annotations
 import sys
 
 from runweld.cli.parser import build_parser
+from runweld.engine.supervisor import wake_inbox_daemon
 from runweld.errors import RunweldError
+from runweld.state import db
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,6 +26,9 @@ def main(argv: list[str] | None = None) -> int:
     except RunweldError as exc:
         print(exc.format(), file=sys.stderr)
         return exc.exit_code
+    finally:
+        if db.consume_inbox_wake_needed():
+            wake_inbox_daemon()
 
 
 if __name__ == "__main__":

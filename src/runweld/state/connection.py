@@ -7,6 +7,7 @@ from contextvars import ContextVar
 import json
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Any, Iterator
 
 from runweld.core.models import (
@@ -153,6 +154,25 @@ CREATE TABLE IF NOT EXISTS task_final_report_candidates (
     PRIMARY KEY (task_pk, candidate_id)
 );
 
+CREATE TABLE IF NOT EXISTS inbox_outbox (
+    task_pk INTEGER NOT NULL REFERENCES tasks(pk) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    seq INTEGER NOT NULL DEFAULT 1,
+    delivered_seq INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    last_attempt_at TEXT,
+    last_delivered_at TEXT,
+    last_http_status INTEGER,
+    last_error_code TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    last_notify_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (task_pk, kind)
+);
+
 CREATE INDEX IF NOT EXISTS idx_projects_factory ON projects(factory_name);
 CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
@@ -162,6 +182,8 @@ CREATE INDEX IF NOT EXISTS idx_task_attempts_task_pk ON task_attempts(task_pk, i
 CREATE INDEX IF NOT EXISTS idx_task_messages_task_pk ON task_messages(task_pk, id);
 CREATE INDEX IF NOT EXISTS idx_task_final_reports_status ON task_final_reports(status);
 CREATE INDEX IF NOT EXISTS idx_task_final_report_candidates_seq ON task_final_report_candidates(task_pk, seq);
+CREATE INDEX IF NOT EXISTS idx_inbox_outbox_due ON inbox_outbox(status, next_attempt_at, task_pk);
+CREATE INDEX IF NOT EXISTS idx_inbox_outbox_updated ON inbox_outbox(updated_at);
 """
 
 
@@ -234,35 +256,78 @@ _write_connection: ContextVar[tuple[Path, sqlite3.Connection] | None] = ContextV
     "runweld_write_connection", default=None,
 )
 
+_inbox_wake_lock = threading.Lock()
+_inbox_wake_needed = False
+_tx_inbox_wake_stack: ContextVar[list[bool] | None] = ContextVar(
+    "runweld_tx_inbox_wake_stack", default=None,
+)
+
+
+def mark_inbox_wake_needed() -> None:
+    """Record that an Inbox outbox mutation occurred; promoted to process-wide flag on commit."""
+    global _inbox_wake_needed
+    stack = _tx_inbox_wake_stack.get()
+    if stack is not None:
+        stack[-1] = True
+        return
+    with _inbox_wake_lock:
+        _inbox_wake_needed = True
+
+
+def consume_inbox_wake_needed() -> bool:
+    """Return True if any committed transaction enqueued Inbox work since the last check, and reset."""
+    global _inbox_wake_needed
+    with _inbox_wake_lock:
+        was = _inbox_wake_needed
+        _inbox_wake_needed = False
+        return was
+
 
 @contextlib.contextmanager
 def transaction(db_file: Path | None = None) -> Iterator[sqlite3.Connection]:
     """Open a write transaction or join the current synchronous command batch."""
+    global _inbox_wake_needed
     target = (db_file or db_path()).resolve()
     current = _write_connection.get()
     if current and current[0] == target:
         conn = current[1]
+        stack = _tx_inbox_wake_stack.get()
+        if stack is not None:
+            stack.append(False)
         conn.execute("SAVEPOINT command")
         try:
             yield conn
         except BaseException:
+            if stack is not None:
+                stack.pop()
             conn.execute("ROLLBACK TO command")
             raise
+        else:
+            if stack is not None:
+                child_wake = stack.pop()
+                if child_wake:
+                    stack[-1] = True
         finally:
             conn.execute("RELEASE command")
         return
 
     conn = connect(target)
     token = _write_connection.set((target, conn))
+    wake_stack: list[bool] = [False]
+    wake_token = _tx_inbox_wake_stack.set(wake_stack)
     try:
         conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.execute("COMMIT")
+        if wake_stack[0]:
+            with _inbox_wake_lock:
+                _inbox_wake_needed = True
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
     finally:
+        _tx_inbox_wake_stack.reset(wake_token)
         _write_connection.reset(token)
         conn.close()
 
