@@ -81,8 +81,8 @@ install_runweld() (
   tag=
   revision=${RUNWELD_REF:-}
   if [[ -z "$revision" ]]; then
-    if ! tag=$(curl -fsSL -H 'Accept: application/vnd.github+json' https://api.github.com/repos/bmox0/runweld/releases/latest |
-      "$py" -c '
+    if release=$(curl -fsL -H 'Accept: application/vnd.github+json' https://api.github.com/repos/bmox0/runweld/releases/latest); then
+      tag=$("$py" -c '
 import json, re, sys
 try:
     release = json.load(sys.stdin)
@@ -92,7 +92,12 @@ try:
 except (KeyError, TypeError, ValueError):
     sys.exit(1)
 print(tag)
-'); then
+' <<< "$release") || tag=
+    elif redirect=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/bmox0/runweld/releases/latest) &&
+      [[ "$redirect" =~ ^https://github\.com/bmox0/runweld/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+      tag=${BASH_REMATCH[1]}
+    fi
+    if [[ -z "$tag" ]]; then
       echo 'Runweld could not resolve the latest stable release. Retry or set RUNWELD_REF to an explicit source.' >&2
       exit 1
     fi
