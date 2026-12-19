@@ -10,6 +10,7 @@ from typing import Any
 
 from runweld.core.inbox import (
     INBOX_FORBIDDEN_SECRET_KEYS,
+    read_host_inbox_config,
     validate_factory_inbox_policy,
     validate_project_inbox_override,
 )
@@ -516,6 +517,25 @@ def write_local_secrets(
     return path
 
 
+def _factory_inbox_explicit_enabled(factory: FactoryRef, fcfg: dict[str, Any] | None) -> bool | None:
+    if fcfg is not None:
+        raw_inbox = fcfg.get("inbox")
+        if isinstance(raw_inbox, dict) and "enabled" in raw_inbox and isinstance(raw_inbox["enabled"], bool):
+            return raw_inbox["enabled"]
+        return None
+    path = factory.config_path
+    if not path.exists() or path.is_symlink() or not path.is_file():
+        return None
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    raw_inbox = raw.get("inbox") if isinstance(raw, dict) else None
+    if isinstance(raw_inbox, dict) and "enabled" in raw_inbox and isinstance(raw_inbox["enabled"], bool):
+        return raw_inbox["enabled"]
+    return None
+
+
 def resolve_effective_inbox_policy(
     factory: FactoryRef,
     project: ProjectRef | None = None,
@@ -523,20 +543,77 @@ def resolve_effective_inbox_policy(
     fcfg: dict[str, Any] | None = None,
     pcfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Resolve effective Inbox policy for a factory (and optional project opt-out)."""
+    """Resolve effective Inbox policy for a factory (and optional project opt-out).
+
+    Precedence:
+    1. Explicit `project.toml` `[inbox].enabled = false` -> disabled (`project_opted_out = True`).
+    2. Explicit `factory.toml` `[inbox].enabled = false` -> disabled (`factory_opted_out = True`).
+    3. Active machine-local host connection (`local/inbox.toml`) -> `mode = "host"`, default-ON across all factories.
+    4. Legacy per-factory `[inbox]` in `factory.toml` -> `mode = "factory"`.
+    5. Otherwise -> `mode = "none"`, `enabled = False`.
+    """
     factory_cfg = read_factory_config(factory, required=False) if fcfg is None else fcfg
     factory_policy = parse_factory_inbox(factory_cfg)
+    factory_explicit = _factory_inbox_explicit_enabled(factory, fcfg)
+    factory_opted_out = factory_explicit is False
+
     if project is not None:
         project_cfg = read_project_file(project, required=False) if pcfg is None else pcfg
         project_override = parse_project_inbox(project_cfg)
     else:
         project_override = {}
     project_opted_out = project_override.get("enabled") is False
-    effective_enabled = bool(factory_policy["enabled"]) and not project_opted_out
+
+    host_cfg = read_host_inbox_config(strict=False)
+    host_active = bool(
+        host_cfg
+        and host_cfg.get("enabled") is True
+        and host_cfg.get("url")
+        and host_cfg.get("host_id")
+        and host_cfg.get("bearer_token")
+    )
+
+    if host_active:
+        assert host_cfg is not None
+        effective_enabled = not factory_opted_out and not project_opted_out
+        return {
+            "mode": "host",
+            "enabled": effective_enabled,
+            "factory_enabled": not factory_opted_out,
+            "factory_opted_out": factory_opted_out,
+            "project_opted_out": project_opted_out,
+            "host_id": host_cfg["host_id"],
+            "host_label": host_cfg["host_label"],
+            "url": host_cfg["url"],
+            "recipient": factory_policy["recipient"] or host_cfg["host_label"],
+            "fields": list(factory_policy["fields"]),
+            "attachments": factory_policy["attachments"],
+        }
+
+    if factory_policy["enabled"]:
+        effective_enabled = not project_opted_out
+        return {
+            "mode": "factory",
+            "enabled": effective_enabled,
+            "factory_enabled": True,
+            "factory_opted_out": False,
+            "project_opted_out": project_opted_out,
+            "host_id": None,
+            "host_label": None,
+            "url": factory_policy["url"],
+            "recipient": factory_policy["recipient"],
+            "fields": list(factory_policy["fields"]),
+            "attachments": factory_policy["attachments"],
+        }
+
     return {
-        "enabled": effective_enabled,
-        "factory_enabled": bool(factory_policy["enabled"]),
+        "mode": "none",
+        "enabled": False,
+        "factory_enabled": False,
+        "factory_opted_out": factory_opted_out,
         "project_opted_out": project_opted_out,
+        "host_id": None,
+        "host_label": None,
         "url": factory_policy["url"],
         "recipient": factory_policy["recipient"],
         "fields": list(factory_policy["fields"]),

@@ -495,21 +495,39 @@ Examples:
         _add_json(p_daemon_action)
         p_daemon_action.set_defaults(handler=runtime_ops.cmd_daemon)
 
-    # 9. inbox {configure|status|test|sync|disable|schema}
+    # 9. inbox {connect|disconnect|configure|status|test|sync|disable|schema}
     p_inb = top.add_parser(
         "inbox",
-        help="configure and manage opt-in one-way Runweld Inbox publication",
+        help="connect this Mac or configure opt-in one-way Runweld Inbox publication",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
+  runweld inbox connect --url https://inbox.example.com --code 123456 --label "Mac Mini"
+  runweld inbox status --json
+  runweld inbox test --json
+  runweld inbox sync --json
+  runweld inbox disconnect --json
   runweld inbox schema --json
   printf '%s' "$INBOX_TOKEN" | runweld inbox configure -f personal --url https://inbox.example.com --recipient alex --token-stdin
-  runweld inbox test -f personal --json
-  runweld inbox status --json
-  runweld inbox sync -f personal --json
-  runweld inbox disable -p personal/my-project
-  runweld inbox disable -f personal --clear-token""",
+  runweld inbox disable -p personal/my-project""",
     )
     s_inb = p_inb.add_subparsers(dest="l2", metavar="ACTION", required=True)
+
+    p_inb_conn = s_inb.add_parser("connect", help="pair this Mac with a Runweld Inbox server (enables all factories by default)")
+    p_inb_conn.add_argument("--url", required=True, help="Inbox base URL (https:// required outside loopback)")
+    code_g = p_inb_conn.add_mutually_exclusive_group()
+    code_g.add_argument("--code", help="one-time 6-digit Server Connect Code from `runweld-inbox host code`")
+    code_g.add_argument("--code-stdin", action="store_true", help="read the Server Connect Code from stdin")
+    code_g.add_argument("--code-env", metavar="VAR", help="read the Server Connect Code from environment variable VAR")
+    p_inb_conn.add_argument("--label", help="human-friendly label for this Mac (default: hostname)")
+    p_inb_conn.add_argument("--timeout", type=float, default=None, help="HTTP timeout in seconds (default: 8.0)")
+    _add_json(p_inb_conn)
+    p_inb_conn.set_defaults(handler=inbox.cmd_inbox_connect)
+
+    p_inb_disc = s_inb.add_parser("disconnect", help="disconnect this Mac from Runweld Inbox and remove 0600 local/inbox.toml")
+    p_inb_disc.add_argument("--no-remote", action="store_true", help="skip best-effort remote POST /v1/hosts/disconnect revocation")
+    p_inb_disc.add_argument("--timeout", type=float, default=None, help="HTTP timeout in seconds (default: 8.0)")
+    _add_json(p_inb_disc)
+    p_inb_disc.set_defaults(handler=inbox.cmd_inbox_disconnect)
 
     p_inb_cfg = s_inb.add_parser("configure", help="configure portable [inbox] policy in factory.toml and optional 0600 local bearer token")
     p_inb_cfg.add_argument("-f", "--factory", help="factory name (auto-detected from cwd or single factory)")

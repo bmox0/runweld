@@ -1654,6 +1654,14 @@ try {
   await ui.pollState();
 }
 
+// General Settings loads GET /api/inbox/status lazily (not on initial mount) with zero mutating requests
+assert.equal(run0.ui.inboxStatus.value, null, 'initial mount must not fetch /api/inbox/status');
+await run0.ui.openToolsDrawer();
+assert.equal(run0.ui.activePage.value, 'general-settings');
+assert.ok(run0.ui.inboxStatus.value && run0.ui.inboxStatus.value.host, 'General Settings must load /api/inbox/status');
+assert.equal(run0.ui.inboxConnected.value, false);
+assert.deepEqual(run0.mutatingRequests, [], 'opening General Settings must issue zero mutating requests');
+
 assert.deepEqual(directRun.mutatingRequests, []);
 assert.deepEqual(commit.mutatingRequests, []);
 assert.deepEqual(slowRun.mutatingRequests, []);
@@ -1778,6 +1786,8 @@ assert.deepEqual(failures, []);
         assert '<span class="status-pill-label">Running · </span>' in dash_text, "D8: Running pill label must be wrapped for mobile compaction"
         assert '<span class="status-pill-label">Disconnected</span>' in dash_text, "D8: Disconnected pill label must be wrapped for mobile compaction"
         assert 'class="status-pill-short"' in dash_text, "D8: Disconnected pill must provide compact mobile label"
+        assert 'aria-label="Runweld Inbox"' in dash_text and "Connect Inbox" in dash_text and "runweld-inbox host code" in dash_text
+        assert "Test connection" in dash_text and "Sync now" in dash_text and "Disconnect" in dash_text
     finally:
         proc.send_signal(signal.SIGINT)
         rc = proc.wait(timeout=5)

@@ -5,10 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 import sqlite3
 
+from runweld.core.inbox import is_host_inbox_enabled
 from runweld.core.models import FactoryRef, ProjectRef
 from runweld.core.schema import utc_now
 from runweld.errors import RunweldError
-from runweld.state.connection import readonly, transaction
+from runweld.state.connection import mark_inbox_wake_needed, readonly, transaction
 
 _PROJECT_SELECT = """
 SELECT p.id, p.factory_name, f.path AS factory_path, p.slug, p.checkout_path, p.remote_url
@@ -60,6 +61,8 @@ def register_factory(name: str, root: Path, *, db_file: Path | None = None) -> F
             "INSERT INTO factories(name, path, created_at) VALUES (?, ?, ?)",
             (name, str(resolved), now),
         )
+        if is_host_inbox_enabled():
+            mark_inbox_wake_needed()
     return FactoryRef(name=name, root=resolved)
 
 
@@ -92,6 +95,8 @@ def remove_factory(name: str, *, force: bool = False, db_file: Path | None = Non
         if force:
             conn.execute("DELETE FROM projects WHERE factory_name = ?", (name,))
         conn.execute("DELETE FROM factories WHERE name = ?", (name,))
+        if is_host_inbox_enabled():
+            mark_inbox_wake_needed()
         return True
 
 
@@ -150,6 +155,8 @@ def register_project(
             (factory_name, slug, str(resolved), remote_url, now, now),
         )
         row = conn.execute(_PROJECT_SELECT + " WHERE p.id = ?", (cur.lastrowid,)).fetchone()
+        if is_host_inbox_enabled():
+            mark_inbox_wake_needed()
         return _row_to_project(row)
 
 
@@ -204,4 +211,7 @@ def list_projects(*, factory_name: str | None = None, db_file: Path | None = Non
 def unlink_project(project_id: int, *, db_file: Path | None = None) -> bool:
     with transaction(db_file) as conn:
         cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
-        return cur.rowcount > 0
+        removed = cur.rowcount > 0
+        if removed and is_host_inbox_enabled():
+            mark_inbox_wake_needed()
+        return removed

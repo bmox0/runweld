@@ -140,6 +140,7 @@ Always treat the installed CLI's built-in help as the exact authority for flags 
 | **Discovery & Handoffs** | `runweld clarify [bug] start\|save\|done\|skip\|guide`, `runweld prototype start\|save\|done\|skip\|guide`, `runweld approve`, `runweld skip`, `runweld handoff` |
 | **Autonomous Stages & Human Gate** | `runweld spec list\|show\|start\|check\|apply\|guide`, `runweld plan start\|import\|compile\|review\|approve\|base\|guide`, `runweld build decision\|round\|...`, `runweld review checks\|brief\|finding\|complete\|verify [browser]\|fix\|guide`, `runweld judge answer\|verdict\|land\|guide`, `runweld human-gate page show\|note add\|edit\|drop\|accept\|guide`, `runweld finish apply\|link\|confirm\|cleanup\|guide` |
 | **Execution, Daemon & Dashboard** | `runweld run [ID] [--prep] [--message TEXT] [--detach] [--grant-round] [--clear-blocker]`, `runweld stop [ID]`, `runweld daemon start\|stop\|status`, `runweld ui [start\|stop\|status\|serve\|open]`, `hc ls`, `hc attach --observe <terminal>` |
+| **Runweld Inbox** | `runweld inbox connect --url URL --code CODE [--label LABEL]`, `inbox status\|test\|sync\|disconnect`, `inbox configure\|disable\|schema` (or `runweld ui` -> General Settings) |
 | **Knowledge & Specs** | `runweld project lesson add\|list [--shared]`, `runweld spec list\|show`, `<factory>/projects/<slug>/knowledge.md` |
 | **Maintenance & Upgrades** | `runweld prune [--days N] [--dry-run]`, `runweld update [--no-restart]`, `runweld skills status\|install\|uninstall` |
 

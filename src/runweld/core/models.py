@@ -46,6 +46,11 @@ def daemon_log_path() -> Path:
     return state_dir() / "daemon.log"
 
 
+def host_inbox_path() -> Path:
+    """Return the machine-local host-level Runweld Inbox config/token path (mode 0600, never committed)."""
+    return state_dir() / "local" / "inbox.toml"
+
+
 def default_factories_root() -> Path:
     """Return the default unified directory where factory repos are stored."""
     return state_dir() / "factories"

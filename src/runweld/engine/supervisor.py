@@ -1148,9 +1148,10 @@ def _stop_pass() -> None:
 
 
 def _inbox_pass() -> None:
-    from runweld.engine.inbox import flush_inbox_outbox
+    from runweld.engine.inbox import flush_inbox_outbox, sync_host_factories
 
     try:
+        sync_host_factories()
         flush_inbox_outbox(limit=20)
     except Exception:
         print(redact_inbox_secret(traceback.format_exc()), file=sys.stderr, flush=True)

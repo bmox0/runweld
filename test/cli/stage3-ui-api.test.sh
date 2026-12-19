@@ -562,6 +562,186 @@ with tempfile.TemporaryDirectory() as td:
             data=b"{}",
         )
         assert st_bad_post == 403, f"expected 403 for bad Host on POST, got {st_bad_post}"
+
+        # 9. Scoped loopback Runweld Inbox UI endpoints + strict Origin/Host/Content-Type/method security
+        import http.server as _http_server
+        _mock_tok = "rw_ui_host_secret_tok_55443322"
+        _mock_code = "246810"
+        _mock_hits: list[tuple[str, str]] = []
+
+        class _InboxStubHandler(_http_server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args):
+                return
+
+            def _send(self, code: int, obj: dict):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                _mock_hits.append(("POST", self.path))
+                if self.path == "/v1/hosts/pair":
+                    if body.get("code") != _mock_code:
+                        self._send(400, {"ok": False, "error": {"message": f"bad code {body.get('code')}"}})
+                        return
+                    self._send(200, {
+                        "ok": True,
+                        "data": {
+                            "host_id": "h_uimac",
+                            "label": body.get("label") or "UI Mac",
+                            "token": _mock_tok,
+                            "factories": body.get("factories") or [],
+                        },
+                    })
+                    return
+                if self.path == "/v1/hosts/disconnect":
+                    self._send(200, {"ok": True, "data": {"disconnected": True}})
+                    return
+                self._send(404, {"ok": False})
+
+            def do_GET(self):
+                _mock_hits.append(("GET", self.path))
+                if self.path == "/v1/ingest/ping" and self.headers.get("Authorization") == f"Bearer {_mock_tok}":
+                    self._send(200, {"ok": True})
+                    return
+                self._send(401, {"ok": False})
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 0:
+                    self.rfile.read(length)
+                _mock_hits.append(("PUT", self.path))
+                if self.headers.get("Authorization") == f"Bearer {_mock_tok}":
+                    self._send(200, {"ok": True})
+                    return
+                self._send(401, {"ok": False})
+
+        _inbox_stub = _http_server.ThreadingHTTPServer(("127.0.0.1", 0), _InboxStubHandler)
+        _inbox_stub_url = f"http://127.0.0.1:{_inbox_stub.server_address[1]}"
+        threading.Thread(target=_inbox_stub.serve_forever, daemon=True).start()
+        os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = "1"
+        try:
+            # GET /api/inbox/status (disconnected)
+            st_is0, _his0, body_is0 = http_request(f"{base}/api/inbox/status", method="GET")
+            assert st_is0 == 200
+            is0 = json.loads(body_is0.decode("utf-8"))
+            assert is0["host"]["connected"] is False
+
+            # Security rejections on POST /api/inbox/*
+            st_no_orig, _h, _b = http_request(
+                f"{base}/api/inbox/test",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                data=b"{}",
+            )
+            assert st_no_orig == 403, f"expected 403 for missing Origin, got {st_no_orig}"
+
+            st_evil_orig, _h, _b = http_request(
+                f"{base}/api/inbox/test",
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": "http://evil.example.com"},
+                data=b"{}",
+            )
+            assert st_evil_orig == 403, f"expected 403 for foreign Origin, got {st_evil_orig}"
+
+            st_port_orig, _h, _b = http_request(
+                f"{base}/api/inbox/test",
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:1"},
+                data=b"{}",
+            )
+            assert st_port_orig == 403, f"expected 403 for mismatched port Origin, got {st_port_orig}"
+
+            st_bad_host_inb, _h, _b = http_request(
+                f"{base}/api/inbox/test",
+                method="POST",
+                headers={"Host": "evil.example.com", "Origin": "http://evil.example.com", "Content-Type": "application/json"},
+                data=b"{}",
+            )
+            assert st_bad_host_inb == 403, f"expected 403 for non-loopback Host, got {st_bad_host_inb}"
+
+            st_bad_ct, _h, _b = http_request(
+                f"{base}/api/inbox/test",
+                method="POST",
+                headers={"Origin": base, "Content-Type": "text/plain"},
+                data=b"{}",
+            )
+            assert st_bad_ct == 415, f"expected 415 for non-JSON Content-Type, got {st_bad_ct}"
+
+            st_big, _h, _b = http_request(
+                f"{base}/api/inbox/connect",
+                method="POST",
+                headers={"Origin": base, "Content-Type": "application/json"},
+                data=b'{"x":"' + (b"a" * 17000) + b'"}',
+            )
+            assert st_big == 413, f"expected 413 for >16 KiB body, got {st_big}"
+
+            for bad_method in ("PUT", "PATCH", "DELETE"):
+                st_bm, _h, _b = http_request(
+                    f"{base}/api/inbox/connect",
+                    method=bad_method,
+                    headers={"Origin": base, "Content-Type": "application/json"},
+                    data=b"{}" if bad_method != "DELETE" else None,
+                )
+                assert st_bm == 405, f"expected 405 for {bad_method} /api/inbox/connect, got {st_bm}"
+
+            st_post_status, _h, _b = http_request(
+                f"{base}/api/inbox/status",
+                method="POST",
+                headers={"Origin": base, "Content-Type": "application/json"},
+                data=b"{}",
+            )
+            assert st_post_status == 405, f"expected 405 for POST /api/inbox/status, got {st_post_status}"
+
+            # Valid POST /api/inbox/connect with loopback Host + matching Origin
+            valid_hdrs = {"Origin": base, "Content-Type": "application/json"}
+            st_c, _hc, body_c = http_request(
+                f"{base}/api/inbox/connect",
+                method="POST",
+                headers=valid_hdrs,
+                data=json.dumps({"url": _inbox_stub_url, "code": _mock_code, "label": "UI Mac"}).encode("utf-8"),
+            )
+            assert st_c == 200, f"expected 200 on valid connect, got {st_c}: {body_c}"
+            text_c = body_c.decode("utf-8")
+            assert _mock_tok not in text_c and _mock_code not in text_c
+            data_c = json.loads(text_c)
+            assert data_c["connected"] is True and data_c["host_id"] == "h_uimac"
+
+            # GET /api/inbox/status (connected, zero token leak)
+            st_is1, _his1, body_is1 = http_request(f"{base}/api/inbox/status", method="GET")
+            assert st_is1 == 200
+            text_is1 = body_is1.decode("utf-8")
+            assert _mock_tok not in text_is1 and _mock_code not in text_is1
+            is1 = json.loads(text_is1)
+            assert is1["host"]["connected"] is True and is1["host"]["host_label"] == "UI Mac"
+
+            # Valid POST /api/inbox/test
+            st_t, _ht, body_t = http_request(f"{base}/api/inbox/test", method="POST", headers=valid_hdrs, data=b"{}")
+            assert st_t == 200
+            assert json.loads(body_t.decode("utf-8"))["ok"] is True
+
+            # Valid POST /api/inbox/sync
+            st_sy, _hsy, body_sy = http_request(f"{base}/api/inbox/sync", method="POST", headers=valid_hdrs, data=b"{}")
+            assert st_sy == 200
+            sy_data = json.loads(body_sy.decode("utf-8"))
+            assert sy_data["ok"] is True and sy_data["catalog_sync"]["synced"] is True
+            assert _mock_tok not in body_sy.decode("utf-8")
+
+            # Valid POST /api/inbox/disconnect
+            st_dc, _hdc, body_dc = http_request(f"{base}/api/inbox/disconnect", method="POST", headers=valid_hdrs, data=b"{}")
+            assert st_dc == 200
+            dc_data = json.loads(body_dc.decode("utf-8"))
+            assert dc_data["disconnected"] is True and dc_data["remote_revoked"] is True
+            assert dc_data["host"]["connected"] is False
+        finally:
+            os.environ.pop("RUNWELD_DISABLE_INBOX_WAKE", None)
+            _inbox_stub.shutdown()
+            _inbox_stub.server_close()
     finally:
         server.shutdown()
         server.server_close()

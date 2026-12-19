@@ -7,6 +7,13 @@ import shutil
 from typing import Any
 
 from runweld.engine.herdr import hc_status
+from runweld.engine.inbox import (
+    connect_inbox_host,
+    disconnect_inbox_host,
+    get_inbox_status,
+    probe_inbox_connection,
+    sync_inbox_scope,
+)
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     load_effective_project_config,
@@ -111,3 +118,42 @@ def api_get_project_knowledge(project_key: str) -> dict[str, Any]:
     pref = resolve_project_by_key(project_key)
     kn = load_project_knowledge(pref)
     return {"project": pref.key, **kn}
+
+
+def api_get_inbox_status() -> dict[str, Any]:
+    """Return sanitized host-level and per-factory Runweld Inbox status (zero secrets)."""
+    return get_inbox_status()
+
+
+def api_post_inbox_connect(body: dict[str, Any]) -> dict[str, Any]:
+    """Pair this Mac with a Runweld Inbox server via a one-time Server Connect Code."""
+    url = body.get("url")
+    code = body.get("code")
+    label = body.get("label")
+    if not isinstance(url, str) or not url.strip():
+        raise RunweldError("bad-inbox-url", "Server URL is required", "enter an https:// Inbox server URL")
+    if not isinstance(code, str) or not code.strip():
+        raise RunweldError("bad-connect-code", "Server Connect Code is required", "generate a 6-digit code with `runweld-inbox host code`")
+    if label is not None and not isinstance(label, str):
+        raise RunweldError("bad-host-label", "Mac label must be a string", "enter a short single-line label or leave it blank")
+    return connect_inbox_host(url=url, code=code, label=label)
+
+
+def api_post_inbox_disconnect(body: dict[str, Any]) -> dict[str, Any]:
+    """Disconnect this Mac from Runweld Inbox and return refreshed sanitized status."""
+    revoke_remote = body.get("revoke_remote", True)
+    if not isinstance(revoke_remote, bool):
+        raise RunweldError("bad-request", "revoke_remote must be a boolean")
+    res = disconnect_inbox_host(revoke_remote=revoke_remote)
+    return {**res, **get_inbox_status()}
+
+
+def api_post_inbox_test(_body: dict[str, Any]) -> dict[str, Any]:
+    """Run an authenticated read-only ping against the connected host Inbox."""
+    return probe_inbox_connection(None)
+
+
+def api_post_inbox_sync(_body: dict[str, Any]) -> dict[str, Any]:
+    """Synchronously push host factory catalog and flush Inbox outbox."""
+    res = sync_inbox_scope()
+    return {**res, "status": get_inbox_status()}

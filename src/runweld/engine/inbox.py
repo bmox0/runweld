@@ -7,7 +7,9 @@ import email.utils
 import http.client
 import json
 from pathlib import Path
+import re
 import socket
+import threading
 import time
 from typing import Any
 import urllib.error
@@ -24,12 +26,18 @@ from runweld.core.inbox import (
     build_final_report_envelope,
     build_letter_id,
     build_session_payload,
+    clear_host_inbox_config,
     encode_letter_id_segment,
+    is_host_inbox_enabled,
+    read_host_inbox_config,
     redact_inbox_secret,
+    validate_host_id,
+    validate_host_label,
     validate_inbox_url,
+    write_host_inbox_config,
 )
-from runweld.core.io import read_direct_bytes
-from runweld.core.models import FactoryRef, ProjectRef, TaskRef
+from runweld.core.io import read_direct_bytes, sha256_text
+from runweld.core.models import FactoryRef, ProjectRef, TaskRef, state_dir
 from runweld.core.schema import utc_now
 from runweld.engine.status import classify_task_status, last_worker_result
 from runweld.errors import RunweldError
@@ -50,6 +58,68 @@ _USER_AGENT = f"runweld-inbox-publisher/{INBOX_CONTRACT_VERSION}"
 
 _TRANSIENT_HTTP_STATUSES = frozenset({408, 429})
 _AUTH_PAUSE_HTTP_STATUSES = frozenset({401, 403})
+
+_CATALOG_SYNC_LOCK = threading.Lock()
+_LAST_SYNCED_CATALOG_BY_HOST: dict[tuple[str, str, str], str] = {}
+
+
+def _default_host_label() -> str:
+    try:
+        raw = socket.gethostname()
+    except OSError:
+        raw = ""
+    cleaned = re.sub(r"[\r\n\0\t]+", " ", str(raw or "")).strip()
+    if cleaned.lower().endswith(".local"):
+        cleaned = cleaned[:-6].strip()
+    cleaned = cleaned[:128].strip()
+    return cleaned or "Runweld Mac"
+
+
+def _extract_remote_error(body_text: str, fallback: str) -> str:
+    if body_text:
+        try:
+            parsed = json.loads(body_text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            if isinstance(err, dict):
+                msg = err.get("message") or err.get("code")
+                if isinstance(msg, str) and msg.strip():
+                    return msg.strip()
+            elif isinstance(err, str) and err.strip():
+                msg = parsed.get("message")
+                if isinstance(msg, str) and msg.strip():
+                    return msg.strip()
+                return err.strip()
+            msg = parsed.get("message")
+            if isinstance(msg, str) and msg.strip():
+                return msg.strip()
+    return fallback
+
+
+def build_host_factories_catalog(*, db_file: Path | None = None) -> list[dict[str, Any]]:
+    """Build the secret-free, path-free sorted factory/project catalog for host registration."""
+    factories = db.list_factories(db_file=db_file)
+    projects = db.list_projects(db_file=db_file)
+    projects_by_factory: dict[str, list[str]] = {}
+    for proj in projects:
+        projects_by_factory.setdefault(proj.factory.name, []).append(proj.slug)
+    catalog: list[dict[str, Any]] = []
+    for fac in sorted(factories, key=lambda f: f.name):
+        slugs = sorted(set(projects_by_factory.get(fac.name, [])))
+        catalog.append({"name": fac.name, "projects": slugs})
+    return catalog
+
+
+def _catalog_fingerprint(host_id: str, host_label: str, catalog: list[dict[str, Any]]) -> str:
+    return sha256_text(
+        json.dumps(
+            {"host_id": host_id, "label": host_label, "factories": catalog},
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+    )
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -151,19 +221,20 @@ def _http_request(
     *,
     method: str,
     url: str,
-    token: str,
+    token: str | None,
     delivery_id: str,
     payload_bytes: bytes | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Execute a single redirect-free HTTP/HTTPS request and return a classified result dict."""
     headers = {
-        "Authorization": f"Bearer {token}",
         INBOX_HEADER_CONTRACT_VERSION: str(INBOX_CONTRACT_VERSION),
         INBOX_HEADER_DELIVERY_ID: delivery_id,
         "Accept": "application/json",
         "User-Agent": _USER_AGENT,
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if payload_bytes is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
 
@@ -413,6 +484,7 @@ def _assemble_session_for_delivery(
         task_id=task_ref.task_id,
         folder=task_ref.folder,
         recipient=str(policy["recipient"]),
+        host_id=policy.get("host_id"),
         seq=seq,
         status=str(st.get("status") or "active"),
         stage=str(st.get("stage") or "clarify"),
@@ -473,6 +545,7 @@ def _assemble_final_report_for_delivery(
         task_id=task_ref.task_id,
         folder=task_ref.folder,
         recipient=str(policy["recipient"]),
+        host_id=policy.get("host_id"),
         seq=seq,
         final_report=doc,
         attachments=str(policy["attachments"]),
@@ -580,8 +653,13 @@ def _deliver_outbox_item(
         )
         return {**base_res, "outcome": "failed", "error_code": "bad_inbox_url", "error": msg}
 
+    host_id: str | None = policy.get("host_id") if policy.get("mode") == "host" else None
     try:
-        token = read_factory_inbox_secret(task_ref.project.factory)
+        if policy.get("mode") == "host":
+            host_cfg = read_host_inbox_config(strict=True)
+            token = host_cfg["bearer_token"] if host_cfg else None
+        else:
+            token = read_factory_inbox_secret(task_ref.project.factory)
     except RunweldError as exc:
         msg = _sanitize_diag(exc.message, forbidden_roots=forbidden_roots)
         db.record_inbox_delivery_paused(
@@ -596,7 +674,11 @@ def _deliver_outbox_item(
         return {**base_res, "outcome": "paused", "error_code": "bad_token", "error": msg}
 
     if not token:
-        msg = f"Local Inbox bearer token is missing for factory `{task_ref.project.factory.name}`"
+        msg = (
+            "Local host Inbox bearer token is missing"
+            if policy.get("mode") == "host"
+            else f"Local Inbox bearer token is missing for factory `{task_ref.project.factory.name}`"
+        )
         db.record_inbox_delivery_paused(
             task_pk,
             kind,
@@ -644,7 +726,12 @@ def _deliver_outbox_item(
         )
         return {**base_res, "outcome": "failed", "error_code": exc.code or "invalid_payload", "error": msg}
 
-    letter_id = build_letter_id(task_ref.project.factory.name, task_ref.project.slug, task_ref.folder)
+    letter_id = build_letter_id(
+        task_ref.project.factory.name,
+        task_ref.project.slug,
+        task_ref.folder,
+        host_id=host_id,
+    )
     encoded_lid = encode_letter_id_segment(letter_id)
     target_url = f"{base_url}/v1/ingest/tasks/{encoded_lid}/{endpoint_suffix}"
     delivery_id = uuid.uuid4().hex
@@ -794,18 +881,318 @@ def flush_inbox_outbox(
     }
 
 
+def connect_inbox_host(
+    *,
+    url: str,
+    code: str,
+    label: str | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    db_file: Path | None = None,
+) -> dict[str, Any]:
+    """Pair this Mac with a Runweld Inbox server using a one-time Server Connect Code."""
+    base_url = validate_inbox_url(url)
+    if not isinstance(code, str) or not code.strip() or "\n" in code or "\r" in code or "\0" in code:
+        raise RunweldError(
+            "bad-connect-code",
+            "Server Connect Code must be a non-empty single-line string",
+            "generate a fresh 6-digit code with `runweld-inbox host code` and retry",
+        )
+    clean_code = code.strip()
+    if label is not None and str(label).strip():
+        host_label = validate_host_label(label)
+    else:
+        host_label = _default_host_label()
+
+    catalog = build_host_factories_catalog(db_file=db_file)
+    body_obj = {
+        "code": clean_code,
+        "label": host_label,
+        "factories": catalog,
+    }
+    payload_bytes = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    delivery_id = uuid.uuid4().hex
+    endpoint = f"{base_url}/v1/hosts/pair"
+
+    resp = _http_request(
+        method="POST",
+        url=endpoint,
+        token=None,
+        delivery_id=delivery_id,
+        payload_bytes=payload_bytes,
+        timeout_seconds=timeout_seconds,
+    )
+    if not resp["ok"]:
+        remote_msg = _extract_remote_error(resp.get("body", ""), resp.get("error") or "Host pairing failed")
+        safe_msg = _sanitize_diag(remote_msg, secrets=(clean_code,))
+        raise RunweldError(
+            "inbox-connect-failed",
+            f"Could not connect to Runweld Inbox: {safe_msg}",
+            "verify the server URL and generate a fresh 6-digit code with `runweld-inbox host code`",
+        )
+
+    try:
+        parsed = json.loads(resp.get("body") or "{}")
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict) or parsed.get("ok") is False:
+        err_msg = _extract_remote_error(resp.get("body", ""), "Invalid pairing response from Inbox server")
+        safe_msg = _sanitize_diag(err_msg, secrets=(clean_code,))
+        raise RunweldError(
+            "inbox-connect-failed",
+            f"Could not connect to Runweld Inbox: {safe_msg}",
+            "verify the Inbox server version and retry with a fresh code",
+        )
+
+    data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
+    raw_host_id = data.get("host_id")
+    raw_token = data.get("token") or data.get("bearer_token")
+    raw_label = data.get("label") or host_label
+
+    try:
+        host_id = validate_host_id(raw_host_id)
+        resolved_label = validate_host_label(raw_label)
+    except RunweldError as exc:
+        raise RunweldError(
+            "inbox-connect-failed",
+            f"Invalid host pairing metadata from Inbox server: {exc.message}",
+            "verify the Inbox server implements the host pairing v1 contract",
+        ) from None
+
+    if not isinstance(raw_token, str) or not raw_token.strip() or "\n" in raw_token or "\r" in raw_token or "\0" in raw_token:
+        raise RunweldError(
+            "inbox-connect-failed",
+            "Inbox server pairing response did not include a valid host bearer token",
+            "verify the Inbox server implements `/v1/hosts/pair`",
+        )
+    host_token = raw_token.strip()
+    connected_at = utc_now()
+
+    write_host_inbox_config(
+        url=base_url,
+        host_id=host_id,
+        host_label=resolved_label,
+        bearer_token=host_token,
+        connected_at=connected_at,
+        enabled=True,
+    )
+
+    cache_key = (str(state_dir()), base_url, host_id)
+    with _CATALOG_SYNC_LOCK:
+        _LAST_SYNCED_CATALOG_BY_HOST[cache_key] = _catalog_fingerprint(host_id, resolved_label, catalog)
+
+    db.reset_inbox_outbox_backoff(include_paused=True, include_failed=False, db_file=db_file)
+
+    enqueued_active = 0
+    for tref, st in db.list_tasks(db_file=db_file):
+        if str(st.get("status") or "active") != "active":
+            continue
+        policy = resolve_effective_inbox_policy(tref.project.factory, tref.project)
+        if not policy["enabled"]:
+            continue
+        if db.enqueue_inbox_for_task(tref.pk, kind="session", db_file=db_file):
+            enqueued_active += 1
+
+    from runweld.engine.supervisor import wake_inbox_daemon
+
+    wake_inbox_daemon()
+
+    status = get_inbox_status(db_file=db_file)
+    return {
+        "ok": True,
+        "connected": True,
+        "url": base_url,
+        "host_id": host_id,
+        "host_label": resolved_label,
+        "connected_at": connected_at,
+        "enqueued_active_tasks": enqueued_active,
+        **status,
+    }
+
+
+def sync_host_factories(
+    *,
+    force: bool = False,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    db_file: Path | None = None,
+) -> dict[str, Any]:
+    """Push the local factory/project catalog to `PUT /v1/hosts/factories` when host Inbox is active."""
+    host_cfg = read_host_inbox_config(strict=False)
+    if not host_cfg or not host_cfg.get("enabled"):
+        return {"ok": False, "skipped": True, "synced": False, "reason": "not_connected"}
+
+    base_url = host_cfg["url"]
+    host_id = host_cfg["host_id"]
+    host_label = host_cfg["host_label"]
+    token = host_cfg["bearer_token"]
+    catalog = build_host_factories_catalog(db_file=db_file)
+    fp = _catalog_fingerprint(host_id, host_label, catalog)
+    cache_key = (str(state_dir()), base_url, host_id)
+
+    if not force:
+        with _CATALOG_SYNC_LOCK:
+            if _LAST_SYNCED_CATALOG_BY_HOST.get(cache_key) == fp:
+                return {"ok": True, "synced": False, "unchanged": True, "factories": catalog}
+
+    payload_bytes = json.dumps(
+        {"label": host_label, "factories": catalog},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    delivery_id = uuid.uuid4().hex
+    endpoint = f"{base_url}/v1/hosts/factories"
+    resp = _http_request(
+        method="PUT",
+        url=endpoint,
+        token=token,
+        delivery_id=delivery_id,
+        payload_bytes=payload_bytes,
+        timeout_seconds=timeout_seconds,
+    )
+    if resp["ok"]:
+        with _CATALOG_SYNC_LOCK:
+            _LAST_SYNCED_CATALOG_BY_HOST[cache_key] = fp
+        return {
+            "ok": True,
+            "synced": True,
+            "http_status": resp["status"],
+            "factories": catalog,
+        }
+
+    safe_err = _sanitize_diag(resp["error"], secrets=(token,))
+    return {
+        "ok": False,
+        "synced": False,
+        "http_status": resp["status"],
+        "error_code": resp["error_code"],
+        "error": safe_err,
+        "factories": catalog,
+    }
+
+
+def disconnect_inbox_host(
+    *,
+    revoke_remote: bool = True,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Disconnect this Mac from Runweld Inbox (best-effort remote revocation + delete local/inbox.toml)."""
+    host_cfg = read_host_inbox_config(strict=False)
+    previous_host_id = host_cfg["host_id"] if host_cfg else None
+    remote_revoked = False
+    remote_error = ""
+
+    if host_cfg and revoke_remote:
+        token = host_cfg["bearer_token"]
+        endpoint = f"{host_cfg['url']}/v1/hosts/disconnect"
+        resp = _http_request(
+            method="POST",
+            url=endpoint,
+            token=token,
+            delivery_id=uuid.uuid4().hex,
+            payload_bytes=b"{}",
+            timeout_seconds=timeout_seconds,
+        )
+        if resp["ok"]:
+            remote_revoked = True
+        else:
+            remote_error = _sanitize_diag(resp["error"], secrets=(token,))
+
+    clear_host_inbox_config()
+
+    cur_state = str(state_dir())
+    with _CATALOG_SYNC_LOCK:
+        for k in [key for key in _LAST_SYNCED_CATALOG_BY_HOST if key[0] == cur_state]:
+            _LAST_SYNCED_CATALOG_BY_HOST.pop(k, None)
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "disconnected": True,
+        "remote_revoked": remote_revoked,
+        "previous_host_id": previous_host_id,
+    }
+    if remote_error:
+        result["remote_error"] = remote_error
+    return result
+
+
 def probe_inbox_connection(
-    factory: FactoryRef,
+    factory: FactoryRef | None = None,
     *,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Run a read-only authenticated `GET /v1/ingest/ping` probe without mutating tasks."""
+    if factory is None:
+        try:
+            host_cfg = read_host_inbox_config(strict=True)
+        except RunweldError as exc:
+            return {
+                "ok": False,
+                "mode": "host",
+                "factory": None,
+                "host_id": None,
+                "host_label": None,
+                "url": None,
+                "endpoint": None,
+                "http_status": None,
+                "delivery_id": None,
+                "latency_ms": 0,
+                "token_present": False,
+                "error_code": "bad_token",
+                "error": _sanitize_diag(exc.message),
+            }
+        if not host_cfg or not host_cfg.get("enabled"):
+            return {
+                "ok": False,
+                "mode": "none",
+                "factory": None,
+                "host_id": None,
+                "host_label": None,
+                "url": None,
+                "endpoint": None,
+                "http_status": None,
+                "delivery_id": None,
+                "latency_ms": 0,
+                "token_present": False,
+                "error_code": "not_configured",
+                "error": "Host Inbox is not connected on this Mac",
+            }
+        base_url = validate_inbox_url(host_cfg["url"])
+        endpoint = f"{base_url}/v1/ingest/ping"
+        token = host_cfg["bearer_token"]
+        delivery_id = uuid.uuid4().hex
+        resp = _http_request(
+            method="GET",
+            url=endpoint,
+            token=token,
+            delivery_id=delivery_id,
+            payload_bytes=None,
+            timeout_seconds=timeout_seconds,
+        )
+        safe_err = _sanitize_diag(resp["error"], secrets=(token,))
+        return {
+            "ok": bool(resp["ok"]),
+            "mode": "host",
+            "factory": None,
+            "host_id": host_cfg["host_id"],
+            "host_label": host_cfg["host_label"],
+            "url": base_url,
+            "endpoint": endpoint,
+            "http_status": resp["status"],
+            "delivery_id": delivery_id,
+            "latency_ms": resp["latency_ms"],
+            "token_present": True,
+            "error_code": "" if resp["ok"] else resp["error_code"],
+            "error": "" if resp["ok"] else safe_err,
+        }
+
     policy = resolve_effective_inbox_policy(factory)
     raw_url = policy.get("url")
     if not raw_url:
         return {
             "ok": False,
+            "mode": policy.get("mode", "none"),
             "factory": factory.name,
+            "host_id": policy.get("host_id"),
+            "host_label": policy.get("host_label"),
             "url": None,
             "endpoint": None,
             "http_status": None,
@@ -819,11 +1206,18 @@ def probe_inbox_connection(
     endpoint = f"{base_url}/v1/ingest/ping"
 
     try:
-        token = read_factory_inbox_secret(factory)
+        if policy.get("mode") == "host":
+            host_cfg = read_host_inbox_config(strict=True)
+            token = host_cfg["bearer_token"] if host_cfg else None
+        else:
+            token = read_factory_inbox_secret(factory)
     except RunweldError as exc:
         return {
             "ok": False,
+            "mode": policy.get("mode", "none"),
             "factory": factory.name,
+            "host_id": policy.get("host_id"),
+            "host_label": policy.get("host_label"),
             "url": base_url,
             "endpoint": endpoint,
             "http_status": None,
@@ -837,7 +1231,10 @@ def probe_inbox_connection(
     if not token:
         return {
             "ok": False,
+            "mode": policy.get("mode", "none"),
             "factory": factory.name,
+            "host_id": policy.get("host_id"),
+            "host_label": policy.get("host_label"),
             "url": base_url,
             "endpoint": endpoint,
             "http_status": None,
@@ -860,7 +1257,10 @@ def probe_inbox_connection(
     safe_err = _sanitize_diag(resp["error"], secrets=(token,))
     return {
         "ok": bool(resp["ok"]),
+        "mode": policy.get("mode", "factory"),
         "factory": factory.name,
+        "host_id": policy.get("host_id"),
+        "host_label": policy.get("host_label"),
         "url": base_url,
         "endpoint": endpoint,
         "http_status": resp["status"],
@@ -882,6 +1282,10 @@ def sync_inbox_scope(
     db_file: Path | None = None,
 ) -> dict[str, Any]:
     """Enqueue and synchronously flush Inbox updates for a factory, project, or single task."""
+    catalog_sync: dict[str, Any] | None = None
+    if is_host_inbox_enabled():
+        catalog_sync = sync_host_factories(force=True, timeout_seconds=timeout_seconds, db_file=db_file)
+
     eff_factory = factory_name
     eff_project_id: int | None = None
     eff_task_pk: int | None = None
@@ -961,8 +1365,9 @@ def sync_inbox_scope(
         project_id=eff_project_id,
         db_file=db_file,
     )
-    return {
-        "ok": total_failed == 0 and total_paused == 0 and total_retried == 0,
+    catalog_ok = True if catalog_sync is None or catalog_sync.get("skipped") else bool(catalog_sync.get("ok"))
+    res: dict[str, Any] = {
+        "ok": catalog_ok and total_failed == 0 and total_paused == 0 and total_retried == 0,
         "enqueued": enqueued,
         "skipped": skipped,
         "claimed": total_claimed,
@@ -973,6 +1378,9 @@ def sync_inbox_scope(
         "results": all_results,
         "outbox": outbox,
     }
+    if catalog_sync is not None:
+        res["catalog_sync"] = catalog_sync
+    return res
 
 
 def get_inbox_status(
@@ -981,7 +1389,55 @@ def get_inbox_status(
     recent_error_limit: int = 10,
     db_file: Path | None = None,
 ) -> dict[str, Any]:
-    """Return secret-free effective Inbox policy, opted-out projects, token presence, outbox counts, and recent errors."""
+    """Return secret-free host connection, effective Inbox policy, opted-out projects, token presence, outbox counts, and recent errors."""
+    host_cfg: dict[str, Any] | None = None
+    host_error = ""
+    try:
+        host_cfg = read_host_inbox_config(strict=True)
+    except RunweldError as exc:
+        host_error = _sanitize_diag(exc.message)
+
+    all_factories = db.list_factories(db_file=db_file)
+    all_projects = db.list_projects(db_file=db_file)
+    projects_by_factory: dict[str, list[ProjectRef]] = {}
+    for proj in all_projects:
+        projects_by_factory.setdefault(proj.factory.name, []).append(proj)
+
+    host_factories_summary: list[dict[str, Any]] = []
+    for fac in all_factories:
+        try:
+            fpol = resolve_effective_inbox_policy(fac)
+            fac_enabled = bool(fpol["enabled"])
+        except RunweldError:
+            fac_enabled = False
+        slugs = sorted({p.slug for p in projects_by_factory.get(fac.name, [])})
+        host_factories_summary.append(
+            {
+                "name": fac.name,
+                "projects": slugs,
+                "enabled": fac_enabled,
+            }
+        )
+
+    host_connected = bool(
+        host_cfg
+        and host_cfg.get("enabled") is True
+        and host_cfg.get("url")
+        and host_cfg.get("host_id")
+        and host_cfg.get("bearer_token")
+    )
+    host_status: dict[str, Any] = {
+        "connected": host_connected,
+        "url": host_cfg["url"] if host_cfg else None,
+        "host_id": host_cfg["host_id"] if host_cfg else None,
+        "host_label": host_cfg["host_label"] if host_cfg else None,
+        "connected_at": host_cfg["connected_at"] if host_cfg else None,
+        "token_present": bool(host_cfg and host_cfg.get("bearer_token")),
+        "factories": host_factories_summary,
+    }
+    if host_error:
+        host_status["error"] = host_error
+
     if factory_name is not None:
         fac = db.get_factory(factory_name, db_file=db_file)
         if fac is None:
@@ -992,7 +1448,7 @@ def get_inbox_status(
             )
         factories = [fac]
     else:
-        factories = db.list_factories(db_file=db_file)
+        factories = all_factories
 
     fac_entries: list[dict[str, Any]] = []
     for fac in factories:
@@ -1002,9 +1458,13 @@ def get_inbox_status(
         except RunweldError as exc:
             config_error = _sanitize_diag(exc.message)
             policy = {
+                "mode": "none",
                 "enabled": False,
                 "factory_enabled": False,
+                "factory_opted_out": False,
                 "project_opted_out": False,
+                "host_id": None,
+                "host_label": None,
                 "url": None,
                 "recipient": None,
                 "fields": [],
@@ -1013,13 +1473,18 @@ def get_inbox_status(
 
         token_present = False
         token_error = ""
-        try:
-            token_present = bool(read_factory_inbox_secret(fac))
-        except RunweldError as exc:
-            token_error = _sanitize_diag(exc.message)
+        if policy.get("mode") == "host":
+            token_present = bool(host_cfg and host_cfg.get("bearer_token"))
+            if host_error:
+                token_error = host_error
+        else:
+            try:
+                token_present = bool(read_factory_inbox_secret(fac))
+            except RunweldError as exc:
+                token_error = _sanitize_diag(exc.message)
 
         opted_out: list[str] = []
-        for proj in db.list_projects(factory_name=fac.name, db_file=db_file):
+        for proj in projects_by_factory.get(fac.name, []):
             try:
                 ppol = resolve_effective_inbox_policy(fac, proj)
                 if ppol.get("project_opted_out"):
@@ -1051,7 +1516,9 @@ def get_inbox_status(
 
         entry: dict[str, Any] = {
             "factory": fac.name,
+            "mode": policy.get("mode", "none"),
             "enabled": bool(policy["enabled"]),
+            "factory_opted_out": bool(policy.get("factory_opted_out", False)),
             "url": policy["url"],
             "recipient": policy["recipient"],
             "fields": list(policy["fields"]),
@@ -1068,6 +1535,7 @@ def get_inbox_status(
         fac_entries.append(entry)
 
     return {
+        "host": host_status,
         "factories": fac_entries,
         "outbox": db.summarize_inbox_outbox(factory_name=factory_name, db_file=db_file),
     }
@@ -1075,8 +1543,12 @@ def get_inbox_status(
 
 __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
+    "build_host_factories_catalog",
+    "connect_inbox_host",
+    "disconnect_inbox_host",
     "flush_inbox_outbox",
     "get_inbox_status",
     "probe_inbox_connection",
+    "sync_host_factories",
     "sync_inbox_scope",
 ]

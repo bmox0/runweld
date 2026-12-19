@@ -17,11 +17,13 @@ from runweld.core.final_report import (
     sanitize_text,
     validate_final_report,
 )
-from runweld.core.io import sha256_text
+from runweld.core.io import atomic_write_text, sha256_text, toml_str, toml_val
+from runweld.core.models import host_inbox_path
 from runweld.core.schema import STAGES, utc_now
 from runweld.errors import RunweldError
 
 INBOX_CONTRACT_VERSION = 1
+INBOX_HOST_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
 
 INBOX_HEADER_CONTRACT_VERSION = "X-Runweld-Contract-Version"
 INBOX_HEADER_DELIVERY_ID = "X-Runweld-Delivery-Id"
@@ -427,27 +429,173 @@ def validate_project_inbox_override(raw: Any) -> dict[str, Any]:
     return {"enabled": enabled}
 
 
+def validate_host_id(host_id: Any) -> str:
+    """Validate a host identifier matching `^[a-z0-9][a-z0-9_-]{1,31}$`."""
+    if not isinstance(host_id, str) or not INBOX_HOST_ID_RE.match(host_id.strip()):
+        raise RunweldError(
+            "bad-host-id",
+            f"invalid Inbox host_id {host_id!r} (expected pattern {INBOX_HOST_ID_RE.pattern})",
+            "reconnect this Mac with `runweld inbox connect`",
+        )
+    return host_id.strip()
+
+
+def validate_host_label(label: Any) -> str:
+    """Validate a human-friendly host label (single-line, 1..128 chars)."""
+    if not _is_single_line_str(label):
+        raise RunweldError(
+            "bad-host-label",
+            f"invalid Inbox host label {label!r} (expected non-empty single-line string)",
+            "pass a short single-line label such as `Mac Mini`",
+        )
+    assert isinstance(label, str)
+    cleaned = label.strip()
+    if len(cleaned) > 128:
+        raise RunweldError(
+            "bad-host-label",
+            "Inbox host label exceeds 128 characters",
+            "use a shorter host label",
+        )
+    return cleaned
+
+
+def read_host_inbox_config(*, path: Path | None = None, strict: bool = False) -> dict[str, Any] | None:
+    """Read and validate machine-local host Inbox configuration (`$RUNWELD_STATE_DIR/local/inbox.toml`)."""
+    target = host_inbox_path() if path is None else path
+    if not target.exists() and not target.is_symlink():
+        return None
+    try:
+        if target.is_symlink() or not target.is_file():
+            raise RunweldError(
+                "bad-inbox-host-config",
+                f"{target} must be a regular file",
+                "re-run `runweld inbox connect` or remove the invalid local/inbox.toml file",
+            )
+        data = tomllib.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise RunweldError(
+                "bad-inbox-host-config",
+                f"{target} must decode to a TOML table",
+                "re-run `runweld inbox connect`",
+            )
+        enabled = data.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise RunweldError(
+                "bad-inbox-host-config",
+                f"invalid host inbox enabled value {enabled!r} (expected boolean)",
+                "re-run `runweld inbox connect`",
+            )
+        url = validate_inbox_url(data.get("url"))
+        host_id = validate_host_id(data.get("host_id"))
+        raw_label = data.get("host_label")
+        host_label = validate_host_label(raw_label if raw_label not in (None, "") else host_id)
+        raw_token = data.get("bearer_token")
+        if not _is_single_line_str(raw_token):
+            raise RunweldError(
+                "bad-inbox-host-config",
+                f"invalid or missing bearer_token in {target}",
+                "re-run `runweld inbox connect`",
+            )
+        assert isinstance(raw_token, str)
+        bearer_token = raw_token.strip()
+        raw_connected_at = data.get("connected_at")
+        connected_at = str(raw_connected_at).strip() if isinstance(raw_connected_at, str) else ""
+        return {
+            "enabled": enabled,
+            "url": url,
+            "host_id": host_id,
+            "host_label": host_label,
+            "bearer_token": bearer_token,
+            "connected_at": connected_at,
+            "path": str(target),
+        }
+    except (OSError, tomllib.TOMLDecodeError, RunweldError) as exc:
+        if strict:
+            if isinstance(exc, RunweldError):
+                raise
+            raise RunweldError(
+                "bad-inbox-host-config",
+                f"cannot read {target}: {exc}",
+                "re-run `runweld inbox connect` or `runweld inbox disconnect`",
+            ) from None
+        return None
+
+
+def is_host_inbox_enabled(*, path: Path | None = None) -> bool:
+    """Return True when machine-local host Inbox connection is valid and enabled."""
+    cfg = read_host_inbox_config(path=path, strict=False)
+    return bool(
+        cfg
+        and cfg.get("enabled") is True
+        and cfg.get("url")
+        and cfg.get("host_id")
+        and cfg.get("bearer_token")
+    )
+
+
+def write_host_inbox_config(
+    *,
+    url: str,
+    host_id: str,
+    host_label: str,
+    bearer_token: str,
+    connected_at: str | None = None,
+    enabled: bool = True,
+    path: Path | None = None,
+) -> Path:
+    """Atomically write machine-local host Inbox connection file with strict mode 0600."""
+    norm_url = validate_inbox_url(url)
+    norm_host_id = validate_host_id(host_id)
+    norm_label = validate_host_label(host_label)
+    if not _is_single_line_str(bearer_token):
+        raise RunweldError(
+            "bad-inbox-secret",
+            "Inbox host bearer token must be a non-empty single-line string",
+            "re-run `runweld inbox connect`",
+        )
+    assert isinstance(bearer_token, str)
+    clean_token = bearer_token.strip()
+    ts = str(connected_at or utc_now()).strip()
+
+    lines = [
+        "# Machine-local Runweld Inbox host connection (mode 0600, never committed)",
+        f"enabled = {toml_val(bool(enabled))}",
+        f"url = {toml_str(norm_url)}",
+        f"host_id = {toml_str(norm_host_id)}",
+        f"host_label = {toml_str(norm_label)}",
+        f"bearer_token = {toml_str(clean_token)}",
+        f"connected_at = {toml_str(ts)}",
+        "",
+    ]
+    target = host_inbox_path() if path is None else path
+    atomic_write_text(target, "\n".join(lines), mode=0o600)
+    return target
+
+
+def clear_host_inbox_config(*, path: Path | None = None) -> bool:
+    """Remove machine-local host Inbox connection file if present."""
+    target = host_inbox_path() if path is None else path
+    if target.is_symlink() or target.exists():
+        target.unlink()
+        return True
+    return False
+
+
 def is_inbox_enabled_for_paths(
     factory_config_path: Path,
     project_config_path: Path | None = None,
 ) -> bool:
     """Pure Layer-0 check whether Inbox publication is effectively enabled for given config paths.
 
+    Precedence:
+    1. Explicit `project.toml` `[inbox].enabled = false` -> False.
+    2. Explicit `factory.toml` `[inbox].enabled = false` -> False.
+    3. Valid machine-local `$RUNWELD_STATE_DIR/local/inbox.toml` (`enabled = true`, valid `url`,
+       valid `host_id`, non-empty `bearer_token`) -> True (default-ON across all factories).
+    4. Legacy per-factory `[inbox]` in `factory.toml` (`enabled = true`, valid `url`, non-empty `recipient`).
+
     Designed for atomic Layer-1 state enqueue hooks: never raises on missing or malformed files.
     """
-    try:
-        if factory_config_path.is_symlink() or not factory_config_path.is_file():
-            return False
-        fdata = tomllib.loads(factory_config_path.read_text(encoding="utf-8"))
-        if not isinstance(fdata, dict):
-            return False
-        _check_forbidden_secret_keys(fdata, location="factory.toml")
-        fpolicy = validate_factory_inbox_policy(fdata.get("inbox"))
-        if not fpolicy["enabled"]:
-            return False
-    except (OSError, tomllib.TOMLDecodeError, RunweldError):
-        return False
-
     if project_config_path is not None and (project_config_path.exists() or project_config_path.is_symlink()):
         try:
             if project_config_path.is_symlink() or not project_config_path.is_file():
@@ -462,21 +610,67 @@ def is_inbox_enabled_for_paths(
         except (OSError, tomllib.TOMLDecodeError, RunweldError):
             return False
 
-    return True
+    fpolicy: dict[str, Any] | None = None
+    factory_opted_out = False
+    try:
+        if factory_config_path.is_symlink() or not factory_config_path.is_file():
+            return False
+        fdata = tomllib.loads(factory_config_path.read_text(encoding="utf-8"))
+        if not isinstance(fdata, dict):
+            return False
+        _check_forbidden_secret_keys(fdata, location="factory.toml")
+        raw_inbox = fdata.get("inbox")
+        fpolicy = validate_factory_inbox_policy(raw_inbox)
+        factory_opted_out = isinstance(raw_inbox, dict) and raw_inbox.get("enabled") is False
+    except (OSError, tomllib.TOMLDecodeError, RunweldError):
+        return False
+
+    if factory_opted_out:
+        return False
+
+    if is_host_inbox_enabled():
+        return True
+
+    return bool(fpolicy and fpolicy["enabled"])
 
 
-def build_letter_id(factory: str, project_slug: str, folder: str) -> str:
-    """Build the canonical dated `letter_id`: `<factory>/<project>:<YYYY-MM-DD>-<task_id>`."""
+def build_letter_id(
+    factory: str,
+    project_slug: str,
+    folder: str,
+    *,
+    host_id: str | None = None,
+) -> str:
+    """Build the canonical dated `letter_id`.
+
+    - Host-scoped (multi-host): `<host_id>@<factory>/<project>:<YYYY-MM-DD>-<task_id>`
+    - Legacy (single-factory):  `<factory>/<project>:<YYYY-MM-DD>-<task_id>`
+    """
     f = str(factory).strip()
     p = str(project_slug).strip()
     fld = str(folder).strip()
-    if not f or "/" in f or ":" in f:
+    if not f or "/" in f or ":" in f or "@" in f:
         raise RunweldError("bad-letter-id", f"invalid factory name {factory!r} for letter_id")
-    if not p or "/" in p or ":" in p:
+    if not p or "/" in p or ":" in p or "@" in p:
         raise RunweldError("bad-letter-id", f"invalid project slug {project_slug!r} for letter_id")
-    if not fld or "/" in fld or ":" in fld:
+    if not fld or "/" in fld or ":" in fld or "@" in fld:
         raise RunweldError("bad-letter-id", f"invalid task folder {folder!r} for letter_id")
-    return f"{f}/{p}:{fld}"
+    base = f"{f}/{p}:{fld}"
+    if host_id is not None:
+        hid = validate_host_id(host_id)
+        return f"{hid}@{base}"
+    return base
+
+
+def _validate_letter_id_matches(letter_id: str, project: str, folder: str) -> str | None:
+    base = f"{project}:{folder}"
+    if letter_id == base:
+        return None
+    if "@" in letter_id:
+        hid, rest = letter_id.split("@", 1)
+        if rest == base and INBOX_HOST_ID_RE.match(hid):
+            return None
+    return f"letter_id: expected {base!r} or '<host_id>@{base}', got {letter_id!r}"
 
 
 def encode_letter_id_segment(letter_id: str) -> str:
@@ -663,9 +857,9 @@ def validate_session_payload(
         if "/" not in payload["project"] or not payload["project"].startswith(f"{payload['factory']}/"):
             errors.append("project: must have format `<factory>/<slug>` matching `factory`")
     if _is_nonempty_str(payload["project"]) and _is_nonempty_str(payload["folder"]):
-        expected_lid = f"{payload['project']}:{payload['folder']}"
-        if payload["letter_id"] != expected_lid:
-            errors.append(f"letter_id: expected {expected_lid!r}, got {payload['letter_id']!r}")
+        lid_err = _validate_letter_id_matches(payload["letter_id"], payload["project"], payload["folder"])
+        if lid_err:
+            errors.append(lid_err)
 
     if not _is_int(payload["seq"]) or payload["seq"] < 1:
         errors.append(f"seq: must be an integer >= 1, got {payload['seq']!r}")
@@ -739,6 +933,7 @@ def build_session_payload(
     final_report_revision: int | None = None,
     sent_at: str | None = None,
     letter_id: str | None = None,
+    host_id: str | None = None,
     checkpoint: str | None = None,
     outcome: str | None = None,
     notify_hint: str | None = None,
@@ -762,7 +957,7 @@ def build_session_payload(
             proj_slug = project.split("/", 1)[1]
         else:
             proj_slug = project
-        lid = build_letter_id(factory, proj_slug, folder)
+        lid = build_letter_id(factory, proj_slug, folder, host_id=host_id)
     else:
         lid = letter_id
 
@@ -901,9 +1096,9 @@ def validate_final_report_envelope(
         if "/" not in envelope["project"] or not envelope["project"].startswith(f"{envelope['factory']}/"):
             errors.append("project: must have format `<factory>/<slug>` matching `factory`")
     if _is_nonempty_str(envelope["project"]) and _is_nonempty_str(envelope["folder"]):
-        expected_lid = f"{envelope['project']}:{envelope['folder']}"
-        if envelope["letter_id"] != expected_lid:
-            errors.append(f"letter_id: expected {expected_lid!r}, got {envelope['letter_id']!r}")
+        lid_err = _validate_letter_id_matches(envelope["letter_id"], envelope["project"], envelope["folder"])
+        if lid_err:
+            errors.append(lid_err)
 
     if not _is_int(envelope["seq"]) or envelope["seq"] < 1:
         errors.append(f"seq: must be an integer >= 1, got {envelope['seq']!r}")
@@ -978,6 +1173,7 @@ def build_final_report_envelope(
     attachments: str = INBOX_DEFAULT_ATTACHMENTS,
     sent_at: str | None = None,
     letter_id: str | None = None,
+    host_id: str | None = None,
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
     secrets: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
@@ -995,7 +1191,7 @@ def build_final_report_envelope(
 
     if letter_id is None:
         proj_slug = project.split("/", 1)[1] if "/" in project else project
-        lid = build_letter_id(factory, proj_slug, folder)
+        lid = build_letter_id(factory, proj_slug, folder, host_id=host_id)
     else:
         lid = letter_id
 
@@ -1054,7 +1250,9 @@ def inbox_contract_schema() -> dict[str, Any]:
         },
         "letter_id": {
             "format": "<factory>/<project>:<YYYY-MM-DD>-<task_id>",
-            "percent_encoding": "RFC 3986 single path segment (`urllib.parse.quote(letter_id, safe='')` so `/` -> `%2F` and `:` -> `%3A`)",
+            "host_scoped_format": "<host_id>@<factory>/<project>:<YYYY-MM-DD>-<task_id>",
+            "host_id_pattern": INBOX_HOST_ID_RE.pattern,
+            "percent_encoding": "RFC 3986 single path segment (`urllib.parse.quote(letter_id, safe='')` so `@` -> `%40`, `/` -> `%2F`, and `:` -> `%3A`)",
         },
         "endpoints": {
             "session": {
@@ -1073,6 +1271,22 @@ def inbox_contract_schema() -> dict[str, Any]:
                 "read_only": True,
                 "authenticated": True,
             },
+            "host_pair": {
+                "method": "POST",
+                "path": "/v1/hosts/pair",
+                "authenticated": False,
+            },
+            "host_factories": {
+                "method": "PUT",
+                "path": "/v1/hosts/factories",
+                "authenticated": True,
+                "idempotent": True,
+            },
+            "host_disconnect": {
+                "method": "POST",
+                "path": "/v1/hosts/disconnect",
+                "authenticated": True,
+            },
         },
         "session_envelope_fields": list(INBOX_SESSION_ENVELOPE_FIELDS),
         "allowed_fields": list(INBOX_ALLOWED_FIELDS),
@@ -1082,6 +1296,7 @@ def inbox_contract_schema() -> dict[str, Any]:
         "default_attachments": INBOX_DEFAULT_ATTACHMENTS,
         "notify_hints": list(INBOX_NOTIFY_HINTS),
         "secret_isolation": {
+            "host_config_path": "$RUNWELD_STATE_DIR/local/inbox.toml",
             "local_token_path": "$RUNWELD_STATE_DIR/local/<factory>/inbox.toml",
             "local_token_mode": "0600",
             "forbidden_config_keys": sorted(INBOX_FORBIDDEN_SECRET_KEYS),

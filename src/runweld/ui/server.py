@@ -15,16 +15,22 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 import webbrowser
 
+from runweld.core.inbox import redact_inbox_secret
 from runweld.errors import RunweldError
 from runweld.factory.models import DEFAULT_UI_PORT, TaskRef
 from runweld.state import db
 from runweld.state.store import infer_task_from_cwd, resolve_project_ref, resolve_task_ref
 from runweld.ui.api import (
     api_get_factory_config,
+    api_get_inbox_status,
     api_get_project_config,
     api_get_project_env,
     api_get_project_knowledge,
     api_get_tools,
+    api_post_inbox_connect,
+    api_post_inbox_disconnect,
+    api_post_inbox_sync,
+    api_post_inbox_test,
 )
 from runweld.ui.daemon import clear_daemon_meta, daemon_status, start_daemon, stop_daemon, write_daemon_meta
 from runweld.ui.evidence import (
@@ -41,6 +47,13 @@ UI_DIR = Path(__file__).resolve().parent
 DASHBOARD_HTML_PATH = UI_DIR / "dashboard.html"
 VUE_JS_PATH = UI_DIR / "vendor" / "vue.global.prod.js"
 LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
+INBOX_POST_PATHS = frozenset({
+    "/api/inbox/connect",
+    "/api/inbox/disconnect",
+    "/api/inbox/test",
+    "/api/inbox/sync",
+})
+INBOX_POST_MAX_BYTES = 16 * 1024
 PREVIEW_POLICY = (
     "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "img-src data: blob:; font-src data:; media-src data: blob:; frame-src about: data: blob:; "
@@ -288,6 +301,13 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code, "message": exc.message})
                 return
 
+            if path == "/api/inbox/status":
+                try:
+                    self._send_json(HTTPStatus.OK, api_get_inbox_status())
+                except RunweldError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code, "message": exc.message})
+                return
+
             if path == "/api/factory/config":
                 try:
                     params = parse_qs(url.query, max_num_fields=3)
@@ -365,7 +385,87 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not-found"})
 
-        def _reject_mutation(self) -> None:
+        def _check_inbox_post_security(self) -> dict[str, Any] | None:
+            if not self._check_host():
+                return None
+            host_header = (self.headers.get("Host") or "").strip()
+            origin = (self.headers.get("Origin") or "").strip()
+            if not host_header or not origin:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "forbidden-origin", "message": "Missing Origin header."},
+                )
+                return None
+            parsed_origin = urlparse(origin)
+            expected_origin = f"http://{host_header.lower()}"
+            if (
+                parsed_origin.scheme.lower() != "http"
+                or parsed_origin.path
+                or parsed_origin.params
+                or parsed_origin.query
+                or parsed_origin.fragment
+                or origin.lower() != expected_origin
+            ):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "forbidden-origin", "message": "Origin header must match local Host."},
+                )
+                return None
+
+            ctype = (self.headers.get("Content-Type") or "").strip().lower()
+            if not (ctype == "application/json" or ctype.startswith("application/json;")):
+                self._send_json(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    {"error": "unsupported-media-type", "message": "Content-Type must be application/json."},
+                )
+                return None
+
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                length = 0
+            else:
+                try:
+                    length = int(raw_len.strip())
+                except ValueError:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "bad-request", "message": "Invalid Content-Length header."},
+                    )
+                    return None
+                if length < 0:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "bad-request", "message": "Invalid Content-Length header."},
+                    )
+                    return None
+
+            if length > INBOX_POST_MAX_BYTES:
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": "payload-too-large", "message": "Request body exceeds 16 KiB limit."},
+                    {"Connection": "close"},
+                )
+                return None
+
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                decoded = json.loads(raw_body.decode("utf-8")) if raw_body.strip() else {}
+            except (UnicodeDecodeError, ValueError):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "bad-request", "message": "Request body must be valid JSON."},
+                )
+                return None
+            if not isinstance(decoded, dict):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "bad-request", "message": "Request body must be a JSON object."},
+                )
+                return None
+            return decoded
+
+        def _reject_mutation(self, *, allow: str = "GET, HEAD") -> None:
             self._head_only = False
             self.close_connection = True
             if not self._check_host():
@@ -376,7 +476,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     "error": "method-not-allowed",
                     "message": "Runweld UI is read-only. Run commands from your terminal.",
                 },
-                {"Allow": "GET, HEAD", "Connection": "close"},
+                {"Allow": allow, "Connection": "close"},
             )
 
         def do_GET(self) -> None:  # noqa: N802
@@ -388,16 +488,44 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             self._handle_read()
 
         def do_POST(self) -> None:  # noqa: N802
-            self._reject_mutation()
+            url = urlparse(self.path)
+            if url.path not in INBOX_POST_PATHS:
+                self._reject_mutation()
+                return
+            self._head_only = False
+            body = self._check_inbox_post_security()
+            if body is None:
+                return
+            code_secret = body.get("code") if isinstance(body.get("code"), str) else None
+            try:
+                if url.path == "/api/inbox/connect":
+                    res = api_post_inbox_connect(body)
+                elif url.path == "/api/inbox/disconnect":
+                    res = api_post_inbox_disconnect(body)
+                elif url.path == "/api/inbox/test":
+                    res = api_post_inbox_test(body)
+                else:
+                    res = api_post_inbox_sync(body)
+            except RunweldError as exc:
+                safe_msg = redact_inbox_secret(exc.message, code_secret)
+                err_payload: dict[str, Any] = {"ok": False, "error": exc.code, "message": safe_msg}
+                if exc.hint:
+                    err_payload["recovery"] = redact_inbox_secret(exc.hint, code_secret)
+                self._send_json(HTTPStatus.BAD_REQUEST, err_payload)
+                return
+            self._send_json(HTTPStatus.OK, res)
 
         def do_PUT(self) -> None:  # noqa: N802
-            self._reject_mutation()
+            url = urlparse(self.path)
+            self._reject_mutation(allow="POST" if url.path in INBOX_POST_PATHS else "GET, HEAD")
 
         def do_DELETE(self) -> None:  # noqa: N802
-            self._reject_mutation()
+            url = urlparse(self.path)
+            self._reject_mutation(allow="POST" if url.path in INBOX_POST_PATHS else "GET, HEAD")
 
         def do_PATCH(self) -> None:  # noqa: N802
-            self._reject_mutation()
+            url = urlparse(self.path)
+            self._reject_mutation(allow="POST" if url.path in INBOX_POST_PATHS else "GET, HEAD")
 
     try:
         server = Server(("127.0.0.1", bind_port), Handler)

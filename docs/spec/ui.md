@@ -16,9 +16,10 @@ Done: Repeat `/api/state` with `If-None-Match` and expect 304 while unchanged; a
 
 ## interactive-controls
 
-The server accepts reads via `GET` and `HEAD` on loopback. It rejects `POST`, `PUT`, `PATCH` and `DELETE` with 405 and `Allow: GET, HEAD` for a valid local host. Factory and project inspectors show configuration and commands. Local credential status exposes key metadata only. Operators onboard, edit configuration, run, stop and approve in the terminal.
-Why: Inspecting projects and copying commands must never start work or expose secret values.
-Done: Try all four write methods against a local API route and verify the method error and unchanged task state. Check that `/api/project/env` omits secret values.
+The server keeps all workflow, task, factory, project, and evidence routes strictly read-only (`GET` and `HEAD` on loopback), rejecting `POST`, `PUT`, `PATCH`, and `DELETE` on them with `405` and `Allow: GET, HEAD` for a valid local host. Factory and project inspectors show configuration and commands, local credential status exposes key metadata only, and operators onboard, edit configuration, run, stop, and approve in the terminal.
+General Settings additionally exposes a strictly loopback-scoped Runweld Inbox pairing panel backed by `GET /api/inbox/status` (sanitized, zero bearer tokens) and four origin-checked JSON `POST` routes (`/api/inbox/connect`, `/api/inbox/disconnect`, `/api/inbox/test`, `/api/inbox/sync`). Each `POST` route enforces a loopback `Host`, an exact matching `Origin: http://<Host>` header (`403` on missing or mismatched `Origin`), `Content-Type: application/json` (`415` otherwise), a 16 KiB body limit, `405` on `PUT`/`PATCH`/`DELETE`, and zero secret leakage in responses.
+Why: Inspecting projects and copying commands must never start work or expose secret values, while operators still have a safe local UI flow to pair, test, sync, and disconnect host-level Runweld Inbox notifications without cross-origin CSRF exposure.
+Done: Try all four write methods against non-inbox local API routes and verify `405` with `Allow: GET, HEAD` and unchanged task state; verify `/api/project/env` and `/api/inbox/status` omit secret values; verify `/api/inbox/{connect,test,sync,disconnect}` succeed with matching loopback `Host` + `Origin` and reject missing/foreign `Origin` (`403`), non-JSON `Content-Type` (`415`), and `PUT`/`PATCH`/`DELETE` (`405`).
 
 ## revision-bound-approvals
 

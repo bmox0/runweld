@@ -12,11 +12,14 @@ from runweld.core.inbox import (
     INBOX_ALLOWED_FIELDS,
     INBOX_ATTACHMENT_MODES,
     inbox_contract_schema,
+    is_host_inbox_enabled,
     validate_factory_inbox_policy,
 )
 from runweld.core.models import FactoryRef
 from runweld.engine.inbox import (
     DEFAULT_TIMEOUT_SECONDS,
+    connect_inbox_host,
+    disconnect_inbox_host,
     get_inbox_status,
     probe_inbox_connection,
     sync_inbox_scope,
@@ -134,6 +137,97 @@ def _validate_timeout(value: float | None) -> float:
     if out <= 0:
         raise RunweldError("bad-timeout", f"--timeout must be > 0, got {out}", "pass a positive number of seconds")
     return out
+
+
+def _read_code_from_args(args: Any) -> str:
+    raw_code = getattr(args, "code", None)
+    use_stdin = bool(getattr(args, "code_stdin", False))
+    env_var = getattr(args, "code_env", None)
+    sources = sum(bool(x) for x in (raw_code is not None, use_stdin, env_var is not None))
+    if sources > 1:
+        raise RunweldError(
+            "conflicting-options",
+            "pass only one of `--code`, `--code-stdin`, or `--code-env`",
+            "choose one connect code source",
+        )
+    if sources == 0:
+        raise RunweldError(
+            "missing-connect-code",
+            "a Server Connect Code is required",
+            "pass `--code CODE`, `--code-stdin`, or `--code-env VAR`",
+        )
+    if raw_code is not None:
+        cleaned = str(raw_code).strip()
+        if not cleaned or "\n" in cleaned or "\r" in cleaned or "\0" in cleaned:
+            raise RunweldError(
+                "bad-connect-code",
+                "Server Connect Code must be a non-empty single-line string",
+                "pass a valid 6-digit code from `runweld-inbox host code`",
+            )
+        return cleaned
+    if use_stdin:
+        raw = sys.stdin.read().rstrip("\r\n")
+        if not raw.strip() or "\n" in raw or "\r" in raw or "\0" in raw:
+            raise RunweldError(
+                "bad-connect-code",
+                "Server Connect Code from stdin must be a non-empty single-line string",
+                "pipe a single-line connect code to `--code-stdin`",
+            )
+        return raw.strip()
+    var_name = str(env_var).strip()
+    if not var_name:
+        raise RunweldError(
+            "bad-code-env",
+            "`--code-env` requires a non-empty environment variable name",
+            "pass `--code-env INBOX_CONNECT_CODE`",
+        )
+    raw = os.environ.get(var_name)
+    if raw is None or not raw.strip():
+        raise RunweldError(
+            "missing-code-env",
+            f"environment variable {var_name!r} is not set or empty",
+            f"export {var_name}=<code> and retry",
+        )
+    cleaned = raw.strip()
+    if "\n" in cleaned or "\r" in cleaned or "\0" in cleaned:
+        raise RunweldError(
+            "bad-connect-code",
+            f"environment variable {var_name!r} must contain a single-line connect code",
+            f"set {var_name} to a single-line code",
+        )
+    return cleaned
+
+
+def cmd_inbox_connect(args: Any) -> int:
+    timeout = _validate_timeout(getattr(args, "timeout", None))
+    code = _read_code_from_args(args)
+    res = connect_inbox_host(
+        url=str(getattr(args, "url", "") or ""),
+        code=code,
+        label=getattr(args, "label", None),
+        timeout_seconds=timeout,
+    )
+    fac_names = [f["name"] for f in (res.get("host", {}).get("factories") or [])]
+    lines = [
+        f"Connected this Mac to Runweld Inbox (`{res['host_label']}`, id `{res['host_id']}`)",
+        f"  url:       {res['url']}",
+        f"  factories: {', '.join(fac_names) or '(none registered yet)'}",
+        f"  enqueued:  {res['enqueued_active_tasks']} active task(s)",
+    ]
+    return emit_data(res, as_json=bool(getattr(args, "json", False)), lines=lines)
+
+
+def cmd_inbox_disconnect(args: Any) -> int:
+    timeout = _validate_timeout(getattr(args, "timeout", None))
+    revoke_remote = not bool(getattr(args, "no_remote", False))
+    res = disconnect_inbox_host(revoke_remote=revoke_remote, timeout_seconds=timeout)
+    lines = ["Disconnected this Mac from Runweld Inbox."]
+    if res.get("previous_host_id"):
+        lines.append(f"  previous host: {res['previous_host_id']}")
+    lines.append(f"  remote revoke: {'ok' if res['remote_revoked'] else ('skipped' if not revoke_remote else 'not confirmed')}")
+    if res.get("remote_error"):
+        lines.append(f"  remote note:   {res['remote_error']}")
+    return emit_data(res, as_json=bool(getattr(args, "json", False)), lines=lines)
 
 
 def cmd_inbox_configure(args: Any) -> int:
@@ -319,14 +413,26 @@ def cmd_inbox_disable(args: Any) -> int:
 
 def cmd_inbox_status(args: Any) -> int:
     res = get_inbox_status(factory_name=getattr(args, "factory", None))
+    host = res.get("host") or {}
     factories = res["factories"]
-    if not factories:
-        lines = ["No Runweld factories registered."]
+    lines: list[str] = []
+    if host.get("connected"):
+        lines.append(f"Host Inbox: connected ({host.get('host_label') or '-'}, id `{host.get('host_id') or '-'}`)")
+        lines.append(f"  url:       {host.get('url') or '-'}")
+        if host.get("connected_at"):
+            lines.append(f"  connected: {host['connected_at']}")
     else:
-        lines = []
+        lines.append("Host Inbox: disconnected")
+    if host.get("error"):
+        lines.append(f"  host error: {host['error']}")
+
+    if not factories:
+        lines.append("No Runweld factories registered.")
+    else:
         for entry in factories:
             state = "enabled" if entry["enabled"] else "disabled"
-            lines.append(f"Factory `{entry['factory']}` ({state}):")
+            mode_tag = f", mode={entry['mode']}" if entry.get("mode") and entry["mode"] != "none" else ""
+            lines.append(f"Factory `{entry['factory']}` ({state}{mode_tag}):")
             lines.append(f"  url:         {entry['url'] or '-'}")
             lines.append(f"  recipient:   {entry['recipient'] or '-'}")
             lines.append(f"  fields:      {', '.join(entry['fields']) or '(envelope only)'}")
@@ -357,11 +463,22 @@ def cmd_inbox_status(args: Any) -> int:
 
 def cmd_inbox_test(args: Any) -> int:
     timeout = _validate_timeout(getattr(args, "timeout", None))
-    fref = _resolve_factory(factory_name=getattr(args, "factory", None))
-    res = probe_inbox_connection(fref, timeout_seconds=timeout)
+    factory_arg = getattr(args, "factory", None)
+    if factory_arg:
+        fref = _resolve_factory(factory_name=factory_arg)
+        res = probe_inbox_connection(fref, timeout_seconds=timeout)
+        scope_label = f"`{fref.name}`"
+    elif is_host_inbox_enabled():
+        res = probe_inbox_connection(None, timeout_seconds=timeout)
+        scope_label = f"host `{res.get('host_label') or res.get('host_id') or 'mac'}`"
+    else:
+        fref = _resolve_factory(factory_name=None)
+        res = probe_inbox_connection(fref, timeout_seconds=timeout)
+        scope_label = f"`{fref.name}`"
+
     status_word = "OK" if res["ok"] else "FAILED"
     lines = [
-        f"Inbox ping (`{fref.name}`): {status_word}",
+        f"Inbox ping ({scope_label}): {status_word}",
         f"  endpoint:  {res['endpoint'] or '-'}",
         f"  token:     {'present' if res['token_present'] else 'missing'}",
     ]
@@ -412,6 +529,12 @@ def cmd_inbox_sync(args: Any) -> int:
         f"  enqueued={res['enqueued']} skipped={res['skipped']} claimed={res['claimed']} "
         f"delivered={res['delivered']} retried={res['retried']} paused={res['paused']} failed={res['failed']}",
     ]
+    cat = res.get("catalog_sync")
+    if isinstance(cat, dict) and not cat.get("skipped"):
+        if cat.get("ok"):
+            lines.append(f"  catalog:   synced ({len(cat.get('factories') or [])} factory(ies))")
+        else:
+            lines.append(f"  catalog:   failed [{cat.get('error_code') or 'error'}] {cat.get('error') or ''}")
     for item in res["results"]:
         if item.get("outcome") != "delivered":
             code = item.get("error_code") or item.get("outcome")
@@ -429,14 +552,19 @@ def cmd_inbox_schema(args: Any) -> int:
     ep = schema["endpoints"]
     lines = [
         f"Runweld Inbox Ingest Contract v{schema['contract_version']} ({schema['direction']})",
-        f"  letter_id:    {schema['letter_id']['format']}",
-        f"  encoding:     {schema['letter_id']['percent_encoding']}",
-        f"  session:      {ep['session']['method']} {ep['session']['path']}",
-        f"  final_report: {ep['final_report']['method']} {ep['final_report']['path']}",
-        f"  ping:         {ep['ping']['method']} {ep['ping']['path']}",
-        f"  fields:       {', '.join(INBOX_ALLOWED_FIELDS)}",
-        f"  attachments:  {', '.join(INBOX_ATTACHMENT_MODES)}",
-        f"  notify_hints: {', '.join(schema['notify_hints'])}",
-        f"  token file:   {schema['secret_isolation']['local_token_path']} (mode {schema['secret_isolation']['local_token_mode']})",
+        f"  letter_id:       {schema['letter_id']['format']}",
+        f"  host letter_id:  {schema['letter_id']['host_scoped_format']}",
+        f"  encoding:        {schema['letter_id']['percent_encoding']}",
+        f"  session:         {ep['session']['method']} {ep['session']['path']}",
+        f"  final_report:    {ep['final_report']['method']} {ep['final_report']['path']}",
+        f"  ping:            {ep['ping']['method']} {ep['ping']['path']}",
+        f"  host_pair:       {ep['host_pair']['method']} {ep['host_pair']['path']}",
+        f"  host_factories:  {ep['host_factories']['method']} {ep['host_factories']['path']}",
+        f"  host_disconnect: {ep['host_disconnect']['method']} {ep['host_disconnect']['path']}",
+        f"  fields:          {', '.join(INBOX_ALLOWED_FIELDS)}",
+        f"  attachments:     {', '.join(INBOX_ATTACHMENT_MODES)}",
+        f"  notify_hints:    {', '.join(schema['notify_hints'])}",
+        f"  host file:       {schema['secret_isolation']['host_config_path']} (mode {schema['secret_isolation']['local_token_mode']})",
+        f"  token file:      {schema['secret_isolation']['local_token_path']} (mode {schema['secret_isolation']['local_token_mode']})",
     ]
     return emit_data(schema, as_json=False, lines=lines)

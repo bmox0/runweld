@@ -269,6 +269,37 @@
       background: var(--b2); color: var(--c); border: 1px solid var(--line);
       border-radius: 8px; padding: 4px 8px; font: 12px/1.35 var(--sans);
     }
+    .rw-input {
+      background: var(--b2); color: var(--c); border: 1px solid var(--line);
+      border-radius: 10px; padding: 7px 11px; font: 13px/1.4 var(--sans); width: 100%;
+      transition: border-color .14s ease, box-shadow .14s ease;
+    }
+    .rw-input:focus {
+      outline: none; border-color: var(--ac);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 20%, transparent);
+    }
+    .rw-input::placeholder { color: var(--faint); }
+    .inbox-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .inbox-field { display: flex; flex-direction: column; gap: 5px; }
+    .inbox-field-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .inbox-metrics { display: flex; flex-wrap: wrap; gap: 8px; }
+    .inbox-metric-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 9px;
+      border: 1px solid var(--line); background: var(--b2); font-size: 12px; color: var(--muted);
+    }
+    .inbox-metric-chip strong { color: var(--c); font-family: var(--mono); font-weight: 650; }
+    .inbox-factory-list { display: flex; flex-direction: column; gap: 8px; }
+    .inbox-factory-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--b2);
+    }
+    .inbox-error-list { display: flex; flex-direction: column; gap: 6px; }
+    .inbox-error-item {
+      font-size: 12px; color: var(--del); padding: 7px 10px; border-radius: 9px;
+      border: 1px solid color-mix(in srgb, var(--del) 30%, var(--line));
+      background: color-mix(in srgb, var(--del) 6%, var(--b1));
+      overflow-wrap: anywhere;
+    }
 
     .switch {
       position: relative; display: inline-flex; align-items: center; width: 40px; height: 22px;
@@ -2148,6 +2179,143 @@
                     <button type="button" class="seg-btn" :class="{ active: timeHourCycle === 'h12' }" @click="setTimeHourCycle('h12')">12-hour</button>
                   </div>
                 </div>
+              </div>
+            </section>
+
+            <section class="settings-section" aria-label="Runweld Inbox">
+              <div class="settings-sec-head">
+                <div>
+                  <h2 class="settings-sec-title">Runweld Inbox</h2>
+                  <div class="settings-sec-meta">One-way mobile status notifications and Final Reports for all factories on this Mac</div>
+                </div>
+                <span v-if="inboxLoading && !inboxStatus" class="tag tag-muted">Checking…</span>
+                <span v-else-if="inboxConnected" class="tag tag-ok">Connected</span>
+                <span v-else class="tag tag-muted">Not connected</span>
+              </div>
+              <div v-if="inboxFeedback.message" class="form-status" :class="inboxFeedback.kind === 'ok' ? 'ok' : 'err'" role="status">
+                {{ inboxFeedback.message }}
+              </div>
+              <div class="settings-card">
+                <template v-if="!inboxConnected">
+                  <div class="settings-row-col">
+                    <div class="settings-row-desc">
+                      Generate a one-time 6-digit code with <code>runweld-inbox host code</code> on your Inbox server. Connecting pairs this Mac and automatically publishes all factories on this Mac (factories or projects can still opt out in their TOML config).
+                    </div>
+                  </div>
+                  <div class="settings-row-col">
+                    <div class="inbox-form-grid">
+                      <label class="inbox-field">
+                        <span class="inbox-field-label">Server URL</span>
+                        <input
+                          type="url"
+                          class="rw-input mono"
+                          v-model="inboxForm.url"
+                          placeholder="https://inbox.example.com"
+                          autocomplete="url"
+                          :disabled="Boolean(inboxBusyAction)"
+                        >
+                      </label>
+                      <label class="inbox-field">
+                        <span class="inbox-field-label">Server Connect Code</span>
+                        <input
+                          type="text"
+                          class="rw-input mono"
+                          v-model="inboxForm.code"
+                          placeholder="6-digit code"
+                          autocomplete="one-time-code"
+                          :disabled="Boolean(inboxBusyAction)"
+                        >
+                      </label>
+                      <label class="inbox-field">
+                        <span class="inbox-field-label">Mac label (optional)</span>
+                        <input
+                          type="text"
+                          class="rw-input"
+                          v-model="inboxForm.label"
+                          placeholder="Mac Mini"
+                          :disabled="Boolean(inboxBusyAction)"
+                        >
+                      </label>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-desc">Stored locally in <code>local/inbox.toml</code> (mode <code>0600</code>, never committed).</div>
+                    <button
+                      type="button"
+                      class="btn btn-ac"
+                      :disabled="Boolean(inboxBusyAction) || !inboxForm.url.trim() || !inboxForm.code.trim()"
+                      @click="connectInbox"
+                    >
+                      {{ inboxBusyAction === 'connect' ? 'Connecting…' : 'Connect Inbox' }}
+                    </button>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="settings-row">
+                    <div style="min-width:0;flex:1;">
+                      <div class="settings-row-label">{{ inboxHost?.host_label || 'Connected Mac' }}</div>
+                      <div class="settings-row-desc mono truncate" :title="inboxHost?.url || ''">{{ inboxHost?.url }}</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span v-if="inboxHost?.host_id" class="tag tag-mono">{{ inboxHost.host_id }}</span>
+                      <span v-if="inboxHost?.connected_at" class="tag">Connected {{ formatDate(inboxHost.connected_at) }}</span>
+                    </div>
+                  </div>
+                  <div class="settings-row-col">
+                    <div class="settings-row-label">Connected factories</div>
+                    <div v-if="inboxFactories.length" class="inbox-factory-list">
+                      <div v-for="fac in inboxFactories" :key="fac.name" class="inbox-factory-item">
+                        <div style="min-width:0;">
+                          <div style="font-size:13px;font-weight:600;color:var(--c);">{{ fac.name }}</div>
+                          <div class="settings-row-desc">
+                            <template v-if="fac.projects && fac.projects.length">
+                              {{ fac.projects.length }} {{ fac.projects.length === 1 ? 'project' : 'projects' }}: {{ fac.projects.join(', ') }}
+                            </template>
+                            <template v-else>No linked projects yet</template>
+                          </div>
+                        </div>
+                        <span class="tag" :class="fac.enabled ? 'tag-ok' : 'tag-muted'">
+                          {{ fac.enabled ? 'Publishing' : 'Opted out' }}
+                        </span>
+                      </div>
+                    </div>
+                    <div v-else class="settings-row-desc">No factories registered on this Mac yet.</div>
+                  </div>
+                  <div class="settings-row-col">
+                    <div class="settings-row-label">Delivery outbox</div>
+                    <div class="inbox-metrics">
+                      <span class="inbox-metric-chip">Delivered <strong>{{ inboxOutbox.delivered }}</strong></span>
+                      <span class="inbox-metric-chip">Pending <strong>{{ inboxOutbox.pending }}</strong></span>
+                      <span class="inbox-metric-chip">Paused <strong>{{ inboxOutbox.paused }}</strong></span>
+                      <span class="inbox-metric-chip">Failed <strong>{{ inboxOutbox.failed }}</strong></span>
+                    </div>
+                  </div>
+                  <div v-if="inboxRecentErrors.length" class="settings-row-col">
+                    <div class="settings-row-label">Recent delivery issues</div>
+                    <div class="inbox-error-list">
+                      <div v-for="(err, idx) in inboxRecentErrors" :key="idx" class="inbox-error-item">
+                        <strong class="mono">{{ err.project }}:{{ err.task_id }}</strong>
+                        ({{ err.kind }}, {{ err.status }}):
+                        <span v-if="err.error_code" class="mono">[{{ err.error_code }}]</span>
+                        {{ err.error || 'Delivery error' }}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-desc">Verify connectivity, push latest state, or disconnect this Mac.</div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-sm" :disabled="Boolean(inboxBusyAction)" @click="testInboxConnection">
+                        {{ inboxBusyAction === 'test' ? 'Testing…' : 'Test connection' }}
+                      </button>
+                      <button type="button" class="btn btn-sm btn-bl" :disabled="Boolean(inboxBusyAction)" @click="syncInboxNow">
+                        {{ inboxBusyAction === 'sync' ? 'Syncing…' : 'Sync now' }}
+                      </button>
+                      <button type="button" class="btn btn-sm btn-del" :disabled="Boolean(inboxBusyAction)" @click="disconnectInbox">
+                        {{ inboxBusyAction === 'disconnect' ? 'Disconnecting…' : 'Disconnect' }}
+                      </button>
+                    </div>
+                  </div>
+                </template>
               </div>
             </section>
 
@@ -8191,6 +8359,23 @@
       return data;
     }
 
+    async function apiPost(url, payload = {}) {
+      const res = await fetch(url, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch (_e) { data = { message: text }; }
+      if (!res.ok) {
+        const msg = data.message || data.error || ('Request failed (' + res.status + ')');
+        throw new Error(data.recovery ? msg + ' — ' + data.recovery : msg);
+      }
+      return data;
+    }
+
     createApp({
       components: { CommitView, DocumentView, HistoryList },
       setup() {
@@ -8326,6 +8511,35 @@
         const toolsList = ref([]);
         const toolsHealth = ref(null);
         const toolsLoading = ref(false);
+
+        const inboxStatus = ref(null);
+        const inboxLoading = ref(false);
+        const inboxBusyAction = ref('');
+        const inboxFeedback = ref({ kind: '', message: '' });
+        const inboxForm = ref({ url: '', code: '', label: '' });
+
+        const inboxHost = computed(() => inboxStatus.value?.host || null);
+        const inboxConnected = computed(() => Boolean(inboxHost.value?.connected));
+        const inboxFactories = computed(() => Array.isArray(inboxHost.value?.factories) ? inboxHost.value.factories : []);
+        const inboxOutbox = computed(() => {
+          const ob = inboxStatus.value?.outbox || {};
+          return {
+            delivered: Number(ob.delivered || 0),
+            pending: Number(ob.pending || 0),
+            paused: Number(ob.paused || 0),
+            failed: Number(ob.failed || 0),
+          };
+        });
+        const inboxRecentErrors = computed(() => {
+          const list = [];
+          for (const fac of (inboxStatus.value?.factories || [])) {
+            for (const err of (fac?.recent_errors || [])) {
+              list.push(err);
+              if (list.length >= 10) return list;
+            }
+          }
+          return list;
+        });
         const settingsProjectKey = ref('');
         const settingsFactoryName = ref('');
         const settingsTab = ref('overview');
@@ -10468,6 +10682,120 @@
           }
         }
 
+        async function loadInboxStatus() {
+          inboxLoading.value = true;
+          try {
+            inboxStatus.value = await apiGet('/api/inbox/status');
+          } catch (err) {
+            inboxFeedback.value = { kind: 'err', message: err.message || 'Could not load Runweld Inbox status.' };
+          } finally {
+            inboxLoading.value = false;
+          }
+        }
+
+        async function connectInbox() {
+          const url = String(inboxForm.value.url || '').trim();
+          const code = String(inboxForm.value.code || '').trim();
+          const label = String(inboxForm.value.label || '').trim();
+          if (!url || !code) return;
+          inboxBusyAction.value = 'connect';
+          inboxFeedback.value = { kind: '', message: '' };
+          try {
+            const payload = { url, code };
+            if (label) payload.label = label;
+            const res = await apiPost('/api/inbox/connect', payload);
+            inboxStatus.value = {
+              host: res.host || null,
+              factories: res.factories || [],
+              outbox: res.outbox || {},
+            };
+            inboxForm.value.code = '';
+            const count = Number(res.enqueued_active_tasks || 0);
+            inboxFeedback.value = {
+              kind: 'ok',
+              message: `Connected to Runweld Inbox as ${res.host_label || res.host_id}` + (count > 0 ? ` (${count} active task${count === 1 ? '' : 's'} queued).` : '.'),
+            };
+          } catch (err) {
+            inboxFeedback.value = { kind: 'err', message: err.message || 'Could not connect to Runweld Inbox.' };
+          } finally {
+            inboxBusyAction.value = '';
+          }
+        }
+
+        async function testInboxConnection() {
+          inboxBusyAction.value = 'test';
+          inboxFeedback.value = { kind: '', message: '' };
+          try {
+            const res = await apiPost('/api/inbox/test', {});
+            if (res.ok) {
+              inboxFeedback.value = {
+                kind: 'ok',
+                message: `Connection verified (HTTP ${res.http_status || 200}, ${res.latency_ms || 0} ms).`,
+              };
+            } else {
+              inboxFeedback.value = {
+                kind: 'err',
+                message: res.error || 'Inbox connection test failed.',
+              };
+            }
+          } catch (err) {
+            inboxFeedback.value = { kind: 'err', message: err.message || 'Inbox connection test failed.' };
+          } finally {
+            inboxBusyAction.value = '';
+          }
+        }
+
+        async function syncInboxNow() {
+          inboxBusyAction.value = 'sync';
+          inboxFeedback.value = { kind: '', message: '' };
+          try {
+            const res = await apiPost('/api/inbox/sync', {});
+            if (res.status) {
+              inboxStatus.value = res.status;
+            } else {
+              await loadInboxStatus();
+            }
+            if (res.ok) {
+              inboxFeedback.value = {
+                kind: 'ok',
+                message: `Synced Runweld Inbox (delivered ${Number(res.delivered || 0)}, pending ${Number(res.outbox?.pending || 0)}).`,
+              };
+            } else {
+              inboxFeedback.value = {
+                kind: 'err',
+                message: `Sync finished with issues (failed ${Number(res.failed || 0)}, paused ${Number(res.paused || 0)}, retried ${Number(res.retried || 0)}).`,
+              };
+            }
+          } catch (err) {
+            inboxFeedback.value = { kind: 'err', message: err.message || 'Inbox sync failed.' };
+          } finally {
+            inboxBusyAction.value = '';
+          }
+        }
+
+        async function disconnectInbox() {
+          inboxBusyAction.value = 'disconnect';
+          inboxFeedback.value = { kind: '', message: '' };
+          try {
+            const res = await apiPost('/api/inbox/disconnect', {});
+            inboxStatus.value = {
+              host: res.host || { connected: false, factories: [] },
+              factories: res.factories || [],
+              outbox: res.outbox || {},
+            };
+            inboxFeedback.value = {
+              kind: 'ok',
+              message: res.remote_revoked
+                ? 'Disconnected this Mac from Runweld Inbox.'
+                : 'Disconnected locally from Runweld Inbox.',
+            };
+          } catch (err) {
+            inboxFeedback.value = { kind: 'err', message: err.message || 'Could not disconnect Runweld Inbox.' };
+          } finally {
+            inboxBusyAction.value = '';
+          }
+        }
+
         function onGlobalClick() {
           if (popoverPinned.value) hidePhasePopover(true);
           if (projectCrumbMenuOpen.value) projectCrumbMenuOpen.value = false;
@@ -10805,8 +11133,9 @@
         async function openToolsDrawer() {
           hidePhasePopover(true);
           inspectorError.value = '';
+          inboxFeedback.value = { kind: '', message: '' };
           activePage.value = 'general-settings';
-          await loadTools();
+          await Promise.all([loadTools(), loadInboxStatus()]);
         }
         async function openFactorySettings(factoryName) {
           if (!factoryName) return;
@@ -11507,6 +11836,9 @@
           openFactorySettings, factoryData, factoryTab, factoryProjectsList, factoryDefinedRows, factoryProfileNames,
           formatProfileExecutor, formatProfileOverrides, factoryRoleSource, effectiveFactoryRole,
           openToolsDrawer, loadTools, toolsList, toolsHealth, toolsLoading, herdrInfo, herdrServerRunning, herdrCoreName,
+          inboxStatus, inboxLoading, inboxBusyAction, inboxFeedback, inboxForm,
+          inboxHost, inboxConnected, inboxFactories, inboxOutbox, inboxRecentErrors,
+          loadInboxStatus, connectInbox, testInboxConnection, syncInboxNow, disconnectInbox,
           renderMarkdown, renderInlineMarkdown, resolveTaskMarkdownTarget, onMarkdownClick, selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
           artifact, stageHistory, clarify, clarifyItems, prototypeDiscovery, prototypeItems, clarifyQuestionText, clarifyContextText, clarifyOptions, clarifyAnswerText, waitingStripText,

@@ -29,19 +29,24 @@ from runweld.core.inbox import (
     build_final_report_envelope,
     build_letter_id,
     build_session_payload,
+    clear_host_inbox_config,
     compute_final_report_notify,
     compute_session_notify,
     encode_letter_id_segment,
     inbox_contract_schema,
+    is_host_inbox_enabled,
     is_inbox_enabled_for_paths,
+    read_host_inbox_config,
     redact_inbox_secret,
     validate_factory_inbox_policy,
     validate_final_report_envelope,
+    validate_host_id,
     validate_inbox_url,
     validate_project_inbox_override,
     validate_session_payload,
+    write_host_inbox_config,
 )
-from runweld.core.models import FactoryRef, ProjectRef
+from runweld.core.models import FactoryRef, ProjectRef, host_inbox_path
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     clear_factory_inbox_secret,
@@ -576,6 +581,130 @@ with tempfile.TemporaryDirectory() as tmp:
         encoding="utf-8",
     )
     assert_raises_runweld(lambda: read_factory_config(bad_http, required=True), "bad-inbox-url")
+
+    # 10. Multi-host letter_id, host pairing schema, and host-level default-ON precedence
+    assert schema["endpoints"]["host_pair"]["method"] == "POST"
+    assert schema["endpoints"]["host_pair"]["path"] == "/v1/hosts/pair"
+    assert schema["endpoints"]["host_factories"]["method"] == "PUT"
+    assert schema["endpoints"]["host_factories"]["path"] == "/v1/hosts/factories"
+    assert schema["endpoints"]["host_disconnect"]["method"] == "POST"
+    assert schema["endpoints"]["host_disconnect"]["path"] == "/v1/hosts/disconnect"
+    assert schema["letter_id"]["host_scoped_format"] == "<host_id>@<factory>/<project>:<YYYY-MM-DD>-<task_id>"
+    assert schema["secret_isolation"]["host_config_path"] == "$RUNWELD_STATE_DIR/local/inbox.toml"
+
+    host_lid = build_letter_id("personal", "runweld", "2026-12-19-inbox-publish", host_id="h_macmini")
+    assert host_lid == "h_macmini@personal/runweld:2026-12-19-inbox-publish"
+    assert encode_letter_id_segment(host_lid) == "h_macmini%40personal%2Frunweld%3A2026-12-19-inbox-publish"
+    assert_raises_runweld(lambda: validate_host_id("Bad Host!"), "bad-host-id")
+    assert_raises_runweld(lambda: build_letter_id("personal", "runweld", "2026-12-19-t", host_id="X"), "bad-host-id")
+
+    host_sess = build_session_payload(
+        factory="personal",
+        project="personal/runweld",
+        task_id="inbox-publish",
+        folder="2026-12-19-inbox-publish",
+        recipient="Mac Mini",
+        host_id="h_macmini",
+        seq=1,
+        sent_at="2026-12-19T10:00:00Z",
+        status="active",
+        stage="clarify",
+        display_state="waiting",
+        updated_at="2026-12-19T10:00:00Z",
+        created_at="2026-12-19T09:00:00Z",
+        last_activity_at="2026-12-19T10:00:00Z",
+        questions=["Ship it?"],
+    )
+    assert host_sess["letter_id"] == host_lid
+    assert host_lid in host_sess["notify_key"]
+    assert validate_session_payload(host_sess) == []
+
+    host_fr = build_final_report_envelope(
+        factory="personal",
+        project="personal/runweld",
+        task_id="inbox-publish",
+        folder="2026-12-19-inbox-publish",
+        recipient="Mac Mini",
+        host_id="h_macmini",
+        seq=1,
+        sent_at="2026-12-19T10:02:00Z",
+        final_report=ready_doc,
+        attachments="inline",
+    )
+    assert host_fr["letter_id"] == host_lid
+    assert host_lid in host_fr["notify_key"]
+    assert validate_final_report_envelope(host_fr) == []
+
+    # Host-level machine-local config (0600) makes factories with NO [inbox] section default-ON
+    bare_fac = FactoryRef(name="bare", root=state_dir / "factories" / "bare")
+    bare_fac.root.mkdir(parents=True, exist_ok=True)
+    write_factory_config(bare_fac, {"name": "bare", "executors": {"default": {"provider": "codex", "model": "gpt-5"}}})
+    bare_proj_on = ProjectRef(id=10, factory=bare_fac, slug="api", checkout=tmp_path / "api")
+    bare_proj_off = ProjectRef(id=11, factory=bare_fac, slug="secret-proj", checkout=tmp_path / "secret-proj")
+    write_project_file(bare_proj_on, {"slug": "api"})
+    write_project_file(bare_proj_off, {"slug": "secret-proj", "inbox": {"enabled": False}})
+
+    optout_fac = FactoryRef(name="optout", root=state_dir / "factories" / "optout")
+    optout_fac.root.mkdir(parents=True, exist_ok=True)
+    write_factory_config(
+        optout_fac,
+        {
+            "name": "optout",
+            "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
+            "inbox": {"enabled": False},
+        },
+    )
+    optout_proj = ProjectRef(id=12, factory=optout_fac, slug="svc", checkout=tmp_path / "svc")
+    write_project_file(optout_proj, {"slug": "svc"})
+
+    assert is_host_inbox_enabled() is False
+    assert is_inbox_enabled_for_paths(bare_fac.config_path, bare_proj_on.config_path) is False
+
+    hpath = write_host_inbox_config(
+        url="https://inbox.example.com/",
+        host_id="h_macmini",
+        host_label="Mac Mini",
+        bearer_token="rw_host_tok_secret_12345",
+        connected_at="2026-12-19T07:00:00Z",
+    )
+    assert hpath == host_inbox_path()
+    assert stat.S_IMODE(hpath.stat().st_mode) == 0o600
+    assert is_host_inbox_enabled() is True
+    hcfg = read_host_inbox_config(strict=True)
+    assert hcfg is not None and hcfg["url"] == "https://inbox.example.com" and hcfg["host_id"] == "h_macmini"
+
+    # Bare factory (no [inbox]) is now enabled by default!
+    assert is_inbox_enabled_for_paths(bare_fac.config_path, bare_proj_on.config_path) is True
+    eff_bare = resolve_effective_inbox_policy(bare_fac, bare_proj_on)
+    assert eff_bare["mode"] == "host"
+    assert eff_bare["enabled"] is True
+    assert eff_bare["host_id"] == "h_macmini"
+    assert eff_bare["host_label"] == "Mac Mini"
+    assert eff_bare["url"] == "https://inbox.example.com"
+    assert eff_bare["recipient"] == "Mac Mini"
+    assert eff_bare["factory_opted_out"] is False
+    assert eff_bare["project_opted_out"] is False
+
+    # Project opt-out wins over host connection
+    assert is_inbox_enabled_for_paths(bare_fac.config_path, bare_proj_off.config_path) is False
+    eff_poff = resolve_effective_inbox_policy(bare_fac, bare_proj_off)
+    assert eff_poff["mode"] == "host"
+    assert eff_poff["enabled"] is False
+    assert eff_poff["project_opted_out"] is True
+
+    # Factory opt-out wins over host connection
+    assert is_inbox_enabled_for_paths(optout_fac.config_path, optout_proj.config_path) is False
+    eff_foff = resolve_effective_inbox_policy(optout_fac, optout_proj)
+    assert eff_foff["mode"] == "host"
+    assert eff_foff["enabled"] is False
+    assert eff_foff["factory_opted_out"] is True
+
+    # Disconnecting removes local/inbox.toml and reverts bare factory to disabled
+    assert clear_host_inbox_config() is True
+    assert clear_host_inbox_config() is False
+    assert is_host_inbox_enabled() is False
+    assert is_inbox_enabled_for_paths(bare_fac.config_path, bare_proj_on.config_path) is False
+    assert resolve_effective_inbox_policy(bare_fac, bare_proj_on)["mode"] == "none"
 
 print("ok")
 PY
