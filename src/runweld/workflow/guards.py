@@ -12,13 +12,16 @@ from runweld.core.machine import (
     require_stage,
     transition,
 )
-from runweld.core.models import ProjectRef
+from runweld.core.models import ProjectRef, TaskRef
+from runweld.core.schema import validate_run_executors
 from runweld.errors import RunweldError
-from runweld.factory.config import load_effective_project_config
+from runweld.factory.config import load_effective_project_config, read_factory_config, read_project_file
+from runweld.state.store import load_state
 
 
-def require_registered(project: ProjectRef) -> dict[str, Any]:
-    """Validate that a linked project's factory & project config exist and are complete."""
+def require_registered(ref: ProjectRef | TaskRef) -> dict[str, Any]:
+    """Validate registration and use a task's complete executor configuration."""
+    project = ref.project if isinstance(ref, TaskRef) else ref
     if not project.factory.root.is_dir():
         raise RunweldError(
             "missing-factory",
@@ -31,6 +34,12 @@ def require_registered(project: ProjectRef) -> dict[str, Any]:
             f"project checkout {project.checkout} does not exist",
             f"restore {project.checkout} or re-link with `runweld project link`",
         )
+    if isinstance(ref, TaskRef):
+        run = load_state(ref)["run"]
+        if not validate_run_executors(run):
+            read_factory_config(project.factory)
+            read_project_file(project)
+            return run
     cfg = load_effective_project_config(project, required=True)
     assert cfg is not None
     return cfg

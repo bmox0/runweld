@@ -59,7 +59,8 @@ Both CLI (`task list`, `task status`, `next`) and `runweld ui` classify every ta
 ### Executors, Profiles, Roles & Sessions
 
 - **Inheritance:** `factory.toml` (defaults + `[profiles.<name>]`) -> `project.toml` -> `<task>/run.toml` (copied on `task start`, editable until `plan approve`, frozen afterward).
-- **Base default & explicit named roles:** `[executors.default]` provides the base `provider`, `model`, and optional `effort` inherited by all 9 named agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`), with optional `[executors.<role>]` overrides (or all 9 roles configured explicitly). Overriding a role's `provider` without `model` clears the inherited model and fails validation so providers never mix. There is zero hidden cycle-based model switching.
+- **Base default & explicit named roles:** On untiered tasks, `[executors.default]` provides the base `provider`, `model`, and optional `effort` inherited by all 9 named agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`), with optional `[executors.<role>]` overrides (or all 9 roles configured explicitly). Overriding a role's `provider` without `model` clears the inherited model and fails validation so providers never mix.
+- **Task model tiers:** Start with paired `--primary MODEL --secondary MODEL` flags and a shared provider and optional effort. The pair replaces factory or preset executor assignments, then explicit project roles and explicit task roles apply in order. Primary covers Planner, Judge and Reviewer Full. Secondary covers the other assignments, including Reviewer Delta. A missing or unusable incremental review baseline falls back to Full. A Reviewer override applies to both modes. Use `runweld task config reset [ID] --role ROLE` to restore a single role's tier inheritance on a draft. See `runweld help guide run-file`.
 - **Opaque identifiers:** never guess model or effort names — discover real ones via `runweld tools check --json` and `runweld tools models <provider> --json`.
 - **Sessions:** `planner` shares a single hot preparation session across `clarify`, `prototype`, and `plan` (invalidated on `handoff`, `plan import`, or `plan approve`); compatible retries may resume a phase session; sequential fixes and feedback rounds may share a task session; every `scout`, `prototyper`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter` turn starts fresh (`reviewer` and `judge` may run diagnostic commands while the Engine enforces tracked-file and `HEAD` immutability; `reporter` runs tool-less).
 
@@ -135,8 +136,8 @@ Always treat the installed CLI's built-in help as the exact authority for flags 
 | **Routing & Live Context** | `runweld next [TASK_ID] [-p PROJECT] [-f FACTORY] [--details] [--json]` |
 | **Factories & Machine Setup** | `runweld factory root [PATH\|--reset]`, `factory init`, `factory clone`, `factory add`, `factory list`, `factory show`, `factory remove`, `runweld tools check\|models\|test` |
 | **Project Onboarding & Config** | `runweld project onboard [--check]`, `project link`, `project unlink`, `project list`, `project show`, `project schema`, `project validate`, `project secrets [--init]` |
-| **Profiles & Executors** | `runweld profile list\|add\|use`, `runweld task executors [ID]`, `runweld task config show\|check [ID]` |
-| **Tasks & Early Closure** | `runweld task start <id> --goal "..." [--bug] [--profile NAME] [--workspace worktree\|branch]`, `task list [--all] [--all-projects]`, `task status [ID] [--details] [--wait REQUEST_ID]`, `task setup [--preview]`, `task path [ID] [AREA]`, `task complete`, `task cancel` |
+| **Profiles & Executors** | `runweld profile list\|add\|use`, `runweld task executors [ID]`, `runweld task config show\|check [ID]`, `runweld task config reset [ID] --role ROLE` |
+| **Tasks & Early Closure** | `runweld task start <id> --goal "..." [--bug] [--profile NAME \| --primary MODEL --secondary MODEL] [--workspace worktree\|branch]`, `task list [--all] [--all-projects]`, `task status [ID] [--details] [--wait REQUEST_ID]`, `task setup [--preview]`, `task path [ID] [AREA]`, `task complete`, `task cancel` |
 | **Discovery & Handoffs** | `runweld clarify [bug] start\|save\|done\|skip\|guide`, `runweld prototype start\|save\|done\|skip\|guide`, `runweld approve`, `runweld skip`, `runweld handoff` |
 | **Autonomous Stages & Human Gate** | `runweld spec list\|show\|start\|check\|apply\|guide`, `runweld plan start\|import\|compile\|review\|approve\|base\|guide`, `runweld build decision\|round\|...`, `runweld review checks\|brief\|finding\|complete\|verify [browser]\|fix\|guide`, `runweld judge answer\|verdict\|land\|guide`, `runweld human-gate page show\|note add\|edit\|drop\|accept\|guide`, `runweld finish apply\|link\|confirm\|cleanup\|guide` |
 | **Execution, Daemon & Dashboard** | `runweld run [ID] [--prep] [--message TEXT] [--detach] [--grant-round] [--clear-blocker]`, `runweld stop [ID]`, `runweld daemon start\|stop\|status`, `runweld ui [start\|stop\|status\|serve\|open]`, `hc ls`, `hc attach --observe <terminal>` |
@@ -269,6 +270,7 @@ When the human asks to inspect or change models, profiles, checks, round limits,
 
 1. **Inspect current effective settings and inheritance:**
    - `runweld task executors [ID] --json`, `runweld task config show [ID] --json`, `runweld profile list --json`, `runweld project show --json`.
+   - For a tiered task, read `assignments` for both Reviewer modes, their original tiers and explicit overrides. The dashboard shows effective settings, while `runweld plan review` previews the candidate.
 2. **Discover real available models and efforts** (never guess):
    - `runweld tools check --json` and `runweld tools models <provider> --json`.
 3. **Clarify scope before editing** (if not explicit):
@@ -277,6 +279,7 @@ When the human asks to inspect or change models, profiles, checks, round limits,
    - **Current task** (`<task>/run.toml`) — affects only this task.
 4. **Apply via CLI or documented TOML:**
    - Named profiles: `runweld profile add <name> ...` and `runweld profile use <name> [--factory | --project | <TASK_ID>]`.
+   - Task tiers: edit `[tiers]` in the draft `run.toml` or remove one role exception with `runweld task config reset [ID] --role ROLE`. Task profile switches and resets require a draft.
    - Base default (`[executors.default]`), per-role overrides (`[executors.scout]`, `[executors.planner]`, `[executors.prototyper]`, `[executors.implementer]`, `[executors.reviewer]`, `[executors.verifier]`, `[executors.judge]`, `[executors.lander]`, `[executors.reporter]`), or declarative settings (`[pipeline]`, `[cleanup]`, `[checks]`, `[runtime]`, `[finish]`): check `runweld project schema --json`, edit only the targeted keys in the documented TOML file while preserving all other settings.
 5. **Validate and verify:**
    - Run `runweld project validate --json` (for factory/project) or `runweld task config check [ID] --json` (for task), then `runweld task executors [ID] --json`.

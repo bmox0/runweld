@@ -9,8 +9,8 @@ Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), [CRITERIA.
 
 Start each review and recheck in a fresh session. You may run diagnostic or verification scripts, but never modify tracked repository files or create commits (verified by the Engine). Fixes belong to an implementer.
 
-- Every review and fix re-review runs on the task's resolved `reviewer` executor (`[executors.default]` plus any explicit `[executors.reviewer]` override).
-- Read `<task>/spec.md`, `<task>/plan.md`, relevant `docs/spec/` area files, and the exact commit range assigned (`<base>..HEAD` or `<before_fix>..HEAD`).
+- Use the Reviewer executor and exact commit range assigned in the brief. On a tiered task, Full reviews start at the task base and use Primary. Delta reviews start at the pre-fix commit or the previous cycle's last reviewed commit and use Secondary. When that baseline is missing, is the task base, equals HEAD, or has been rewritten away, the assignment uses Full. A Reviewer override applies to both modes. Untiered tasks use their resolved Reviewer for every range.
+- Read `<task>/spec.md`, `<task>/plan.md`, relevant `docs/spec/` area files, and the assigned diff.
 
 ## Classification
 

@@ -31,11 +31,13 @@ Configure `[executors.default]` in `factory.toml` (or via named profiles with
 `runweld profile add|use`) and optional project or per-role overrides
 (`[executors.<role>]`) in `project.toml` or `<task>/run.toml`. The 9 named
 agent roles are `scout`, `planner`, `prototyper`, `implementer`, `reviewer`,
-`verifier`, `judge`, `lander`, and `reporter`. Every role inherits
+`verifier`, `judge`, `lander`, and `reporter`. On untiered tasks, every role inherits
 `[executors.default]` unless overridden explicitly (or all 9 roles are defined
-explicitly). Provider and model names are opaque identifiers and effort is
+explicitly). A task started with `--primary` and `--secondary` inherits its base
+from those tiers. Provider and model names are opaque identifiers and effort is
 optional. Read resolved executors from `runweld task executors [TASK_ID]`.
-Apply the selected settings explicitly to each dispatch.
+Apply the selected settings explicitly to each dispatch, using the assigned
+range to select Reviewer Full or Delta on tiered tasks.
 [SESSIONS.md](resources/references/SESSIONS.md) holds the shared handoff and
 acceptance rules.
 

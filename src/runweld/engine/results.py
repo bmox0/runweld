@@ -10,12 +10,14 @@ import re
 from typing import Any, Callable
 
 from runweld.core.models import TaskRef
-from runweld.core.schema import utc_now
+from runweld.core.schema import resolve_role_executor, utc_now
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import head_sha, is_ancestor, require_on_branch
+from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
 from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.dispatch import run_workflow_commands
+from runweld.workflow.review import _open_fix, _review_assignment
 
 
 _ASSESSED_SCHEMAS = {"reviewer", "verifier", "judge", "planner_turn", "scout", "prototyper"}
@@ -85,7 +87,7 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
 
 def recovery_error(attempt: dict[str, Any], detail: str) -> RunweldError:
     return RunweldError(
-        "attempt-recovery-blocked",
+        "review-recovery-blocked" if attempt.get("role") == "reviewer" else "attempt-recovery-blocked",
         f"attempt {attempt['id']} ({attempt['subkey']}): {detail}",
         f"inspect the task worktree and attempt log at {attempt.get('log_path') or 'logs/'} before continuing",
     )
@@ -101,12 +103,45 @@ def attempt_assignment(attempt: dict[str, Any]) -> dict[str, Any]:
     return meta
 
 
-def check_result_revision(task_ref: TaskRef, attempt: dict[str, Any], output_head: str) -> None:
+def check_result_revision(
+    task_ref: TaskRef, attempt: dict[str, Any], output_head: str, *, registry: RunnerRegistry = DEFAULT_REGISTRY,
+) -> None:
     st = load_state(task_ref)
     meta = attempt_assignment(attempt)
     if assignment_scope(task_ref, st, meta["schema"], meta["subkey"]) != meta["scope"]:
         raise recovery_error(attempt, "the assignment or its approved inputs changed")
-    _check_result_head(task_worktree_path(task_ref, st), st["branch"], attempt, meta, output_head)
+    tree = task_worktree_path(task_ref, st)
+    current_head = _check_result_head(tree, st["branch"], attempt, meta, output_head)
+    if meta["schema"] == "reviewer" or attempt.get("role") == "reviewer":
+        _check_review_target(st, tree, current_head, attempt, meta, registry)
+
+
+def _check_review_target(
+    st: dict[str, Any], tree: Path, head: str, attempt: dict[str, Any], meta: dict[str, Any], registry: RunnerRegistry,
+) -> None:
+    cycles = st["review"]["cycles"]
+    if st["stage"] != "review" or not cycles or _open_fix(cycles[-1]):
+        raise recovery_error(attempt, "the review assignment is no longer active")
+    cycle = cycles[-1]
+    assignment, commit_range, scope = _review_assignment(st, cycle, head, tree=tree)
+    executor = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
+    runner = registry.get(str(executor.get("provider") or ""))
+    expected = {"assignment": assignment, "range": commit_range, "scope": scope, "executor": executor}
+    if "review" in meta:
+        compatible = meta["review"] == expected
+    else:
+        # The legacy digest binds fix baselines and task base, but omits previous-cycle reviews.
+        compatible = not st["run"].get("tiers") and (cycle["id"] == 1 or "-fix-" in assignment)
+        if not compatible:
+            raise recovery_error(attempt, "the previous attempt has no recoverable review range evidence")
+    if (
+        not compatible or meta["schema"] != "reviewer" or attempt["role"] != "reviewer"
+        or attempt["stage"] != "review" or meta["subkey"] != f"review-{assignment}" or meta["before_head"] != head
+        or not re.fullmatch(rf"review-{re.escape(assignment)}(?:-repair-[1-9][0-9]*)?", attempt["subkey"])
+        or runner is None or attempt.get("provider") != runner.name
+        or any(attempt.get(key) != str(executor.get(key) or "") for key in ("model", "effort"))
+    ):
+        raise recovery_error(attempt, "the review assignment, range or executor changed")
 
 
 def _check_result_head(
@@ -127,8 +162,10 @@ def _check_result_head(
     return current_head
 
 
-def result_payload(task_ref: TaskRef, attempt: dict[str, Any]) -> dict[str, Any]:
-    check_result_revision(task_ref, attempt, attempt["result_head"])
+def result_payload(
+    task_ref: TaskRef, attempt: dict[str, Any], *, registry: RunnerRegistry = DEFAULT_REGISTRY,
+) -> dict[str, Any]:
+    check_result_revision(task_ref, attempt, attempt["result_head"], registry=registry)
     try:
         result = json.loads(attempt["result_json"])
     except ValueError:
@@ -168,6 +205,7 @@ def apply_result(
     commands: list[list[str]],
     *,
     mutate: Callable[[], None] | None = None,
+    registry: RunnerRegistry = DEFAULT_REGISTRY,
 ) -> bool:
     with _application_transaction(task_ref, attempt["id"]) as conn:
         row = conn.execute(
@@ -180,7 +218,7 @@ def apply_result(
             return False
         if saved["status"] != "done":
             raise recovery_error(saved, f"cannot apply a {saved['status']} attempt")
-        result = result_payload(task_ref, saved)
+        result = result_payload(task_ref, saved, registry=registry)
         run_commands(task_ref, commands)
         if mutate is not None:
             mutate()

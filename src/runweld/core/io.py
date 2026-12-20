@@ -135,16 +135,18 @@ def file_lock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
 
 
 def toml_str(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
 
 
 def toml_val(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int):
+    if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, str):
         return toml_str(value)
     if isinstance(value, list):
         return "[" + ", ".join(toml_val(x) for x in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{toml_str(key)} = {toml_val(item)}" for key, item in value.items()) + " }"
     raise TypeError(f"unsupported TOML value: {value!r}")

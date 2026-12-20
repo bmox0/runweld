@@ -21,14 +21,16 @@ from runweld.core.io import (
     toml_str as _toml_str,
     toml_val as _toml_val,
 )
+from runweld.core.machine import require_active_task
 from runweld.core.models import ProjectRef, TaskRef
 from runweld.core.schema import (
     ALL_EXECUTOR_KEYS,
     FINISH_MODES,
     SCHEMA_VERSION,
+    TASK_TIER_KEYS,
     is_legacy_executors,
     validate_env_files,
-    validate_executors,
+    validate_run_executors,
     validate_task_id,
     validate_workspace_mode,
 )
@@ -53,6 +55,12 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     if isinstance(raw_profile, str) and raw_profile.strip():
         lines.append(f"profile = {_toml_val(raw_profile.strip())}")
     lines.append("")
+    if "tiers" in cfg:
+        lines.append("[tiers]")
+        for key in TASK_TIER_KEYS:
+            if key in cfg["tiers"]:
+                lines.append(f"{key} = {_toml_val(cfg['tiers'][key])}")
+        lines.append("")
     for role in ALL_EXECUTOR_KEYS:
         ec = cfg.get("executors", {}).get(role)
         if not isinstance(ec, dict) or not ec:
@@ -100,7 +108,7 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     if isinstance(extra_run, dict) and extra_run:
         lines.append("[run]")
         for k, v in extra_run.items():
-            lines.append(f"{k} = {_toml_val(v)}")
+            lines.append(f"{_toml_str(k)} = {_toml_val(v)}")
         lines.append("")
 
     return "\n".join(lines)
@@ -108,10 +116,10 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
 
 def _normalize_run_dict(data: dict[str, Any], *, allow_legacy_executors: bool = False) -> dict[str, Any]:
     raw_executors = data.get("executors")
-    if allow_legacy_executors and is_legacy_executors(raw_executors):
+    if allow_legacy_executors and "tiers" not in data and is_legacy_executors(raw_executors):
         problems: list[str] = []
     else:
-        problems = validate_executors(raw_executors)
+        problems = validate_run_executors(data)
     finish = data.get("finish")
     if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
         problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
@@ -152,7 +160,8 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_legacy_executors: bool = 
         "schema_version": SCHEMA_VERSION,
         "release": str(data.get("release") or __version__),
         **({"profile": profile_val} if profile_val is not None else {}),
-        "executors": data["executors"],
+        "executors": data.get("executors", {}),
+        **({"tiers": data["tiers"]} if "tiers" in data else {}),
         "checks": {
             "phase": list(checks.get("phase", [])),
             "full": list(checks.get("full", [])),
@@ -185,6 +194,12 @@ def write_task_run_toml(task_dir: Path, run_cfg: dict[str, Any]) -> Path:
     path = task_dir / TASK_RUN_FILENAME
     atomic_write_text(path, format_task_run_toml(run_cfg))
     return path
+
+
+def require_draft_run(state: dict[str, Any]) -> None:
+    require_active_task(state)
+    if (state.get("plan") or {}).get("approved") or state.get("stage") not in ("clarify", "prototype", "plan"):
+        raise RunweldError("frozen-run-config", "task executor settings can only be changed in a draft")
 
 
 def read_task_run_toml(

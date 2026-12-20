@@ -146,7 +146,7 @@ def build_guide(_args: Any = None) -> WorkflowResult:
 
 def build_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     st_snap = load_state(task_ref)
     require_stage(st_snap, "build")
@@ -182,7 +182,7 @@ def build_start(args: Any) -> WorkflowResult:
 
 def build_phase_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     st_snap = load_state(task_ref)
     require_stage(st_snap, "build")
@@ -244,7 +244,7 @@ def build_phase_start(args: Any) -> WorkflowResult:
 
 def build_phase_brief(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
@@ -294,7 +294,7 @@ def build_phase_brief(args: Any) -> WorkflowResult:
 
 def build_phase_report(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     became = require_nonempty(args.became, "--became")
     commits = list(args.commit or [])
     if not commits:
@@ -334,7 +334,7 @@ def build_phase_report(args: Any) -> WorkflowResult:
 
 def build_phase_done(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
@@ -401,7 +401,7 @@ def build_phase_done(args: Any) -> WorkflowResult:
 
 def build_owner(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     st = load_state(task_ref)
     target = norm_rel(args.path)
     owners = [
@@ -416,7 +416,7 @@ def build_owner(args: Any) -> WorkflowResult:
 def build_grant(args: Any) -> WorkflowResult:
     """Grant path to an in-progress phase during `build`."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     rel = norm_rel(args.path)
     if rel.startswith("..") or Path(args.path).is_absolute():
@@ -454,7 +454,7 @@ def build_grant(args: Any) -> WorkflowResult:
 def build_decision(args: Any) -> WorkflowResult:
     """Record a reversible coordinator decision during active build or review."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build", "review")
@@ -539,7 +539,7 @@ def require_round_limit_verdict(st: dict[str, Any], blocker: dict[str, Any], hea
 def start_feedback_round(
     task_ref: TaskRef, *, conflict: str | None = None, grant: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         # Allowed from judge (verdict round), human-gate (human notes), or finish (--conflict)
@@ -631,7 +631,7 @@ def build_round_start(args: Any) -> WorkflowResult:
 
 def build_round_brief(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
@@ -678,7 +678,7 @@ def build_round_brief(args: Any) -> WorkflowResult:
 
 def build_round_report(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     became = require_nonempty(args.became, "--became")
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
@@ -696,7 +696,7 @@ def build_round_report(args: Any) -> WorkflowResult:
 
 def build_round_done(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build")

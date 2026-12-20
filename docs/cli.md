@@ -61,7 +61,7 @@ Deterministic workflow router across every stage (including Clarify and Prototyp
 
 Create and manage isolated tasks:
 
-- `runweld task start <TASK_ID> --goal TEXT [-p PROJECT] [--bug] [--base REF] [--workspace worktree|branch] [--profile NAME] [--auto [--detach]] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [--runner-bin NAME=PATH ...] [executor flags]` — create a task branch (`runweld/<id>`), external worktree (or in-place branch with `--workspace branch`), task directory, and editable `<task>/run.toml`
+- `runweld task start <TASK_ID> --goal TEXT [-p PROJECT] [--bug] [--base REF] [--workspace worktree|branch] [--profile NAME | --primary MODEL --secondary MODEL] [--auto [--detach]] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [--runner-bin NAME=PATH ...] [executor flags]` — create a task branch (`runweld/<id>`), external worktree (or in-place branch with `--workspace branch`), task directory, and editable `<task>/run.toml`
 - `runweld task list [-p PROJECT] [--all] [--all-projects]` — list tasks grouped by canonical state (project-scoped inside a repo, global outside) with `created_at`, `updated_at`, and `last_activity_at` in JSON. `--all-projects` selects every project even inside a repository. `--all` adds archived tasks.
 - `runweld task status [TASK_ID] --wait REQUEST_ID --json` waits for the exact detached run, even across daemon restarts. It returns the saved outcome and `worker_results` for that request. A failed run returns the result with a nonzero exit code. Both task status and task-scoped `next` expose `last_worker_result`, including worker status, summary, reply, settled decisions, blockers and application errors when present.
 - `runweld task status [TASK_ID] [--details]` — show canonical state, stage, timestamps (`created_at`, `updated_at`, `last_activity_at`), approvals, phases, cycles, verdicts, confirmed `active_workers[]` (with verified `hc` terminal addresses), `dashboard_url` (or `null` when UI is stopped), reports, and (with `--details`) sanitized recent/active `attempts` (with `applied` state and `log_path`, excluding internal tokens/raw records) and structured runtime `diagnostics` (`needs_inspection`, `inspection`, failure details)
@@ -69,9 +69,26 @@ Create and manage isolated tasks:
 - `runweld task path [TASK_ID] [AREA]` — print the task directory or `<task_dir>/artifacts/<AREA>` (inside a worktree, `runweld task path <AREA>` resolves the current task automatically)
 - `runweld task config show [TASK_ID]` — print effective task (or project) run configuration (`<task>/run.toml` or `project.toml`)
 - `runweld task config check [TASK_ID]` — validate task (or project) run configuration
+- `runweld task config reset [TASK_ID] --role ROLE` — remove one role override from a tiered draft so the role inherits its tier again
 - `runweld task executors [TASK_ID]` — print resolved default and per-role executors for a task (or project)
 - `runweld task complete [TASK_ID] --by WHO --reason TEXT` — close a task early as `completed` at its current stage
 - `runweld task cancel [TASK_ID] --by WHO --reason TEXT` — close a task early as `cancelled` at its current stage
+
+#### Choose two models for a task
+
+```sh
+runweld task start rich-push --goal 'Push rich content' --primary gpt-6.3-astra --secondary gpt-6.2-sol
+runweld task executors rich-push
+```
+
+- **Primary** covers Planner, Judge and Reviewer Full.
+- **Secondary** covers Scout, Prototyper, Implementer, Verifier, Lander, Reporter and Reviewer Delta.
+
+The two model IDs are required together and conflict with an explicit `--profile` or `--model`. Both tiers share the effective default provider and optional effort, with `--provider` and `--effort` available to select them explicitly. Changing the provider clears inherited effort. The pair supplies the task base in place of factory or profile executor assignments. Named project overrides apply next, then named task overrides. Append `--reviewer-model MODEL` to pin both review modes. Edit `[tiers]` in the draft `run.toml` to change the shared models, or run `runweld task config reset rich-push --role reviewer` to restore both review modes to their tiers while retaining other roles' overrides.
+
+Full reviews start at the task base. Delta reviews use the pre-fix commit or previous cycle's last reviewed commit when it is a strict ancestor of HEAD distinct from the task base. A missing or unusable baseline falls back to Full.
+
+Inspect both modes with `task executors`, with `plan review` for the candidate, and in the dashboard's Executors rail. Brackets identify the inherited tier and `· override` identifies an explicit exception, even when it matches the tier's model. In `task executors --json` the nine `roles` include Full as the compatibility Reviewer value, and `assignments` includes both modes. Approval freezes the tier pair and all exceptions. The effective CLI and dashboard views continue to show the approved assignments and flag later drift. Task profile switches and role resets require a draft.
 
 ### `profile`
 

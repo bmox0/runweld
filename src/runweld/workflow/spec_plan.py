@@ -13,9 +13,11 @@ from runweld.core.machine import has_open_questions
 from runweld.core.schema import (
     DEFAULT_EXECUTOR_KEY,
     NAMED_AGENT_ROLES,
+    format_tier_assignment,
     require_nonempty,
     require_single_line,
     resolve_role_executor,
+    task_tier_assignments,
     utc_now,
 )
 from runweld.errors import RunweldError
@@ -144,7 +146,7 @@ def spec_show(args: Any) -> WorkflowResult:
 
 def spec_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
@@ -165,7 +167,7 @@ def spec_start(args: Any) -> WorkflowResult:
 
 def spec_check(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
@@ -197,7 +199,7 @@ def spec_check(args: Any) -> WorkflowResult:
 def spec_apply(args: Any) -> WorkflowResult:
     """Apply approved spec draft to docs/spec/ (review stage only)."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     spec_file = tdir / "spec.md"
@@ -433,6 +435,8 @@ def _fmt_exec(ec: dict[str, Any]) -> str:
 
 
 def _format_executor_lines(run_cfg: dict[str, Any], *, prefix: str = "  ") -> list[str]:
+    if assignments := task_tier_assignments(run_cfg):
+        return [f"{prefix}{format_tier_assignment(row)}" for row in assignments]
     executors = (run_cfg or {}).get("executors") or {}
     lines: list[str] = []
     default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
@@ -683,7 +687,7 @@ def plan_guide(_args: Any = None) -> WorkflowResult:
 
 def plan_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     plan_file = tdir / "plan.md"
@@ -710,7 +714,7 @@ def plan_start(args: Any) -> WorkflowResult:
 
 def plan_compile(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     plan_file = tdir / "plan.md"
@@ -788,7 +792,7 @@ def plan_compile(args: Any) -> WorkflowResult:
 
 def plan_review(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
@@ -810,6 +814,7 @@ def plan_review(args: Any) -> WorkflowResult:
     rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
     fin = live_run["finish"]
     spec_label = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s) ({spec_info['digest'][:12]})"
+    assignments = task_tier_assignments(live_run)
 
     payload = {
         "id": tid,
@@ -824,6 +829,7 @@ def plan_review(args: Any) -> WorkflowResult:
         "summary": summary_text,
         "executors": live_run["executors"],
         "roles": {role: resolve_role_executor(live_run, role) for role in NAMED_AGENT_ROLES},
+        **({"tiers": live_run["tiers"], "assignments": assignments} if assignments else {}),
         "checks": live_run["checks"],
         "finish": fin,
         "phases": len(st["plan"]["phases"]),
@@ -850,7 +856,7 @@ def plan_review(args: Any) -> WorkflowResult:
 def plan_approve(args: Any) -> WorkflowResult:
     """Iron Gate #1: atomically validate & approve spec.md + plan.md + run.toml and immediately open `build`."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     by = require_single_line(args.by, "--by")
@@ -1013,7 +1019,7 @@ def _require_bug_evidence_for_import(st: dict[str, Any], tid: str) -> None:
 def plan_import(args: Any) -> WorkflowResult:
     """Stage an external plan (and optional spec / summary) for Planner review, adaptation, and summarization."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
 
@@ -1201,7 +1207,7 @@ def plan_import(args: Any) -> WorkflowResult:
 
 def plan_base(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     note = getattr(args, "note", None)
     with mutate_state(task_ref) as st:

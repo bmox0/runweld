@@ -22,6 +22,7 @@ from runweld.core.io import (
 from runweld.core.models import FactoryRef, ProjectRef, validate_slug
 from runweld.core.schema import (
     ALL_EXECUTOR_KEYS,
+    DEFAULT_EXECUTOR_KEY,
     FINISH_MODES,
     NAMED_AGENT_ROLES,
     SCHEMA_VERSION,
@@ -708,6 +709,7 @@ def load_effective_project_config(
     *,
     required: bool = True,
     profile_override: str | None = None,
+    tier_models: tuple[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Merge factory.toml defaults/profiles with projects/<slug>/project.toml and validate."""
     fcfg = read_factory_config(project.factory, required=required)
@@ -728,11 +730,24 @@ def load_effective_project_config(
             base_execs = _merge_executors(base_execs, fac_named_overlay)
 
     proj_execs = pcfg.get("executors") or {}
+    if tier_models is not None and not isinstance(proj_execs, dict):
+        raise RunweldError("incomplete-config", "[executors] must be a table", f"update {project.config_path}")
     if profile_override:
         proj_overlay = {role: proj_execs[role] for role in NAMED_AGENT_ROLES if role in proj_execs}
     else:
         proj_overlay = proj_execs
     executors = _merge_executors(base_execs, proj_overlay)
+    tiers = None
+    if tier_models is not None:
+        default = executors.get(DEFAULT_EXECUTOR_KEY) or {}
+        tiers = {"primary": tier_models[0], "secondary": tier_models[1]}
+        if isinstance(default, dict):
+            tiers.update({key: default[key] for key in ("provider", "effort") if key in default})
+        # The selected default contributes provider and effort only. Named exceptions start at project scope.
+        executors = {
+            role: cfg for role, cfg in executors.items() if role not in ALL_EXECUTOR_KEYS
+        }
+        executors.update({role: proj_execs[role] for role in NAMED_AGENT_ROLES if role in proj_execs})
 
     checks = pcfg.get("checks") or {"phase": [], "full": [], "required": []}
     runtime = pcfg.get("runtime") or {"setup": "", "port": False, "data_dir": False}
@@ -743,7 +758,7 @@ def load_effective_project_config(
         "delete_branch": True,
     }
 
-    problems = validate_executors(executors)
+    problems = validate_executors(executors) if tiers is None else []
     if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
         problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
     if not isinstance(checks, dict):
@@ -793,7 +808,9 @@ def load_effective_project_config(
         "finish": out_finish,
         "pipeline": dict(fcfg["pipeline"]),
     }
-    if active_profile is not None:
+    if tiers is not None:
+        result["tiers"] = tiers
+    elif active_profile is not None:
         result["profile"] = active_profile
     return result
 

@@ -384,10 +384,13 @@ def record_run_failure(
     task_ref: TaskRef, step: str, error: str, *, next_action: str = "",
     state: dict[str, Any] | None = None,
     workers_started: int | None = None,
+    needs_inspection: bool = False,
 ) -> dict[str, Any]:
 
     st = state or load_state(task_ref)
     inspection = run_inspection(task_ref, st, read_run_status_record(task_ref))
+    if needs_inspection and not inspection:
+        inspection = {**_inspection_scope(st), "step": step, "error": _redact(task_ref, error)}
     log_path = run_log_path(task_ref)
     failure: dict[str, Any] = {
         "step": step, "error": _redact(task_ref, error) or "Engine failed without an error message",
@@ -400,7 +403,7 @@ def record_run_failure(
     }
     if workers_started is not None:
         failure["workers_started"] = workers_started
-    write_run_status(task_ref, {"outcome": "failed", **failure}, state=st)
+    write_run_status(task_ref, {"outcome": "failed", "inspection": inspection, **failure}, state=st)
     log_path.parent.mkdir(exist_ok=True)
     prefix = f"{step} failed (0 workers started)" if (workers_started == 0 and not inspection) else f"{step} failed"
     with log_path.open("a", encoding="utf-8") as log:

@@ -16,9 +16,9 @@ Done: Run `runweld project onboard --factory <name> --check --json` in an unlink
 
 ## executor-profiles-and-roles
 
-Runweld resolves an optional base `[executors.default]` and nine explicit named agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`). Every role inherits `[executors.default]` unless explicitly overridden (or all nine roles are configured explicitly), with zero hidden tier or cycle-based switching. Legacy `primary`/`secondary` keys and unknown role names are rejected on active config validation with a migration hint, while read-only inspection tolerates frozen historical snapshots. Named profiles live under `[profiles.<name>]` in `factory.toml`. Operators manage them with `runweld profile list|add|use` or select one with `task start --profile <name>`. Each executor has an opaque provider and model and optional effort. Changing a role's provider without specifying a model clears the inherited model and fails validation until a model is supplied.
+Runweld resolves an optional base `[executors.default]` and nine explicit named agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`). Without task tiers, every role inherits `[executors.default]` unless explicitly overridden (or all nine roles are configured explicitly), with zero hidden tier or cycle-based switching. Legacy `[executors.primary]` and `[executors.secondary]` tables and unknown role names are rejected on active config validation with a migration hint, while read-only inspection tolerates frozen historical snapshots. Named profiles live under `[profiles.<name>]` in `factory.toml`. Operators manage them with `runweld profile list|add|use` or select one with `task start --profile <name>`. Each executor has an opaque provider and model and optional effort. Changing a role's provider without specifying a model clears the inherited model and fails validation until a model is supplied.
 `[executors.reporter]` follows the usual factory, project and task precedence. Dispatch and retry use the task's resolved settings, respecting a frozen configuration.
-Why: Explicit role-based executors are transparent, predictable across review cycles, and prevent cross-provider model leaks.
+Why: Keep existing profiles, historical runs and explicit role settings predictable while allowing a task to opt into two models.
 Done: Define two profiles, select one at project scope and override the reviewer. Verify `runweld task executors <id>` resolves `[executors.default]` and all nine roles with no model leakage across providers, and confirm legacy `primary`/`secondary` keys are rejected on validation.
 Done: Override reporter at factory, project and task scope in turn. Verify each takes precedence, then freeze the task and change the factory. The report and its retry use the frozen task override.
 
@@ -58,3 +58,19 @@ Done: Record a failing required check and verify `judge verdict pass` is refused
 End-to-end verification sets up only what the task's approved `run.toml` and machine-local secrets provide. Any Done case requiring unavailable credentials, devices, or external services is recorded as `not-reached` with an explicit `--detail` explanation rather than blocking mid-run or fabricating a pass.
 Why: Autonomous runs should surface genuine environment gaps clearly to the judge and human reviewer without stalling interactively.
 Done: Record a `not-reached` outcome via `runweld review verify result` with `--detail "needs SSO account"` and confirm it is rejected without `--detail` and surfaced clearly in status, judge brief, and human-gate review.
+
+## task-model-tiers
+
+An operator can start a task with a pair of model IDs via `--primary` and `--secondary`. Both share the selected provider and optional effort. Primary covers Planner, Judge and Reviewer Full. Secondary covers Scout, Prototyper, Implementer, Verifier, Lander, Reporter and Reviewer Delta. The nine roles retain their identities.
+The pair supplies a complete task base in place of factory role defaults or a preset. Explicit project role settings apply next and task role settings win last. A single explicit Reviewer assignment applies to both ranges. A draft reset removes just that role's exception and restores inheritance from the task's current tiers. Approval binds both tiers and all exceptions. Switching profiles or resetting a role cannot change an approved run.
+Why: A common split should take two model names. Rare exceptions must remain visible and reversible even when their values match a tier.
+Done: Start with two models and no exceptions -> the three Primary assignments and seven Secondary assignments resolve across nine roles. A lone tier or a conflicting explicit profile fails before workspace creation.
+Done: Set Reviewer to the Secondary model, edit both tier models and reset Reviewer once -> Full inherits the new Primary and Delta the new Secondary. A separate Implementer override survives.
+Done: Change only a tier or remove an equal-valued override before approval -> the old revision is stale. After approval, change shared settings and try a task profile switch or reset -> approved assignments and revision remain intact.
+
+## tier-preview
+
+Before dispatch, `task executors`, `plan review` and the read-only dashboard show all nine roles for a tiered task. Reviewer has Full and Delta lines. Each line shows role and mode where applicable, original tier in brackets, effective model, optional effort in parentheses and an explicit `· override` marker only for an exception. Provider and exact model IDs remain inspectable. Plan review describes the candidate. Effective views follow the approved snapshot after approval and distinguish drift. Worker history reflects actual dispatch.
+Why: Operators need to know what will run, including which settings will follow future tier edits.
+Done: Override Reviewer with the Full model -> both lines show that model and the marker, with Primary on Full and Secondary on Delta. Reset -> both markers disappear. Omitted effort has no empty brackets.
+Done: Edit a tier after approval -> the candidate preview changes, effective assignments and recorded attempts stay unchanged.

@@ -125,7 +125,7 @@ class ReviewStageMixin:
             return "continue"
 
         all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
-        exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
+        exp_assign, exp_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
         verdicts = st["judge"].get("verdicts") or []
         last_v = verdicts[-1] if verdicts else None
         ev_owed = (
@@ -196,7 +196,7 @@ class ReviewStageMixin:
         # Phase A2: run full-access reviewer once shell checks are recorded on this HEAD;
         # defer heavy E2E verifier until checks + reviewer are clean (or fix budget is exhausted).
         if not reviewed:
-            ec = resolve_role_executor(st["run"], "reviewer")
+            ec = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
             r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
             r_kn_lines = ([kn_block] if kn_block else []) + prior_cycle_review_notes(st, cycle)
             r_prompt = render_prompt(
@@ -207,14 +207,13 @@ class ReviewStageMixin:
                 worktree=str(tree),
                 branch=st["branch"],
                 commit_range=exp_range,
+                range_scope=f" ({scope.title()})" if st["run"].get("tiers") else "",
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
                 knowledge_block="\n".join(r_kn_lines),
                 output_instructions=format_output_schema("reviewer"),
                 role_guide=load_role_guide("reviewer").strip(),
             )
-            atomic_write_text(r_brief_path, r_prompt)
-
             before_tracked_fp = tracked_worktree_fingerprint(tree)
 
             def _check_reviewer_post(_parsed: dict[str, Any], _before_head: str, _output_head: str) -> list[str]:
@@ -244,6 +243,7 @@ class ReviewStageMixin:
                 cycle_id=cycle["id"],
                 cancel_event=cancel,
                 target_head=cur_head,
+                review_target={"assignment": exp_assign, "range": exp_range, "scope": scope, "executor": ec},
             )
             if cancel.is_set() or r_res.stopped:
                 return "stopped"
@@ -274,7 +274,7 @@ class ReviewStageMixin:
                     f_args.extend(["--again", f["again"]])
                 commands.append(f_args)
             commands.append(["review", "complete", tid, "--assignment", exp_assign, "--range", exp_range])
-            apply_result(task_ref, attempt, commands)
+            apply_result(task_ref, attempt, commands, registry=self.registry)
             return "continue"
 
         open_items = open_defects_and_failures(st, cycle, cur_head)

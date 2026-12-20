@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 from typing import Any, Callable
 
-from runweld.core.io import read_task_text, sha256_text
+from runweld.core.io import atomic_write_text, read_task_text, sha256_text
 from runweld.core.machine import attempt_round_number, record_history
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor, utc_now
@@ -190,8 +190,11 @@ class AttemptMixin:
                 cancel_event=cancel_event,
             )
         else:
-            run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, st)
-            ec = resolve_role_executor(run_cfg, role)
+            if "review" in result_assignment:
+                ec = result_assignment["review"]["executor"]
+            else:
+                run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, st)
+                ec = resolve_role_executor(run_cfg, role)
             provider = str(ec.get("provider") or "")
             model = str(ec.get("model") or "")
             effort = str(ec.get("effort") or "")
@@ -231,7 +234,7 @@ class AttemptMixin:
                 binary_override=bin_override,
                 cancel_event=cancel_event,
             )
-            if runner.capabilities.supports_resume:
+            if runner.capabilities.supports_resume and role != "reviewer":
                 record, assignment, repair = session_record(st, req, stage=stage, subkey=subkey, role=role, binary=binary)
                 req.persist_session = bool(record["scope"] and prompt.strip())
                 req.resume_session = prior_session(
@@ -290,6 +293,8 @@ class AttemptMixin:
         }
         if rn is not None:
             started_ev["round"] = rn
+        if review := result_assignment.get("review"):
+            started_ev.update(assignment=review["assignment"], range=review["range"], review_scope=review["scope"])
         append_task_timeline(task_ref, started_ev)
 
         log_handle = log_path.open("a", encoding="utf-8")
@@ -527,6 +532,7 @@ class AttemptMixin:
         max_repairs: int = 1,
         post_check: PostCheckFn | None = None,
         target_head: str | None = None,
+        review_target: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], RunResult, dict[str, Any] | None]:
         from runweld.engine.status import acknowledged_legacy_attempt_ids, read_run_status_record
         from runweld.engine.supervisor import is_unstarted_dispatch
@@ -562,11 +568,13 @@ class AttemptMixin:
         last = attempts[-1] if attempts else None
         if last and last["status"] == "stopped" and last["result_head"] == origin_head:
             meta = attempt_assignment(last)
+            if schema_kind == "reviewer":
+                check_result_revision(task_ref, last, origin_head, registry=self.registry)
             if meta["before_head"] == origin_head and not dirty_paths(tree):
                 attempts = []
                 last = None
         if last and last["status"] == "done":
-            parsed = result_payload(task_ref, last)
+            parsed = result_payload(task_ref, last, registry=self.registry)
             return last, RunResult(ok=True, session_id=last["session_id"]), parsed
 
         current_prompt = prompt
@@ -579,6 +587,8 @@ class AttemptMixin:
                 meta = attempt_assignment(prior)
                 if meta["scope"] != scope or meta["schema"] != schema_kind:
                     raise recovery_error(prior, "the assignment or its approved inputs changed")
+                if schema_kind == "reviewer":
+                    check_result_revision(task_ref, prior, origin_head, registry=self.registry)
                 origin_head = meta["before_head"]
             if prior and prior["status"] == "failed":
                 rejected = json.loads(prior["result_json"] or "{}")
@@ -586,7 +596,7 @@ class AttemptMixin:
                 if not errors or turn == max_repairs:
                     raise recovery_error(prior, prior["error"] or "the worker left no validated result")
                 if prior is last:
-                    check_result_revision(task_ref, prior, prior["result_head"])
+                    check_result_revision(task_ref, prior, prior["result_head"], registry=self.registry)
                 attempt = prior
                 res = RunResult(ok=True, session_id=prior["session_id"], text=rejected["text"])
             else:
@@ -605,6 +615,8 @@ class AttemptMixin:
                         raise recovery_error(prior, "the stopped worker left no saved result")
                     if not output_path.parent.is_dir():
                         raise recovery_error(prior, "the previous launch has no worker reservation")
+                elif review_target is not None and brief_path is not None:
+                    atomic_write_text(brief_path, prompt)
                 attempt, res = await self._run_agent_attempt(
                     task_ref,
                     st,
@@ -624,6 +636,7 @@ class AttemptMixin:
                         "scope": scope,
                         "subkey": subkey,
                         "before_head": origin_head,
+                        **({"review": review_target} if review_target is not None else {}),
                         **({"repair_of": repair_of} if repair_of is not None else {}),
                     },
                     prior=prior,
@@ -656,7 +669,7 @@ class AttemptMixin:
                     return failed, res, None
 
                 try:
-                    check_result_revision(task_ref, attempt, output_head)
+                    check_result_revision(task_ref, attempt, output_head, registry=self.registry)
                 except RunweldError as exc:
                     if not recover_stopped:
                         self._reject_revision(task_ref, attempt, res, output_head, exc, validator)
@@ -710,7 +723,11 @@ class AttemptMixin:
             )
             repair = format_repair_prompt(schema_kind, errors, previous_output=res.text)
             runner = self.registry.get(str(attempt.get("provider") or ""))
-            if runner and runner.capabilities.supports_resume and res.session_id:
+            if schema_kind == "reviewer":
+                check_result_revision(task_ref, attempt, origin_head, registry=self.registry)
+                resume_sid = None
+                current_prompt = f"{prompt.rstrip()}\n\n{repair}"
+            elif runner and runner.capabilities.supports_resume and res.session_id:
                 resume_sid = res.session_id
                 current_prompt = repair
             else:

@@ -1695,6 +1695,12 @@
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px;
     }
     .exec-row.active-role .exec-row-spec { color: var(--bl); }
+    .exec-row-assignments {
+      max-width: none; white-space: normal; overflow-wrap: anywhere;
+      color: var(--c);
+    }
+    .exec-list:has(.exec-row-assignments) .exec-row:not(.active-role) { opacity: .85; }
+    .exec-source { font-size: 11.5px; color: var(--muted); }
 
     .ac-list { display: flex; flex-direction: column; gap: 8px; }
     .ac-row {
@@ -6494,18 +6500,26 @@
                   </section>
                 </template>
 
-                <!-- Shared 9-Role Stage-Aware Executors Card (Prototype, Plan, Build, Review, Judge) -->
                 <section v-if="showExecutorsInRightRail" class="fr-card">
                   <div class="fr-sec-head" style="margin-bottom:8px;">
                     <span class="fr-sec-tag">Executors</span>
+                    <span v-if="executorSourceLabel" class="exec-source">{{ executorSourceLabel }}</span>
                   </div>
+                  <p v-if="task.run_drifted" class="exec-source" role="status">run.toml changed since approval.</p>
                   <div class="exec-list">
                     <div v-for="e in stageExecutorRows" :key="e.role" class="exec-row" :class="{ 'active-role': e.active }">
-                      <span class="exec-row-role">
-                        <span v-if="e.active" class="status-dot dot-bl" style="width:5.5px;height:5.5px;"></span>
-                        {{ e.role }}
-                      </span>
-                      <span class="exec-row-spec" :title="e.spec">{{ e.spec }}</span>
+                      <div v-if="e.assignments.length" class="exec-row-spec exec-row-assignments">
+                        <div v-for="a in e.assignments" :key="a.scope">
+                          {{ a.text }} · {{ a.provider }}
+                        </div>
+                      </div>
+                      <template v-else>
+                        <span class="exec-row-role">
+                          <span v-if="e.active" class="status-dot dot-bl" style="width:5.5px;height:5.5px;"></span>
+                          {{ e.role }}
+                        </span>
+                        <span class="exec-row-spec" :title="e.spec">{{ e.spec }}</span>
+                      </template>
                     </div>
                   </div>
                 </section>
@@ -9263,6 +9277,11 @@
           ['prototype', 'plan', 'build', 'review', 'judge'].includes(effectiveRightStage.value)
           || parseRoundStageId(effectiveRightStage.value) !== null
         );
+        const executorSourceLabel = computed(() => ({
+          approved: 'Approved snapshot',
+          draft: 'Draft run.toml',
+          recorded: 'Recorded configuration',
+        })[task.value?.run_source] || '');
         const stageExecutorRows = computed(() => {
           const t = task.value;
           if (!t) return [];
@@ -9271,7 +9290,18 @@
             : (STAGE_ACTIVE_ROLES[effectiveRightStage.value] || []);
           const activeSet = new Set(activeRoles);
           const namedRoles = EXECUTOR_ROLES.filter(r => !r.isDefault);
+          const capitalize = value => value.charAt(0).toUpperCase() + value.slice(1);
           return namedRoles.map(r => {
+            const assignments = (t.assignments || []).filter(a => a.role === r.key).map(a => {
+              const mode = a.scope ? ` ${capitalize(a.scope)}` : '';
+              const effort = a.effort ? ` (${capitalize(a.effort)})` : '';
+              const override = a.override ? ' · override' : '';
+              return {
+                scope: a.scope,
+                provider: a.provider,
+                text: `${r.label}${mode} [${capitalize(a.tier)}] — ${a.model}${effort}${override}`,
+              };
+            });
             const roleObj = t.roles?.[r.key];
             let spec = '';
             if (roleObj && typeof roleObj === 'object') {
@@ -9283,7 +9313,7 @@
             if (!spec && typeof t.executors?.default === 'string') {
               spec = t.executors.default;
             }
-            return { role: r.key, spec: spec || '—', active: activeSet.has(r.key) };
+            return { role: r.key, assignments, spec: spec || '—', active: activeSet.has(r.key) };
           });
         });
 
@@ -11820,7 +11850,7 @@
           worktreeShortLabel, shellQuote,
           taskStages, viewedStage, currentViewState, panel, historyDrawerTab, taskDialog, togglePanel, closePanel, closeOnBackdrop,
           workScroll, workScrolled, onWorkScroll, syncWorkHeight, stageBtnClasses,
-          isProtoFullBleed, showRightRail, effectiveRightStage, showExecutorsInRightRail, stageExecutorRows,
+          isProtoFullBleed, showRightRail, effectiveRightStage, showExecutorsInRightRail, stageExecutorRows, executorSourceLabel,
           clarifyOpenQuestions, clarifyAnsweredItems, clarifyOptionEntries,
           prototypeHtmlFiles, activeHtmlPrototype, prototypeOpenQuestions, prototypeAnsweredItems,
           specHasChanges, planDisplayRev, planDoneCases, planDoneCounts, configuredChecksList,

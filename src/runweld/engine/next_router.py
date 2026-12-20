@@ -153,11 +153,14 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
     except RunweldError as exc:
         eff_run = st.get("run") or {}
         run_error = exc.message
-    executors = eff_run.get("executors") or (st.get("run") or {}).get("executors") or {}
-    resolved_exec_labels = {role: _fmt_exec(resolve_role_executor(eff_run, role)) for role in NAMED_AGENT_ROLES}
-    default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
-    default_label = _fmt_exec(default_ec) if isinstance(default_ec, dict) and default_ec else resolved_exec_labels["implementer"]
-    exec_summary: dict[str, str] = {DEFAULT_EXECUTOR_KEY: default_label, **resolved_exec_labels}
+    exec_summary = {role: _fmt_exec(resolve_role_executor(eff_run, role)) for role in NAMED_AGENT_ROLES}
+    default_hint = ""
+    if not eff_run.get("tiers"):
+        executors = eff_run.get("executors") or (st.get("run") or {}).get("executors") or {}
+        default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
+        default_label = _fmt_exec(default_ec) if isinstance(default_ec, dict) and default_ec else exec_summary["implementer"]
+        exec_summary = {DEFAULT_EXECUTOR_KEY: default_label, **exec_summary}
+        default_hint = f" (default={default_label})"
     knowledge = load_project_knowledge(task_ref.project)
 
     live_proc: dict[str, Any] | None = None
@@ -453,7 +456,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 actions.append(
                     _act(
                         "ask",
-                        f"Present spec, plan summary & executors (default={default_label}) to the human; approval atomically approves spec+plan and immediately opens `build`",
+                        f"Present the spec, plan summary, and executors{default_hint} to the human. Approval binds the spec and plan together and opens `build`.",
                         command=f'runweld approve {tid} --revision {rev_arg} --by "<Human>" --words "<approval>" --detach',
                         checkpoint="plan-approval",
                     )
@@ -491,7 +494,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 )
             )
         rnd = _open_round(st)
-        imp_label = resolved_exec_labels["implementer"]
+        imp_label = exec_summary["implementer"]
         if rnd:
             if not rnd.get("report"):
                 if not (tdir / "briefs" / f"round-{rnd['n']}.md").is_file():
@@ -552,7 +555,8 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
         else:
             all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
-            exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
+            exp_assign, exp_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
+            exec_summary["reviewer"] = _fmt_exec(resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope))
             reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
             auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
             rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}

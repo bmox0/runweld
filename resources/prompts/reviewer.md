@@ -2,7 +2,7 @@
 
 - **Role:** `reviewer` (`{{executor}}`)
 - **Worktree:** `{{worktree}}` (branch `{{branch}}`)
-- **Range:** `{{commit_range}}`
+- **Range{{range_scope}}:** `{{commit_range}}`
 - **Spec file:** `{{spec_file}}`
 - **Plan file:** `{{plan_file}}`
 {{knowledge_block}}

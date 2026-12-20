@@ -1457,6 +1457,13 @@ const roundFixture = {
   ],
   roles: redesignFixture.roles,
   executors: redesignFixture.executors,
+  run_source: 'approved',
+  run_drifted: true,
+  assignments: [
+    { role: 'implementer', tier: 'secondary', model: 'gpt-6.2-sol', provider: 'codex' },
+    { role: 'reviewer', scope: 'full', tier: 'primary', model: 'gpt-6.2-sol', effort: 'high', provider: 'codex', override: true },
+    { role: 'reviewer', scope: 'delta', tier: 'secondary', model: 'gpt-6.2-sol', provider: 'codex', override: true },
+  ],
   totals: { agent_seconds: 125, runs_count: 4, input_tokens: 12000, output_tokens: 3400, cached_tokens: 4000 },
   evidence: {
     ...build.evidence,
@@ -1473,7 +1480,7 @@ const idxRoundVm = workProj.tasks.push(roundFixture) - 1;
 try {
   await ui.pollState();
   ui.selectTask('work/project', 'feat-round-vm');
-  regression('Item #12 [ui#stage-workspace-and-evidence] dynamic Round N stepper, active states, isolation, and Executors', () => {
+  regression('Item #12 [ui#stage-workspace-and-evidence] [run#tier-preview] dynamic Round N stepper, active states, isolation, and Executors', () => {
     // 0 rounds vs 1 round vs 2 rounds
     assert.deepEqual(Array.from(ui.stagesForTask({ ...roundFixture, rounds: [] }), s => s.id),
       ['clarify', 'prototype', 'plan', 'build', 'review', 'judge', 'human-gate', 'finish']);
@@ -1509,6 +1516,15 @@ try {
       Array.from(ui.stageExecutorRows.value.filter(r => r.active), r => r.role),
       ['implementer', 'reviewer', 'verifier', 'judge'],
     );
+    const reviewer = ui.stageExecutorRows.value.find(r => r.role === 'reviewer');
+    assert.deepEqual(Array.from(reviewer.assignments, a => a.text), [
+      'Reviewer Full [Primary] — gpt-6.2-sol (High) · override',
+      'Reviewer Delta [Secondary] — gpt-6.2-sol · override',
+    ]);
+    assert.equal(reviewer.assignments[0].provider, 'codex');
+    assert.equal(ui.executorSourceLabel.value, 'Approved snapshot');
+    assert.equal(ui.task.value.run_drifted, true);
+    assert.equal(ui.viewedRoundLiveWorkers.value[0].model, 'gpt-5.4');
     assert.equal(ui.runStats.value.thirdLabel, 'Round Scope');
     assert.equal(typeof ui.runStats.value.agentTime, 'string');
 

@@ -69,34 +69,38 @@ def _review_assignment(
     head: str,
     *,
     tree: Path | None = None,
-) -> tuple[str, str]:
-    """Return (assignment_id, commit_range) for the current review scope."""
+) -> tuple[str, str, str]:
+    """Return the assignment ID, exact commit range, and reviewer scope."""
     finished_fixes = [f for f in cycle["fixes"] if f["status"] == "done"]
+    task_base = st["base"]
+    tiered = bool(st["run"].get("tiers"))
+    assignment = f"cycle-{cycle['id']}-initial"
+    baseline = None
     if finished_fixes:
-        idx = len(finished_fixes)
-        base = finished_fixes[-1]["before_head"]
-        return f"cycle-{cycle['id']}-fix-{idx}", f"{base}..{head}"
-
-    # On Cycle 2+, use an incremental commit range from the previous cycle's last completed review HEAD
-    # whenever that HEAD is a strict ancestor of `head` (falls back to `base..head` if history was rewritten).
-    if cycle["id"] > 1:
+        assignment = f"cycle-{cycle['id']}-fix-{len(finished_fixes)}"
+        baseline = finished_fixes[-1].get("before_head")
+        if not tiered:
+            return assignment, f"{baseline}..{head}", "full" if baseline == task_base else "delta"
+    elif cycle["id"] > 1:
         prev_cycle = _previous_cycle(st, cycle)
         prev_reviews = (prev_cycle or {}).get("reviews") or []
         if prev_reviews:
-            prev_head = prev_reviews[-1].get("head")
-            if isinstance(prev_head, str) and prev_head.strip() and prev_head.strip() != head:
-                prev_sha = prev_head.strip()
-                git_tree = tree
-                if git_tree is None:
-                    raw_wt = st.get("worktree")
-                    if isinstance(raw_wt, str) and raw_wt.strip():
-                        cand = Path(raw_wt)
-                        if cand.is_dir():
-                            git_tree = cand
-                if git_tree is not None and git_tree.is_dir() and is_ancestor(git_tree, prev_sha, head):
-                    return f"cycle-{cycle['id']}-initial", f"{prev_sha}..{head}"
+            baseline = prev_reviews[-1].get("head")
 
-    return f"cycle-{cycle['id']}-initial", f"{st['base']}..{head}"
+    if tree is None:
+        raw_wt = st.get("worktree")
+        if isinstance(raw_wt, str) and raw_wt.strip():
+            tree = Path(raw_wt)
+    if isinstance(baseline, str) and baseline.strip() and tree is not None and tree.is_dir():
+        baseline = baseline.strip()
+        if tiered:
+            try:
+                baseline = resolve_commit(tree, baseline)
+            except RunweldError:
+                baseline = task_base
+        if baseline not in (task_base, head) and is_ancestor(tree, baseline, head):
+            return assignment, f"{baseline}..{head}", "delta"
+    return assignment, f"{task_base}..{head}", "full"
 
 
 def prior_cycle_review_notes(st: dict[str, Any], cycle: dict[str, Any]) -> list[str]:
@@ -166,7 +170,7 @@ def require_cycle_evidence_ready(
             f"missing check record(s) at HEAD {cur_head[:12]}: {', '.join(missing_chk)}",
             "run each check and record it with `runweld review checks record`",
         )
-    exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
+    exp_assign, exp_range, _ = _review_assignment(st, cycle, cur_head, tree=tree)
     reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
     if not reviewed:
         raise RunweldError(
@@ -227,7 +231,7 @@ def review_guide(_args: Any = None) -> WorkflowResult:
 def review_start(args: Any) -> WorkflowResult:
     """Transition build -> review: apply approved spec and open review cycle."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     with mutate_state(task_ref) as st:
@@ -280,7 +284,7 @@ def review_start(args: Any) -> WorkflowResult:
 def review_checks_record(args: Any) -> WorkflowResult:
     """Record a project check run performed by the agent, strictly bound to exact HEAD."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     cmd_str = require_nonempty(args.cmd, "--cmd")
     with mutate_state(task_ref) as st:
@@ -324,7 +328,7 @@ def review_checks_record(args: Any) -> WorkflowResult:
 
 def review_brief(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
@@ -332,8 +336,8 @@ def review_brief(args: Any) -> WorkflowResult:
     cycle = _current_cycle(st)
     tree = task_worktree_path(task_ref, st)
     cur_head = head_sha(tree)
-    assignment, commit_range = _review_assignment(st, cycle, cur_head, tree=tree)
-    ec = resolve_role_executor(st["run"], "reviewer")
+    assignment, commit_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
+    ec = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = [*project_knowledge_lines(knowledge), *prior_cycle_review_notes(st, cycle)]
     brief_path = tdir / "briefs" / f"reviewer-{assignment}.md"
@@ -345,6 +349,7 @@ def review_brief(args: Any) -> WorkflowResult:
         worktree=str(tree),
         branch=st["branch"],
         commit_range=commit_range,
+        range_scope=f" ({scope.title()})" if st["run"].get("tiers") else "",
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
@@ -361,6 +366,7 @@ def review_brief(args: Any) -> WorkflowResult:
             "id": tid,
             "assignment": assignment,
             "range": commit_range,
+            **({"scope": scope} if st["run"].get("tiers") else {}),
             "executor": ec,
             "brief": str(brief_path),
             "project_knowledge": project_knowledge_summary(knowledge),
@@ -372,7 +378,7 @@ def review_brief(args: Any) -> WorkflowResult:
 def review_finding(args: Any) -> WorkflowResult:
     """Record a review finding bound to its assignment and commit range."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     if args.kind not in FINDING_KINDS:
         raise RunweldError("bad-kind", f"invalid finding kind {args.kind!r}")
@@ -385,7 +391,7 @@ def review_finding(args: Any) -> WorkflowResult:
             raise RunweldError("fix-open", "cannot record findings while a fix is open")
         tree = task_worktree_path(task_ref, st)
         cur_head = head_sha(tree)
-        exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
+        exp_assign, exp_range, _ = _review_assignment(st, cycle, cur_head, tree=tree)
         if args.assignment != exp_assign or args.range != exp_range:
             raise RunweldError(
                 "review-target-mismatch",
@@ -417,7 +423,7 @@ def review_finding(args: Any) -> WorkflowResult:
 
 def review_complete(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
@@ -426,7 +432,7 @@ def review_complete(args: Any) -> WorkflowResult:
             raise RunweldError("fix-open", "cannot complete review while a fix is open")
         tree = task_worktree_path(task_ref, st)
         cur_head = head_sha(tree)
-        exp_assign, exp_range = _review_assignment(st, cycle, cur_head, tree=tree)
+        exp_assign, exp_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
         if args.assignment != exp_assign or args.range != exp_range:
             raise RunweldError(
                 "review-target-mismatch",
@@ -434,6 +440,8 @@ def review_complete(args: Any) -> WorkflowResult:
                 "complete the exact active review assignment and range",
             )
         entry = {"assignment": exp_assign, "range": exp_range, "head": cur_head, "at": utc_now()}
+        if st["run"].get("tiers"):
+            entry.update(scope=scope, executor=resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope))
         cycle["reviews"].append(entry)
         record_history(st, "review.complete", f"{exp_assign} ({exp_range})")
     return WorkflowResult(
@@ -444,7 +452,7 @@ def review_complete(args: Any) -> WorkflowResult:
 
 def review_verify_brief(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
@@ -505,7 +513,7 @@ def review_verify_brief(args: Any) -> WorkflowResult:
 def review_verify_result(args: Any) -> WorkflowResult:
     """Record a verify case outcome bound to cycle, HEAD, and existing capture."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tdir = task_ref.task_dir
     project = task_ref.project.checkout
     if args.outcome not in VERIFY_OUTCOMES:
@@ -577,7 +585,7 @@ def review_verify_browser(args: Any) -> int:
 
 def review_fix_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
@@ -613,7 +621,7 @@ def review_fix_start(args: Any) -> WorkflowResult:
 
 def review_fix_brief(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
@@ -655,7 +663,7 @@ def review_fix_brief(args: Any) -> WorkflowResult:
 
 def review_fix_report(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     became = require_nonempty(args.became, "--became")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
@@ -670,7 +678,7 @@ def review_fix_report(args: Any) -> WorkflowResult:
 
 def review_fix_done(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "review")

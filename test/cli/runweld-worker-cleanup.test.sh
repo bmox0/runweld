@@ -67,9 +67,10 @@ class CleanupTests(unittest.TestCase):
         )
 
     def attempt(self, *, status="failed", subkey="phase-1", assignment=ASSIGNMENT, rejected=False,
-                task=None, stage="build", role="implementer", applied=None):
+                task=None, stage="build", role="implementer", applied=None, model="", effort=""):
         task = task or self.task
-        row = db.insert_attempt(task.pk, stage=stage, role=role, subkey=subkey, provider="codex", assignment=assignment)
+        row = db.insert_attempt(task.pk, stage=stage, role=role, subkey=subkey, provider="codex",
+                                model=model, effort=effort, assignment=assignment)
         if status != "running":
             result = {"repair_errors": ["missing evidence"], "text": "{}"} if rejected else None
             if status == "done":
@@ -154,6 +155,26 @@ class CleanupTests(unittest.TestCase):
         self.apply(done)
         for row, expected in ((old, False), (rejected, True), (repair, True), (newer, False)):
             self.check_cleanup(row, paths[row["id"]], removed=expected)
+
+    def test_legacy_reviewer_cleanup_requires_matching_repair_executor(self):
+        subkey = "review-cycle-1-initial"
+        legacy = {**ASSIGNMENT, "schema": "reviewer", "subkey": subkey}
+        executor = {"provider": "codex", "model": "fixture", "effort": "high"}
+        rejected = self.attempt(stage="review", role="reviewer", subkey=subkey, assignment=legacy,
+                                rejected=True, model="fixture", effort="high")
+        path = self.terminal(rejected, raw=True)
+        repair = self.attempt(
+            status="done", stage="review", role="reviewer", subkey=f"{subkey}-repair-1",
+            model="different", effort="high", applied="committed",
+            assignment={**legacy, "repair_of": rejected["id"], "review": {
+                "assignment": "cycle-1-initial", "range": f"{'1' * 40}..{'2' * 40}",
+                "scope": "full", "executor": executor,
+            }},
+        )
+        self.check_cleanup(rejected, path, removed=False)
+        with db.transaction() as conn:
+            conn.execute("UPDATE task_attempts SET model = ? WHERE id = ?", ("fixture", repair["id"]))
+        self.check_cleanup(rejected, path, removed=True)
 
     def test_repair_requires_the_same_task_stage_role_assignment_and_numbered_lineage(self):
         rejected = self.attempt(rejected=True)

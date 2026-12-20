@@ -133,7 +133,7 @@ def _write_notes_md(tdir: Path, st: dict[str, Any]) -> None:
 
 def human_gate_page_write(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     if args.guide_file:
@@ -253,7 +253,7 @@ def human_gate_page_show(args: Any) -> WorkflowResult:
 def human_gate_note_add(args: Any) -> WorkflowResult:
     """Record a human feedback note (allowed during active build/review/judge/human-gate)."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     if args.cause not in NOTE_CAUSES:
@@ -279,7 +279,7 @@ def human_gate_note_add(args: Any) -> WorkflowResult:
 
 def human_gate_note_edit(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tdir = task_ref.task_dir
     with mutate_state(task_ref) as st:
         require_stage(st, "build", "review", "judge", "human-gate")
@@ -308,7 +308,7 @@ def human_gate_note_edit(args: Any) -> WorkflowResult:
 
 def human_gate_note_drop(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tdir = task_ref.task_dir
     with mutate_state(task_ref) as st:
         require_stage(st, "build", "review", "judge", "human-gate")
@@ -325,7 +325,7 @@ def human_gate_note_drop(args: Any) -> WorkflowResult:
 
 def human_gate_accept(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     by = require_single_line(args.by, "--by")
     words = require_nonempty(args.words, "--words")

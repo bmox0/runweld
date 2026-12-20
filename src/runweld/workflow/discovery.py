@@ -55,7 +55,7 @@ def clarify_guide(_args: Any = None) -> WorkflowResult:
 
 def clarify_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "clarify")
@@ -177,7 +177,7 @@ def _apply_questions_and_answers(
 
 def clarify_save(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "clarify")
@@ -209,7 +209,7 @@ def clarify_save(args: Any) -> WorkflowResult:
 
 def clarify_done(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
     by = require_nonempty(args.by, "--by")
@@ -243,7 +243,7 @@ def clarify_done(args: Any) -> WorkflowResult:
 
 def clarify_skip(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     by = require_nonempty(args.by, "--by")
     words = require_nonempty(args.words, "--words")
@@ -293,7 +293,7 @@ def _require_bug_base(task_ref: TaskRef, st: dict[str, Any]) -> None:
 
 def clarify_bug_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "clarify")
@@ -310,7 +310,7 @@ def clarify_bug_start(args: Any) -> WorkflowResult:
 
 def clarify_bug_save(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "clarify")
@@ -340,7 +340,7 @@ def clarify_bug_save(args: Any) -> WorkflowResult:
 
 def clarify_bug_done(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
     command = require_nonempty(args.command, "--command")
@@ -386,7 +386,7 @@ def prototype_guide(_args: Any = None) -> WorkflowResult:
 
 def prototype_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
@@ -400,7 +400,7 @@ def prototype_start(args: Any) -> WorkflowResult:
 
 def prototype_save(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "prototype")
@@ -430,7 +430,7 @@ def prototype_save(args: Any) -> WorkflowResult:
 
 def prototype_done(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     result = require_nonempty(args.result, "--result")
     by = require_nonempty(args.by, "--by")
@@ -468,7 +468,7 @@ def prototype_done(args: Any) -> WorkflowResult:
 
 def prototype_skip(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     by = require_nonempty(args.by, "--by")
     words = require_nonempty(args.words, "--words")

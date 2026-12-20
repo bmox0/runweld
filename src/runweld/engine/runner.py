@@ -296,6 +296,7 @@ class TaskOrchestrator(
         last_attempt_id = previous_attempts[-1]["id"] if previous_attempts else 0
         identity = {"pid": os.getpid(), "token": holder["owner_start_token"]}
         failure: dict[str, Any] = {}
+        review_needs_inspection = False
         first_step = True
 
         def start_step(label: str, st: dict[str, Any]) -> None:
@@ -462,6 +463,7 @@ class TaskOrchestrator(
         except RunweldError as exc:
             outcome = "failed"
             error = exc.message
+            review_needs_inspection = exc.code == "review-recovery-blocked"
         except Exception as exc:
             outcome = "failed"
             error = str(exc) or type(exc).__name__
@@ -485,6 +487,7 @@ class TaskOrchestrator(
                     failure_state = run_step_checkpoint(step_state, final_st, attempt_stage=evidence["stage"] if evidence else None)
                     failure = record_run_failure(
                         task_ref, step_name, error, state=failure_state, workers_started=len(attempted),
+                        needs_inspection=review_needs_inspection,
                     )
                 elif outcome == "paused":
                     write_run_status(task_ref, {"outcome": outcome, "step": step_name, **identity}, state=final_st)

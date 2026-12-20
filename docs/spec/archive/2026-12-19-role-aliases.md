@@ -1,0 +1,41 @@
+# Two model choices for nine roles
+
+## Why
+
+A preset repeats model choices across roles and assigns one reviewer to every range. Operators want to reserve their primary model for planning, judgment and full reviews, spend less on incremental checks and see exactly which assignments they have overridden.
+
+## Spec
+
+~ run#executor-profiles-and-roles
+Runweld resolves an optional base `[executors.default]` and nine explicit named agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, `reporter`). Without task tiers, every role inherits `[executors.default]` unless explicitly overridden (or all nine roles are configured explicitly), with zero hidden tier or cycle-based switching. Legacy `[executors.primary]` and `[executors.secondary]` tables and unknown role names are rejected on active config validation with a migration hint, while read-only inspection tolerates frozen historical snapshots. Named profiles live under `[profiles.<name>]` in `factory.toml`. Operators manage them with `runweld profile list|add|use` or select one with `task start --profile <name>`. Each executor has an opaque provider and model and optional effort. Changing a role's provider without specifying a model clears the inherited model and fails validation until a model is supplied.
+`[executors.reporter]` follows the usual factory, project and task precedence. Dispatch and retry use the task's resolved settings, respecting a frozen configuration.
+Why: Keep existing profiles, historical runs and explicit role settings predictable while allowing a task to opt into two models.
+
++ run#task-model-tiers
+An operator can start a task with a pair of model IDs via `--primary` and `--secondary`. Both share the selected provider and optional effort. Primary covers Planner, Judge and Reviewer Full. Secondary covers Scout, Prototyper, Implementer, Verifier, Lander, Reporter and Reviewer Delta. The nine roles retain their identities.
+The pair supplies a complete task base in place of factory role defaults or a preset. Explicit project role settings apply next and task role settings win last. A single explicit Reviewer assignment applies to both ranges. A draft reset removes just that role's exception and restores inheritance from the task's current tiers. Approval binds both tiers and all exceptions. Switching profiles or resetting a role cannot change an approved run.
+Why: A common split should take two model names. Rare exceptions must remain visible and reversible even when their values match a tier.
+Done: Start with two models and no exceptions -> the three Primary assignments and seven Secondary assignments resolve across nine roles. A lone tier or a conflicting explicit profile fails before workspace creation.
+Done: Set Reviewer to the Secondary model, edit both tier models and reset Reviewer once -> Full inherits the new Primary and Delta the new Secondary. A separate Implementer override survives.
+Done: Change only a tier or remove an equal-valued override before approval -> the old revision is stale. After approval, change shared settings and try a task profile switch or reset -> approved assignments and revision remain intact.
+
++ run#tier-preview
+Before dispatch, `task executors`, `plan review` and the read-only dashboard show all nine roles for a tiered task. Reviewer has Full and Delta lines. Each line shows role and mode where applicable, original tier in brackets, effective model, optional effort in parentheses and an explicit `· override` marker only for an exception. Provider and exact model IDs remain inspectable. Plan review describes the candidate. Effective views follow the approved snapshot after approval and distinguish drift. Worker history reflects actual dispatch.
+Why: Operators need to know what will run, including which settings will follow future tier edits.
+Done: Override Reviewer with the Full model -> both lines show that model and the marker, with Primary on Full and Secondary on Delta. Reset -> both markers disappear. Omitted effort has no empty brackets.
+Done: Edit a tier after approval -> the candidate preview changes, effective assignments and recorded attempts stay unchanged.
+
+~ build#checks-and-review-first
+Every review cycle applies any approved spec to `docs/spec/` and runs the union of `[checks].full` and `[checks].required` bound to exact HEAD alongside independent code review using the configured `reviewer` executor selected for the actual review range. In autonomous `runweld run`, checks and review precede E2E verification. After addressing eligible failures within the fix budget, the `verifier` runs every automated (non-manual) `## Done` case and skips cleanly when all Done cases are manual.
+Why: Checks and independent review must cover the exact revision before verification, regardless of which model reviews it.
+
++ build#reviewer-by-range
+On tiered tasks a review from the task base is Full and uses Primary, including a later full review after rewritten history. A review from a usable pre-fix revision or the previous cycle's last completed review revision is Delta and uses Secondary. If the intended incremental baseline is unavailable, equal to HEAD or no longer an ancestor, use the full task range. A shared Reviewer override applies in either mode. The cycle number and retry count never select the model.
+The brief, worker and recorded evidence agree on the assignment, range and executor. A technical retry or recovery retains that selection. Evidence for a different range cannot complete the assignment.
+Why: Workload depends on the changes under review. A repeated full review needs the same coverage as the first one.
+Done: Review a new task, verify a fix, then review a later cycle from a valid previous review -> Full, Delta, Delta. Rewrite away the baseline -> Full. Repeat with a pinned model -> same ranges, one model throughout.
+Done: Retry a Delta and replay its saved result -> one completion for the original range. Change the baseline while keeping HEAD and assignment ID -> stale evidence cannot complete a Full review.
+
+~ build#fresh-judge
+Every judge verdict runs in a fresh `judge` executor context (inheriting Primary on tiered tasks or the ordinary default otherwise, unless `[executors.judge]` is overridden) reading the plan, review findings, check records, E2E outcomes, and recorded decisions. Both `reviewer` and `judge` may execute diagnostic or verification commands/scripts freely, while the Orchestrator deterministically verifies that tracked repository files and `HEAD` remain untouched (permitting untracked scratch/fixtures). The judge issues one of four verdicts: `pass` (opens `land`), `round` (opens a feedback round with judge notes in the judge's exact words, up to `[pipeline].max_auto_rounds`), `question` (pauses for explicit human input via `runweld judge answer`), or `evidence-owed` (requests missing reviewer or verifier evidence). Substantive verdicts map observable diff changes in `changes[]` (required non-empty on both autonomous and manual `judge verdict pass`, except explicit human round-limit overrides) to real existing `plan.md` or `spec.md` references (`plan_ref`: phase, Done case, spec rule, round, note, or decision), optionally justifying strictly necessary benign adjustments with `unplanned_ok: true` and `why`; bogus/nonexistent `plan_ref` citations fail validation (`bad-changes`), and unmapped blocking changes (`plan_ref: null`, `unplanned_ok: false`) are refused by `judge verdict pass` (unless overridden at the round limit) and mechanically downgrade an autonomous `pass` into a `round` with `off-plan` notes. After a human answers a `question` or owed evidence arrives, autonomous `runweld run` always invokes a fresh judge verdict on the updated evidence instead of reusing the prior verdict. At the configured auto-round limit the Engine waits for human direction. `runweld run <id> --grant-round` grants one additional round. A separate guard against consecutive Judge rounds can record a stopped verdict and escalate to landing and human review.
+Why: A fresh judge uses the approved Primary assignment or its explicit exception while retaining independent verification, evidence and change mapping requirements.

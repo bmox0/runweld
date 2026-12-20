@@ -4,11 +4,13 @@ Task rules, checks, and defaults come from the linked factory repository (`facto
 
 ## Roles and executors
 
-Runweld defines `[executors.default]` and nine named agent roles: `scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter`. Every role inherits `[executors.default]` unless explicitly overridden (or all nine roles are configured explicitly), with zero hidden cycle-based switching.
+Runweld defines `[executors.default]` and nine named agent roles: `scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter`. On untiered tasks every role inherits `[executors.default]` unless explicitly overridden (or all nine roles are configured explicitly).
 
 Inspect active assignments with `runweld task executors [TASK_ID]` and query real available models via `runweld tools models <provider>`. Manage reusable presets with `runweld profile list|add|use`, or configure per-role overrides in `factory.toml`, `project.toml`, or `<task>/run.toml`.
 
 Provider and model names are opaque identifiers passed to the registered CLI runners (`agy`, `codex`, `opencode`); reasoning effort is optional.
+
+For [tiered tasks](../workflow/run-file/GUIDE.md#two-models-for-one-task), follow the assigned review range and executor.
 
 ## Execution model
 

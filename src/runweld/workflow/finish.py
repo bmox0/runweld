@@ -174,7 +174,7 @@ def _verify_finish_prerequisites(
 
 def finish_apply(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     project = task_ref.project.checkout
     tid = task_ref.task_id
     final_state: dict[str, Any] = {}
@@ -229,7 +229,7 @@ def finish_apply(args: Any) -> WorkflowResult:
 
 def finish_link(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     url = require_single_line(args.url, "URL")
     if not url.startswith(("http://", "https://")):
@@ -246,7 +246,7 @@ def finish_link(args: Any) -> WorkflowResult:
 
 def finish_confirm(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     final_state: dict[str, Any] = {}
     pre_snapshot: dict[str, Any] | None = None

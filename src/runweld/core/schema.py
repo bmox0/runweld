@@ -48,6 +48,7 @@ NAMED_AGENT_ROLES = (
 )
 ALL_EXECUTOR_KEYS = (DEFAULT_EXECUTOR_KEY, *NAMED_AGENT_ROLES)
 LEGACY_EXECUTOR_KEYS = ("primary", "secondary")
+TASK_TIER_KEYS = ("primary", "secondary", "provider", "effort")
 WORKSPACE_MODES = ("worktree", "branch")
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -109,7 +110,9 @@ def _validate_single_executor(cfg: Any, role: str, *, required: bool) -> list[st
         if not _is_valid_nonempty_str(val):
             problems.append(f"missing or invalid executors.{role}.{key}")
     if "effort" in cfg and cfg["effort"] is not None:
-        if not _is_valid_nonempty_str(cfg["effort"]):
+        if not _is_valid_nonempty_str(cfg["effort"]) and not (
+            role != DEFAULT_EXECUTOR_KEY and cfg["effort"] is False
+        ):
             problems.append(f"invalid executors.{role}.effort")
     return problems
 
@@ -126,7 +129,10 @@ def is_legacy_executors(executors: Any) -> bool:
 def _resolve_without_legacy(executors: dict[str, Any], role: str) -> dict[str, Any]:
     raw_default = executors.get(DEFAULT_EXECUTOR_KEY)
     base = dict(raw_default) if isinstance(raw_default, dict) else {}
-    override = executors.get(role)
+    return _resolve_executor_override(base, executors.get(role))
+
+
+def _resolve_executor_override(base: dict[str, Any], override: Any) -> dict[str, Any]:
     if isinstance(override, dict):
         if override.get("provider") and override.get("provider") != base.get("provider"):
             if not override.get("model"):
@@ -136,6 +142,8 @@ def _resolve_without_legacy(executors: dict[str, Any], role: str) -> dict[str, A
         for key in ("provider", "model", "effort"):
             if key in override and override[key] is not None:
                 base[key] = override[key]
+        if override.get("effort") is False:
+            base.pop("effort", None)
     return {k: v for k, v in base.items() if v is not None}
 
 
@@ -216,38 +224,99 @@ def validate_executors(executors: dict[str, Any] | None) -> list[str]:
     return problems
 
 
-def resolve_role_executor(run_cfg: dict[str, Any], role: str) -> dict[str, Any]:
-    """Resolve effective {provider, model, effort?} strictly from [executors.default] + [executors.<role>].
+def validate_run_executors(run_cfg: dict[str, Any]) -> list[str]:
+    if "tiers" not in run_cfg:
+        return validate_executors(run_cfg.get("executors"))
 
-    Provides a read-only compatibility fallback ONLY when `default` is absent and legacy
-    `primary`/`secondary` keys exist in a frozen historical task snapshot.
-    """
+    tiers = run_cfg["tiers"]
+    if not isinstance(tiers, dict):
+        return ["[tiers] must be a table"]
+    problems = [
+        f"missing or invalid tiers.{key}"
+        for key in TASK_TIER_KEYS
+        if (key != "effort" or key in tiers) and not _is_valid_nonempty_str(tiers.get(key))
+    ]
+    problems.extend(f"unknown tiers key {key!r}" for key in tiers if key not in TASK_TIER_KEYS)
+    if run_cfg.get("profile"):
+        problems.append("[tiers] cannot be combined with a profile")
+    exceptions = run_cfg.get("executors", {})
+    if not isinstance(exceptions, dict):
+        return [*problems, "[executors] must be a table"]
+    if DEFAULT_EXECUTOR_KEY in exceptions:
+        problems.append("[tiers] replaces [executors.default]")
+    problems.extend(
+        f"unknown executor field executors.{role}.{key} (valid fields: provider, model, effort)"
+        for role, cfg in exceptions.items()
+        if role in NAMED_AGENT_ROLES and isinstance(cfg, dict)
+        for key in cfg
+        if key not in ("provider", "model", "effort")
+    )
+    if problems:
+        return problems
+
+    # Both tiers have the same provider and complete model IDs, so one base can validate every exception.
+    base = {"provider": tiers["provider"], "model": tiers["primary"]}
+    return validate_executors({DEFAULT_EXECUTOR_KEY: base, **exceptions})
+
+
+def resolve_executor_assignment(
+    run_cfg: dict[str, Any], role: str, *, reviewer_scope: str = "full",
+) -> dict[str, Any]:
+    """Resolve executor settings with the tier and explicit override, if any."""
+    if reviewer_scope not in ("full", "delta"):
+        raise ValueError(f"unknown reviewer scope {reviewer_scope!r}")
     executors = (run_cfg or {}).get("executors") or {}
-    if role == DEFAULT_EXECUTOR_KEY:
-        base = executors.get(DEFAULT_EXECUTOR_KEY) or {}
-        return {k: v for k, v in base.items() if v is not None}
-
+    tiers = (run_cfg or {}).get("tiers")
+    tier = None
     raw_default = executors.get(DEFAULT_EXECUTOR_KEY)
-    if isinstance(raw_default, dict) and raw_default:
+    if tiers and role in NAMED_AGENT_ROLES:
+        primary = role in ("planner", "judge") or (role == "reviewer" and reviewer_scope == "full")
+        tier = "primary" if primary else "secondary"
+        base = {"provider": tiers["provider"], "model": tiers[tier], "effort": tiers.get("effort")}
+    elif isinstance(raw_default, dict) and raw_default:
         base = dict(raw_default)
-    elif is_legacy_executors(executors):
+    elif role != DEFAULT_EXECUTOR_KEY and is_legacy_executors(executors):
         legacy_tier = "primary" if role in ("planner", "judge") else "secondary"
         base = dict(executors.get(legacy_tier) or executors.get("primary") or executors.get("secondary") or {})
     else:
         base = {}
 
-    override = executors.get(role)
-    if isinstance(override, dict):
-        # Cross-provider override never inherits default's effort (nor model unless explicitly set).
-        if override.get("provider") and override.get("provider") != base.get("provider"):
-            if not override.get("model"):
-                base.pop("model", None)
-            if "effort" not in override or override["effort"] is None:
-                base.pop("effort", None)
-        for key in ("provider", "model", "effort"):
-            if key in override and override[key] is not None:
-                base[key] = override[key]
-    return {k: v for k, v in base.items() if v is not None}
+    override = executors.get(role) if role != DEFAULT_EXECUTOR_KEY else None
+    return {
+        **_resolve_executor_override(base, override),
+        "role": role,
+        "scope": reviewer_scope if tier and role == "reviewer" else None,
+        "tier": tier,
+        "override": bool(override),
+    }
+
+
+def resolve_role_executor(
+    run_cfg: dict[str, Any], role: str, *, reviewer_scope: str = "full",
+) -> dict[str, Any]:
+    """Resolve executor settings for existing callers, with Full as the Reviewer default."""
+    assignment = resolve_executor_assignment(run_cfg, role, reviewer_scope=reviewer_scope)
+    return {key: val for key, val in assignment.items() if key not in ("role", "scope", "tier", "override")}
+
+
+def task_tier_assignments(run_cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    if not run_cfg.get("tiers"):
+        return []
+    rows = []
+    for role in NAMED_AGENT_ROLES:
+        rows.append(resolve_executor_assignment(run_cfg, role))
+        if role == "reviewer":
+            rows.append(resolve_executor_assignment(run_cfg, role, reviewer_scope="delta"))
+    return rows
+
+
+def format_tier_assignment(assignment: dict[str, Any]) -> str:
+    label = assignment["role"].capitalize()
+    if assignment["scope"]:
+        label += f" {assignment['scope'].capitalize()}"
+    effort = f" ({assignment['effort']})" if assignment.get("effort") else ""
+    override = " · override" if assignment["override"] else ""
+    return f"{label} [{assignment['tier'].capitalize()}] — {assignment['model']}{effort}{override} · {assignment['provider']}"
 
 
 def validate_workspace_mode(value: Any) -> str:

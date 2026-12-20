@@ -7,13 +7,26 @@ description: Configure a task's run.toml — executors, profiles, checks, runtim
 
 Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 
-`<task>/run.toml` records the approved executors, checks, runtime environment, and integration mode for a task. See [example.run.toml](references/example.run.toml) for all supported fields.
+`task start` creates `<task>/run.toml` from [factory and project settings](references/project-config.md). See [task paths](../../references/WORKFLOW-PATHS.md) and [example.run.toml](references/example.run.toml).
 
-1. **Locate.** `runweld task start` creates `<task>/run.toml` in the [task directory](../../references/WORKFLOW-PATHS.md) from your [factory and project configuration](references/project-config.md).
-2. **Inspect executors and profiles.** Run `runweld task executors [TASK_ID]` or `runweld task config show [TASK_ID]`. Select a named preset at task start (`--profile <name>`) or switch profiles with `runweld profile use <name> [TASK_ID]`.
-3. **Set checks and runtime.** Configure `[checks]` (`phase`, `full`, `required`, optional `build`) and `[runtime]` (`setup`, `dev`, `url`, `e2e`, `workspace`, `env_files`, `port`, `data_dir`). Keep every mandatory check listed in `[checks].required`. Run `runweld project schema --json` for exact field semantics and `RUNWELD_*` env vars.
-4. **Keep secrets machine-local.** Never put credentials into `factory.toml`, `project.toml`, or `run.toml`. Store local test accounts and environment variables with `runweld project secrets --init` (`0600` under `$RUNWELD_STATE_DIR/local/`).
-5. **Agree the finish mode.** Set `[finish]` (`how = "ff-only" | "no-ff" | "merge-request"`, `target`, `delete_backups`, `delete_branch`).
-6. **Validate.** Run `runweld task config check [TASK_ID]` until it passes cleanly.
+1. **Inspect** with `runweld task config show [TASK_ID]` and `runweld task executors [TASK_ID]`.
+2. **Configure** `[checks]`, `[runtime]`, and `[finish]` using `runweld project schema --json`. List all mandatory checks in `[checks].required`.
+3. **Store credentials locally** with `runweld project secrets --init` (`0600` under `$RUNWELD_STATE_DIR/local/`).
+4. **Validate** with `runweld task config check [TASK_ID]`.
 
-`runweld plan review [TASK_ID]` hashes `<task>/run.toml` together with `spec.md`, `plan.md`, and `summary.md`. `runweld plan approve [TASK_ID] --revision <rev> --by <name> --words "<approval>"` freezes the validated `run.toml` snapshot into task state and opens `build`. Subsequent edits to `run.toml` are flagged as drifted until re-approved.
+Select a named preset with `task start --profile NAME` or `runweld profile use NAME [TASK_ID]` on a draft.
+
+## Two models for one task
+
+```sh
+runweld task start rich-push --goal 'Push rich content' --primary gpt-6.3-astra --secondary gpt-6.2-sol
+runweld task executors rich-push
+```
+
+Provide both models together. They share a provider and optional effort from the effective default or `--provider` and `--effort`. The pair replaces factory or preset assignments and conflicts with an explicit `--profile` or `--model`. Project overrides apply next, then task overrides.
+
+Primary covers Planner, Judge and Reviewer Full. Secondary covers the remaining assignments, including Reviewer Delta. See the [review range rules](../review/GUIDE.md).
+
+Edit the draft `[tiers]` table to change its base. A Reviewer override covers both modes. `runweld task config reset rich-push --role reviewer` restores tier inheritance for Reviewer alone.
+
+`plan review` previews and binds the candidate settings to its revision. `plan approve` freezes them and opens Build. `task executors` and the dashboard show the effective assignments and flag drift. Profile switches and resets require a draft.

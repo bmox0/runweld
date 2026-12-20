@@ -240,7 +240,7 @@ def judge_guide(_args: Any) -> WorkflowResult:
 def judge_brief(args: Any) -> WorkflowResult:
     """STRICTLY read-only judge brief generator (NEVER silently mutates task state!)."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     st = load_state(task_ref)
@@ -303,7 +303,7 @@ def judge_brief(args: Any) -> WorkflowResult:
 
 def record_judge_answer(task_ref: TaskRef, text: str) -> dict[str, Any]:
     """Explicitly record the human's answer to a pending judge question."""
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     ans = require_nonempty(text, "--text")
     with mutate_state(task_ref) as st:
         require_stage(st, "judge", "review")
@@ -336,7 +336,7 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
     `judge.pending_question` so the question is preserved across the round.
     """
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     tdir = task_ref.task_dir
     report = require_nonempty(args.report, "--report")
@@ -618,7 +618,7 @@ def _current_land_backup(st: dict[str, Any], verdict: dict[str, Any]) -> dict[st
 
 def judge_land_backup(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     project = task_ref.project.checkout
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
@@ -651,7 +651,7 @@ def judge_land_backup(args: Any) -> WorkflowResult:
 
 def judge_land_record(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
@@ -709,7 +709,7 @@ def _check_landed_tree(st: dict[str, Any], tree: Path, backup: dict[str, Any]) -
 
 def judge_land_verify(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
@@ -743,7 +743,7 @@ def judge_land_verify(args: Any) -> WorkflowResult:
 
 def judge_land_accept_diff(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     note = require_nonempty(args.note, "--note")
     with mutate_state(task_ref) as st:
@@ -772,7 +772,7 @@ def judge_land_accept_diff(args: Any) -> WorkflowResult:
 def judge_land_revert(args: Any) -> WorkflowResult:
     """Reset the branch to a land backup (allowed only in `judge` or `human-gate`)."""
     task_ref = resolve_task(args)
-    require_registered(task_ref.project)
+    require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge", "human-gate")

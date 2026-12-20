@@ -26,7 +26,14 @@ from runweld.core.machine import (
     display_stages_for_state,
 )
 from runweld.core.models import TaskRef, state_dir
-from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES, STAGES, resolve_role_executor, validate_executors
+from runweld.core.schema import (
+    DEFAULT_EXECUTOR_KEY,
+    NAMED_AGENT_ROLES,
+    STAGES,
+    resolve_role_executor,
+    task_tier_assignments,
+    validate_executors,
+)
 from runweld.engine.next_router import _route_task
 from runweld.engine.status import _redact, classify_task_status
 from runweld.engine.terminal_ui import sanitize_line
@@ -671,15 +678,24 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     verdicts = [_normalize_snapshot_verdict(v) for v in raw_verdicts if isinstance(v, dict)]
     latest_verdict = verdicts[-1] if verdicts else None
     run = st.get("run") or {}
+    run_path = task_dir / "run.toml"
+    run_src = None
+    run_drifted = False
     try:
-        if is_direct_path(task_dir / "run.toml"):
-            run, _run_src, _run_drifted = effective_task_run(task_dir, st, direct=True)
+        if is_direct_path(run_path):
+            run, run_src, run_drifted = effective_task_run(task_dir, st, direct=True)
     except (RunweldError, UnicodeError):
         pass
     executors = run.get("executors") or {}
     checks = run.get("checks") or {}
     default_exec = executors.get(DEFAULT_EXECUTOR_KEY)
     resolved_roles = {role: resolve_role_executor(run, role) for role in NAMED_AGENT_ROLES}
+    tier_assignments = task_tier_assignments(run)
+    run_source = "recorded"
+    if (st.get("plan") or {}).get("approved"):
+        run_source = "approved"
+    elif run_src == str(run_path):
+        run_source = "draft"
 
     evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
     entries, capture_ids = index_evidence(task_ref, st)
@@ -804,6 +820,11 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         },
         "executors_raw": executors,
         "roles": resolved_roles,
+        **({
+            "assignments": tier_assignments,
+            "run_source": run_source,
+            "run_drifted": run_drifted,
+        } if tier_assignments else {}),
         "checks": configured_checks,
         "scouts": scouts,
         "live_workers": live_workers,

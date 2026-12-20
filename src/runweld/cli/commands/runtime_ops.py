@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from runweld.engine.herdr import hc_status
-from runweld.engine.machine import record_history, require_active_task, require_registered
+from runweld.engine.machine import record_history, require_registered
 from runweld.engine.runner import TaskOrchestrator, synthesize_deterministic_handoff
 from runweld.engine.status import classify_task_status, task_dashboard_url
 from runweld.engine.supervisor import (
@@ -38,6 +38,7 @@ from runweld.state.store import (
     load_state,
     mutate_state,
     read_task_run_toml,
+    require_draft_run,
     resolve_project_ref,
     resolve_task_ref,
     write_task_run_toml,
@@ -59,7 +60,7 @@ def _resolve_task(args: Any) -> TaskRef:
         project_slug=getattr(args, "project", None),
         task_id=args.id,
     )
-    require_registered(tref.project)
+    require_registered(tref)
     return tref
 
 
@@ -729,14 +730,13 @@ def cmd_profile_use(args: Any) -> int:
         project_slug=project_arg,
         task_id=task_id,
     )
-    require_registered(tref.project)
-    fcfg = factory_config.read_factory_config(tref.project.factory, required=True)
-    assert fcfg is not None
-    prof_name, prof_execs = factory_config.resolve_profile_executors(fcfg, raw_name)
-
     with mutate_state(tref) as st:
-        require_active_task(st)
+        require_draft_run(st)
         run_cfg, _used_path = read_task_run_toml(tref.task_dir, fallback=st.get("run"))
+        require_registered(tref)
+        fcfg = factory_config.read_factory_config(tref.project.factory, required=True)
+        assert fcfg is not None
+        prof_name, prof_execs = factory_config.resolve_profile_executors(fcfg, raw_name)
         cur_execs = run_cfg.get("executors") if isinstance(run_cfg.get("executors"), dict) else {}
         prev_prof_name = run_cfg.get("profile")
         prev_prof_execs: dict[str, Any] = {}
@@ -754,6 +754,7 @@ def cmd_profile_use(args: Any) -> int:
             raise RunweldError("bad-profile", "; ".join(problems))
 
         run_cfg["profile"] = prof_name
+        run_cfg.pop("tiers", None)
         run_cfg["executors"] = merged_execs
         run_file = write_task_run_toml(tref.task_dir, run_cfg)
         st["run"] = run_cfg

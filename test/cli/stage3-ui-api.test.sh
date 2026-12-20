@@ -488,6 +488,77 @@ with tempfile.TemporaryDirectory() as td:
         assert "[redacted]" in d1_w1["msg"], f"D1: expected [redacted] in msg: {d1_w1['msg']!r}"
         assert len(d1_w1["msg"]) <= 140, f"D1: msg exceeded 140 chars: {len(d1_w1['msg'])}"
 
+        print("[run#tier-preview] Dashboard assignments agree with the CLI and preserve approved settings after drift")
+        tiered = json.loads(run_cli(
+            [
+                "task", "start", "ui-tiers", "--goal", "Inspect model choices",
+                "--primary", "gpt-6.3-astra", "--secondary", "gpt-6.2-sol",
+                "--provider", "codex", "--effort", "high", "--reviewer-model", "gpt-6.2-sol", "--json",
+            ],
+            cwd=repo, state_dir=sdir, check=True,
+        ).stdout)
+        tier_tree = Path(tiered["worktree"])
+        tier_dir = Path(tiered["task_dir"])
+
+        def tier_cli(*args):
+            return json.loads(run_cli(list(args) + ["--json"], cwd=tier_tree, state_dir=sdir, check=True).stdout)
+
+        def tier_snapshot():
+            code, _, body = http_request(f"{base}/api/state")
+            assert code == 200
+            return next(t for p in json.loads(body)["projects"] for t in p["tasks"] if t["id"] == "ui-tiers")
+
+        for stage in ("clarify", "prototype"):
+            run_cli([stage, "skip", "--by", "Test", "--words", "skip", "--reason", "fixture"],
+                    cwd=tier_tree, state_dir=sdir, check=True)
+        tier_cli("plan", "start")
+        for name in ("plan.md", "summary.md"):
+            (tier_dir / name).write_bytes((tdir_u / name).read_bytes())
+        tier_cli("plan", "compile")
+        preview = tier_cli("plan", "review")
+        draft = tier_snapshot()
+        routed = tier_cli("next")
+        assert "default" not in routed["executors"], routed["executors"]
+        assert routed["executors"]["planner"] == "codex / gpt-6.3-astra / high"
+        assert routed["executors"]["scout"] == "codex / gpt-6.2-sol / high"
+        assert routed["executors"]["implementer"] == "codex / gpt-5.4 / medium"
+        ask = next(action for action in routed["actions"] if action.get("checkpoint") == "plan-approval")
+        assert draft["checkpoint"] == "plan-approval" and draft["human_prompt"] == ask["summary"]
+        assert "default=" not in draft["human_prompt"] and "gpt-5.4" not in draft["human_prompt"], draft["human_prompt"]
+        assert draft["run_source"] == "draft" and draft["run_drifted"] is False
+        assert draft["assignments"] == preview["assignments"] == tier_cli("task", "executors")["assignments"]
+        assert len(draft["roles"]) == 9
+        assert len(draft["assignments"]) == 10
+        assert [
+            (row["scope"], row["tier"], row["model"], row["override"])
+            for row in draft["assignments"] if row["role"] == "reviewer"
+        ] == [("full", "primary", "gpt-6.2-sol", True), ("delta", "secondary", "gpt-6.2-sol", True)]
+        assert "assignments" not in http_task
+
+        tier_run = tier_dir / "run.toml"
+        tier_run.write_text(tier_run.read_text().replace(
+            'primary = "gpt-6.3-astra"', 'primary = "new-primary"',
+        ).replace('secondary = "gpt-6.2-sol"', 'secondary = "new-secondary"'))
+        tier_cli("task", "config", "reset", "--role", "reviewer")
+        preview = tier_cli("plan", "review")
+        reset = tier_snapshot()
+        assert reset["assignments"] == preview["assignments"]
+        assert [
+            (row["model"], row["override"]) for row in preview["assignments"] if row["role"] == "reviewer"
+        ] == [("new-primary", False), ("new-secondary", False)]
+        implementer = next(row for row in reset["assignments"] if row["role"] == "implementer")
+        assert (implementer["model"], implementer["tier"], implementer["override"]) == ("gpt-5.4", "secondary", True)
+        tier_cli("plan", "approve", "--revision", preview["revision"], "--by", "Test", "--words", "approved")
+        approved = tier_snapshot()
+        assert approved["run_source"] == "approved" and approved["run_drifted"] is False
+        assert approved["assignments"] == preview["assignments"]
+
+        tier_run.write_text(tier_run.read_text().replace("new-secondary", "candidate-secondary"))
+        assert tier_cli("plan", "review")["assignments"] != approved["assignments"]
+        drifted = tier_snapshot()
+        assert drifted["run_source"] == "approved" and drifted["run_drifted"] is True
+        assert drifted["assignments"] == approved["assignments"] == tier_cli("task", "executors")["assignments"]
+
         # HEAD /api/state -> 200 with empty body
         st_head, hdrs_head, body_head = http_request(f"{base}/api/state", method="HEAD")
         assert st_head == 200 and body_head == b"", f"expected HEAD 200 with empty body, got {st_head} / {len(body_head)}B"

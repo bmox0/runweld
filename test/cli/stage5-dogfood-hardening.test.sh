@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path("src").resolve()))
 from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 from runweld.engine.results import apply_result
 from runweld.engine.runner import TaskOrchestrator, _sanitize_guide_markdown
+from runweld.core.schema import resolve_role_executor
 from runweld.git_ops.verify import git_common_dir
 from runweld.git_ops.worktree import cleanup_task_worktree
 from runweld.runners.agy import AgyRunner
@@ -23,6 +24,7 @@ from runweld.runners.base import RunRequest
 from runweld.runners.codex import CodexRunner, codex_args
 from runweld.state import db
 from runweld.state.store import load_state, mutate_state, read_task_run_toml, resolve_task_ref
+from runweld.workflow.review import _review_assignment
 from runweld.workflow.workspace import run_task_setup
 
 
@@ -179,22 +181,34 @@ last_file.write_text(reply, encoding="utf-8")
 ''',
         )
         tref1 = resolve_task_ref(cwd=tree1, task_id="hardening-1")
+        git_run(["commit", "--allow-empty", "-m", "Sandbox probe review range"], cwd=tree1)
+        review_head = git_run(["rev-parse", "HEAD"], cwd=tree1)
         with mutate_state(tref1) as mst:
             mst["run"]["executors"] = {
                 "default": {"provider": "codex", "model": "gpt-6.2-sol", "effort": ""},
                 "planner": {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""},
                 "judge": {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""},
             }
+            mst["stage"] = "review"
+            mst["review"]["cycles"] = [{
+                "id": 1, "head": review_head, "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
+            }]
         st1 = load_state(tref1)
+        assignment, commit_range, scope = _review_assignment(st1, st1["review"]["cycles"][-1], review_head, tree=tree1)
+        review_target = {"assignment": assignment, "range": commit_range, "scope": scope,
+                         "executor": resolve_role_executor(st1["run"], "reviewer", reviewer_scope=scope)}
         orch = TaskOrchestrator(binary_overrides={"codex": str(probe_codex)})
         for stage, subkey, role, read_only, full_access in (
             ("build", "phase-1", "implementer", False, None),
             ("build", "phase-1-ws", "implementer", False, False),
             ("review", "verify-c1", "verifier", False, True),
-            ("review", "rev-c1", "reviewer", True, None),
+            ("review", f"review-{assignment}", "reviewer", True, None),
         ):
+            is_review = role == "reviewer"
             attempt, result, parsed = await orch._run_structured_attempt(
-                tref1, st1, stage=stage, subkey=subkey, role=role, schema_kind="sandbox_probe",
+                tref1, st1, stage=stage, subkey=subkey, role=role,
+                schema_kind="reviewer" if is_review else "sandbox_probe",
+                review_target=review_target if is_review else None,
                 prompt=f"Probe {subkey}", validator=lambda output, _raw: output,
                 read_only=read_only, full_access=full_access,
             )

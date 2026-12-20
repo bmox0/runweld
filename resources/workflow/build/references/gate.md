@@ -13,7 +13,7 @@ Every task follows the same review pipeline:
 
 In autonomous mode (`runweld run`), Runweld runs fast shell checks and the independent code reviewer in parallel first, runs bounded fix cycles for defects, convention violations or failed checks, and defers the heavier E2E verifier until checks and review are clean (or the fix budget is reached).
 
-- Each role (`reviewer`, `implementer`, `verifier`) uses its resolved executor from `<task>/run.toml` (`[executors.default]` plus any explicit `[executors.<role>]` override) consistently across every cycle.
+- Reviewer, Implementer and Verifier use their approved task assignments. On tiered tasks the assigned review range selects Reviewer Full or Reviewer Delta. See the [Code Review guide](../../review/GUIDE.md).
 - Every command in `[checks].full` and `[checks].required` must be recorded on the exact current HEAD (`runweld review checks record [TASK_ID] --cmd "<cmd>" --exit <code>`). Required checks require a clean tree and block `judge verdict pass` if failing.
 
 ## Fix loop commands

@@ -18,16 +18,18 @@ import unittest
 from v9_helpers import clean_env, git_run, init_state_env, make_repo, onboard_repo, REPO_ROOT, run_cli
 
 from runweld.workflow import build as wf_build, review as wf_review
+from runweld.engine import worker as engine_worker
 from runweld.engine.results import apply_result, assignment_scope
 from runweld.engine.runner import TaskOrchestrator
-from runweld.engine.status import write_run_status
+from runweld.engine.status import read_run_status_record, write_run_status
+from runweld.engine.task_terminal import task_timeline_path
 from runweld.engine.worker import worker_result_path
 from runweld.errors import RunweldError
 from runweld.factory.models import db_path
 from runweld.runners import RunResult, RunnerRegistry
 from runweld.runners.base import RunnerCapabilities
 from runweld.state import db
-from runweld.state.store import load_state, mutate_state
+from runweld.state.store import load_state, mutate_state, write_task_run_toml
 
 
 class Crash(Exception):
@@ -182,6 +184,12 @@ class ResultsTests(unittest.TestCase):
                 with self.assertRaises(Crash):
                     review(orchestrator)
             self.assertEqual(load_state(self.task)["review"]["cycles"][0]["findings"], [])
+            saved = db.list_attempts(self.task.pk)[0]
+            legacy = json.loads(saved["assignment_json"])
+            legacy.pop("review", None)
+            with db.transaction() as conn:
+                conn.execute("UPDATE task_attempts SET assignment_json = ? WHERE id = ?",
+                             (json.dumps(legacy), saved["id"]))
             self.assertEqual(review(TaskOrchestrator(registry=registry)), "continue")
         state = load_state(self.task)
         cycle = state["review"]["cycles"][0]
@@ -194,6 +202,172 @@ class ResultsTests(unittest.TestCase):
             ))
         self.assertEqual(counts["review.finding"], 3)
         self.assertEqual(counts["review.complete"], 1)
+
+    def test_tiered_reviewer_dispatch_follows_range_build_reviewer_by_range(self):
+        base = self.head
+        git_run(["commit", "--allow-empty", "-m", "Initial change"], cwd=self.tree)
+        initial = git_run(["rev-parse", "HEAD"], cwd=self.tree)
+        requests = []
+
+        async def run(_task, attempt, request, _on_event):
+            requests.append((attempt, request))
+            raw.write_text(json.dumps({"output_head": git_run(["rev-parse", "HEAD"], cwd=self.tree)}))
+            return RunResult(ok=True, text='{"summary":"Reviewed","findings":[]}')
+
+        registry = RunnerRegistry()
+        registry.register(SimpleNamespace(name="codex", binary="true", capabilities=RunnerCapabilities(), run=run),
+                          aliases=("openai",))
+        orchestrator = TaskOrchestrator(registry=registry)
+        raw = self.task.task_dir / "raw.json"
+        worker = SimpleNamespace(run_worker=run, worker_result_path=lambda *_args: raw)
+
+        with mutate_state(self.task) as state:
+            state["stage"] = "review"
+            state["run"]["tiers"] = {"provider": "openai", "primary": "large", "secondary": "small", "effort": "high"}
+            state["run"]["executors"] = {}
+            state["run"]["checks"] = {"phase": [], "full": [], "required": []}
+            write_task_run_toml(self.task.task_dir, state["run"])
+
+        def review(assignment, baseline, scope, model):
+            head = git_run(["rev-parse", "HEAD"], cwd=self.tree)
+            commit_range = f"{baseline}..{head}"
+            args = SimpleNamespace(id=self.task.task_id, project=self.task.project.key)
+            guided = wf_review.review_brief(args).data
+            self.assertEqual((guided["assignment"], guided["range"]), (assignment, commit_range))
+            self.assertEqual(guided["executor"]["model"], model)
+            if assignment == "cycle-2-initial":
+                routed = json.loads(run_cli(["next", "--json"], cwd=self.tree, check=True).stdout)
+                self.assertEqual(routed["executors"]["reviewer"], "openai / small / high")
+                self.assertTrue(any(commit_range in action.get("command", "") for action in routed["actions"]))
+            brief = Path(guided["brief"]).read_text()
+            self.assertIn(commit_range, brief)
+            self.assertIn(scope.title(), brief)
+            self.assertEqual(
+                asyncio.run(orchestrator._drive_review_step(self.task, load_state(self.task), asyncio.Event())),
+                "continue",
+            )
+            attempt, request = requests[-1]
+            self.assertEqual((attempt["provider"], attempt["model"], attempt["effort"]), ("codex", model, "high"))
+            self.assertEqual((request.model, request.effort, request.resume_session), (model, "high", None))
+            self.assertIn(commit_range, request.prompt)
+            self.assertIn(scope.title(), request.prompt)
+            events = map(json.loads, task_timeline_path(self.task).read_text().splitlines())
+            event = [event for event in events if event["kind"] == "worker.started"][-1]
+            self.assertEqual((event["assignment"], event["range"], event["review_scope"], event["model"]),
+                             (assignment, commit_range, scope, model))
+            cycle = load_state(self.task)["review"]["cycles"][-1]
+            completion = cycle["reviews"][-1]
+            self.assertEqual((completion["range"], completion["scope"], completion["executor"]),
+                             (commit_range, scope, guided["executor"]))
+
+        def open_cycle():
+            with mutate_state(self.task) as state:
+                cycles = state["review"]["cycles"]
+                cycles.append({"id": len(cycles) + 1, "checks": [], "reviews": [], "findings": [],
+                               "results": [], "fixes": []})
+
+        with patch.dict(sys.modules, {"runweld.engine.worker": worker}):
+            open_cycle()
+            review("cycle-1-initial", base, "full", "large")
+            git_run(["commit", "--allow-empty", "-m", "Fix"], cwd=self.tree)
+            fixed = git_run(["rev-parse", "HEAD"], cwd=self.tree)
+            with mutate_state(self.task) as state:
+                state["review"]["cycles"][-1]["fixes"].append({"status": "done", "before_head": initial})
+            review("cycle-1-fix-1", initial, "delta", "small")
+            git_run(["commit", "--allow-empty", "-m", "Feedback"], cwd=self.tree)
+            open_cycle()
+            review("cycle-2-initial", fixed, "delta", "small")
+            git_run(["reset", "--hard", base], cwd=self.tree)
+            git_run(["commit", "--allow-empty", "-m", "Rewrite"], cwd=self.tree)
+            open_cycle()
+            review("cycle-3-initial", base, "full", "large")
+            with mutate_state(self.task) as state:
+                state["run"]["executors"]["reviewer"] = {"model": "pinned"}
+                state["review"]["cycles"][-1]["fixes"].append({
+                    "status": "done", "before_head": git_run(["rev-parse", "HEAD"], cwd=self.tree),
+                })
+            review("cycle-3-fix-1", base, "full", "pinned")
+            git_run(["commit", "--allow-empty", "-m", "More feedback"], cwd=self.tree)
+            open_cycle()
+            review("cycle-4-initial", load_state(self.task)["review"]["cycles"][-2]["reviews"][-1]["head"],
+                   "delta", "pinned")
+        self.assertEqual(len(requests), 6)
+
+    def test_reviewer_repair_and_replay_keep_delta_build_reviewer_by_range(self):
+        git_run(["commit", "--allow-empty", "-m", "Prior review"], cwd=self.tree)
+        baseline = git_run(["rev-parse", "HEAD"], cwd=self.tree)
+        git_run(["commit", "--allow-empty", "-m", "Feedback"], cwd=self.tree)
+        head = git_run(["rev-parse", "HEAD"], cwd=self.tree)
+        commit_range = f"{baseline}..{head}"
+        with mutate_state(self.task) as state:
+            state["stage"] = "review"
+            state["run"]["tiers"] = {"provider": "team-codex", "primary": "large", "secondary": "small"}
+            state["run"]["executors"] = {"reviewer": {"model": "pinned"}}
+            state["run"]["checks"] = {"phase": [], "full": [], "required": []}
+            state["review"]["cycles"] = [
+                {"id": 1, "reviews": [{"head": baseline}], "findings": []},
+                {"id": 2, "checks": [], "reviews": [], "findings": [], "results": [], "fixes": []},
+            ]
+
+        requests = []
+
+        async def run(_task, attempt, request, _on_event):
+            requests.append((attempt, request))
+            raw.write_text(json.dumps({"output_head": head}))
+            response = '{"summary":"Reviewed","findings":[]}' if len(requests) > 1 else 'try again'
+            return RunResult(ok=True, text=response, session_id="review-session")
+
+        registry = RunnerRegistry()
+        registry.register(SimpleNamespace(
+            name="codex", binary="true", capabilities=RunnerCapabilities(supports_resume=True), run=run,
+        ), aliases=("team-codex",))
+        raw = self.task.task_dir / "raw.json"
+        def review():
+            orchestrator = TaskOrchestrator(registry=registry)
+            return asyncio.run(orchestrator._drive_review_step(self.task, load_state(self.task), asyncio.Event()))
+
+        with patch.object(engine_worker, "run_worker", run), patch.object(
+            engine_worker, "worker_result_path", return_value=raw,
+        ):
+            with patch.object(wf_review, "review_complete", side_effect=Crash), self.assertRaises(Crash):
+                review()
+            saved = db.list_attempts(self.task.pk)[-1]
+            self.assertEqual(saved["status"], "done")
+            self.assertEqual(saved["subkey"], "review-cycle-2-initial-repair-1")
+            self.assertFalse(saved["applied_at"])
+            with mutate_state(self.task) as state:
+                state["review"]["cycles"][0]["reviews"][-1]["head"] = head
+            for status in ("running", "done"):
+                with db.transaction() as conn:
+                    conn.execute("UPDATE task_attempts SET status = ? WHERE id = ?", (status, saved["id"]))
+                with self.assertRaisesRegex(RunweldError, "review assignment, range or executor changed"):
+                    review()
+            with self.assertRaisesRegex(RunweldError, "review assignment, range or executor changed"):
+                apply_result(self.task, saved, [], registry=registry)
+            with patch("runweld.engine.supervisor.require_hc"), patch(
+                "runweld.engine.supervisor.has_unresolved_hc_worker", return_value=False,
+            ):
+                outcome = asyncio.run(TaskOrchestrator(registry=registry).drive_task(self.task))
+            self.assertEqual(outcome["outcome"], "failed")
+            self.assertIn("review assignment, range or executor changed",
+                          read_run_status_record(self.task)["inspection"]["error"])
+            brief = self.task.task_dir / "briefs" / "reviewer-cycle-2-initial.md"
+            self.assertIn(commit_range, brief.read_text())
+            self.assertFalse(db.list_attempts(self.task.pk)[-1]["applied_at"])
+            self.assertEqual(load_state(self.task)["review"]["cycles"][-1]["reviews"], [])
+            with mutate_state(self.task) as state:
+                state["review"]["cycles"][0]["reviews"][-1]["head"] = baseline
+            self.assertEqual(review(), "continue")
+            self.assertFalse(apply_result(self.task, saved, [], registry=registry))
+        self.assertEqual(len(requests), 2)
+        for attempt, request in requests:
+            self.assertEqual(attempt["provider"], "codex")
+            self.assertEqual(request.model, "pinned")
+            self.assertIsNone(request.resume_session)
+            self.assertIn(commit_range, request.prompt)
+            self.assertEqual(json.loads(attempt["assignment_json"])["review"]["range"], commit_range)
+        reviews = load_state(self.task)["review"]["cycles"][-1]["reviews"]
+        self.assertEqual([item["range"] for item in reviews], [commit_range])
 
     def test_orphaned_agent_and_shell_reservations_remain_recoverable_build_live_process_recovery(self):
         dead_owner = 2**30

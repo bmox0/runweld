@@ -32,7 +32,11 @@ The paths a phase may change, including any additional paths explicitly granted 
 
 **Executor**
 
-The provider, model and optional effort selected for a role on a task.
+The provider, model and optional effort selected for a role on a task. On tiered tasks the Reviewer has a Full and a Delta assignment.
+
+**Task model tiers**
+
+Two models selected for a task with a shared provider and optional effort. Primary covers Planner, Judge and Reviewer Full. Secondary covers the other assignments, including Reviewer Delta. Explicit role overrides take precedence.
 
 **Attempt**
 
@@ -71,6 +75,10 @@ Runweld's two human alignment stops: **Iron Gate #1 (`plan approve`)** confirms 
 **Review cycle**
 
 The assessment of a task branch after the initial build or a feedback round, including checks, findings, fixes, verification and judgment.
+
+**Full and Delta reviews**
+
+A Full review starts at the task base. A Delta review starts at a usable pre-fix or previous review commit and covers the changes since that commit.
 
 **Fix**
 

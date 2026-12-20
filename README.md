@@ -225,7 +225,7 @@ The default mode (`ff-only`) merges locally without pushing. For pull requests, 
 <details>
 <summary>Agent roles and handoffs</summary>
 
-Every agent role (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter`) inherits `[executors.default]` unless explicitly overridden in `factory.toml`, `project.toml`, or `<task>/run.toml`. Inspect resolved executors for every role with `runweld task executors <id> --json`.
+By default, the nine agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter`) inherit `[executors.default]` unless explicitly overridden. Start a task with `--primary MODEL --secondary MODEL` to give Planner, Judge and Reviewer Full the Primary model and the other assignments the Secondary model. Inspect both review modes with `runweld task executors <id>` or in the dashboard. [Task model choices and overrides](docs/cli.md#choose-two-models-for-a-task)
 
 ![How the planner, implementers, reviewers and other agents share work across stages.](assets/diagrams/stages/roles-and-handoffs.png)
 

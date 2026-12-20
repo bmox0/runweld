@@ -211,6 +211,10 @@ def _reserve(
         "task_uid": task_ref.full_id,
         "attempt_id": attempt["id"],
     }
+    if attempt.get("role") == "reviewer":
+        review = json.loads(attempt.get("assignment_json") or "{}").get("review")
+        if review is not None:
+            reservation_record["review"] = review
     if parent:
         reservation_record["parent"] = parent
     _write_json(directory / "reservation.json", reservation_record)
@@ -455,6 +459,12 @@ def _check_reservation(
         )
     ):
         raise _worker_error(directory, "worker reservation does not match the attempt")
+    if attempt.get("role") == "reviewer":
+        review = json.loads(attempt.get("assignment_json") or "{}").get("review")
+        if reservation.get("review") != review or (review is not None and any(
+            reservation.get(key) != attempt.get(key) for key in ("model", "effort")
+        )):
+            raise _worker_error(directory, "worker reservation does not match the review range or executor")
     return reservation
 
 
@@ -619,6 +629,14 @@ def _repair_applied(rejected: sqlite3.Row, attempts: list[sqlite3.Row]) -> bool:
         explicit = isinstance(meta, dict) and "repair_of" in meta
         parent = meta.pop("repair_of", None) if explicit else None
         same = meta == assignment
+        # A repair can add explicit range evidence to a compatible legacy review.
+        if (
+            explicit and assignment["schema"] == "reviewer" and "review" not in assignment
+            and meta.get("review") and parent == rejected["id"]
+        ):
+            same = {k: v for k, v in meta.items() if k != "review"} == assignment and all(
+                attempt[key] == rejected[key] for key in ("provider", "model", "effort")
+            )
         # A legacy link is unambiguous only in a consecutive chain from the first reservation.
         if not explicit and same and turn == legacy_turn:
             parent = legacy_parent
@@ -675,7 +693,7 @@ def _eligible_cleanup(task_ref: TaskRef, attempt_id: int) -> sqlite3.Row | None:
         if not closed and (attempt["task_status"] != "active" or not _rejected(attempt)):
             return None
         attempts = conn.execute(
-            "SELECT id, status, stage, role, subkey, applied_at, assignment_json, result_json "
+            "SELECT id, status, stage, role, subkey, provider, model, effort, applied_at, assignment_json, result_json "
             "FROM task_attempts WHERE task_pk = ? ORDER BY id",
             (task_ref.pk,),
         ).fetchall()
