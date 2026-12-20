@@ -269,6 +269,18 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
         "id", "name", "caption", "status", "source_case",
         "unavailable_reason", "mime_type", "size_bytes", "sha256", "data_base64",
     }, schema["image_limits"]
+    report_phases = schema["sections"]["changes"]["fields"]["phases"]
+    assert schema["top_level_fields"]["recorded_facts"]["properties"]["phases"] == report_phases
+    phase_item = report_phases["items"]
+    assert set(phase_item["required"]) == {"id", "title", "status", "summary", "commits"}
+    assert phase_item["additionalProperties"] is False
+    assert phase_item["properties"]["waits"]["items"] == {"type": "integer", "minimum": 1}
+    assert phase_item["properties"]["waits"]["uniqueItems"] is True
+    inbox_schema = json.loads(run_cli(
+        ["inbox", "schema", "--json"], cwd=tmp, state_dir=tmp / "unused-state", check=True,
+    ).stdout)
+    assert inbox_schema["contract_version"] == 1
+    assert inbox_schema["final_report"] == schema
     assert not (tmp / "unused-state" / "runweld.db").exists(), "schema --json must not create state DB"
 
     # Human-readable schema output also works offline
@@ -450,6 +462,11 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
     assert [s["id"] for s in ready_doc["sections"]] == schema["section_order"]
     assert validate_final_report(ready_doc, expected_facts=facts, candidates=candidates) == []
 
+    malformed = copy.deepcopy(ready_doc)
+    malformed["sections"][6]["items"] = 1
+    errors = validate_final_report(malformed, expected_facts=facts)
+    assert "sections[6].items: must be a list" in errors, errors
+
     # Exact 3 MiB boundary PNG succeeds
     three_mib_payload = b"\x89PNG\r\n\x1a\n" + (b"\x00" * (3 * 1024 * 1024 - 8))
     assert len(three_mib_payload) == 3 * 1024 * 1024
@@ -478,6 +495,52 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
         revision=1,
     )
     assert validate_final_report(pending_doc, expected_facts=facts) == []
+
+    graph_facts = copy.deepcopy(facts)
+    root = {**graph_facts["phases"][0], "waits": []}
+    graph_facts["phases"] = [
+        {**root, "id": 10, "waits": [20, 1], "commits": []},
+        root,
+        {**root, "id": 20, "waits": [1], "commits": []},
+    ]
+    for template, status in [(ready_doc, "ready"), (pending_doc, "pending")]:
+        graph_doc = assemble_final_report(
+            task_id=template["task_id"],
+            project=template["project"],
+            recorded_facts=graph_facts,
+            candidates=candidates,
+            narrative=narrative if status == "ready" else None,
+            status=status,
+            revision=1,
+            mode=template["mode"],
+            generated_at=template["generated_at"],
+        )
+        phases_key = "sections[2].phases" if status == "ready" else "recorded_facts.phases"
+        for mutate, diagnostic in [
+            (lambda rows: rows[1].pop("waits"), "waits"),
+            (lambda rows: rows[1].update(waits=None), "waits"),
+            (lambda rows: rows[1].update(waits=[True]), "positive integer"),
+            (lambda rows: rows[1].update(waits=[0]), "positive integer"),
+            (lambda rows: rows[1].update(waits=[1]), "itself"),
+            (lambda rows: rows[1].update(waits=[99]), "unknown prerequisite"),
+            (lambda rows: rows[1].update(waits=[20, 20]), "duplicate"),
+            (lambda rows: rows[1].update(waits=[10]), "acyclic"),
+            (lambda rows: rows[1].update(id=10), "duplicate phase ID"),
+            (lambda rows: rows[1].update(id=True), ".id"),
+            (lambda rows: rows[1].update(id=0), ".id"),
+            (lambda rows: rows[1].update(extra="unrecorded"), "extra"),
+            (lambda rows: rows[0].update(waits=[20]), None),
+        ]:
+            changed = copy.deepcopy(graph_doc)
+            phases = changed["sections"][2]["phases"] if status == "ready" else changed["recorded_facts"]["phases"]
+            assert phases == graph_facts["phases"]
+            mutate(phases)
+            errors = validate_final_report(changed)
+            if diagnostic is None:
+                assert errors == [], errors
+                errors = validate_final_report(changed, expected_facts=graph_facts)
+                diagnostic = "match recorded facts"
+            assert any(error.startswith(phases_key) and diagnostic in error for error in errors), errors
 
     running_doc = assemble_final_report(
         task_id="rep-check",

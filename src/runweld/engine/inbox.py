@@ -38,10 +38,12 @@ from runweld.core.inbox import (
 )
 from runweld.core.io import read_direct_bytes, sha256_text
 from runweld.core.models import FactoryRef, ProjectRef, TaskRef, state_dir
+from runweld.core.phase_graph import phase_dependencies
 from runweld.core.schema import utc_now
 from runweld.engine.status import classify_task_status, last_worker_result
 from runweld.errors import RunweldError
 from runweld.factory.config import (
+    env_value_is_secret,
     read_factory_inbox_secret,
     read_local_secrets,
     resolve_effective_inbox_policy,
@@ -320,25 +322,37 @@ def _http_request(
 
 def _collect_task_secrets(task_ref: TaskRef, token: str) -> list[str]:
     secrets_list = [token]
-    try:
-        local_sec = read_local_secrets(task_ref.project)
-        for v in (local_sec.get("env") or {}).values():
-            if isinstance(v, str) and len(v.strip()) >= 6:
-                secrets_list.append(v.strip())
-    except (OSError, RunweldError, ValueError):
-        pass
+    local_sec = read_local_secrets(task_ref.project)
+    for name in ("env", "accounts"):
+        section = local_sec.get(name)
+        if not isinstance(section, dict):
+            continue
+        for key, raw_value in section.items():
+            text = str(raw_value)
+            value = text.strip()
+            if not value or (name == "env" and not env_value_is_secret(key, value, local=True)):
+                continue
+            secrets_list.append(value)
+            if name == "accounts" and " / " in text:
+                secrets_list.extend(part.strip() for part in text.split(" / ", 1) if part.strip())
     return secrets_list
 
 
 def _build_session_progress(st: dict[str, Any], attempts: list[dict[str, Any]]) -> dict[str, Any]:
     plan = st.get("plan") if isinstance(st.get("plan"), dict) else {}
-    phases = [p for p in (plan.get("phases") or []) if isinstance(p, dict)]
+    raw_phases = plan.get("phases")
+    dependencies, _ = phase_dependencies(raw_phases, id_key="n")
+    phases = [p for p in raw_phases if isinstance(p, dict)] if isinstance(raw_phases, list) else []
     phases_done = sum(1 for p in phases if p.get("status") == "done")
     current_phase = None
     for p in phases:
         if p.get("status") != "done":
+            try:
+                number = int(p.get("n") or 0)
+            except (TypeError, ValueError, OverflowError):
+                number = 0
             current_phase = {
-                "n": int(p.get("n") or 0),
+                "n": number,
                 "title": str(p.get("title") or ""),
                 "status": str(p.get("status") or "waiting"),
             }
@@ -347,7 +361,7 @@ def _build_session_progress(st: dict[str, Any], attempts: list[dict[str, Any]]) 
     cycles = review_obj.get("cycles") if isinstance(review_obj.get("cycles"), list) else []
     rounds = st.get("rounds") if isinstance(st.get("rounds"), list) else []
     run_attempts = [a for a in attempts if str(a.get("role") or "").strip().lower() != "reporter"]
-    return {
+    progress: dict[str, Any] = {
         "phases_total": len(phases),
         "phases_done": phases_done,
         "current_phase": current_phase,
@@ -355,6 +369,17 @@ def _build_session_progress(st: dict[str, Any], attempts: list[dict[str, Any]]) 
         "rounds": len(rounds),
         "attempts": len(run_attempts),
     }
+    if dependencies is not None:
+        progress["phases"] = [
+            {
+                "id": p["n"],
+                "title": str(p.get("title") or ""),
+                "status": str(p.get("status") or "waiting"),
+                "waits": dependencies[p["n"]],
+            }
+            for p in phases
+        ]
+    return progress
 
 
 def _build_session_questions(
@@ -437,6 +462,7 @@ def _build_session_stats(st: dict[str, Any], attempts: list[dict[str, Any]]) -> 
             if label not in models:
                 models.append(label)
     plan = st.get("plan") if isinstance(st.get("plan"), dict) else {}
+    phases = plan.get("phases")
     review_obj = st.get("review") if isinstance(st.get("review"), dict) else {}
     return {
         "tokens": {
@@ -446,7 +472,7 @@ def _build_session_stats(st: dict[str, Any], attempts: list[dict[str, Any]]) -> 
             "total": in_tok + out_tok,
         },
         "counts": {
-            "phases": len(plan.get("phases") or []),
+            "phases": len(phases) if isinstance(phases, list) else 0,
             "cycles": len(review_obj.get("cycles") or []),
             "rounds": len(st.get("rounds") or []),
             "attempts": len(run_attempts),
@@ -461,7 +487,7 @@ def _assemble_session_for_delivery(
     *,
     policy: dict[str, Any],
     seq: int,
-    token: str,
+    secrets: list[str],
     now_iso: str,
     db_file: Path | None = None,
 ) -> dict[str, Any]:
@@ -472,7 +498,6 @@ def _assemble_session_for_delivery(
     fr_meta = db.get_final_report_meta(task_ref.pk, db_file=db_file)
     last_worker = last_worker_result(task_ref, attempts)
     forbidden_roots = task_forbidden_roots(task_ref, st)
-    secret_values = _collect_task_secrets(task_ref, token)
 
     created_at = ts_info.get("created_at") or str(st.get("created_at") or now_iso)
     updated_at = ts_info.get("updated_at") or now_iso
@@ -506,7 +531,7 @@ def _assemble_session_for_delivery(
         integration=_build_session_integration(st),
         stats=_build_session_stats(st, attempts),
         forbidden_roots=forbidden_roots,
-        secrets=secret_values,
+        secrets=secrets,
     )
 
 
@@ -516,15 +541,15 @@ def _assemble_final_report_for_delivery(
     *,
     policy: dict[str, Any],
     seq: int,
-    token: str,
+    secrets: list[str],
     now_iso: str,
     db_file: Path | None = None,
 ) -> dict[str, Any]:
-    fr_meta = db.get_final_report_meta(task_ref.pk, db_file=db_file)
-    if fr_meta is None or fr_meta.get("status") != "ready":
+    report = db.get_final_report_record(task_ref.pk, db_file=db_file)
+    if report is None or report["status"] != "ready":
         raise RunweldError(
             "final-report-not-ready",
-            f"Final Report for {task_ref.full_id} is not ready (status: {(fr_meta or {}).get('status')!r})",
+            f"Final Report for {task_ref.full_id} is not ready (status: {(report or {}).get('status')!r})",
         )
     report_path = task_ref.task_dir / FINAL_REPORT_FILENAME
     if report_path.is_symlink() or not report_path.is_file():
@@ -538,7 +563,6 @@ def _assemble_final_report_for_delivery(
         raise RunweldError("final-report-unreadable", f"Could not read Final Report JSON: {exc}") from None
 
     forbidden_roots = task_forbidden_roots(task_ref, st)
-    secret_values = _collect_task_secrets(task_ref, token)
     return build_final_report_envelope(
         factory=task_ref.project.factory.name,
         project=task_ref.project.key,
@@ -548,10 +572,11 @@ def _assemble_final_report_for_delivery(
         host_id=policy.get("host_id"),
         seq=seq,
         final_report=doc,
+        expected_facts=report["recorded_facts"] or None,
         attachments=str(policy["attachments"]),
         sent_at=now_iso,
         forbidden_roots=forbidden_roots,
-        secrets=secret_values,
+        secrets=secrets,
     )
 
 
@@ -691,13 +716,28 @@ def _deliver_outbox_item(
         return {**base_res, "outcome": "paused", "error_code": "missing_token", "error": msg}
 
     try:
+        secrets = _collect_task_secrets(task_ref, token)
+    except (OSError, RunweldError, ValueError):
+        msg = "Cannot read project local secrets. Fix the local secrets file and retry Inbox sync."
+        db.record_inbox_delivery_paused(
+            task_pk,
+            kind,
+            error_code="bad_local_secrets",
+            error=msg,
+            attempted_seq=seq,
+            now=start_iso,
+            db_file=db_file,
+        )
+        return {**base_res, "outcome": "paused", "error_code": "bad_local_secrets", "error": msg}
+
+    try:
         if kind == "session":
             payload = _assemble_session_for_delivery(
                 task_ref,
                 st,
                 policy=policy,
                 seq=seq,
-                token=token,
+                secrets=secrets,
                 now_iso=start_iso,
                 db_file=db_file,
             )
@@ -708,13 +748,13 @@ def _deliver_outbox_item(
                 st,
                 policy=policy,
                 seq=seq,
-                token=token,
+                secrets=secrets,
                 now_iso=start_iso,
                 db_file=db_file,
             )
             endpoint_suffix = "final-report"
     except RunweldError as exc:
-        msg = _sanitize_diag(exc.message, secrets=(token,), forbidden_roots=forbidden_roots)
+        msg = _sanitize_diag(exc.message, secrets=secrets, forbidden_roots=forbidden_roots)
         db.record_inbox_delivery_failure(
             task_pk,
             kind,

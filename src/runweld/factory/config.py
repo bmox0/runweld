@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import os
 from pathlib import Path
+import re
 import tomllib
 from typing import Any
 
@@ -35,6 +36,12 @@ from runweld.errors import RunweldError
 
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_MAX_AUTO_ROUNDS = 1
+
+_SECRET_KEY = re.compile(r"(?:SECRET|TOKEN|PASSWORD|PASS|PASSWD|PIN|CREDENTIALS?|API_KEY|PRIVATE_KEY|AUTHORIZATION)$", re.I)
+_NUMERIC_SETTING = re.compile(r"(?:^|_)(?:COUNT|INDEX|PORT|LIMIT|SIZE|TIMEOUT|RETRIES|INTERVAL|PARALLELISM|WORKERS|THREADS)$", re.I)
+_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_ENV_SWITCH_KEYS = {"CI", "FORCE_COLOR", "NO_COLOR", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED"}
+_ENV_SWITCH_VALUES = {"0", "1", "true", "false", "yes", "no", "on", "off"}
 
 
 def _reject_top_level_secrets(cfg: dict[str, Any], *, location: str) -> None:
@@ -454,13 +461,26 @@ def list_factory_project_configs(factory: FactoryRef) -> list[dict[str, Any]]:
 def read_local_secrets(project: ProjectRef) -> dict[str, Any]:
     """Read optional machine-local secrets/env overrides (`0600`, never committed)."""
     path = project.local_secrets_path
-    if not path.exists():
+    try:
+        path.lstat()
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise RunweldError("bad-local-secrets", f"cannot inspect {path}: {exc}") from None
     return _read_toml_file(
         path,
         code="bad-local-secrets",
         fix=f"fix TOML syntax in {path}",
     )
+
+
+def env_value_is_secret(key: str, value: str, *, local: bool) -> bool:
+    return bool(value and (
+        _SECRET_KEY.search(key) or local
+        and not (key in _ENV_SWITCH_KEYS and value.casefold() in _ENV_SWITCH_VALUES)
+        and not (key == "FORCE_COLOR" and value in {"2", "3"})
+        and not (_NUMERIC_SETTING.search(key) and _NUMBER.fullmatch(value))
+    ))
 
 
 def ensure_local_secrets_file(project: ProjectRef) -> Path:

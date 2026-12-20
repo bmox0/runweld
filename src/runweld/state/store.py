@@ -198,7 +198,7 @@ def write_task_run_toml(task_dir: Path, run_cfg: dict[str, Any]) -> Path:
 
 def require_draft_run(state: dict[str, Any]) -> None:
     require_active_task(state)
-    if (state.get("plan") or {}).get("approved") or state.get("stage") not in ("clarify", "prototype", "plan"):
+    if (state.get("plan") or {}).get("approved") or state.get("stage") not in ("clarify", "prototype", "spec", "plan"):
         raise RunweldError("frozen-run-config", "task executor settings can only be changed in a draft")
 
 

@@ -24,6 +24,7 @@ from runweld.core.final_report import (
 )
 from runweld.core.io import atomic_write_json, read_direct_bytes, read_direct_bytes_bounded
 from runweld.core.models import TaskRef, state_dir
+from runweld.core.phase_graph import phase_dependencies
 from runweld.core.schema import utc_now
 from runweld.errors import RunweldError
 from runweld.factory.config import factory_retention_days
@@ -323,6 +324,21 @@ def _resolve_applicable_review_cycle(
     return last_cycle, cycle_head or worktree_head
 
 
+def _numbered_phases(raw_phases: Any) -> list[tuple[int, dict[str, Any]]]:
+    if not isinstance(raw_phases, list):
+        return []
+    phases = []
+    for phase in raw_phases:
+        if not isinstance(phase, dict):
+            continue
+        try:
+            number = int(phase.get("n") or 0)
+        except (TypeError, ValueError, OverflowError):
+            number = 0
+        phases.append((number, phase))
+    return sorted(phases, key=lambda item: item[0])
+
+
 def _collect_commits_for_snapshot(
     task_ref: TaskRef,
     state: dict[str, Any],
@@ -332,12 +348,10 @@ def _collect_commits_for_snapshot(
 ) -> list[dict[str, Any]]:
     """Collect recorded commits (with subjects and phase attribution) before branch deletion."""
     plan = state.get("plan") if isinstance(state.get("plan"), dict) else {}
-    phases = [p for p in (plan.get("phases") or []) if isinstance(p, dict)]
 
     phase_by_sha: dict[str, int] = {}
     fallback_shas: list[str] = []
-    for ph in sorted(phases, key=lambda item: int(item.get("n") or 0)):
-        ph_n = int(ph.get("n") or 0)
+    for ph_n, ph in _numbered_phases(plan.get("phases")):
         rep = ph.get("report") if isinstance(ph.get("report"), dict) else None
         if not rep:
             continue
@@ -774,12 +788,10 @@ def build_recorded_facts(
 
     # 2. Phases
     plan = state.get("plan") if isinstance(state.get("plan"), dict) else {}
+    raw_phases = plan.get("phases")
+    dependencies, _ = phase_dependencies(raw_phases, id_key="n")
     phases_out: list[dict[str, Any]] = []
-    for ph in sorted(
-        (p for p in (plan.get("phases") or []) if isinstance(p, dict)),
-        key=lambda item: int(item.get("n") or 0),
-    ):
-        ph_n = int(ph.get("n") or 0)
+    for ph_n, ph in _numbered_phases(raw_phases):
         if ph_n < 1:
             continue
         title = sanitize_text(str(ph.get("title") or f"Phase {ph_n}").strip(), forbidden_roots=forbidden_roots) or f"Phase {ph_n}"
@@ -792,15 +804,16 @@ def build_recorded_facts(
             for c in ((rep.get("commits") or []) if rep else [])
             if isinstance(c, str) and _HEX_SHA_RE.match(c.strip())
         ]
-        phases_out.append(
-            {
-                "id": ph_n,
-                "title": title,
-                "status": ph_status,
-                "summary": summary,
-                "commits": ph_commits,
-            }
-        )
+        phase_fact = {
+            "id": ph_n,
+            "title": title,
+            "status": ph_status,
+            "summary": summary,
+            "commits": ph_commits,
+        }
+        if dependencies is not None:
+            phase_fact["waits"] = dependencies[ph_n]
+        phases_out.append(phase_fact)
 
     # 3. Commits
     commits_out = list(snap.get("commits") or [])
@@ -1217,6 +1230,14 @@ def request_final_report_generation(
         candidates: list[dict[str, Any]] | None = None
         if existing is not None and isinstance(existing.get("recorded_facts"), dict) and existing["recorded_facts"]:
             recorded_facts = copy.deepcopy(existing["recorded_facts"])
+            integration = recorded_facts.get("integration")
+            if isinstance(integration, dict) and integration.get("outcome") == "merged":
+                # Task state records cleanup even when the ready artifact fails validation.
+                latest_state = db.load_task_state(task_ref.pk, db_file=db_file)
+                cleanup = _build_integration_facts(latest_state, forbidden_roots=forbidden_roots)
+                if cleanup["cleanup_status"] in ("pending", "completed"):
+                    integration["cleanup_status"] = cleanup["cleanup_status"]
+                    integration["cleanup_pending"] = cleanup["cleanup_pending"]
         else:
             snap = snapshot_evidence_before_cleanup(task_ref, state)
             candidates = list(snap.get("candidates") or [])
@@ -1288,12 +1309,13 @@ def refresh_final_report_cleanup(
 
         new_rev = int(rec["revision"]) + 1
         report_path = task_ref.task_dir / FINAL_REPORT_FILENAME
+        artifact_written = False
         if report_path.is_file() and not report_path.is_symlink():
             try:
                 doc = json.loads(read_direct_bytes(report_path).decode("utf-8"))
             except (OSError, UnicodeDecodeError, json.JSONDecodeError, RunweldError):
                 doc = None
-            if isinstance(doc, dict):
+            if isinstance(doc, dict) and doc.get("status") == rec["status"]:
                 doc["revision"] = new_rev
                 if doc.get("status") == "ready" and isinstance(doc.get("sections"), list) and len(doc["sections"]) == len(CANONICAL_SECTION_IDS):
                     sec_integ = doc["sections"][7]
@@ -1306,12 +1328,17 @@ def refresh_final_report_cleanup(
 
                 errs = validate_final_report(
                     doc,
+                    expected_facts=facts or None,
                     expected_task_id=task_ref.task_id,
                     expected_project=task_ref.project.key,
                     forbidden_roots=forbidden_roots,
                 )
                 if not errs:
                     atomic_write_json(report_path, doc)
+                    artifact_written = True
+
+        if rec["status"] == "ready" and not artifact_written:
+            return None
 
         return db.upsert_final_report_record(
             task_ref.pk,

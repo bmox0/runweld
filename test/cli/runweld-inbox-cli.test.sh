@@ -258,6 +258,19 @@ def main() -> None:
             assert schema["notify_hints"] == list(INBOX_NOTIFY_HINTS)
             assert schema["forbidden_data"]["forbids_local_paths"] is True
             assert schema["forbidden_data"]["forbids_secrets"] is True
+            progress_schema = schema["session_progress"]
+            assert progress_schema["optional"] is True
+            phases_schema = progress_schema["phases"]
+            assert phases_schema["optional"] is True
+            assert phases_schema["type"] == "array"
+            assert phases_schema["minItems"] == 1
+            item_schema = phases_schema["items"]
+            assert item_schema["required"] == ["id", "title", "status", "waits"]
+            assert item_schema["additionalProperties"] is False
+            waits_schema = item_schema["properties"]["waits"]
+            assert waits_schema["type"] == "array" and waits_schema["uniqueItems"] is True
+            assert waits_schema["items"] == {"type": "integer", "minimum": 1}
+            assert "direct prerequisite" in waits_schema["description"].lower()
 
             res_human = run_cli("inbox", "schema", env=env)
             assert "/v1/ingest/ping" in res_human.stdout

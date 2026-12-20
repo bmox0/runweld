@@ -47,6 +47,7 @@ from runweld.core.inbox import (
     write_host_inbox_config,
 )
 from runweld.core.models import FactoryRef, ProjectRef, host_inbox_path
+from runweld.engine.inbox import _build_session_progress
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     clear_factory_inbox_secret,
@@ -390,6 +391,117 @@ assert validate_session_payload(bad_key_payload), "expected forbidden pid key re
 bad_secret_payload = copy.deepcopy(payload)
 bad_secret_payload["goal"] = f"leaked {secret_val}"
 assert validate_session_payload(bad_secret_payload, secrets=[secret_val]), "expected secret rejection"
+
+# Keep the legacy summary and field selection when dependencies are unavailable.
+session_args = {
+    field: payload[field]
+    for field in ("factory", "project", "task_id", "folder", "recipient", "seq", "status", "stage",
+                  "display_state", "created_at", "sent_at")
+}
+legacy_state = {
+    "plan": {"phases": [{"n": 1, "title": "Start", "status": "done"}, {"n": 2, "title": "Next"}]},
+    "review": {"cycles": [{}, {}]},
+    "rounds": [{}],
+}
+attempts = [{"role": "implementer"}, {"role": "reviewer"}, {"role": "reporter"}]
+legacy_progress = _build_session_progress(legacy_state, attempts)
+assert legacy_progress == {
+    "phases_total": 2, "phases_done": 1, "current_phase": {"n": 2, "title": "Next", "status": "waiting"},
+    "review_cycles": 2, "rounds": 1, "attempts": 2,
+}
+assert build_session_payload(**session_args, progress=legacy_progress)["progress"] == legacy_progress
+assert "progress" not in build_session_payload(**session_args, progress=legacy_progress, selected_fields=["goal"])
+
+# Sparse IDs, forward references and the original order of direct prerequisites survive projection.
+plan_phases = [
+    {"n": 20, "title": f"First /Users/alice/dev/app/file.py with {secret_val}", "status": "waiting", "waits": [10],
+     "territory": ["file.py"], "grants": ["other.py"], "report": {"commits": ["internal"]}},
+    {"n": 30, "title": "Second", "status": "in progress", "waits": [10]},
+    {"n": 10, "title": "Root", "status": "done", "waits": []},
+    {"n": 40, "title": "Join", "status": "waiting", "waits": [30, 20]},
+]
+progress = _build_session_progress({"plan": {"phases": plan_phases}}, [])
+snapshot = build_session_payload(
+    **session_args, progress=progress, forbidden_roots=["/Users/alice/dev/app"], secrets=[secret_val]
+)
+assert snapshot["progress"]["phases"] == [
+    {"id": 20, "title": "First file.py with [redacted]", "status": "waiting", "waits": [10]},
+    {"id": 30, "title": "Second", "status": "in progress", "waits": [10]},
+    {"id": 10, "title": "Root", "status": "done", "waits": []},
+    {"id": 40, "title": "Join", "status": "waiting", "waits": [30, 20]},
+]
+assert snapshot["progress"]["phases_total"] == 4
+assert snapshot["progress"]["phases_done"] == 1
+assert snapshot["progress"]["current_phase"] == {
+    "n": 20, "title": "First file.py with [redacted]", "status": "waiting",
+}
+assert "progress" not in build_session_payload(**session_args, progress=progress, selected_fields=["goal"])
+
+done_progress = _build_session_progress(
+    {"plan": {"phases": [dict(phase, status="done") for phase in plan_phases]}}, []
+)
+done_snapshot = build_session_payload(**session_args, progress=done_progress, secrets=[secret_val])
+assert done_snapshot["progress"]["phases_done"] == 4
+assert done_snapshot["progress"]["current_phase"] is None
+del done_snapshot["progress"]["current_phase"]
+assert any("progress.current_phase" in error for error in validate_session_payload(done_snapshot))
+
+invalid_phases = [
+    ([], "phases"),
+    (None, "phases"),
+    (17, "phases"),
+    ([None, *plan_phases[1:]], "phases[0]"),
+    ([{k: v for k, v in plan_phases[0].items() if k != "waits"}, *plan_phases[1:]], "phases[0].waits"),
+    ([dict(plan_phases[0], n=30), *plan_phases[1:]], "phases[1].id"),
+    ([dict(plan_phases[0], waits=[40]), *plan_phases[1:]], "phases"),
+]
+for changes, field in [
+    ({"n": 0}, "id"), ({"n": -1}, "id"), ({"n": True}, "id"),
+    ({"n": 20.0}, "id"), ({"n": "bad"}, "id"), ({"n": {}}, "id"),
+    ({"waits": None}, "waits"), ({"waits": "10"}, "waits"), ({"waits": [True]}, "waits"),
+    ({"waits": [10.0]}, "waits"), ({"waits": [10, 10]}, "waits"), ({"waits": [20]}, "waits"),
+    ({"waits": [99]}, "waits"),
+]:
+    invalid_phases.append(([dict(plan_phases[0], **changes), *plan_phases[1:]], f"phases[0].{field}"))
+
+for rows, path in invalid_phases:
+    fallback = _build_session_progress({"plan": {"phases": rows}}, [])
+    assert "phases" not in fallback, rows
+    legacy_snapshot = build_session_payload(**session_args, progress=fallback, secrets=[secret_val])
+    assert "phases" not in legacy_snapshot["progress"]
+
+    bad_snapshot = copy.deepcopy(snapshot)
+    bad_snapshot["progress"]["phases"] = [
+        {"id": row["n"], **{k: row[k] for k in ("title", "status", "waits") if k in row}}
+        if isinstance(row, dict) else row
+        for row in rows
+    ] if isinstance(rows, list) else rows
+    errors = validate_session_payload(bad_snapshot)
+    assert any(f"progress.{path}" in error for error in errors), (path, errors)
+
+for raw_id, expected in [("bad", 0), ({}, 0), ("20", 20)]:
+    fallback = _build_session_progress({"plan": {"phases": [dict(plan_phases[0], n=raw_id)]}}, [])
+    assert fallback["current_phase"]["n"] == expected
+
+assert_raises_runweld(
+    lambda: build_session_payload(**session_args, progress={**legacy_progress, "phases": None}),
+    "invalid-inbox-payload",
+)
+
+for field, value in [
+    ("phases_total", 5), ("phases_done", 2), ("phases_done", True), ("current_phase", None),
+    ("current_phase", {"n": 20.0, "title": "First file.py with [redacted]", "status": "waiting"}),
+    ("current_phase", {"n": 20, "title": "Wrong title", "status": "waiting"}),
+    ("current_phase", {"n": 20, "title": "First file.py with [redacted]", "status": "in progress"}),
+    ("current_phase", {"n": 30, "title": "Second", "status": "in progress"}),
+]:
+    bad_snapshot = {**snapshot, "progress": {**snapshot["progress"], field: value}}
+    assert any(f"progress.{field}" in error for error in validate_session_payload(bad_snapshot)), field
+
+for changes, field in [({"title": None}, "title"), ({"status": []}, "status"), ({"territory": []}, "territory")]:
+    bad_snapshot = copy.deepcopy(snapshot)
+    bad_snapshot["progress"]["phases"][0].update(changes)
+    assert any(f"progress.phases[0].{field}" in error for error in validate_session_payload(bad_snapshot)), field
 
 # 8. Final Report envelope: attachments = "inline" vs "none"
 ready_doc = make_ready_report(generated_at="2026-12-18T10:00:00Z", revision=1)

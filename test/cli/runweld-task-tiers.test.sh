@@ -203,18 +203,28 @@ with tempfile.TemporaryDirectory() as td:
     cli("profile", "use", "other", "--project")
     run_file.write_text(frozen_run.replace('provider = "codex"', 'provider = "new-provider"'))
     edited = run_file.read_text()
+    with mutate_state(tiered_ref) as state:
+        state["stage"] = "spec"
     fails("frozen", "task", "config", "reset", "tiered", "--role", "reviewer", cwd=tree)
     fails("frozen", "profile", "use", "other", "tiered", cwd=tree)
+    with mutate_state(tiered_ref) as state:
+        state["stage"] = "build"
     ex = data("task", "executors", cwd=tree)
     assert ex["drifted"] and "(approved)" in ex["source"] and assignments(ex) == rows
     assert assignments(data("plan", "review", cwd=tree))[("reviewer", "full")]["provider"] == "new-provider"
     assert run_file.read_text() == edited and snapshot.read_text() == frozen_run
 
     cli("profile", "use", "preset", "--project")
-    switched = start("switched", *pair, "--provider", "other-provider", "--implementer-model", "task-impl")
+    switched = start("switched", *pair, "--provider", "other-provider",
+                     "--implementer-model", "task-impl", "--reviewer-model", "task-reviewer")
     switched_cfg = data("task", "config", "show", "switched")["config"]
     assert switched_cfg["tiers"]["provider"] == "other-provider" and "effort" not in switched_cfg["tiers"]
+    switched_ref = resolve_task_ref(cwd=repo, task_id="switched")
+    with mutate_state(switched_ref) as state:
+        state["stage"] = "spec"
+    assert data("task", "config", "reset", "switched", "--role", "reviewer")["reset"]
     cli("profile", "use", "other", "switched")
+    assert load_state(switched_ref)["stage"] == "spec"
     switched_run = Path(switched["run_file"])
     assert "tiers" not in tomllib.loads(switched_run.read_text())
     assert data("task", "executors", "switched")["roles"]["implementer"]["model"] == "task-impl"

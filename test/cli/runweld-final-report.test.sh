@@ -18,7 +18,7 @@ from unittest.mock import patch
 from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
 os.environ.pop("RUNWELD_DISABLE_FINAL_REPORT_WAKE", None)
 from runweld.factory.config import write_local_secrets
-from runweld.state import db
+from runweld.state import db, store
 
 # Minimal valid 1x1 PNG
 PNG_1X1 = base64.b64decode(
@@ -344,6 +344,10 @@ class FinalReportEngineTests(unittest.TestCase):
             "expected final report to become ready after daemon restart and release",
         )
         self.assertEqual(meta["mode"], "agent")
+        phases = db.get_final_report_record(tref.pk)["recorded_facts"]["phases"]
+        self.assertEqual(phases[0]["waits"], [])
+        ready = json.loads((tref.task_dir / "final-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(ready["sections"][2]["phases"], phases)
 
         # Only ONE reporter invocation happened despite duplicate request + daemon restart
         calls = self._read_calls()
@@ -376,6 +380,8 @@ class FinalReportEngineTests(unittest.TestCase):
     def test_2_hc_offline_at_merge_and_retry_without_workspace(self):
         tref = self._advance_to_finish("t-offline", finish_how="ff-only")
         self.cli("daemon", "stop")
+        with store.mutate_state(tref) as st:
+            st["plan"]["phases"][0].pop("waits")
 
         res = json.loads(
             self.cli("finish", "apply", "t-offline", "--json", env={"RUNWELD_TEST_HC_OFFLINE": "1"}).stdout
@@ -388,6 +394,11 @@ class FinalReportEngineTests(unittest.TestCase):
             "expected report to fail visibly when hc is offline",
         )
         self.assertIn("finish report", meta["error"] or "")
+        legacy_phases = db.get_final_report_record(tref.pk)["recorded_facts"]["phases"]
+        self.assertTrue(legacy_phases)
+        self.assertTrue(all("waits" not in phase for phase in legacy_phases))
+        with store.mutate_state(tref) as st:
+            st["plan"]["phases"][0]["waits"] = []
 
         # Delete briefs and logs too (worktree and branch already gone)
         shutil.rmtree(tref.task_dir / "briefs", ignore_errors=True)
@@ -405,10 +416,18 @@ class FinalReportEngineTests(unittest.TestCase):
         )
         self.assertEqual(meta2["mode"], "agent")
         doc = json.loads((tref.task_dir / "final-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(doc["sections"][2]["phases"], legacy_phases)
         # Reporter attempts must not inflate completed run's stats
         stats_sec = doc["sections"][8]
         self.assertEqual(stats_sec["counts"]["attempts"], 0)
         self.assertEqual(stats_sec["tokens"]["total"], 0)
+
+        self.cli("finish", "cleanup", "t-offline", "--json")
+        refreshed = json.loads((tref.task_dir / "final-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(refreshed["revision"], doc["revision"] + 1)
+        self.assertEqual(refreshed["sections"][2]["phases"], legacy_phases)
+        chk = json.loads(self.cli("finish", "report", "check", "t-offline", "--json").stdout)
+        self.assertTrue(chk["valid"], chk)
 
     def test_3_correction_turn_and_bounded_failure(self):
         tref = self._advance_to_finish("t-corr", finish_how="ff-only", add_screenshot=True)

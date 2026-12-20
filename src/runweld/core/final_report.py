@@ -10,6 +10,7 @@ import hashlib
 import re
 from typing import Any
 
+from runweld.core.phase_graph import phase_dependencies
 from runweld.core.schema import FINISH_MODES
 from runweld.errors import RunweldError
 
@@ -92,6 +93,8 @@ RECORDED_FACTS_FIELDS = (
     "integration",
     "stats",
 )
+
+_PHASE_FIELDS = ("id", "title", "status", "summary", "commits")
 
 NARRATIVE_FIELDS = (
     "summary",
@@ -376,12 +379,16 @@ def _validate_phases(phases: Any, *, path: str) -> list[str]:
     if not isinstance(phases, list):
         return [f"{path}: must be a list"]
     errors: list[str] = []
+    if any(isinstance(phase, dict) and "waits" in phase for phase in phases):
+        _, graph_error = phase_dependencies(phases, path=path)
+        if graph_error:
+            errors.append(graph_error)
     for idx, p in enumerate(phases):
         pp = f"{path}[{idx}]"
         if not isinstance(p, dict):
             errors.append(f"{pp}: must be an object")
             continue
-        errors.extend(_check_exact_keys(p, ("id", "title", "status", "summary", "commits"), path=pp))
+        errors.extend(_check_exact_keys(p, (*_PHASE_FIELDS, "waits"), required=_PHASE_FIELDS, path=pp))
         if not _is_int(p.get("id")) or p["id"] < 1:
             errors.append(f"{pp}.id: must be an integer >= 1")
         if not _is_nonempty_str(p.get("title")):
@@ -912,7 +919,9 @@ def _validate_agreement_with_facts(
         sections = doc.get("sections")
         if not isinstance(sections, list) or len(sections) != len(CANONICAL_SECTION_IDS):
             return errors
-        by_id = {s["id"]: s for s in sections if isinstance(s, dict) and "id" in s}
+        by_id = {s["id"]: s for s in sections if isinstance(s, dict) and isinstance(s.get("id"), str)}
+        if set(by_id) != set(CANONICAL_SECTION_IDS):
+            return errors
 
         if by_id["goal"].get("original") != expected_facts.get("goal"):
             errors.append("sections[1].original: altered deterministic goal does not match recorded facts")
@@ -930,12 +939,13 @@ def _validate_agreement_with_facts(
             errors.append("sections[5].done_cases: altered deterministic Done cases do not match recorded facts")
 
         # Recorded limitations (unreached cases, deferred items) must all be preserved verbatim.
-        actual_lims = by_id["limitations"].get("items") or []
-        for req_lim in expected_facts.get("limitations") or []:
-            if req_lim not in actual_lims:
-                errors.append(
-                    f"sections[6].items: missing recorded limitation {req_lim.get('title')!r}"
-                )
+        actual_lims = by_id["limitations"].get("items")
+        if isinstance(actual_lims, list):
+            for req_lim in expected_facts.get("limitations") or []:
+                if req_lim not in actual_lims:
+                    errors.append(
+                        f"sections[6].items: missing recorded limitation {req_lim.get('title')!r}"
+                    )
 
         actual_integ = {k: v for k, v in by_id["integration"].items() if k not in ("id", "title")}
         if actual_integ != expected_facts.get("integration"):
@@ -945,7 +955,10 @@ def _validate_agreement_with_facts(
         if actual_stats != expected_facts.get("stats"):
             errors.append("sections[8]: altered deterministic stats do not match recorded facts")
     elif status in ("pending", "running", "failed"):
-        if doc.get("recorded_facts") != expected_facts:
+        actual_facts = doc.get("recorded_facts")
+        if isinstance(actual_facts, dict) and actual_facts.get("phases") != expected_facts.get("phases"):
+            errors.append("recorded_facts.phases: altered deterministic phases do not match recorded facts")
+        elif actual_facts != expected_facts:
             errors.append("recorded_facts: does not match expected recorded facts")
     return errors
 
@@ -1249,6 +1262,36 @@ def assemble_final_report(
 
 def final_report_schema() -> dict[str, Any]:
     """Return the machine-readable offline contract for `<task>/final-report.json`."""
+    phases = {
+        "type": "array",
+        "deterministic": True,
+        "description": (
+            "Phases preserve recorded facts. Every phase includes waits when the complete plan graph is known. "
+            "Legacy reports and reports from incomplete or invalid graphs omit waits on every phase. "
+            "When waits is present, phase IDs are unique and dependencies are acyclic."
+        ),
+        "items": {
+            "type": "object",
+            "required": list(_PHASE_FIELDS),
+            "additionalProperties": False,
+            "properties": {
+                "id": {"type": "integer", "minimum": 1, "description": "Phase number (n) from the plan."},
+                "title": {"type": "string", "non_empty": True},
+                "status": {"type": "string", "non_empty": True},
+                "summary": {"type": "string", "nullable": True},
+                "commits": {"type": "array", "items": {"type": "string", "format": "git-sha"}},
+                "waits": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1},
+                    "uniqueItems": True,
+                    "description": (
+                        "Direct prerequisite phase IDs in recorded order, including forward references. "
+                        "An empty list identifies a root. Every ID identifies another phase in the report."
+                    ),
+                },
+            },
+        },
+    }
     return {
         "schema_version": FINAL_REPORT_SCHEMA_VERSION,
         "filename": FINAL_REPORT_FILENAME,
@@ -1264,7 +1307,9 @@ def final_report_schema() -> dict[str, Any]:
             "generated_at": {"type": "string", "format": "iso-8601-utc", "nullable": True, "required": True},
             "mode": {"type": "string", "enum": list(FINAL_REPORT_MODES), "nullable": True, "required": True},
             "error": {"type": "string", "nullable": True, "required": True},
-            "recorded_facts": {"type": "object", "nullable": True, "required": True},
+            "recorded_facts": {
+                "type": "object", "nullable": True, "required": True, "properties": {"phases": phases},
+            },
             "sections": {"type": "array", "nullable": True, "required": True},
         },
         "status_requirements": {
@@ -1327,7 +1372,7 @@ def final_report_schema() -> dict[str, Any]:
                     "id": {"const": "changes"},
                     "title": {"const": CANONICAL_SECTION_TITLES["changes"]},
                     "narrative": {"type": "string", "non_empty": True},
-                    "phases": {"type": "array", "deterministic": True},
+                    "phases": phases,
                     "commits": {"type": "array", "deterministic": True},
                 },
             },

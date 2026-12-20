@@ -13,12 +13,14 @@ import urllib.parse
 
 from runweld.core.final_report import (
     FINAL_REPORT_STATUSES,
+    final_report_schema,
     find_local_paths,
     sanitize_text,
     validate_final_report,
 )
 from runweld.core.io import atomic_write_text, sha256_text, toml_str, toml_val
 from runweld.core.models import host_inbox_path
+from runweld.core.phase_graph import phase_dependencies
 from runweld.core.schema import STAGES, utc_now
 from runweld.errors import RunweldError
 
@@ -95,6 +97,8 @@ INBOX_SESSION_ENVELOPE_FIELDS = (
     "notify_hint",
     "notify_key",
 )
+
+_SESSION_PHASE_FIELDS = ("id", "title", "status", "waits")
 
 INBOX_FINAL_REPORT_ENVELOPE_FIELDS = (
     "contract_version",
@@ -815,6 +819,42 @@ def _check_payload_safety_recursive(
     return errors
 
 
+def _validate_session_phase_snapshot(progress: dict[str, Any]) -> list[str]:
+    phases = progress["phases"]
+    _, graph_error = phase_dependencies(phases, path="progress.phases")
+    if graph_error:
+        return [graph_error]
+
+    errors: list[str] = []
+    for index, phase in enumerate(phases):
+        path = f"progress.phases[{index}]"
+        for field in phase:
+            if field not in _SESSION_PHASE_FIELDS:
+                errors.append(f"{path}.{field}: unexpected field")
+        for field in ("title", "status"):
+            if not isinstance(phase.get(field), str):
+                errors.append(f"{path}.{field}: must be a string")
+    if errors:
+        return errors
+
+    done = sum(phase["status"] == "done" for phase in phases)
+    for field, expected in (("phases_total", len(phases)), ("phases_done", done)):
+        actual = progress.get(field)
+        if not _is_int(actual) or actual != expected:
+            errors.append(f"progress.{field}: must equal {expected} for this phase snapshot")
+
+    first = next((phase for phase in phases if phase["status"] != "done"), None)
+    current = progress.get("current_phase")
+    if first is None:
+        if "current_phase" not in progress or current is not None:
+            errors.append("progress.current_phase: must be null when all phases are done")
+    else:
+        expected_current = {"n": first["id"], "title": first["title"], "status": first["status"]}
+        if not isinstance(current, dict) or not _is_int(current.get("n")) or current != expected_current:
+            errors.append("progress.current_phase: must match the first unfinished phase (n, title and status)")
+    return errors
+
+
 def validate_session_payload(
     payload: Any,
     *,
@@ -898,6 +938,9 @@ def validate_session_payload(
     for dict_opt in ("progress", "integration", "stats"):
         if dict_opt in payload and payload[dict_opt] is not None and not isinstance(payload[dict_opt], dict):
             errors.append(f"{dict_opt}: must be an object or null")
+    progress = payload.get("progress")
+    if isinstance(progress, dict) and "phases" in progress:
+        errors.extend(_validate_session_phase_snapshot(progress))
     if "questions" in payload:
         qs = payload["questions"]
         if not isinstance(qs, list) or not all(_is_nonempty_str(q) for q in qs):
@@ -1064,6 +1107,7 @@ def _strip_report_attachments(report: dict[str, Any]) -> dict[str, Any]:
 def validate_final_report_envelope(
     envelope: Any,
     *,
+    expected_facts: dict[str, Any] | None = None,
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
     secrets: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
@@ -1119,6 +1163,7 @@ def validate_final_report_envelope(
             errors.append(f"final_report.status: must be 'ready' for Inbox publication, got {report.get('status')!r}")
         report_errors = validate_final_report(
             report,
+            expected_facts=expected_facts,
             expected_task_id=envelope["task_id"] if _is_nonempty_str(envelope["task_id"]) else None,
             expected_project=envelope["project"] if _is_nonempty_str(envelope["project"]) else None,
             forbidden_roots=forbidden_roots,
@@ -1170,6 +1215,7 @@ def build_final_report_envelope(
     recipient: str,
     seq: int,
     final_report: dict[str, Any],
+    expected_facts: dict[str, Any] | None = None,
     attachments: str = INBOX_DEFAULT_ATTACHMENTS,
     sent_at: str | None = None,
     letter_id: str | None = None,
@@ -1220,6 +1266,7 @@ def build_final_report_envelope(
 
     errors = validate_final_report_envelope(
         envelope,
+        expected_facts=expected_facts,
         forbidden_roots=forbidden_roots,
         secrets=secrets,
     )
@@ -1289,9 +1336,44 @@ def inbox_contract_schema() -> dict[str, Any]:
             },
         },
         "session_envelope_fields": list(INBOX_SESSION_ENVELOPE_FIELDS),
+        "session_progress": {
+            "optional": True,
+            "description": "Omitted when progress is excluded from [inbox].fields.",
+            "phases": {
+                "optional": True,
+                "type": "array",
+                "minItems": 1,
+                "description": (
+                    "Complete snapshot in plan order. Omitted for empty, incomplete or invalid plan graphs. "
+                    "Phase IDs are unique and the graph is acyclic. When present, phases_total is the array size, "
+                    "phases_done counts done items, and current_phase gives the first unfinished item's ID as n, "
+                    "title and status, or null when all phases are done."
+                ),
+                "items": {
+                    "type": "object",
+                    "required": list(_SESSION_PHASE_FIELDS),
+                    "additionalProperties": False,
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "description": "Phase number (n) from the plan."},
+                        "title": {"type": "string", "description": "Sanitized phase title."},
+                        "status": {"type": "string", "description": "Recorded phase status."},
+                        "waits": {
+                            "type": "array",
+                            "items": {"type": "integer", "minimum": 1},
+                            "uniqueItems": True,
+                            "description": (
+                                "Direct prerequisite IDs in recorded order, including forward references. "
+                                "An empty list identifies a root. Every ID must identify another phase in the snapshot."
+                            ),
+                        },
+                    },
+                },
+            },
+        },
         "allowed_fields": list(INBOX_ALLOWED_FIELDS),
         "default_fields": list(INBOX_DEFAULT_FIELDS),
         "final_report_envelope_fields": list(INBOX_FINAL_REPORT_ENVELOPE_FIELDS),
+        "final_report": final_report_schema(),
         "attachments_modes": list(INBOX_ATTACHMENT_MODES),
         "default_attachments": INBOX_DEFAULT_ATTACHMENTS,
         "notify_hints": list(INBOX_NOTIFY_HINTS),

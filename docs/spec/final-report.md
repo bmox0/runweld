@@ -71,3 +71,11 @@ The reporter uses `runweld finish report check <id>` for a read-only self-check 
 Why: A consumer must be able to trust a ready document and diagnose a rejected one without making another model call.
 Done: With the host offline, inspect the schema and check a ready report. Reject missing, reordered or extra sections, invalid types, local paths, overlong captions, malformed base64, mismatched MIME, size or digest and altered deterministic facts.
 Done: Return an invalid selection then correct it using validation feedback. Verify only the corrected report becomes ready. Repeat with persistently invalid output and verify bounded failure and a usable manual retry.
+
+## phase-dependencies
+
+Final Report v1 records the complete direct dependencies described by `inbox#phase-snapshots` at closure. Each phase in `recorded_facts.phases` and the ready `changes` section keeps its existing `id`, `title`, `status`, `summary` and `commits`. Include `waits` on every phase when the graph is known, using the same numeric IDs as Session. Otherwise omit it everywhere. Preserve commit attribution.
+Legacy facts and reports without dependencies remain valid through retry and cleanup refresh. Never infer missing roots or backfill from a later plan. The offline report schema describes both shapes. Validation rejects mixed presence, invalid graphs and deviations from available recorded facts.
+Why: A portable report must preserve the actual plan even when live progress was hidden or the original task is no longer available.
+Done: Close the same four-phase task -> the ready changes and recorded facts match the final Session by phase ID and direct dependencies, including [] on phase 1.
+Done: Check a report with one missing waits list, a cycle or a valid edge changed from frozen facts -> each check fails with a phase diagnostic. Recheck an unchanged legacy report after refresh -> it passes without invented links.

@@ -130,6 +130,16 @@ Opt-in, strictly one-way HTTPS publication of sanitized canonical task Session s
 - `runweld inbox disable [-f FACTORY] [-p PROJECT] [--clear-token] [--json]` — disable Inbox publication for a factory (and optionally delete the local per-factory token with `--clear-token`), or opt out a single project with `-p`
 - `runweld inbox schema [--json]` — print the complete offline Runweld Inbox Ingest v1 contract descriptor (ingest and host pairing endpoints, legacy and host-scoped percent-encoded `<letter_id>` rules, allowed fields, `notify_hint` values, `attachments` modes, and forbidden data rules)
 
+#### Phase dependencies in v1
+
+`runweld inbox schema --json` describes the Session graph and `runweld finish report schema --json` describes the Final Report graph. Both commands work offline without a registered factory.
+
+When `[inbox].fields` includes `progress` and the plan has a complete graph, every Session PUT includes the full `progress.phases` array in plan order. Each row carries the plan's phase number as `id`, a sanitized `title`, its recorded `status`, and a `waits` list of direct prerequisite IDs. For `1 → {2, 3} → 4`, the lists are `[]`, `[1]`, `[1]`, and `[2, 3]` in phase order. An empty list marks a root, and forward references are valid. A higher `seq` in the same task's Session stream can replace an earlier snapshot even when sequence numbers are skipped.
+
+`phases_total` counts all rows and `phases_done` counts rows with status `done`. `current_phase` gives the first unfinished phase in plan order using `n`, `title`, and `status`, or is `null` once all phases are done. An empty plan or an incomplete or invalid graph leaves the legacy summary without `progress.phases`. Excluding `progress` from `[inbox].fields` omits the entire Session field. Session bodies contain only the canonical envelope and selected, sanitized fields. Machine-local paths, credentials, and internal phase data stay out of the body.
+
+Final Report v1 freezes the same direct edges at closure as `waits` on each phase in `recorded_facts.phases` and the ready `changes` section. The rows also carry their recorded summaries and commits. When dependencies are unavailable, every row omits `waits`, including on retries and cleanup refreshes of legacy reports. Report dependencies are independent of Session field selection and attachment mode. Both v1 contracts reject malformed graph extensions.
+
 ### `run`
 
 Autonomous execution requires local herdr-core (`hc`). Install it and verify availability with `runweld tools check` — clean autonomous runs start `hc` automatically when installed (or run `hc server start` manually). If a task already has an unresolved running worker reservation while `hc` is stopped, Runweld fails closed instead of starting a fresh server so a crashed host is never masked. Both foreground and detached requests use the same host. Native Herdr is optional for notifications. Autonomous execution has no fallback host. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)

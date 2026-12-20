@@ -30,6 +30,7 @@ from runweld.core.final_report import (
     validate_final_report,
 )
 from runweld.state import db, store
+from runweld.workflow.final_report import build_recorded_facts, refresh_final_report_cleanup
 from runweld.workflow.report import DURABLE_TASK_FILES, prune_expired_ephemeral_files
 from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
@@ -272,6 +273,7 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     assert doc_ff["revision"] == 1
     assert doc_ff["sections"] is None
     rf_ff = doc_ff["recorded_facts"]
+    assert rf_ff["phases"][0]["waits"] == []
     assert rf_ff["integration"]["outcome"] == "merged"
     assert rf_ff["integration"]["mode"] == "ff-only"
     assert rf_ff["integration"]["merge_sha"] == land_head_ff
@@ -335,10 +337,14 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     leftover = tref_mr.worktree / "local-keep.tmp"
     leftover.write_text("keep me", encoding="utf-8")
 
+    with store.mutate_state(tref_mr) as st:
+        st["plan"]["phases"][0].pop("waits")
     run_cli(["finish", "confirm", "mr-flow", "--json"], cwd=repo, state_dir=sdir, check=True)
     fr_mr = json.loads((tref_mr.task_dir / FINAL_REPORT_FILENAME).read_text(encoding="utf-8"))
     assert fr_mr["status"] == "pending"
     assert fr_mr["revision"] == 1
+    legacy_phases = fr_mr["recorded_facts"]["phases"]
+    assert legacy_phases and all("waits" not in phase for phase in legacy_phases)
     integ_mr = fr_mr["recorded_facts"]["integration"]
     assert integ_mr["outcome"] == "merged"
     assert integ_mr["mode"] == "merge-request"
@@ -352,11 +358,14 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     gen_id_mr = meta_mr_before["generation_id"]
 
     # Remove leftover and run finish cleanup -> refreshes cleanup status without new generation!
+    with store.mutate_state(tref_mr) as st:
+        st["plan"]["phases"][0]["waits"] = []
     leftover.unlink()
     run_cli(["finish", "cleanup", "mr-flow", "--json"], cwd=repo, state_dir=sdir, check=True)
     fr_mr_after = json.loads((tref_mr.task_dir / FINAL_REPORT_FILENAME).read_text(encoding="utf-8"))
     assert fr_mr_after["status"] == "pending"
     assert fr_mr_after["revision"] == 2
+    assert fr_mr_after["recorded_facts"]["phases"] == legacy_phases
     assert fr_mr_after["recorded_facts"]["integration"]["cleanup_status"] == "completed"
     assert fr_mr_after["recorded_facts"]["integration"]["cleanup_pending"] == []
     meta_mr_after = db.get_final_report_meta(tref_mr.pk)
@@ -399,6 +408,72 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     assert meta_can["status"] == "ready" and meta_can["mode"] == "deterministic" and meta_can["generation_id"] == ""
     chk_can = json.loads(run_cli(["finish", "report", "check", "cancel-proto", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert chk_can["valid"] is True, chk_can
+
+    run_cli(["task", "start", "cancel-build", "--goal", "Stop a branching build", "--json"], cwd=repo, state_dir=sdir, check=True)
+    tref_graph = store.resolve_task_ref(repo, task_id="cancel-build")
+    with store.mutate_state(tref_graph) as st:
+        st["stage"] = "build"
+        st["plan"]["phases"] = [
+            {"n": 30, "title": "First branch", "status": "running", "waits": [60]},
+            {
+                "n": 60, "title": f"Root at {repo}/app.txt", "status": "done", "waits": [],
+                "report": {"became": "Delivered the root change", "commits": [land_head_ff]},
+            },
+            {"n": 50, "title": "Join", "status": "waiting", "waits": [40, 30]},
+            {"n": 40, "title": "Second branch", "status": "done", "waits": [60]},
+        ]
+    run_cli(["task", "cancel", "cancel-build", "--by", "bob", "--reason", "Superseded", "--json"], cwd=repo, state_dir=sdir, check=True)
+    graph_path = tref_graph.task_dir / FINAL_REPORT_FILENAME
+    graph_report = json.loads(graph_path.read_text(encoding="utf-8"))
+    assert graph_report["status"] == "ready", graph_report
+    graph_phases = db.get_final_report_record(tref_graph.pk)["recorded_facts"]["phases"]
+    assert [(p["id"], p["status"], p["waits"]) for p in graph_phases] == [
+        (30, "running", [60]), (40, "done", [60]), (50, "waiting", [40, 30]), (60, "done", []),
+    ]
+    changes = graph_report["sections"][2]
+    assert changes["phases"] == graph_phases
+    root_phase = graph_phases[-1]
+    assert str(repo) not in root_phase["title"]
+    assert root_phase["summary"] == "Delivered the root change"
+    assert root_phase["commits"] == [land_head_ff]
+    assert any(c["sha"] == land_head_ff and c["phase_id"] == 60 for c in changes["commits"]), changes
+
+    with store.mutate_state(tref_graph) as st:
+        st["plan"]["phases"][2]["waits"] = [30]
+    graph_state = store.load_state(tref_graph)
+    refresh_final_report_cleanup(tref_graph, graph_state)
+    refreshed_graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    assert refreshed_graph["revision"] == graph_report["revision"] + 1
+    assert refreshed_graph["sections"][2]["phases"] == graph_phases
+    run_cli(["finish", "report", "check", "cancel-build", "--json"], cwd=repo, state_dir=sdir, check=True)
+
+    refreshed_graph["sections"][2]["phases"][2]["waits"] = [30]
+    graph_path.write_text(json.dumps(refreshed_graph), encoding="utf-8")
+    tampered = run_cli(["finish", "report", "check", "cancel-build", "--json"], cwd=repo, state_dir=sdir)
+    assert tampered.returncode != 0
+    assert any("sections[2].phases" in err for err in json.loads(tampered.stdout)["errors"])
+    before_refresh = db.get_final_report_record(tref_graph.pk)
+    tampered_bytes = graph_path.read_bytes()
+    refresh_final_report_cleanup(tref_graph, graph_state)
+    assert db.get_final_report_record(tref_graph.pk) == before_refresh
+    assert graph_path.read_bytes() == tampered_bytes
+
+    for change in [
+        {"n": 0},
+        {"n": True},
+        {"n": "invalid"},
+        {"n": 60},
+        {"waits": None},
+        {"waits": [60, 60]},
+        {"waits": [50]},
+    ]:
+        phases = graph_state["plan"]["phases"]
+        invalid_state = {
+            **graph_state,
+            "plan": {"phases": [{**phases[0], **change}, *phases[1:]]},
+        }
+        fallback = build_recorded_facts(tref_graph, invalid_state, attempts=[], snapshot={})
+        assert fallback["phases"] and all("waits" not in p for p in fallback["phases"]), fallback
 
     # ------------------------------------------------------------------
     # 4. Subsequent round lacking fresh verification + overlapping agent attempts

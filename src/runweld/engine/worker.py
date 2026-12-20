@@ -28,7 +28,7 @@ from runweld.core.models import TaskRef, db_path
 from runweld.engine.herdr import HERDR_SPACE, _run_bin, hc_get_terminal, hc_status, herdr_labels, herdr_terminal_name
 from runweld.engine.terminal_ui import format_worker_slug
 from runweld.errors import RunweldError
-from runweld.factory.config import read_local_secrets
+from runweld.factory.config import env_value_is_secret, read_local_secrets
 from runweld.git_ops.verify import head_sha
 from runweld.runners import DEFAULT_REGISTRY, EventCallback, RunEvent, RunRequest, RunResult, RunUsage
 from runweld.runners.base import clean_subprocess_env
@@ -44,10 +44,6 @@ _LABEL = "runweld.worker"
 _TERMINAL_ADDRESS = re.compile(r"t[a-z0-9]+")
 _LOCAL_REQUEST_FIELDS = {"cwd", "env", "cancel_event", "on_spawn"}
 _HC_TERMINAL_ENV = ("HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_STARTED_MS")
-_SECRET_KEY = re.compile(r"(?:SECRET|TOKEN|PASSWORD|PASS|PASSWD|PIN|CREDENTIALS?|API_KEY|PRIVATE_KEY|AUTHORIZATION)$", re.I)
-_NUMERIC_SETTING = re.compile(r"(?:^|_)(?:COUNT|INDEX|PORT|LIMIT|SIZE|TIMEOUT|RETRIES|INTERVAL|PARALLELISM|WORKERS|THREADS)$", re.I)
-_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
-_ENV_SWITCH_VALUES = {"0", "1", "true", "false", "yes", "no", "on", "off"}
 _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 
@@ -189,11 +185,7 @@ def _reserve(
     local_env = read_local_secrets(task_ref.project).get("env") or {}
     secret_values = {
         value for key, value in env.items()
-        if value and (
-            _SECRET_KEY.search(key) or key in local_env
-            and not (key == "CI" and value.casefold() in _ENV_SWITCH_VALUES)
-            and not (_NUMERIC_SETTING.search(key) and _NUMBER.fullmatch(value))
-        )
+        if env_value_is_secret(key, value, local=key in local_env)
     }
     reservation_record: dict[str, Any] = {
         "nonce": secrets.token_hex(16),

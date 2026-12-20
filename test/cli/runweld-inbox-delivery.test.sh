@@ -6,7 +6,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$here/../.." && pwd)"
 export PYTHONPATH="$repo_root/src:$here"
 
-python3 -B - <<'PY'
+python3 -B - "$repo_root" <<'PY'
 from __future__ import annotations
 
 import base64
@@ -16,6 +16,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -43,14 +45,18 @@ from runweld.engine.status import write_run_status
 from runweld.engine.supervisor import daemon_status, stop_daemon, wake_inbox_daemon
 from runweld.factory.config import (
     clear_factory_inbox_secret,
+    read_factory_config,
     write_factory_config,
     write_factory_inbox_secret,
+    write_local_secrets,
     write_project_file,
 )
 from runweld.state import db
 from runweld.workflow.final_report import (
+    build_recorded_facts,
     publish_final_report_document,
     refresh_final_report_cleanup,
+    request_final_report_generation,
 )
 
 # Minimal valid 1x1 PNG bytes
@@ -690,7 +696,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert flush_box.get("res", {}).get("delivered") == 1, f"expected delivery to succeed: {flush_box}"
 
         # --- 9. D5: wake_inbox_daemon() inside daemon process does not deadlock or spawn duplicate daemon ---
-        import subprocess
         from runweld.engine import supervisor as sup
         os.environ.pop("RUNWELD_DISABLE_INBOX_WAKE", None)
         # Create a listening socket that is NOT accepting (simulates main thread inside _reconcile)
@@ -723,6 +728,272 @@ with tempfile.TemporaryDirectory() as tmp:
             assert ok_self is True
             assert spawned == [], f"spurious daemon spawned: {spawned}"
             assert elapsed_self < 0.25, f"wake_inbox_daemon() deadlocked on self-ping ({elapsed_self:.3f}s)"
+
+        # --- 10. Full branching plan snapshots over Session PUT ---
+        os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = "1"
+        cfg = read_factory_config(fac)
+        selected_fields = cfg["inbox"]["fields"]
+        cfg["inbox"]["fields"] = [*selected_fields, "progress"]
+        write_factory_config(fac, cfg)
+        account_password = "fixture-account-password"
+        short_password = "Q7xP9"
+        numeric_password = 82731
+        secrets_path = write_local_secrets(
+            proj_a,
+            env={"TEST_PASSWORD": short_password},
+            accounts={"admin": f" / {account_password}"},
+        )
+        secrets_path.write_text(
+            secrets_path.read_text(encoding="utf-8").replace(
+                "[env]\n",
+                f'[env]\nTEST_PIN = {numeric_password}\nCI = "1"\nWORKER_COUNT = 2\n'
+                "NO_COLOR = 1\nPYTHONUNBUFFERED = 1\n"
+                'FORCE_COLOR = 1\nPYTHONDONTWRITEBYTECODE = "1"\n',
+            ),
+            encoding="utf-8",
+        )
+
+        graph_id = "task-graph-23"  # Both color levels occur in the delivery identity.
+        graph_folder = f"2026-12-18-{graph_id}"
+        graph_dir = proj_a.tasks_root / graph_folder
+        graph_tree = proj_a.trees_root / graph_id
+        graph_dir.mkdir(parents=True)
+        graph_state = make_task_state(graph_id, graph_folder, "Deliver a branching plan", graph_tree)
+        graph_state["stage"] = "plan"
+        graph_state["review"]["cycles"] = [{"id": 1}, {"id": 2, "round": 1}]
+        graph_state["rounds"] = [{"n": 1, "status": "done"}]
+        t_graph = db.insert_task(
+            proj_a, task_id=graph_id, folder=graph_folder, task_dir=graph_dir,
+            worktree=graph_tree, state=graph_state, db_file=db_file,
+        )
+        for stage, role in (("plan", "planner"), ("build", "implementer"), ("build", "implementer"), ("finish", "reporter")):
+            db.insert_attempt(t_graph.pk, stage=stage, role=role, status="done", db_file=db_file)
+        (graph_dir / "plan.md").write_text(
+            f"""# Branching plan
+
+## Phases
+
+### Phase 1: Prepare {graph_tree}/seed.py with {TOKEN}
+Territory: seed.py
+Waits: none
+
+### Phase 2: Build left branch with {numeric_password}
+Territory: left.py
+Waits: 1
+
+### Phase 3: Build right branch with {account_password}
+Territory: right.py
+Waits: 1
+
+### Phase 4: Join branches with {short_password}
+Territory: join.py
+Waits: 2, 3
+
+## Done
+
+1. Join both completed branches.
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [Path(sys.argv[1]) / "bin/runweld", "plan", "compile", graph_id, "-f", "personal", "-p", "app-a"],
+            check=True,
+        )
+
+        graph_letter = build_letter_id("personal", "app-a", graph_folder)
+        graph_path = f"/v1/ingest/tasks/{encode_letter_id_segment(graph_letter)}"
+
+        valid_secrets = secrets_path.read_bytes()
+        secrets_path.write_bytes(valid_secrets + b"\n[unterminated\n")
+        server.clear()
+        blocked = flush_inbox_outbox(task_pk=t_graph.pk, db_file=db_file)
+        assert blocked["paused"] == 1 and server.requests == [], blocked
+        assert blocked["results"][0]["error_code"] == "bad_local_secrets"
+        assert short_password not in json.dumps(blocked)
+        secrets_path.write_bytes(valid_secrets)
+        assert db.reset_inbox_outbox_backoff(task_pk=t_graph.pk, db_file=db_file) == 1
+
+        def graph_request_body(request: dict[str, Any], endpoint: str) -> dict[str, Any]:
+            assert (request["method"], request["path"]) == ("PUT", f"{graph_path}/{endpoint}")
+            body = request["body"]
+            assert urllib.parse.unquote(request["path"].split("/")[-2]) == body["letter_id"] == graph_letter
+            assert (body["factory"], body["project"], body["task_id"], body["folder"]) == (
+                "personal", proj_a.key, graph_id, graph_folder,
+            )
+            wire_body = json.dumps(body)
+            assert all(value not in wire_body for value in (str(tmp_path), TOKEN, account_password, short_password, str(numeric_password)))
+            return body
+
+        def capture_graph_session() -> dict[str, Any]:
+            server.clear()
+            result = flush_inbox_outbox(task_pk=t_graph.pk, db_file=db_file)
+            assert result["delivered"] == 1, result
+            assert len(server.requests) == 1
+            body = graph_request_body(server.requests[0], "session")
+            assert validate_session_payload(body, secrets=[TOKEN]) == []
+            return body
+
+        titles = (
+            "Prepare seed.py with [redacted]", "Build left branch with [redacted]",
+            "Build right branch with [redacted]", "Join branches with [redacted]",
+        )
+        waits = ([], [1], [1], [2, 3])
+        waiting, running, done = "waiting", "in progress", "done"
+        graph_steps = (
+            ((waiting, waiting, waiting, waiting), 0, 1),
+            ((running, waiting, waiting, waiting), 0, 1),
+            ((done, running, running, waiting), 1, 2),
+            ((done, done, running, waiting), 2, 3),
+            ((done, done, done, running), 3, 4),
+            ((done, done, done, done), 4, None),
+        )
+        previous_seq = 0
+        for step, (statuses, done_count, current_id) in enumerate(graph_steps):
+            if step:
+                with db.mutate_task_state(t_graph.pk, db_file=db_file) as state:
+                    state["stage"] = "build"
+                    for phase, status in zip(state["plan"]["phases"], statuses, strict=True):
+                        phase["status"] = status
+            graph_session = capture_graph_session()
+            assert graph_session["seq"] > previous_seq
+            previous_seq = graph_session["seq"]
+            expected_phases = [
+                {"id": n, "title": title, "status": status, "waits": deps}
+                for n, (title, status, deps) in enumerate(zip(titles, statuses, waits, strict=True), start=1)
+            ]
+            current = None if current_id is None else {
+                "n": current_id, "title": titles[current_id - 1], "status": statuses[current_id - 1],
+            }
+            assert graph_session["progress"] == {
+                "phases": expected_phases, "phases_total": 4, "phases_done": done_count,
+                "current_phase": current, "review_cycles": 2, "rounds": 1, "attempts": 3,
+            }, graph_session["progress"]
+
+        # --- 11. Compare the branching task's Session and Final Report PUTs ---
+        phase_commit = "a" * 40
+        phase_summary = "Prepared the shared input."
+        with db.mutate_task_state(t_graph.pk, db_file=db_file) as state:
+            state["stage"] = "finish"
+            state["status"] = "merged"
+            state["finish"].update(merged_commit=phase_commit, cleanup_pending=["worktree"])
+            state["plan"]["phases"][0]["report"] = {"became": phase_summary, "commits": [phase_commit]}
+
+        def publish_graph_report(revision: int) -> None:
+            closed_state = db.load_task_state(t_graph.pk, db_file=db_file)
+            publish_final_report_document(
+                t_graph,
+                status="ready",
+                revision=revision,
+                recorded_facts=build_recorded_facts(t_graph, closed_state),
+                candidates=[make_candidate()],
+                narrative={**make_narrative(), "changes_narrative": "Completed both branches and joined their work."},
+                mode="agent",
+                generated_at="2026-12-18T10:05:00Z",
+                db_file=db_file,
+            )
+
+        cfg["inbox"]["attachments"] = "inline"
+        write_factory_config(fac, cfg)
+        publish_graph_report(revision=1)
+        server.clear()
+        unsafe = flush_inbox_outbox(task_pk=t_graph.pk, kind="final_report", db_file=db_file)
+        assert unsafe["failed"] == 1 and server.requests == [], unsafe
+        assert unsafe["results"][0]["error_code"] == "invalid-inbox-payload"
+        assert "contains forbidden secret value" in unsafe["results"][0]["error"]
+        assert TOKEN not in json.dumps(unsafe)
+
+        with db.mutate_task_state(t_graph.pk, db_file=db_file) as state:
+            for index, secret in enumerate((TOKEN, str(numeric_password), account_password, short_password)):
+                phase = state["plan"]["phases"][index]
+                phase["title"] = phase["title"].replace(secret, "[redacted]")
+        publish_graph_report(revision=2)
+
+        session_phases = {phase["id"]: (phase["status"], phase["waits"]) for phase in graph_session["progress"]["phases"]}
+
+        def capture_graph_pair(revision: int, attachments: str) -> tuple[dict[str, Any], dict[str, Any]]:
+            server.clear()
+            result = flush_inbox_outbox(task_pk=t_graph.pk, db_file=db_file)
+            assert result["delivered"] == len(server.requests) == 2, result
+            requests = {r["path"].rsplit("/", 1)[-1]: r for r in server.requests}
+            assert set(requests) == {"session", "final-report"}
+            session = graph_request_body(requests["session"], "session")
+            report = graph_request_body(requests["final-report"], "final-report")
+            assert validate_session_payload(session, secrets=[TOKEN]) == []
+            assert validate_final_report_envelope(report, secrets=[TOKEN]) == []
+            assert (session["final_report_status"], session["final_report_revision"]) == ("ready", revision)
+            assert report["attachments_mode"] == attachments
+            document = report["final_report"]
+            assert (document["task_id"], document["project"], document["revision"]) == (graph_id, proj_a.key, revision)
+
+            sections = {section["id"]: section for section in document["sections"]}
+            facts = db.get_final_report_record(t_graph.pk, db_file=db_file)["recorded_facts"]
+            changes = sections["changes"]
+            assert changes["phases"] == facts["phases"]
+            phases_by_id = {phase["id"]: phase for phase in changes["phases"]}
+            assert len(changes["phases"]) == len(phases_by_id)
+            assert {n: (phase["status"], phase["waits"]) for n, phase in phases_by_id.items()} == session_phases
+            assert (phases_by_id[1]["summary"], phases_by_id[1]["commits"]) == (phase_summary, [phase_commit])
+            assert [(commit["sha"], commit["phase_id"]) for commit in changes["commits"]] == [(phase_commit, 1)]
+            return session, sections
+
+        secrets_path.write_bytes(valid_secrets.replace(b"FORCE_COLOR = 1", b"FORCE_COLOR = 2"))
+        closed_session, inline_sections = capture_graph_pair(revision=2, attachments="inline")
+        assert closed_session["seq"] > graph_session["seq"]
+        assert closed_session["progress"] == graph_session["progress"]
+        assert inline_sections["integration"]["cleanup_status"] == "pending"
+        inline_shot = inline_sections["screenshots"]["items"][0]
+        assert (inline_shot["status"], inline_shot["data_base64"]) == ("available", PNG_B64)
+
+        with db.mutate_task_state(t_graph.pk, db_file=db_file) as state:
+            state["finish"]["cleanup_pending"] = ["ignored.tmp"]
+        refresh_final_report_cleanup(t_graph, state, db_file=db_file)
+        secrets_path.write_bytes(valid_secrets.replace(b"FORCE_COLOR = 1", b"FORCE_COLOR = 3"))
+        refreshed_session, refreshed_sections = capture_graph_pair(revision=3, attachments="inline")
+        assert refreshed_session["seq"] > closed_session["seq"]
+        assert refreshed_session["progress"] == graph_session["progress"]
+        assert refreshed_sections["changes"] == inline_sections["changes"]
+        assert refreshed_sections["screenshots"] == inline_sections["screenshots"]
+        assert refreshed_sections["integration"]["cleanup_status"] == "pending"
+        assert refreshed_sections["integration"]["cleanup_pending"] == ["ignored.tmp"]
+
+        cfg["inbox"].update(fields=selected_fields, attachments="none")
+        write_factory_config(fac, cfg)
+        assert db.enqueue_inbox_for_task(t_graph.pk, kind="session", db_file=db_file)
+        assert db.enqueue_inbox_for_task(t_graph.pk, kind="final_report", db_file=db_file)
+        hidden_session, hidden_sections = capture_graph_pair(revision=3, attachments="none")
+        assert hidden_session["seq"] > refreshed_session["seq"]
+        assert "progress" not in hidden_session
+        assert hidden_session["goal"] == "Deliver a branching plan"
+        assert hidden_sections["changes"] == refreshed_sections["changes"]
+        hidden_shot = hidden_sections["screenshots"]["items"][0]
+        assert (hidden_shot["status"], hidden_shot["data_base64"]) == ("unavailable", None)
+
+        graph_report_path = graph_dir / FINAL_REPORT_FILENAME
+        tampered_report = json.loads(graph_report_path.read_bytes())
+        tampered_report["sections"][2]["phases"][3]["waits"] = [2]
+        graph_report_path.write_text(json.dumps(tampered_report), encoding="utf-8")
+        with db.mutate_task_state(t_graph.pk, db_file=db_file) as state:
+            state["finish"]["cleanup_pending"] = []
+            state["plan"]["phases"][3]["waits"] = [2]
+        outbox_before = db.list_inbox_outbox(task_pk=t_graph.pk, db_file=db_file)
+        refresh_final_report_cleanup(t_graph, state, db_file=db_file)
+        assert db.list_inbox_outbox(task_pk=t_graph.pk, db_file=db_file) == outbox_before
+        assert db.get_final_report_meta(t_graph.pk, db_file=db_file)["revision"] == 3
+        assert json.loads(graph_report_path.read_bytes()) == tampered_report
+
+        assert db.enqueue_inbox_for_task(t_graph.pk, kind="final_report", db_file=db_file)
+        server.clear()
+        rejected = flush_inbox_outbox(task_pk=t_graph.pk, kind="final_report", db_file=db_file)
+        assert rejected["failed"] == 1 and server.requests == [], rejected
+        assert "sections[2].phases" in rejected["results"][0]["error"]
+
+        request_final_report_generation(t_graph, state, db_file=db_file)
+        pending_report = json.loads(graph_report_path.read_bytes())
+        facts = pending_report["recorded_facts"]
+        assert pending_report["status"] == "pending" and pending_report["revision"] == 4
+        assert facts["phases"][3]["waits"] == [2, 3]
+        assert facts["integration"]["cleanup_status"] == "completed"
+        assert facts["integration"]["cleanup_pending"] == []
     finally:
         stop_daemon()
         server.stop()
