@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 python3 -B - <<'PY'
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -35,7 +37,7 @@ assert "skip" not in parser.subcommand_map["plan"].subcommand_map
 assert "skip" not in parser.subcommand_map["clarify"].subcommand_map["bug"].subcommand_map
 assert "new" not in parser.subcommand_map["task"].subcommand_map["config"].subcommand_map
 
-# 2. 100% help parity across every single node in the tree
+# 2. Check both help routes on one parser and exercise the launcher once per form.
 paths = []
 def walk(node, prefix):
     for name, child in sorted(node.subcommand_map.items()):
@@ -49,9 +51,21 @@ with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
     sdir = init_state_env(tmp)
     for path in paths:
-        h1 = run_cli(["help", *path], cwd=tmp, state_dir=sdir, check=True)
-        h2 = run_cli([*path, "--help"], cwd=tmp, state_dir=sdir, check=True)
-        assert h1.stdout == h2.stdout, f"help mismatch for {path}"
+        with redirect_stdout(StringIO()) as command:
+            args = parser.parse_args(["help", *path])
+            assert args.handler(args) == 0, path
+        with redirect_stdout(StringIO()) as flag:
+            try:
+                parser.parse_args([*path, "--help"])
+            except SystemExit as exc:
+                assert exc.code == 0, path
+            else:
+                raise AssertionError(f"--help did not exit for {path}")
+        assert command.getvalue() and command.getvalue() == flag.getvalue(), path
+
+    h1 = run_cli(["help", "task", "start"], cwd=tmp, state_dir=sdir, check=True)
+    h2 = run_cli(["task", "start", "--help"], cwd=tmp, state_dir=sdir, check=True)
+    assert h1.stdout and h1.stdout == h2.stdout
     bad = run_cli(["help", "unknown-cmd"], cwd=tmp, state_dir=sdir)
     assert bad.returncode == 2 and "unknown-help" in bad.stderr
     removed_sess = run_cli(["session", "foo"], cwd=tmp, state_dir=sdir)
