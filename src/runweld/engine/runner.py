@@ -53,6 +53,7 @@ from runweld.errors import RunweldError
 from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
 from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
+from runweld.workflow.build import start_feedback_round
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
 from runweld.workflow.spec_plan import compute_live_plan_revision, plan_readiness
 
@@ -178,6 +179,8 @@ class TaskOrchestrator(
         *,
         cancel_event: asyncio.Event | None = None,
         grant_round: bool = False,
+        owner_comment: str | None = None,
+        round_decision: dict[str, Any] | None = None,
         clear_blocker: bool = False,
         prep: bool = False,
         message: str | None = None,
@@ -289,7 +292,8 @@ class TaskOrchestrator(
         outcome = "waiting_human"
         error = ""
         last_turn: dict[str, Any] | None = None
-        pending_grant = bool(grant_round)
+        commented_grant = owner_comment is not None or round_decision is not None
+        pending_grant = bool(grant_round) and not commented_grant
         stage = st0["stage"]
         step_name = stage
         step_state = st0
@@ -358,6 +362,13 @@ class TaskOrchestrator(
             self.recover(task_ref.pk)
             self._recover_planner_drafts(task_ref, st0, previous_attempts)
             async with self._task_sem:
+                if commented_grant and not cancel.is_set():
+                    if owner_comment is None or round_decision is None or not eff_request_id:
+                        raise RunweldError("invalid-request", "the owner comment has no authorized round decision")
+                    with self._dispatch_permit(task_ref):
+                        start_feedback_round(task_ref, decision=round_decision, owner_comment=owner_comment,
+                                             request_id=eff_request_id)
+                    pending_clear = False
                 while not cancel.is_set():
                     st = load_state(task_ref)
                     if st["status"] != "active":

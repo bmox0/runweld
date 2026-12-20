@@ -9,6 +9,8 @@
 
 {{items_block}}
 
+{{verbatim_block}}
+
 Keep each note's original author. A human grant for another judge round leaves the notes attributed to the judge. Supply `note_sources` only for the human note IDs required below.
 
 {{output_instructions}}

@@ -140,7 +140,7 @@ Always treat the installed CLI's built-in help as the exact authority for flags 
 | **Tasks & Early Closure** | `runweld task start <id> --goal "..." [--bug] [--profile NAME \| --primary MODEL --secondary MODEL] [--workspace worktree\|branch]`, `task list [--all] [--all-projects]`, `task status [ID] [--details] [--wait REQUEST_ID]`, `task setup [--preview]`, `task path [ID] [AREA]`, `task complete`, `task cancel` |
 | **Discovery & Handoffs** | `runweld clarify [bug] start\|save\|done\|skip\|guide`, `runweld prototype start\|save\|done\|skip\|guide`, `runweld approve`, `runweld skip`, `runweld handoff` |
 | **Autonomous Stages & Human Gate** | `runweld spec list\|show\|start\|check\|apply\|guide`, `runweld plan start\|import\|compile\|review\|approve\|base\|guide`, `runweld build decision\|round\|...`, `runweld review checks\|brief\|finding\|complete\|verify [browser]\|fix\|guide`, `runweld judge answer\|verdict\|land\|guide`, `runweld human-gate page show\|note add\|edit\|drop\|accept\|guide`, `runweld finish apply\|link\|confirm\|cleanup\|guide` |
-| **Execution, Daemon & Dashboard** | `runweld run [ID] [--prep] [--message TEXT] [--detach] [--grant-round] [--clear-blocker]`, `runweld stop [ID]`, `runweld daemon start\|stop\|status`, `runweld ui [start\|stop\|status\|serve\|open]`, `hc ls`, `hc attach --observe <terminal>` |
+| **Execution, Daemon & Dashboard** | `runweld run [ID] [--prep] [--message TEXT] [--detach] [--grant-round [--owner-comment TEXT]] [--clear-blocker]`, `runweld stop [ID]`, `runweld daemon start\|stop\|status`, `runweld ui [start\|stop\|status\|serve\|open]`, `hc ls`, `hc attach --observe <terminal>` |
 | **Runweld Inbox** | `runweld inbox connect --url URL --code CODE [--label LABEL]`, `inbox status\|test\|sync\|disconnect`, `inbox configure\|disable\|schema` (or `runweld ui` -> General Settings) |
 | **Knowledge & Specs** | `runweld project lesson add\|list [--shared]`, `runweld spec list\|show`, `<factory>/projects/<slug>/knowledge.md` |
 | **Maintenance & Upgrades** | `runweld prune [--days N] [--dry-run]`, `runweld update [--no-restart]`, `runweld skills status\|install\|uninstall` |
@@ -248,6 +248,12 @@ Execute from the target Git repository root (or anywhere when setting up factori
   ```
 - **Max Auto-Rounds:** explain why the automatic round cap stopped execution and wait for explicit human direction. Never bypass caps silently.
   - Grant one more judge round: `runweld run <id> --grant-round --detach`
+  - Include the owner's exact comment when they supply one with the grant.
+    ```sh
+    runweld run TASK_ID --grant-round --owner-comment 'Keep the public API.
+    Include the empty-input case.' --detach
+    ```
+    Read `owner_comment` on the numbered round in `runweld task status TASK_ID --json`. A later or superseding round-limit decision requires a fresh grant. The daemon recovers an accepted request for the same decision.
   - Proceed to manual review at the checked revision: `runweld judge verdict pass <id> --report "<human direction>"` then `runweld run <id> --detach` (deferred judge items travel to Human Gate; Human Gate acceptance is still required).
 - **Guided Landing (if paused in `judge` landing):** consult `runweld help guide judge`; record commits with `runweld judge land record <id> --head <sha> [--summary "..."]` and verify or explicitly accept a tree difference with a recorded reason before Human Gate.
 

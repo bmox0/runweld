@@ -91,6 +91,14 @@ def require_nonempty(value: str, field: str) -> str:
     return value.strip()
 
 
+def validate_owner_comment(value: str) -> None:
+    require_nonempty(value, "--owner-comment")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RunweldError("bad-value", "--owner-comment must contain valid UTF-8 text") from None
+
+
 def _is_valid_nonempty_str(val: Any) -> bool:
     return isinstance(val, str) and bool(val.strip()) and "\n" not in val and "\r" not in val and "\0" not in val
 

@@ -144,13 +144,21 @@ Final Report v1 freezes the same direct edges at closure as `waits` on each phas
 
 Autonomous execution requires local herdr-core (`hc`). Install it and verify availability with `runweld tools check` — clean autonomous runs start `hc` automatically when installed (or run `hc server start` manually). If a task already has an unresolved running worker reservation while `hc` is stopped, Runweld fails closed instead of starting a fresh server so a crashed host is never masked. Both foreground and detached requests use the same host. Native Herdr is optional for notifications. Autonomous execution has no fallback host. A missing or unreachable host blocks dispatch. [Official herdr-core installation](https://herdr.dev/core/)
 
-- `runweld run [TASK_ID] [--prep] [--message TEXT] [--detach] [--grant-round] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive preparation, drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task. JSON responses include `dashboard_url` (or `null` when `runweld ui` is stopped) and any already-confirmed `active_workers[]`.
+- `runweld run [TASK_ID] [--prep] [--message TEXT] [--detach] [--grant-round [--owner-comment TEXT]] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive preparation, drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task. JSON responses include `dashboard_url` (or `null` when `runweld ui` is stopped) and any already-confirmed `active_workers[]`.
   - `--prep` — during `clarify`, `prototype`, or `plan`, drive reactive Orchestrator preparation using a hot `planner` session that can spawn parallel `scout` workers, run a `prototyper`, persist structured `ask_human` questions, review/adapt a staged external plan, or draft `spec.md` + `plan.md` + `summary.md` for Iron Gate #1. Plain `runweld run` during `clarify` / `prototype` (without `--prep` or `--message`), or during `plan` while open Planner questions remain unanswered, returns `waiting_human` immediately without launching an LLM.
   - `--message TEXT` — durably record a verbatim human reply (archiving open discovery or plan questions when present) and feed it directly into the hot `planner` session during `clarify`, `prototype`, or `plan`.
   - `--detach` — return after a confirmed worker start (`started`) or an immediate outcome (`finished_immediately` on success). Without it, the client waits for the outcome. A client disconnect leaves the request with the daemon.
   - A confirmed detached start returns `request_id` and `delivery` in JSON. With `hc`, the daemon sends a completion summary to the originating agent once that same process is idle or done. It requires only herdr-core. With `wait`, run the wait command once in the calling session’s background tool to receive the result there.
   - `--grant-round` — with human consent, grant one additional judge round when paused at the round limit.
+  - `--owner-comment TEXT` — include the owner's verbatim feedback below the Judge notes in both implementer briefs. Requires `--grant-round` and a pending round-limit decision. Works in foreground and detached runs.
   - `--clear-blocker` — clear a resolved non-round build blocker or acknowledge an interrupted step after inspection. This can resume work immediately. Approval, live-worker and round-limit guards still apply.
+
+```sh
+runweld run TASK_ID --grant-round --owner-comment 'Keep the public API.
+Include the empty-input case.' --detach
+```
+
+Read the numbered round's `owner_comment` in `runweld task status TASK_ID --json`. The daemon recovers an accepted grant for the same decision. A later or superseding round-limit decision requires a fresh grant.
 
 #### Recover an interrupted run
 

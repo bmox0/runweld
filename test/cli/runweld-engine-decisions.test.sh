@@ -7,6 +7,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import unittest
@@ -17,13 +18,17 @@ sys.path.insert(0, str(Path("src").resolve()))
 
 from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
 from runweld.cli.main import main
+from runweld.core.structured import format_output_schema
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import read_run_status, write_run_status
+from runweld.engine import supervisor
 from runweld.engine.worker import worker_result_path
 from runweld.errors import RunweldError
+from runweld.guides.loader import load_role_guide
 from runweld.runners import RunResult
 from runweld.state import db
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
+from runweld.workflow.build import start_feedback_round
 
 
 class Decisions(unittest.TestCase):
@@ -80,6 +85,169 @@ class Decisions(unittest.TestCase):
         self.cli("build", "round", "report", "--became", "Addressed feedback")
         self.cli("build", "round", "done")
         self.review()
+
+    def capped_round(self):
+        self.request_round("--note", "Preserve the public behavior", "off-plan")
+        self.assertEqual(self.judge_step(), "waiting_human")
+        return load_state(self.ref)
+
+    def reach_round_cap(self):
+        self.review()
+        self.request_round("--predicted", "round", "--engine", "fixture")
+        self.assertEqual(self.judge_step(), "continue")
+        self.close_round()
+        return json.loads(self.cli(
+            "human-gate", "note", "add", "--text", "Separate human feedback", "--cause", "bug", "--json",
+        ).stdout)
+
+    def check_granted_round_briefs(self, state, owner_comment=None):
+        rnd = state["rounds"][-1]
+        first, second = rnd["notes"]
+        expected = (
+            f"## Items to address\n\n- Note #{first} [bug]: Fix the edge case\n"
+            f"- Note #{second} [off-plan]: Preserve the public behavior\n\n"
+        )
+        if owner_comment is not None:
+            expected += f"## Owner comment\n\n{owner_comment}\n\n"
+        expected += (
+            "Keep each note's original author. A human grant for another judge round leaves the notes "
+            "attributed to the judge. Supply `note_sources` only for the human note IDs required below.\n\n"
+        )
+        suffix = f"\n\n---\n\n{load_role_guide('implementer').strip()}\n"
+        guided = json.loads(self.cli("build", "round", "brief", "--json").stdout)
+        brief = Path(guided["brief"])
+        guided_expected = (
+            f'Report with: `runweld build round report {self.ref.task_id} --became "..." [--commit <sha>]`'
+        )
+        self.assertEqual(brief.read_bytes().split(b"## Items to address", 1)[1],
+                         (expected + guided_expected + suffix).removeprefix("## Items to address").encode())
+        seen = []
+
+        async def worker(_task, attempt, req, _event):
+            seen.append(req.prompt)
+            self.assertEqual(brief.read_bytes(), req.prompt.encode())
+            return self.worker_result(attempt, {"status": "done", "became": "Applied Judge notes", "commits": []})
+
+        with patch("runweld.engine.worker.run_worker", worker):
+            self.assertEqual(asyncio.run(self.engine._drive_build_step(self.ref, state, asyncio.Event())), "continue")
+        worker_expected = format_output_schema("implementer_round", human_note_ids=[]).rstrip("\n")
+        self.assertEqual([p.partition("## Items to address")[2] for p in seen], [
+            (expected + worker_expected + suffix).removeprefix("## Items to address"),
+        ])
+
+    def test_commented_grant_validates_before_submission(self):
+        comment = "  Owner guidance\n"
+        for args, error in (
+            (("--owner-comment", comment), "requires --grant-round"),
+            (("--grant-round", "--owner-comment", " \t\n"), "must be non-empty"),
+            (("--grant-round", "--owner-comment", comment, "--prep"), "--prep/--message"),
+            (("--grant-round", "--owner-comment", comment, "--message", "plan"), "--prep/--message"),
+            (("--grant-round", "--owner-comment", comment), "no pending Judge round limit"),
+        ):
+            with self.subTest(args=args):
+                result = self.cli("run", *args, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+        self.assertFalse(supervisor._intent_path(self.ref).exists())
+
+        self.reach_round_cap()
+        capped = self.capped_round()
+        self.addCleanup(self.cli, "daemon", "stop", check=False)
+        self.cli("daemon", "start")
+        record = supervisor._daemon_record()
+        meta = supervisor._read(record)
+        supervisor._write(record, {k: v for k, v in meta.items() if k != "owner_comment"})
+        try:
+            result = self.cli("run", "--grant-round", "--owner-comment", comment, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("daemon does not support --owner-comment", result.stderr)
+        finally:
+            supervisor._write(record, meta)
+        with self.assertRaisesRegex(RunweldError, "exceeds the daemon message limit"):
+            supervisor.run_supervised(self.ref, grant_round=True, owner_comment="🍀" * 90_000)
+        request = {"id": "a" * 32, "project": self.ref.project.key, "task_id": self.ref.task_id,
+                   "env": {}, "grant_round": True, "owner_comment": comment}
+        for options, error in (
+            ({"grant_round": False}, "requires --grant-round"),
+            ({"message": "plan"}, "--prep/--message"),
+            ({"owner_comment": None}, "must be non-empty"),
+            ({"owner_comment": " \n"}, "must be non-empty"),
+            ({"owner_comment": "left\0right"}, "must be non-empty"),
+            ({"owner_comment": "\ud800"}, "must contain valid UTF-8"),
+            ({}, "round-limit decision changed before submission"),
+        ):
+            with socket.create_connection(("127.0.0.1", meta["port"]), timeout=5) as client:
+                supervisor._send(client, {"token": meta["auth"], "request": {**request, **options}})
+                ack = supervisor._receive(client)
+            self.assertFalse(ack["ok"], ack)
+            self.assertIn(error, ack["error"])
+        self.assertFalse(supervisor._intent_path(self.ref).exists())
+        self.assertEqual(load_state(self.ref), capped)
+        with mutate_state(self.ref) as state:
+            state["judge"]["pending_question"] = {"text": "Proceed?", "answer": None}
+        result = self.cli("run", "--grant-round", "--owner-comment", comment, check=False)
+        self.assertIn("answer the pending judge question", result.stderr)
+        with mutate_state(self.ref) as state:
+            state["judge"]["pending_question"] = None
+            state["judge"]["verdicts"][-1]["stopped"] = True
+        result = self.cli("run", "--grant-round", "--owner-comment", comment, check=False)
+        self.assertIn("different judged revision", result.stderr)
+        self.assertFalse(supervisor._intent_path(self.ref).exists())
+
+    def test_bare_grant_preserves_round_briefs_and_separate_human_feedback(self):
+        """build#round-authorship, build#round-limit-decision"""
+        human_note = self.reach_round_cap()
+        capped = self.capped_round()
+        with patch.object(self.engine, "_drive_build_step", return_value="waiting_human"):
+            result = asyncio.run(self.engine.drive_task(self.ref, grant_round=True))
+        self.assertEqual(result["stage"], "build", result)
+        state = load_state(self.ref)
+        self.assertEqual(state["rounds"][-1]["notes"], capped["judge"]["verdicts"][-1]["notes"])
+        self.assertNotIn("owner_comment", state["rounds"][-1])
+        self.assertEqual(state["notes"][human_note["n"] - 1], human_note)
+        self.check_granted_round_briefs(state)
+
+    def test_owner_comment_stays_on_its_granted_judge_round(self):
+        """build#round-limit-decision"""
+        human_note = self.reach_round_cap()
+        capped = self.capped_round()
+        blocker = capped["build_blocker"]
+        comment = "  Review café and {{items_block}}.  \n\n\n\tKeep this indentation.  \n"
+
+        for options in ({}, {"grant": {**blocker, "verdict_index": -1}}, {"grant": blocker, "conflict": "merge"}):
+            with self.assertRaises(RunweldError):
+                start_feedback_round(self.ref, owner_comment=comment, **options)
+            self.assertEqual(load_state(self.ref), capped)
+        with self.assertRaises(RunweldError):
+            start_feedback_round(self.ref, grant=blocker, owner_comment=" \n\t")
+        self.assertEqual(load_state(self.ref), capped)
+
+        start_feedback_round(self.ref, grant=blocker, owner_comment=comment)
+        state = json.loads(self.cli("task", "status", "--json").stdout)
+        rnd = state["rounds"][-1]
+        self.assertEqual((rnd["n"], rnd["kind"], rnd["owner_comment"]), (2, "judge", comment))
+        self.assertEqual(rnd["notes"], capped["judge"]["verdicts"][-1]["notes"])
+        self.assertEqual(state["judge"]["auto_rounds_extra"], 1)
+        self.assertEqual(state["judge"]["judge_rounds_streak"], capped["judge"]["judge_rounds_streak"])
+        self.assertIsNone(state["build_blocker"])
+        expected_notes = [
+            dict(note, status="in-round", round=rnd["n"]) if note["n"] in rnd["notes"] else note
+            for note in capped["notes"]
+        ]
+        self.assertEqual(state["notes"], expected_notes)
+        self.check_granted_round_briefs(load_state(self.ref), comment)
+
+        (self.ref.task_dir / "briefs" / "round-2.md").unlink()
+        self.review()
+        later = self.capped_round()
+        start_feedback_round(self.ref, grant=later["build_blocker"])
+        state = load_state(self.ref)
+        self.assertNotIn("owner_comment", state["rounds"][-1])
+        self.assertEqual(state["notes"][human_note["n"] - 1], human_note)
+        self.check_granted_round_briefs(state)
+        history = json.loads(self.cli("task", "status", "--json").stdout)["rounds"]
+        self.assertEqual(history[1]["owner_comment"], comment)
+        self.assertEqual(history[1]["status"], "done")
 
     def test_restarted_review_keeps_unanswered_fix_waiting(self):
         """build#live-process-recovery"""

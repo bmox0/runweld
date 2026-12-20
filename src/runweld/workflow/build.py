@@ -7,7 +7,7 @@ from typing import Any
 
 from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
-from runweld.core.schema import require_nonempty, resolve_role_executor, utc_now
+from runweld.core.schema import require_nonempty, resolve_role_executor, utc_now, validate_owner_comment
 from runweld.errors import RunweldError
 from runweld.factory.config import factory_max_auto_rounds, load_project_knowledge
 from runweld.git_ops.verify import (
@@ -536,16 +536,55 @@ def require_round_limit_verdict(st: dict[str, Any], blocker: dict[str, Any], hea
     return last
 
 
+def _require_grant_verdict(st: dict[str, Any], blocker: dict[str, Any], head: str) -> dict[str, Any]:
+    verdict = require_round_limit_verdict(st, blocker, head)
+    pq = st["judge"].get("pending_question")
+    if pq and not pq.get("answer"):
+        raise RunweldError("question-unanswered", "answer the pending judge question before granting a round")
+    return verdict
+
+
+def _round_decision(st: dict[str, Any], blocker: dict[str, Any], head: str) -> dict[str, Any]:
+    return {"blocker": blocker, "verdict_index": len(st["judge"]["verdicts"]) - 1,
+            "cycle": _current_cycle(st)["id"], "head": head}
+
+
+def pending_round_decision(task_ref: TaskRef, st: dict[str, Any]) -> dict[str, Any]:
+    blocker = st.get("build_blocker") or {}
+    if blocker.get("reason") != "max_auto_rounds":
+        raise RunweldError("round-limit-missing", "there is no pending Judge round limit to grant")
+    require_stage(st, "judge")
+    if _open_round(st):
+        raise RunweldError("round-open", "a feedback round is already open")
+    tree = task_worktree_path(task_ref, st)
+    require_on_branch(tree, st["branch"])
+    head = head_sha(tree)
+    _require_grant_verdict(st, blocker, head)
+    return _round_decision(st, blocker, head)
+
+
 def start_feedback_round(
     task_ref: TaskRef, *, conflict: str | None = None, grant: dict[str, Any] | None = None,
+    owner_comment: str | None = None, decision: dict[str, Any] | None = None, request_id: str | None = None,
 ) -> dict[str, Any]:
     require_registered(task_ref)
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
+        if decision is not None:
+            if not request_id or owner_comment is None:
+                raise RunweldError("invalid-request", "a bound owner comment requires its authorized request ID")
+            for rnd in st["rounds"]:
+                if rnd.get("grant_request_id") == request_id:
+                    return rnd
+            grant = decision["blocker"]
         # Allowed from judge (verdict round), human-gate (human notes), or finish (--conflict)
         require_stage(st, "judge", "human-gate", "finish")
         if _open_round(st):
             raise RunweldError("round-open", "a feedback round is already open")
+        if owner_comment is not None:
+            if grant is None or conflict:
+                raise RunweldError("owner-comment-requires-grant", "an owner comment requires a grant for a Judge round")
+            validate_owner_comment(owner_comment)
         blocker = st.get("build_blocker") or {}
         if grant is None and blocker.get("reason") == "max_auto_rounds":
             raise RunweldError("round-limit", "the automatic round limit requires a decision", f"see `runweld next {tid}`")
@@ -559,10 +598,9 @@ def start_feedback_round(
         if grant is not None:
             if blocker != grant:
                 raise RunweldError("round-limit-stale", "the round-limit decision changed before the grant")
-            last_verdict = require_round_limit_verdict(st, blocker, before_head)
-            pq = judge.get("pending_question")
-            if pq and not pq.get("answer"):
-                raise RunweldError("question-unanswered", "answer the pending judge question before granting a round")
+            last_verdict = _require_grant_verdict(st, blocker, before_head)
+            if decision is not None and _round_decision(st, blocker, before_head) != decision:
+                raise RunweldError("round-limit-stale", "the round-limit decision changed before the grant")
         judge_wants_round = st["stage"] == "judge" and last_verdict is not None and last_verdict["kind"] == "round" and not last_verdict.get("stopped")
 
         if conflict:
@@ -605,6 +643,10 @@ def start_feedback_round(
             "report": None,
             "at": utc_now(),
         }
+        if owner_comment is not None:
+            rnd["owner_comment"] = owner_comment
+        if decision is not None:
+            rnd["grant_request_id"] = request_id
         st["rounds"].append(rnd)
         # Invalidate previous land/page/acceptance because branch will change
         st["judge"]["land"]["recorded"] = None
@@ -629,39 +671,50 @@ def build_round_start(args: Any) -> WorkflowResult:
     )
 
 
-def build_round_brief(args: Any) -> WorkflowResult:
-    task_ref = resolve_task(args)
-    require_registered(task_ref)
-    tid = task_ref.task_id
-    tdir = task_ref.task_dir
-    st = load_state(task_ref)
-    require_stage(st, "build")
-    rnd = _open_round(st)
-    if not rnd:
-        raise RunweldError("no-open-round", "no open round to brief", f"run `runweld build round start {tid}` first")
-    tree = task_worktree_path(task_ref, st)
-    ec = resolve_role_executor(st["run"], "implementer")
-    knowledge = load_project_knowledge(task_ref.project)
-    knowledge_lines = project_knowledge_lines(knowledge)
+def render_round_brief(
+    task_ref: TaskRef, st: dict[str, Any], rnd: dict[str, Any], *,
+    executor: str, knowledge_block: str, output_instructions: str,
+) -> str:
     note_lines = [
         f"- Note #{n['n']} [{n['cause']}]: {n['text']}"
         for n in st["notes"]
         if n["n"] in rnd["notes"]
     ]
-    brief_path = tdir / "briefs" / f"round-{rnd['n']}.md"
-    content = render_prompt(
+    owner_comment = rnd.get("owner_comment")
+    return render_prompt(
         "implementer-round",
-        task_id=tid,
+        task_id=task_ref.task_id,
         round_n=rnd["n"],
         round_kind=rnd["kind"],
-        executor=fmt_exec(ec),
-        worktree=str(tree),
+        executor=executor,
+        worktree=str(task_worktree_path(task_ref, st)),
         branch=st["branch"],
-        knowledge_block="\n".join(knowledge_lines),
+        knowledge_block=knowledge_block,
         conflict_block=f"- **Conflict:** {rnd['conflict']}" if rnd.get("conflict") else "",
         items_block="\n".join(note_lines or ["- Resolve the merge conflict and verify behavior."]),
-        output_instructions=f'Report with: `runweld build round report {tid} --became "..." [--commit <sha>]`',
+        verbatim_block=f"## Owner comment\n\n{owner_comment}" if owner_comment is not None else None,
+        output_instructions=output_instructions,
         role_guide=load_role_guide("implementer").strip(),
+    )
+
+
+def build_round_brief(args: Any) -> WorkflowResult:
+    task_ref = resolve_task(args)
+    require_registered(task_ref)
+    tid = task_ref.task_id
+    st = load_state(task_ref)
+    require_stage(st, "build")
+    rnd = _open_round(st)
+    if not rnd:
+        raise RunweldError("no-open-round", "no open round to brief", f"run `runweld build round start {tid}` first")
+    ec = resolve_role_executor(st["run"], "implementer")
+    knowledge = load_project_knowledge(task_ref.project)
+    brief_path = task_ref.task_dir / "briefs" / f"round-{rnd['n']}.md"
+    content = render_round_brief(
+        task_ref, st, rnd,
+        executor=fmt_exec(ec),
+        knowledge_block="\n".join(project_knowledge_lines(knowledge)),
+        output_instructions=f'Report with: `runweld build round report {tid} --became "..." [--commit <sha>]`',
     )
     atomic_write_text(brief_path, content)
     return WorkflowResult(

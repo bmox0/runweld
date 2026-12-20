@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from runweld.core.structured import (
     validate_planner_turn,
 )
 from runweld.errors import RunweldError
+from runweld.git_ops.verify import head_sha, tracked_dirty_paths
 from runweld.state import db
 from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS, notification_lock, notifications_dir
 from runweld.state.store import load_state, task_worktree_path
@@ -88,6 +90,13 @@ def _inspection_scope(st: dict[str, Any]) -> dict[str, Any]:
     return {"stage": stage, "stage_start": prior_stage}
 
 
+def _round_inputs_match(task_ref: TaskRef, st: dict[str, Any], rnd: dict[str, Any]) -> bool:
+    tree = task_worktree_path(task_ref, st)
+    with suppress(OSError, RunweldError):
+        return head_sha(tree) == rnd["before_head"] and not tracked_dirty_paths(tree)
+    return False
+
+
 def run_inspection(
     task_ref: TaskRef, st: dict[str, Any], record: dict[str, Any], *,
     attempts: list[dict[str, Any]] | None = None,
@@ -114,6 +123,14 @@ def run_inspection(
         or (not a.get("applied_at") and a["status"] in ("running", "done")
             and (a.get("assignment_json") or a["subkey"].startswith("check-v11-")))
     ) for a in attempts):
+        return {}
+    rounds = st.get("rounds") or []
+    rnd = rounds[-1] if rounds else {}
+    # With setup complete, the granted round has no worktree effects before its attempt is reserved.
+    if (record.get("step") == scope["stage"] == "build" and record.get("request_id")
+            and rnd.get("grant_request_id") == record["request_id"] and rnd["status"] == "open"
+            and not rnd.get("report") and st["alloc"].get("setup_done")
+            and _round_inputs_match(task_ref, st, rnd)):
         return {}
     return {
         **scope, "step": record.get("step"),
@@ -150,9 +167,20 @@ def pending_run_inspection(
     task_ref: TaskRef, st: dict[str, Any], record: dict[str, Any],
     attempts: list[dict[str, Any]], previous_lease: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    from runweld.engine.supervisor import is_unstarted_dispatch
+
     scope = _inspection_scope(st)
     inspection = run_inspection(task_ref, st, record, attempts=attempts)
     messages = [inspection["error"]] if inspection else []
+    rounds = st.get("rounds") or []
+    rnd = rounds[-1] if rounds else {}
+    # Dispatch discards paused reservations and starts fresh from the worktree.
+    if (not inspection and scope["stage"] == "build" and rnd.get("grant_request_id")
+            and rnd["status"] == "open" and not rnd.get("report")
+            and not any(a["stage"] == "build" and a["subkey"] == f"round-{rnd['n']}" and not is_unstarted_dispatch(a)
+                        for a in attempts)
+            and not _round_inputs_match(task_ref, st, rnd)):
+        messages.append("The granted round's HEAD or tracked worktree changed before its worker launched. Inspect the worktree.")
     attempt_ids = set(inspection.get("legacy_attempt_ids") or [])
     seen = attempt_ids | acknowledged_legacy_attempt_ids(record)
     stages = ("review", "judge") if scope["stage"] == "review" else (scope["stage"],)

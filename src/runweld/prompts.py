@@ -34,23 +34,31 @@ def read_prompt_template(name: str) -> str:
     return target.read_text(encoding="utf-8")
 
 
-def render_prompt(name: str, values: dict[str, Any] | None = None, **kwargs: Any) -> str:
-    """Render `prompts/<name>` replacing `{{var}}` placeholders with supplied values."""
+def render_prompt(
+    name: str, values: dict[str, Any] | None = None, *, verbatim_block: str | None = None, **kwargs: Any,
+) -> str:
+    """Render prompt variables and insert an optional standalone block verbatim."""
     merged: dict[str, Any] = {}
     if values:
         merged.update(values)
     merged.update(kwargs)
-    raw = read_prompt_template(name)
 
     def _replace(match: re.Match[str]) -> str:
         key = match.group(1)
         val = merged.get(key)
         return "" if val is None else str(val)
 
-    rendered = _VAR_RE.sub(_replace, raw)
-    # Collapse runs of 3+ blank lines produced by optional empty blocks while keeping trailing newline.
-    rendered = re.sub(r"\n{3,}", "\n\n", rendered).strip() + "\n"
-    return rendered
+    def _render(part: str) -> str:
+        return re.sub(r"\n{3,}", "\n\n", _VAR_RE.sub(_replace, part))
+
+    raw = read_prompt_template(name)
+    if verbatim_block is None:
+        return _render(raw).strip() + "\n"
+    # Normalize the template around the block so its contents retain their whitespace.
+    before, after = raw.split("{{verbatim_block}}")
+    before = _render(before).lstrip().rstrip("\n")
+    after = _render(after).lstrip("\n").rstrip()
+    return f"{before}\n\n{verbatim_block}\n\n{after}\n"
 
 
 def list_prompt_templates() -> list[str]:

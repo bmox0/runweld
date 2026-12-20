@@ -194,6 +194,7 @@ def cmd_run(args: Any) -> int:
     res = run_supervised(
         tref, **_run_options(args),
         grant_round=bool(getattr(args, "grant_round", False)),
+        owner_comment=getattr(args, "owner_comment", None),
         clear_blocker=bool(getattr(args, "clear_blocker", False)),
         prep=bool(getattr(args, "prep", False)),
         message=msg,

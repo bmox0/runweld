@@ -459,11 +459,17 @@ Examples:
     p_run = top.add_parser(
         "run",
         help="drive autonomous work to the next checkpoint or blocker",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Foreground and detached runs require local herdr-core (hc), auto-started on clean runs when installed. "
                     "The execution daemon starts automatically. Closing the client leaves work running.",
-        epilog="Inspect an interrupted step with `runweld task status [TASK_ID] --details` and "
-               "`runweld next [TASK_ID] --details`. Check the log and worktree before acknowledging "
-               "needs_inspection. Approvals, live workers and round limits still guard resumption.",
+        epilog="Inspect an interrupted step with `runweld task status [TASK_ID] --details` and\n"
+               "`runweld next [TASK_ID] --details`. Check the log and worktree before acknowledging\n"
+               "needs_inspection. Approvals, live workers and round limits still guard resumption.\n\n"
+               "Grant the pending round with a multiline comment:\n"
+               "  runweld run TASK_ID --grant-round --owner-comment 'Keep the public API.\n"
+               "  Include the empty-input case.'\n"
+               "See the numbered round in `runweld task status TASK_ID --json`.\n"
+               "A later or superseding round-limit decision requires a fresh grant.",
     )
     _add_opt_id(p_run)
     p_run.add_argument("--max-parallel", type=int, default=3, help="maximum concurrent phases in build (default: 3)")
@@ -472,6 +478,7 @@ Examples:
     p_run.add_argument("--prep", action="store_true", help="drive reactive preparation (hot Planner + parallel Scouts + Prototyper) in clarify/prototype/plan")
     p_run.add_argument("--message", default=None, help="send a verbatim human reply or direction to the reactive Planner in clarify/prototype/plan")
     p_run.add_argument("--grant-round", action="store_true", help="with human consent, grant one more judge round at max_auto_rounds")
+    p_run.add_argument("--owner-comment", metavar="TEXT", help="verbatim multiline owner feedback for the pending --grant-round decision")
     p_run.add_argument("--clear-blocker", action="store_true", help="acknowledge an inspected interruption or clear a resolved non-round build blocker and resume")
     _add_json(p_run)
     p_run.set_defaults(handler=runtime_ops.cmd_run)

@@ -205,7 +205,7 @@ async def main() -> None:
         rev_k = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev_k, "--by", "Oleg", "--words", "plan ok"], cwd=tree_k, state_dir=sdir, check=True)
 
-        # Fake codex handles: implementer (phase + round-1 + round-2), reviewer (clean), verifier (1 per cycle), judge (round on c1 & c2, pass on c3), lander
+        # The Judge requests three rounds, then passes after the second explicit grant.
         cap_codex = write_exec(
             bins / "cap-codex",
             r'''
@@ -247,10 +247,11 @@ elif "# Round " in prompt and "Brief" in prompt:
     assert sandbox == "danger-full-access", f"round implementer must run with danger-full-access, got {sandbox!r}"
     n_file = tdir / ".round-counter"
     n = int(n_file.read_text()) + 1 if n_file.is_file() else 1
-    assert resuming == (n == 2), args
+    assert resuming == (n > 1), args
     if resuming:
         assert args[args.index("--") + 1:] == ["t-cap", "-"], args
     n_file.write_text(str(n))
+    (tdir / f".round-{n}-prompt").write_text(prompt, encoding="utf-8")
     sha = commit_file("src/cap.py", f"V = {n + 1}\n", f"fix: round {n}")
     payload = {"status": "done", "became": f"Applied round {n}", "commits": [sha], "note_sources": {str(n): "P1"}}
 elif "Reviewer Brief" in prompt:
@@ -269,19 +270,20 @@ elif "Judge Brief" in prompt:
     j_file = tdir / ".judge-counter"
     j = int(j_file.read_text()) + 1 if j_file.is_file() else 1
     j_file.write_text(str(j))
-    if j <= 2:
+    if j <= 3:
         payload = {
             "verdict": "round",
             "report": f"Judge wants round #{j}",
             "predicted": "round",
             "decisions": [],
-            "notes": [{"text": f"Fix polish item {j}", "cause": "bug"}],
+            "notes": [{"text": f"Fix polish item {j}", "cause": "bug"}]
+                     + ([{"text": "Preserve the interface", "cause": "off-plan"}] if j == 2 else []),
             "question": None,
         }
     else:
         payload = {
             "verdict": "pass",
-            "report": "All clean after round 2.",
+            "report": "All clean after round 3.",
             "predicted": "pass",
             "decisions": [],
             "changes": [{"behavior": "Applied planned feature and polish fixes", "plan_ref": "Phase 1"}],
@@ -331,13 +333,35 @@ last_file.write_text(reply, encoding="utf-8")
             cwd=tree_k, state_dir=sdir, check=True,
         ).stdout)
 
-        # Explicit human grant (`grant_round=True`): grants +1 round -> executes round-2 -> cycle 3 -> judge passes -> lands at human-gate!
-        r2 = await orch_cap.drive_task(tref_k, grant_round=True)
-        assert r2["ok"] and r2["outcome"] == "waiting_human" and r2["stage"] == "human-gate", r2
+        comment = "  Owner review — détail  \n\n\n    Keep this indentation  \n"
+        try:
+            r2 = json.loads(run_cli(
+                ["run", "cap-demo", "--grant-round", "--owner-comment", comment,
+                 "--runner-bin", f"codex={cap_codex}", "--json"],
+                cwd=tree_k, state_dir=sdir, check=True,
+            ).stdout)
+            assert r2["ok"] and r2["outcome"] == "waiting_human" and r2["stage"] == "judge", r2
+            st_capped_again = load_state(tref_k)
+            assert st_capped_again["judge"]["auto_rounds_extra"] == 1 and len(st_capped_again["rounds"]) == 2
+            assert st_capped_again["build_blocker"]["reason"] == "max_auto_rounds"
+            r3 = json.loads(run_cli(
+                ["run", "cap-demo", "--grant-round", "--runner-bin", f"codex={cap_codex}", "--json"],
+                cwd=tree_k, state_dir=sdir, check=True,
+            ).stdout)
+        finally:
+            run_cli(["daemon", "stop"], cwd=tree_k, state_dir=sdir, check=True)
+        assert r3["ok"] and r3["outcome"] == "waiting_human" and r3["stage"] == "human-gate", r3
         st_hg = load_state(tref_k)
-        assert st_hg["judge"]["auto_rounds_extra"] == 1
-        assert len(st_hg["rounds"]) == 2
-        assert st_hg["rounds"][1]["kind"] == "judge" and st_hg["rounds"][1]["notes"] == [2]
+        assert st_hg["judge"]["auto_rounds_extra"] == 2
+        assert len(st_hg["rounds"]) == 3
+        assert st_hg["rounds"][1]["kind"] == "judge" and st_hg["rounds"][1]["notes"] == [2, 3]
+        assert st_hg["rounds"][1]["owner_comment"] == comment
+        worker_prompt = (tdir_k / ".round-2-prompt").read_bytes()
+        assert worker_prompt.count(b"## Owner comment") == 1
+        assert ("- Note #2 [bug]: Fix polish item 2\n- Note #3 [off-plan]: Preserve the interface\n\n"
+                f"## Owner comment\n\n{comment}\n\n").encode() in worker_prompt
+        assert "owner_comment" not in st_hg["rounds"][2]
+        assert b"## Owner comment" not in (tdir_k / ".round-3-prompt").read_bytes()
         assert next(n for n in st_hg["notes"] if n["n"] == human_note["n"]) == human_note
         land = st_hg["judge"]["land"]
         assert land["recorded"]["head"] == land["verified"]["head"] == land["backups"][-1]["head"]

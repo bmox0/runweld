@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 from runweld.core.inbox import redact_inbox_secret
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_text
 from runweld.core.models import TaskRef, state_dir
-from runweld.core.schema import utc_now
+from runweld.core.schema import utc_now, validate_owner_comment
 from runweld.engine.herdr import (
     coordinator_session, deliver_coordinator_receipt, ensure_hc_running, find_hc, find_herdr, hc_status, hc_stop_terminal,
     notify_herdr,
@@ -44,6 +44,7 @@ from runweld.state.notifications import (
     dismiss_task_notifications, notification_lock, notifications_dir, update_notification_if_pending,
 )
 from runweld.state.store import load_state, resolve_task_ref, task_worktree_path
+from runweld.workflow.build import pending_round_decision
 
 
 def has_unresolved_hc_worker(task_ref: TaskRef) -> bool:
@@ -172,6 +173,7 @@ def _daemon_record() -> Path:
 
 
 _DISPATCH_DRAIN_SECONDS = 10.0
+_MESSAGE_LIMIT = 1024 * 1024
 _UNSTARTED_DISPATCH = "daemon paused before launch"
 _DAEMON_BINARIES = {"RUNWELD_HC_BIN": find_hc, "RUNWELD_HERDR_BIN": find_herdr}
 
@@ -398,17 +400,29 @@ def stop_daemon() -> dict[str, Any]:
     return daemon_status()
 
 
+def _encode_message(data: dict[str, Any]) -> bytes:
+    return json.dumps(data).encode() + b"\n"
+
+
 def _send(sock: socket.socket, data: dict[str, Any]) -> None:
-    sock.sendall(json.dumps(data).encode() + b"\n")
+    sock.sendall(_encode_message(data))
 
 
 def _receive(sock: socket.socket) -> dict[str, Any]:
     with sock.makefile("rb") as handle:
-        raw = handle.readline(1024 * 1024)
+        raw = handle.readline(_MESSAGE_LIMIT)
     data = json.loads(raw)
     if not isinstance(data, dict) or not raw.endswith(b"\n"):
         raise ValueError("Invalid supervisor message")
     return data
+
+
+def _validate_commented_grant(comment: str, *, grant_round: bool, prep: bool, message: str | None) -> None:
+    if grant_round is not True:
+        raise RunweldError("owner-comment-requires-grant", "--owner-comment requires --grant-round")
+    if prep or message is not None:
+        raise RunweldError("invalid-owner-comment", "--owner-comment cannot be combined with --prep/--message")
+    validate_owner_comment(comment)
 
 
 def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[int, str], dict[str, str]]) -> dict[str, Any]:
@@ -428,6 +442,14 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
         env = request.pop("env")
         if not re.fullmatch(r"[0-9a-f]{32}", request["id"]):
             raise ValueError("Invalid supervisor request identity")
+        commented_grant = {}
+        if "owner_comment" in request:
+            _validate_commented_grant(request["owner_comment"], grant_round=request.get("grant_round"),
+                                      prep=request.get("prep"), message=request.get("message"))
+            decision = pending_round_decision(task_ref, load_state(task_ref))
+            if request.get("round_decision") != decision:
+                raise RunweldError("round-limit-stale", "the round-limit decision changed before submission")
+            commented_grant = {"owner_comment": request["owner_comment"], "round_decision": decision}
         binaries = {
             key: binary for key, field in (("RUNWELD_HC_BIN", "hc_bin"), ("RUNWELD_HERDR_BIN", "herdr_bin"))
             if (binary := request.get(field)) != os.environ.get(key) and _is_executable_path(binary)
@@ -439,10 +461,13 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
             k: request.get(k)
             for k in ("id", "runner_bins", "max_parallel", "hc_bin", "grant_round", "clear_blocker", "prep", "message")
         }
+        if commented_grant:
+            # Older daemons recover queued intents using only the bare-grant flag.
+            options["grant_round"] = False
         attempts = db.list_attempts(task_ref.pk)
         options["after_attempt"] = attempts[-1]["id"] if attempts else 0
         options["pending"] = [a["id"] for a in attempts if a["status"] in ("running", "done") and not a["applied_at"]]
-        _write(_intent_path(task_ref), {**options, "project": task_ref.project.key, "task_id": task_ref.task_id,
+        _write(_intent_path(task_ref), {**options, **commented_grant, "project": task_ref.project.key, "task_id": task_ref.task_id,
                                       "task_pk": task_ref.pk, "phase": "queued", "starts": 0})
         forwarded[task_ref.pk, request["id"]] = env
         with suppress(OSError):
@@ -469,6 +494,7 @@ def run_supervised(
     max_parallel: int = 3,
     runner_bins: dict[str, str] | None = None,
     grant_round: bool = False,
+    owner_comment: str | None = None,
     clear_blocker: bool = False,
     prep: bool = False,
     message: str | None = None,
@@ -478,6 +504,10 @@ def run_supervised(
     from runweld.engine.status import classify_task_status
 
     st = load_state(task_ref)
+    commented_grant = {}
+    if owner_comment is not None:
+        _validate_commented_grant(owner_comment, grant_round=grant_round, prep=prep, message=message)
+        commented_grant = {"owner_comment": owner_comment, "round_decision": pending_round_decision(task_ref, st)}
     if st["status"] != "active":
         return {
             **_base_result(task_ref, detach=False),
@@ -507,6 +537,9 @@ def run_supervised(
             binaries[name] = str(Path(binary).absolute())
     start_daemon()
     control = _read(_daemon_record())
+    if commented_grant and control.get("owner_comment") is not True:
+        raise RunweldError("daemon-owner-comment-unsupported", "the running daemon does not support --owner-comment",
+                           "restart the Runweld daemon with the current version")
     request_id = secrets.token_hex(16)
     request = {
         "id": request_id, "project": task_ref.project.key, "task_id": task_ref.task_id,
@@ -516,13 +549,17 @@ def run_supervised(
         "grant_round": grant_round, "clear_blocker": clear_blocker,
         "prep": bool(prep), "message": prep_message,
         "env": dict(os.environ),
+        **commented_grant,
     }
+    payload = _encode_message({"token": control.get("auth"), "request": request})
+    if commented_grant and len(payload) > _MESSAGE_LIMIT:
+        raise RunweldError("daemon-request-too-large", "the request with --owner-comment exceeds the daemon message limit")
     outcome = "start_unconfirmed"
     error = "Run acknowledgement timed out. Check task status before resubmitting."
     pid = None
     try:
         with socket.create_connection(("127.0.0.1", control["port"]), timeout=5) as sock:
-            _send(sock, {"token": control["auth"], "request": request})
+            sock.sendall(payload)
             ack = _receive(sock)
         if not ack["ok"]:
             return ack
@@ -1260,7 +1297,7 @@ def _serve_daemon() -> None:
         meta = _daemon_record()
         _save_daemon_binaries()
         _write(meta, {"pid": os.getpid(), "token": db.process_start_token(os.getpid()),
-                      "port": server.getsockname()[1], "auth": token})
+                      "port": server.getsockname()[1], "auth": token, "owner_comment": True})
         forwarded: dict[tuple[int, str], dict[str, str]] = {}
         forwarded_reports: dict[tuple[int, str], dict[str, Any]] = {}
         children: dict[int, subprocess.Popen[bytes]] = {}
@@ -1317,7 +1354,12 @@ def _serve_daemon() -> None:
                                 else:
                                     request = message["request"]
                                     tref = resolve_task_ref(project_slug=request["project"], task_id=request["task_id"])
-                                    _send(client, _submit(tref, request, forwarded))
+                                    try:
+                                        ack = _submit(tref, request, forwarded)
+                                    except RunweldError as exc:
+                                        ack = {**_base_result(tref, detach=False), "ok": False,
+                                               "outcome": "failed", "error": exc.message}
+                                    _send(client, ack)
                         except (OSError, ValueError, KeyError, TypeError, RecursionError, RunweldError):
                             pass
                 if stopping:
@@ -1671,6 +1713,8 @@ async def _drive(task_ref: TaskRef, request: dict[str, Any]) -> dict[str, Any]:
         task_ref,
         cancel_event=cancel,
         grant_round=bool(request.get("grant_round")),
+        owner_comment=request.get("owner_comment"),
+        round_decision=request.get("round_decision"),
         clear_blocker=bool(request.get("clear_blocker")),
         prep=bool(request.get("prep")),
         message=request.get("message"),

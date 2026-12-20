@@ -32,7 +32,7 @@ from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
 from runweld.runners import RunResult
 from runweld.state.store import load_state, mutate_state, task_worktree_path
-from runweld.workflow.build import _open_round, unreported_phase_changes
+from runweld.workflow.build import _open_round, render_round_brief, unreported_phase_changes
 from runweld.workflow.workspace import run_supervised_task_setup
 
 MAX_AUTO_GRANTS_PER_PHASE = 2
@@ -120,30 +120,17 @@ class BuildStageMixin:
         if rnd:
             if not rnd.get("report"):
                 ec = resolve_role_executor(st["run"], "implementer")
-                note_lines = [
-                    f"- Note #{n['n']} [{n['cause']}]: {n['text']}"
-                    for n in st["notes"]
-                    if n["n"] in rnd["notes"]
-                ]
                 human_note_ids = [
                     n["n"]
                     for n in st["notes"]
                     if n["n"] in rnd["notes"] and n["author"] == "human" and not n.get("source")
                 ]
                 brief_path = tdir / "briefs" / f"round-{rnd['n']}.md"
-                prompt = render_prompt(
-                    "implementer-round",
-                    task_id=tid,
-                    round_n=rnd["n"],
-                    round_kind=rnd["kind"],
+                prompt = render_round_brief(
+                    task_ref, st, rnd,
                     executor=_fmt_exec(ec),
-                    worktree=str(tree),
-                    branch=st["branch"],
                     knowledge_block=kn_block,
-                    conflict_block=f"- **Conflict:** {rnd['conflict']}" if rnd.get("conflict") else "",
-                    items_block="\n".join(note_lines or ["- Resolve the merge conflict and verify behavior."]),
                     output_instructions=format_output_schema("implementer_round", human_note_ids=human_note_ids),
-                    role_guide=load_role_guide("implementer").strip(),
                 )
                 atomic_write_text(brief_path, prompt)
 

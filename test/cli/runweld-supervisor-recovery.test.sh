@@ -21,11 +21,12 @@ from unittest.mock import patch
 from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
 from runweld.engine import supervisor
 from runweld.engine.runner import TaskOrchestrator
-from runweld.engine.status import queue_run_notice, record_run_waiting, write_run_status
+from runweld.engine.status import queue_run_notice, read_run_status_record, record_run_waiting, write_run_status
 from runweld.engine.worker import worker_result_path
 from runweld.errors import RunweldError
 from runweld.factory.config import write_local_secrets
 from runweld.state import db
+from runweld.state.store import load_state, mutate_state
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
@@ -477,6 +478,269 @@ supervisor._main()
         self.release(2)
         self.waits_for(lambda: self.calls(3), "recovery stopped after the second loss despite phase progress")
         self.assertEqual([len(self.calls(n)) for n in (1, 2, 3)], [1, 1, 1])
+
+    def prepare_commented_grant(self, cut):
+        self.prepare_build()
+        tree = self.task.worktree
+        head = git_run(["rev-parse", "HEAD"], cwd=tree)
+        with mutate_state(self.task) as st:
+            st["stage"] = "review"
+            st["alloc"]["setup_done"] = True
+            st["run"]["checks"] = {"phase": [], "full": [], "required": []}
+            st["rounds"] = [{"n": 1, "kind": "judge", "status": "done", "notes": [], "before_head": head}]
+            st["review"]["cycles"] = [{"id": 1, "round": 1, "head": head, "checks": [],
+                                       "reviews": [], "findings": [], "fixes": [], "results": []}]
+        brief = json.loads(self.cli("review", "brief", "recover", "--json").stdout)
+        self.cli("review", "complete", "recover", "--assignment", brief["assignment"], "--range", brief["range"])
+        self.cli("judge", "verdict", "round", "recover", "--engine", "fixture", "--predicted", "round",
+                 "--report", "Need fixes", "--note", "Fix empty input", "bug", "--note", "Keep the API", "off-plan")
+        engine = TaskOrchestrator()
+        self.assertEqual(asyncio.run(engine._drive_judge_step(self.task, load_state(self.task), asyncio.Event())),
+                         "waiting_human")
+        record_run_waiting(self.task, "judge")
+
+        self.runner.write_text(f"#!{sys.executable}\n" + r'''import json, os, pathlib, sys, time
+prompt = sys.stdin.buffer.read()
+task = pathlib.Path(os.environ["RUNWELD_TASK_PATH"])
+if prompt.startswith(b"# Round 2"):
+    with (task / "round-calls").open("ab") as calls:
+        calls.write(prompt)
+    while not (task / "release-round").exists():
+        time.sleep(0.025)
+    result = {"status": "done", "became": "Round applied", "commits": []}
+elif prompt.startswith(b"# Reviewer Brief"):
+    result = {"summary": "Clean", "findings": []}
+elif prompt.startswith(b"# Judge Brief"):
+    result = {"verdict": "question", "report": "Owner decision", "question": "Continue?"}
+else:
+    raise RuntimeError(prompt[:120])
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(result)}}))
+''')
+
+        # The daemon and its real child processes use a one-shot fault at the named boundary.
+        wrapper = self.root / "daemon-fixture.py"
+        wrapper.write_text(r'''import os, signal, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv.pop(1))
+from runweld.engine import supervisor, worker
+from runweld.engine.runner import TaskOrchestrator
+from runweld.engine.stages import build
+from runweld import engine
+supervisor._PYTHON_ENTRY = [sys.executable, "-B", __file__, sys.path[0]]
+
+def interrupt(task, point):
+    path = task.task_dir / point
+    if path.exists():
+        path.unlink()
+        if point in ("queued", "after-reservation"):
+            (task.task_dir / f"{point}-paused").touch()
+            while not (task.task_dir / f"release-{point}").exists():
+                time.sleep(0.025)
+        elif point == "hold-after-grant":
+            (task.task_dir / "grant-committed").touch()
+            signal.pause()
+        else:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+start = engine.runner.start_feedback_round
+def grant(task, *args, **kwargs):
+    interrupt(task, "before-grant")
+    rnd = start(task, *args, **kwargs)
+    interrupt(task, "hold-after-grant")
+    interrupt(task, "after-grant")
+    return rnd
+engine.runner.start_feedback_round = grant
+
+drive = TaskOrchestrator._drive_build_step
+async def before_dispatch(self, task, *args):
+    interrupt(task, "before-dispatch")
+    return await drive(self, task, *args)
+TaskOrchestrator._drive_build_step = before_dispatch
+
+run_worker = worker.run_worker
+async def after_reservation(task, *args):
+    interrupt(task, "after-reservation")
+    return await run_worker(task, *args)
+worker.run_worker = after_reservation
+
+apply = build.apply_result
+def after_save(task, attempt, commands, **kwargs):
+    if attempt["subkey"] == "round-2":
+        interrupt(task, "after-save")
+    return apply(task, attempt, commands, **kwargs)
+build.apply_result = after_save
+
+drive_request = supervisor._drive
+async def queued(task, request):
+    interrupt(task, "queued")
+    return await drive_request(task, request)
+supervisor._drive = queued
+supervisor._main()
+''')
+        (self.task.task_dir / cut).touch()
+        with (self.state / "run-daemon.log").open("ab") as log:
+            daemon = subprocess.Popen([sys.executable, "-B", str(wrapper), str(BIN_RUNWELD.parent.parent / "src"), "daemon"],
+                                      env=clean_env(state_dir=self.state), stdout=log, stderr=log, start_new_session=True)
+        self.addCleanup(daemon.wait, timeout=10)
+        self.addCleanup(self.cli, "daemon", "stop", check=False)
+        self.waits_for(lambda: supervisor.daemon_status()["running"], "fixture daemon did not start")
+
+    def check_commented_grant_recovery(self, cut):
+        self.prepare_commented_grant(cut)
+        comment = "  Reply — café  \n\n\n    Preserve alignment\n"
+        result = json.loads(self.cli("run", "recover", "--detach", "--grant-round", "--owner-comment", comment,
+                                     "--runner-bin", f"codex={self.runner}", "--json", check=False).stdout)
+        self.assertIn(result["outcome"], ("started", "start_unconfirmed"), result)
+        intent = supervisor._read(supervisor._intent_path(self.task))
+        self.assertIs(intent["grant_round"], False)
+        self.assertEqual(intent["owner_comment"], comment)
+        request = intent["id"]
+        if result["outcome"] == "started":
+            self.assertEqual(result["request_id"], request)
+        task_dir = self.task.task_dir
+        self.waits_for((task_dir / "round-calls").exists, "the round worker did not start")
+        guided = json.loads(self.cli("build", "round", "brief", "recover", "--json").stdout)
+        expected = ("- Note #1 [bug]: Fix empty input\n- Note #2 [off-plan]: Keep the API\n\n"
+                    f"## Owner comment\n\n{comment}\n\n").encode()
+        self.assertIn(expected, Path(guided["brief"]).read_bytes())
+        self.interrupt()
+        (task_dir / "release-round").touch()
+        self.waits_for(lambda: supervisor._result_path(self.task, request).is_file(), "missing final receipt")
+        self.cli("daemon", "stop")
+        self.cli("daemon", "start")
+        receipt = json.loads(self.cli("task", "status", "recover", "--wait", request, "--json").stdout)
+        self.assertTrue(receipt["ok"], receipt)
+        intent = supervisor._read(supervisor._intent_path(self.task))
+        self.assertEqual(intent["starts"], 3)
+        prompt = (task_dir / "round-calls").read_bytes()
+        self.assertEqual(prompt.count(expected), 1)
+        self.assertEqual(prompt.count(b"## Owner comment"), 1)
+        st = json.loads(self.cli("task", "status", "recover", "--json").stdout)
+        self.assertEqual(st["judge"]["auto_rounds_extra"], 1)
+        self.assertEqual([rnd["n"] for rnd in st["rounds"]], [1, 2])
+        self.assertEqual(st["rounds"][1]["owner_comment"], comment)
+        self.assertEqual(st["rounds"][1]["report"]["became"], "Round applied")
+        self.assertEqual([cycle["id"] for cycle in st["review"]["cycles"]], [1, 2])
+        self.assertEqual(sum(ev["action"] == "build.round.start" for ev in st["history"]), 1)
+        self.assertEqual(sum(ev["action"] == "build.round.report" for ev in st["history"]), 1)
+        attempt, = [item for item in db.list_attempts(self.task.pk) if item["subkey"] == "round-2"]
+        self.assertTrue(attempt["applied_at"])
+
+    def test_commented_grant_recovers_before_round_transaction(self):
+        self.check_commented_grant_recovery("before-grant")
+
+    def test_commented_grant_recovers_before_build_status(self):
+        self.check_commented_grant_recovery("after-grant")
+
+    def test_commented_grant_recovers_after_transaction_before_dispatch(self):
+        self.check_commented_grant_recovery("before-dispatch")
+
+    def test_commented_grant_recovers_with_saved_worker_result(self):
+        self.check_commented_grant_recovery("after-save")
+
+    def check_commented_grant_blocks_changed_inputs(self, change, *, after_reservation=False):
+        self.prepare_commented_grant("after-reservation" if after_reservation else "hold-after-grant")
+        comment = "Owner guidance"
+        supervisor.run_supervised(self.task, detach=True, grant_round=True, owner_comment=comment,
+                                  runner_bins={"codex": str(self.runner)}, wait_seconds=0)
+        task_dir = self.task.task_dir
+        if after_reservation:
+            release = task_dir / "release-after-reservation"
+            self.addCleanup(release.touch)
+            self.waits_for((task_dir / "after-reservation-paused").exists, "the driver did not reserve the worker")
+            self.cli("daemon", "stop")
+            release.touch()
+            self.waits_for(lambda: db.get_task_lease(self.task.pk) is None, "the driver did not pause")
+            attempts = db.list_attempts(self.task.pk)
+            attempt, = attempts
+            self.assertTrue(supervisor.is_unstarted_dispatch(attempt), attempt)
+            self.assertEqual(read_run_status_record(self.task)["outcome"], "paused")
+        else:
+            self.waits_for((task_dir / "grant-committed").exists, "the round transaction did not commit")
+            self.assertEqual(read_run_status_record(self.task)["stage"], "judge")
+            attempts = []
+        st = load_state(self.task)
+        self.assertEqual(st["stage"], "build")
+        rnd = st["rounds"][-1]
+        tree = self.task.worktree
+        if change == "head":
+            git_run(["commit", "--allow-empty", "-m", "Advance HEAD"], cwd=tree)
+        else:
+            (tree / "src" / "app.py").write_text("# External edit\n")
+        if after_reservation:
+            self.cli("daemon", "start")
+        else:
+            self.interrupt()
+
+        receipt = supervisor._result_path(self.task, rnd["grant_request_id"])
+        calls = task_dir / "round-calls"
+        self.waits_for(lambda: calls.is_file() or
+                       supervisor._read(receipt).get("response", {}).get("outcome") not in (None, "paused"),
+                       "the daemon did not recover the run")
+        self.assertFalse(calls.exists(), "the implementer ran with changed inputs")
+        response = supervisor._read(receipt)["response"]
+        self.assertEqual((response["outcome"], response["state"]), ("failed", "blocked"), response)
+        self.assertIn("--clear-blocker", response["next_action"])
+        self.assertEqual(db.list_attempts(self.task.pk), attempts)
+        self.assertEqual(load_state(self.task), st)
+
+    def test_commented_grant_blocks_changed_head_before_build_status(self):
+        self.check_commented_grant_blocks_changed_inputs("head")
+
+    def test_commented_grant_blocks_tracked_edits_before_build_status(self):
+        self.check_commented_grant_blocks_changed_inputs("tracked")
+
+    def test_commented_grant_blocks_changed_head_after_paused_dispatch(self):
+        self.check_commented_grant_blocks_changed_inputs("head", after_reservation=True)
+
+    def test_commented_grant_blocks_tracked_edits_after_paused_dispatch(self):
+        self.check_commented_grant_blocks_changed_inputs("tracked", after_reservation=True)
+
+    def test_queued_comment_rejects_a_replacement_decision(self):
+        self.prepare_commented_grant("queued")
+        initial = load_state(self.task)
+        tree = self.task.worktree
+        task_dir = self.task.task_dir
+        ready, release = (task_dir / name for name in ("queued-paused", "release-queued"))
+        self.addCleanup(release.touch)
+        for change in ("head", "cycle", "verdict"):
+            with self.subTest(change=change):
+                (task_dir / "queued").touch()
+                proc = subprocess.Popen([str(BIN_RUNWELD), "run", "recover", "--grant-round", "--owner-comment",
+                                         "Owner guidance", "--json"], cwd=self.repo, text=True,
+                                        env=clean_env(state_dir=self.state), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    self.waits_for(ready.exists, "the daemon did not accept the grant")
+                    if change == "head":
+                        git_run(["commit", "--allow-empty", "-m", "Advance HEAD"], cwd=tree)
+                    else:
+                        with mutate_state(self.task) as st:
+                            verdicts = st["judge"]["verdicts"]
+                            if change == "cycle":
+                                st["review"]["cycles"].append({**st["review"]["cycles"][-1], "id": 2})
+                                verdicts[-1]["cycle"] = 2
+                                st["build_blocker"]["subkey"] = "judge-c2"
+                            else:
+                                verdicts.append({**verdicts[-1], "report": "Replacement verdict"})
+                                st["build_blocker"]["verdict_index"] = len(verdicts) - 1
+                    changed = load_state(self.task)
+                    release.touch()
+                    stdout, stderr = proc.communicate(timeout=30)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("round-limit" if change != "head" else "different judged revision",
+                                  json.loads(stdout)["error"], stderr)
+                    self.assertEqual(load_state(self.task), changed)
+                    self.assertEqual(db.list_attempts(self.task.pk), [])
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+                    if change == "head":
+                        git_run(["reset", "--hard", initial["judge"]["verdicts"][-1]["head"]], cwd=tree)
+                    with mutate_state(self.task) as st:
+                        st.update(initial)
+                    ready.unlink(missing_ok=True)
+                    release.unlink(missing_ok=True)
 
     def test_repeated_driver_faults_without_progress_block_build_live_process_recovery(self):
         self.prepare_build()
