@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import BIN_RUNWELD, clean_env, complete_clarify, git_run, init_state_env, make_repo, onboard_repo, run_cli
 sys.path.insert(0, str(Path("src").resolve()))
 from runweld.state.store import mutate_state, read_task_run_toml, resolve_task_ref
 from runweld.ui.evidence import Evidence
@@ -24,7 +24,7 @@ from runweld.ui.snapshot import _read_optional_text
 def start_task(repo, task_id, sdir):
     args = ["task", "start", task_id, "--goal", "Read recorded evidence", "--json"]
     started = json.loads(run_cli(args, cwd=repo, state_dir=sdir, check=True).stdout)
-    run_cli(["clarify", "skip", task_id, "--by", "Oleg", "--words", "skip clarify"], cwd=repo, state_dir=sdir, check=True)
+    complete_clarify(task_id, result="Inspect the evidence and its recorded revision.", cwd=repo, state_dir=sdir)
     return Path(started["task_dir"])
 
 
@@ -71,6 +71,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (task / "artifacts" / "escape-dir").symlink_to(private, target_is_directory=True)
     (task / "artifacts" / "cross-task.txt").symlink_to(legacy / "run.toml")
     (task / "artifacts" / "capture.txt").write_text("Captured output\n", encoding="utf-8")
+    step_path = task / "artifacts" / "review" / "interaction.txt"
+    step_path.parent.mkdir()
+    step_path.write_text("Interaction evidence\n", encoding="utf-8")
     image = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2NgYGD4DwABBAEAK5NUdwAAAABJRU5ErkJggg==")
     (task / "artifacts" / "capture.png").write_bytes(image)
     (task / "spec.md").write_bytes("# 原文\r\n\r\nTexte inchangé.\r\n".encode())
@@ -90,7 +93,11 @@ with tempfile.TemporaryDirectory() as tmp:
         state["review"]["cycles"] = [
             {"id": 1, "head": current, "checks": [], "fixes": [],
              "results": [
-                 {"case": 1, "outcome": "passed", "capture": str(task / "artifacts" / "capture.txt")},
+                 {"id": "cycle-1-case-1-attempt-1", "case": 1, "head": current, "outcome": "failed",
+                  "capture": str(task / "artifacts" / "capture.txt"), "steps": [
+                      {"step": "interaction-1", "outcome": "failed", "detail": "The response did not arrive.",
+                       "capture": str(step_path)},
+                  ]},
                  {"case": 2, "outcome": "passed", "capture": str(task / "artifacts" / "capture.png")},
                  {"case": 3, "outcome": "passed", "capture": str(legacy / "artifacts" / "capture.png")},
                  {"case": 4, "outcome": "passed", "capture": "capture.png"},
@@ -102,7 +109,12 @@ with tempfile.TemporaryDirectory() as tmp:
                  {"id": "D3", "kind": "defect", "where": "src/app.py:2", "range": f"{state['base']}..{'0' * 40}"},
                  {"id": "D4", "kind": "defect", "where": "src/app.py:20", "range": f"{state['base']}..{reviewed}"},
              ]},
-            {"id": 2, "head": current, "checks": [], "fixes": [], "results": [],
+            {"id": 2, "head": current, "checks": [], "fixes": [], "results": [
+                 {"id": "cycle-2-case-1-attempt-2", "retry_of": "cycle-1-case-1-attempt-1",
+                  "case": 1, "head": current, "outcome": "passed", "steps": [
+                      {"step": "interaction-1", "outcome": "passed", "capture": str(task / "artifacts" / "capture.png")},
+                  ]},
+             ],
              "findings": [{"id": "D1", "kind": "defect", "where": "src/app.py:1"}]},
         ]
         state["judge"]["verdicts"] = [{"cycle": 1, "kind": "round"}, {"cycle": 2, "kind": "pass"}]
@@ -232,6 +244,15 @@ with tempfile.TemporaryDirectory() as tmp:
         text_capture = "review:artifacts/capture.txt"
         missing_capture = "review:artifacts/missing.png"
         assert capture_ids == [text_capture, capture["id"], None, capture["id"], missing_capture]
+        print("[build#step-evidence] review exposes per-step captures and retry identities")
+        failed = captures[0]
+        step, = failed["steps"]
+        assert step.get("capture_id") == "review:artifacts/review/interaction.txt", step
+        assert step["outcome"] == "failed" and step["detail"] == "The response did not arrive."
+        assert json.loads(fetch(step["capture_id"])[2])["text"] == "Interaction evidence\n"
+        retry = selected["review"]["cycles"][1]["results"][0]
+        assert retry["retry_of"] == failed["id"] and retry["head"] == failed["head"] == current
+        assert retry["steps"][0]["capture_id"] == capture["id"]
         assert fetch(text_capture)[0] == 200
         assert fetch(missing_capture, view="image")[0] == 404
         code, headers, body = fetch(capture["id"], view="image")

@@ -434,14 +434,16 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
     prototype = _recorded_file(task_dir, (discovery.get("prototype") or {}).get("artifact"), external=True)
     bug = _recorded_file(task_dir, (discovery.get("bug") or {}).get("artifact"))
     cycles = (state.get("review") or {}).get("cycles") or []
+    artifacts = task_dir / "artifacts"
     captures = {
         raw: path
         for cycle in cycles
         for result in (cycle.get("results") or [])
-        if (path := _recorded_file(task_dir, raw := result.get("capture"), task_root_fallback=False)) is not None
+        for record in (result, *(result.get("steps") or []))
+        if (path := _recorded_file(task_dir, raw := record.get("capture"), task_root_fallback=False)) is not None
+        and path.is_relative_to(artifacts)
     }
     capture_paths = set(captures.values())
-    artifacts = task_dir / "artifacts"
     briefs = task_dir / "briefs"
     for directory in (artifacts, briefs):
         if not is_direct_path(directory):

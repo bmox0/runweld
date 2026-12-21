@@ -13,7 +13,10 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
+from v9_helpers import (
+    BIN_RUNWELD, clean_env, complete_clarify, git_run, init_factory, init_state_env, make_repo,
+    onboard_repo, run_cli, stop_test_runtime, write_run_contract,
+)
 
 
 def http_get(url: str, headers: dict[str, str] | None = None):
@@ -179,13 +182,15 @@ with tempfile.TemporaryDirectory() as td:
             ).stdout
         )
         tdir_a = Path(a["task_dir"])
-        run_cli(["clarify", "skip", "feat-spec", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
+        complete_clarify("feat-spec", result="Inspect the plan approval in the dashboard.", cwd=repo, state_dir=sdir)
         run_cli(["prototype", "skip", "feat-spec", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["spec", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "spec.md").write_text("# Spec\n\n## Why\nИсходный текст.\n\n## Spec\nnone\n", encoding="utf-8")
         run_cli(["spec", "check", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["plan", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "plan.md").write_text("# Spec Plan\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
+        local_check = "ruff check src/app.py"
+        write_run_contract(tdir_a, phase_checks={"1": [local_check]})
         run_cli(["plan", "compile", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "summary.md").write_text("Plan awaiting approval.\n", encoding="utf-8")
 
@@ -198,13 +203,14 @@ with tempfile.TemporaryDirectory() as td:
             ).stdout
         )
         tdir_b = Path(b["task_dir"])
-        run_cli(["clarify", "skip", "feat-build", "--by", "Oleg", "--words", "clear"], cwd=repo, state_dir=sdir, check=True)
+        complete_clarify("feat-build", result="Record a greeting change and inspect its phase.", cwd=repo, state_dir=sdir)
         run_cli(["prototype", "skip", "feat-build", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["spec", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "spec.md").write_bytes((tdir_a / "spec.md").read_bytes())
         run_cli(["spec", "check", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["plan", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "plan.md").write_text("# Build\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
+        write_run_contract(tdir_b, phase_checks={"1": [local_check]})
         run_cli(["plan", "compile", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "summary.md").write_text("One phase.\n", encoding="utf-8")
         rev = json.loads(run_cli(["plan", "review", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
@@ -216,16 +222,16 @@ with tempfile.TemporaryDirectory() as td:
         sha = git_run(["rev-parse", "HEAD"], cwd=tree)
         patch = subprocess.check_output(["git", "show", "--no-color", sha], cwd=tree, env=clean_env()).decode()
         run_cli(["build", "phase", "report", "1", "feat-build", "--became", "Recorded greeting.",
-                 "--commit", sha, "--check", "scripts/check", "passed"], cwd=repo, state_dir=sdir, check=True)
+                 "--commit", sha, "--check", local_check, "passed"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["human-gate", "note", "add", "feat-build", "--text", "Keep this note — 原文",
                  "--cause", "feel-ui"], cwd=repo, state_dir=sdir, check=True)
 
         run_cli(
-            ["task", "start", "feat-closed", "--goal", "Completed early", "--json"],
+            ["task", "start", "feat-closed", "--goal", "Cancelled during discovery", "--json"],
             cwd=repo, state_dir=sdir, check=True,
         )
         run_cli(
-            ["task", "complete", "feat-closed", "--by", "Oleg", "--reason", "Done"],
+            ["task", "cancel", "feat-closed", "--by", "Oleg", "--reason", "Scope changed"],
             cwd=repo, state_dir=sdir, env={"RUNWELD_HC_BIN": "/nonexistent-hc"}, check=True,
         )
         run_cli(["daemon", "stop"], cwd=repo, state_dir=sdir, check=False)
@@ -251,8 +257,10 @@ with tempfile.TemporaryDirectory() as td:
         assert by_id["feat-build"]["state"] == "idle"
         assert by_id["feat-build"]["stage"] == "build"
         assert [phase["status"] for phase in by_id["feat-build"]["plan"]["phases"]] == ["in progress"]
-        assert by_id["feat-closed"]["status"] == "completed"
-        assert by_id["feat-closed"]["state"] == "completed"
+        assert by_id["feat-closed"]["status"] == "cancelled"
+        assert by_id["feat-closed"]["state"] == "cancelled"
+        assert by_id["feat-closed"]["stage"] == "clarify"
+        assert by_id["feat-closed"]["attempts"] == []
         assert any(item["project_key"] == "work/project" and item["task_id"] == "feat-spec" for item in data2["needs_human"])
         other_proj = next(p for p in data2["projects"] if p["key"] == "personal/other-app")
         assert [t["id"] for t in other_proj["tasks"]] == ["other-task"]
@@ -402,8 +410,8 @@ assert.deepEqual(ids(ui.waitingTasks), ['feat-spec']);
 assert.deepEqual(ids(ui.runningTasks), [], 'no live process means runningTasks is empty');
 assert.deepEqual(ids(ui.blockedTasks), []);
 assert.deepEqual(ids(ui.idleTasks), ['feat-build']);
-assert.deepEqual(ids(ui.completedTasks), ['feat-closed']);
-assert.deepEqual(ids(ui.cancelledTasks), []);
+assert.deepEqual(ids(ui.completedTasks), []);
+assert.deepEqual(ids(ui.cancelledTasks), ['feat-closed']);
 assert.deepEqual(ids(ui.archiveTasks), ['feat-closed']);
 assert.equal(ui.showArchive.value, false, 'Completed starts collapsed while work is active');
 
@@ -420,8 +428,8 @@ assert.deepEqual(ids(ui.runningTasks), ['live-worker']);
 assert.deepEqual(ids(ui.blockedTasks), ['stuck-task']);
 assert.deepEqual(ids(ui.idleTasks), ['feat-build']);
 assert.deepEqual(new Set(ids(ui.activeTasks)), new Set(['feat-spec', 'live-worker', 'stuck-task', 'feat-build']));
-assert.deepEqual(ids(ui.completedTasks), ['feat-closed', 'merged']);
-assert.deepEqual(ids(ui.cancelledTasks), ['cancelled']);
+assert.deepEqual(ids(ui.completedTasks), ['merged']);
+assert.deepEqual(ids(ui.cancelledTasks), ['feat-closed', 'cancelled']);
 assert.deepEqual(ids(ui.archiveTasks), ['feat-closed', 'merged', 'cancelled']);
 assert.equal(ui.taskState(extraStatusTasks[0]), 'running');
 assert.equal(ui.taskState(extraStatusTasks[1]), 'blocked');
@@ -1774,7 +1782,7 @@ assert.deepEqual(failures, []);
             tid = f"ask-{stage}"
             run_cli(["task", "start", tid, "--goal", "Open question"], cwd=repo, state_dir=sdir, check=True)
             if stage == "prototype":
-                run_cli(["clarify", "skip", tid, "--by", "Oleg", "--words", "skip clarify"], cwd=repo, state_dir=sdir, check=True)
+                complete_clarify(tid, result="Prototype the dashboard question flow.", cwd=repo, state_dir=sdir)
             run_cli([stage, "start", tid], cwd=repo, state_dir=sdir, check=True)
             run_cli([stage, "save", tid, "--question", "Keep this exact question?"], cwd=repo, state_dir=sdir, check=True)
         _, _, questions_body = http_get(f"{base_url}/api/state")

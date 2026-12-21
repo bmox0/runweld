@@ -692,13 +692,18 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         stage_bucket = "plan" if item.descriptor["stage"] == "spec" else item.descriptor["stage"]
         if stage_bucket in evidence:
             evidence[stage_bucket].append(item.descriptor)
+
+    def with_capture_id(record: dict[str, Any]) -> dict[str, Any]:
+        capture = record.get("capture")
+        return {**record, "capture_id": capture_ids.get(capture) if isinstance(capture, str) else None}
+
     cycles = [
         {
             **cycle,
             "results": [
                 {
-                    **result,
-                    "capture_id": capture_ids.get(capture) if isinstance(capture := result.get("capture"), str) else None,
+                    **with_capture_id(result),
+                    "steps": [with_capture_id(step) for step in (result.get("steps") or [])],
                 }
                 for result in (cycle.get("results") or [])
             ],
@@ -762,6 +767,8 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "phase": _normalize_string_list(checks.get("phase")),
         "full": _normalize_string_list(checks.get("full")),
         "required": _normalize_string_list(checks.get("required")),
+        "phases": checks.get("phases", {}),
+        "rationale": checks.get("rationale", {}),
     }
     scouts = _build_scouts(task_dir, attempts)
     live_workers = _build_live_workers(task_ref, attempts)
@@ -811,6 +818,9 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "run_source": run_source,
         "run_drifted": run_drifted,
         "checks": configured_checks,
+        "project_requirements": st.get("project_requirements") or {},
+        "requirements": run.get("requirements") or {},
+        "verification": run.get("verification") or {},
         "runtime": run.get("runtime"),
         "finish_settings": run.get("finish"),
         "scouts": scouts,
@@ -837,6 +847,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
             "status": plan_raw.get("status"),
             "readiness": plan_state["state"],
             "ready_for_approval": bool(plan_state["ready_for_approval"]),
+            "contract_problems": plan_state["contract_problems"],
             "questions": plan_raw.get("questions") or [],
             "qa": plan_qa,
             "imported": _sanitize_plan_imported(plan_raw.get("imported")),

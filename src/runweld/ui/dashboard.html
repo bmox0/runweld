@@ -2777,6 +2777,15 @@
 
             <!-- Tab: Checks -->
             <template v-else-if="settingsTab === 'checks'">
+              <section v-if="Object.keys(projectInspector.capabilities || {}).length" class="settings-section">
+                <h2 class="settings-sec-title">Project capabilities</h2>
+                <div class="settings-card">
+                  <div v-for="(instructions, name) in projectInspector.capabilities" :key="name" class="settings-row-col">
+                    <div class="settings-row-label">{{ name }}</div>
+                    <div class="settings-row-desc" style="white-space:pre-wrap;overflow-wrap:anywhere;">{{ instructions }}</div>
+                  </div>
+                </div>
+              </section>
               <section class="settings-section">
                 <h2 class="settings-sec-title">Build &amp; verification commands</h2>
                 <div class="settings-card">
@@ -2794,7 +2803,7 @@
                   </div>
                   <div class="settings-row-col">
                     <div class="settings-row-label"><code>checks.phase</code></div>
-                    <div class="settings-row-desc">Fast checks run after every build phase commit.</div>
+                    <div class="settings-row-desc">Candidates for assigning local checks to a task phase.</div>
                     <div v-if="projectInspector.checks.phase.length" style="display:flex;flex-direction:column;gap:5px;margin-top:3px;">
                       <div v-for="cmd in projectInspector.checks.phase" :key="'ph-' + cmd" class="commit-row">
                         <code style="font-size:12px;">{{ cmd }}</code>
@@ -2824,6 +2833,23 @@
                       </div>
                     </div>
                     <p v-else class="ink-faint" style="font-size:12.5px;">None configured.</p>
+                  </div>
+                </div>
+              </section>
+              <section v-if="projectInspector.check_audit?.length" class="settings-section">
+                <h2 class="settings-sec-title">Repository check audit</h2>
+                <div class="settings-card">
+                  <div v-for="check in projectInspector.check_audit" :key="check.command" class="settings-row-col">
+                    <div class="rw-between">
+                      <code style="overflow-wrap:anywhere;">{{ check.command }}</code>
+                      <span class="tag tag-mono">{{ check.no_op ? 'No check' : statusLabel(check.scope) }}</span>
+                    </div>
+                    <div class="settings-row-desc">{{ check.explanation }}</div>
+                    <div v-if="check.selected.length" class="settings-row-desc">Configured as {{ check.selected.join(', ') }}</div>
+                    <div v-if="check.discovered.length" class="settings-row-desc">Discovered in <code>{{ check.discovered.join(', ') }}</code></div>
+                    <div v-if="check.declared_required.length" class="settings-row-desc">Declared required in <code>{{ check.declared_required.join(', ') }}</code></div>
+                    <div v-if="check.source !== 'command'" class="settings-row-desc">Resolves through <code>{{ check.source }}</code></div>
+                    <div v-if="check.targets.length" class="settings-row-desc">Targets <code>{{ check.targets.join(', ') }}</code></div>
                   </div>
                 </div>
               </section>
@@ -4166,6 +4192,15 @@
 
                 <!-- STAGE 3: Plan (Iron Gate #1) -->
                 <template v-else-if="viewedStage === 'plan'">
+                  <section v-if="task.plan?.contract_problems?.length" class="fr-card">
+                    <div class="fr-sec-head">
+                      <span class="fr-sec-tag">Resolve before approval</span>
+                      <span class="tag tag-ac">Blocks Gate #1</span>
+                    </div>
+                    <ul class="ac-verify">
+                      <li v-for="problem in task.plan.contract_problems" :key="problem">{{ problem }}</li>
+                    </ul>
+                  </section>
                   <!-- Open Planner Questions Banner -->
                   <section v-if="planOpenQuestions.length" class="fr-card" style="border-color:color-mix(in oklch, var(--ac) 40%, var(--line));">
                     <div class="fr-sec-head">
@@ -4316,6 +4351,39 @@
                     <p v-else class="ink-muted" style="font-size:12.8px;">No compiled plan summary available yet.</p>
                   </section>
 
+                  <section v-if="task.plan?.phases?.length" class="fr-card">
+                    <div class="fr-sec-head"><span class="fr-sec-tag">Assigned phase checks</span></div>
+                    <div v-for="p in task.plan.phases" :key="p.n" class="fr-card-soft rw-col" style="gap:6px;">
+                      <strong>Phase {{ p.n }} · {{ p.title }}</strong>
+                      <div v-if="p.territory?.length" class="ac-verify">Territory <code>{{ p.territory.join(', ') }}</code></div>
+                      <template v-if="task.checks?.phases?.[p.n]?.length">
+                        <code v-for="cmd in task.checks.phases[p.n]" :key="cmd" class="ac-verify">{{ cmd }}</code>
+                      </template>
+                      <span v-else class="ac-verify">No local check assigned.</span>
+                      <div v-if="task.checks?.rationale?.[p.n]" class="ac-verify">{{ task.checks.rationale[p.n] }}</div>
+                    </div>
+                  </section>
+
+                  <section v-if="task.run_source" class="fr-card">
+                    <div class="fr-sec-head"><span class="fr-sec-tag">Selected task requirements</span></div>
+                    <div v-for="(instructions, name) in task.requirements" :key="name" class="fr-check-row">
+                      <div class="fr-check-main" style="white-space:pre-wrap;">
+                        <strong>{{ name }}</strong>
+                        <span>{{ instructions }}</span>
+                      </div>
+                    </div>
+                    <p v-if="!Object.keys(task.requirements || {}).length" class="ac-verify">No task requirements selected.</p>
+                    <details v-if="Object.keys(task.project_requirements?.capabilities || {}).length" class="ac-verify">
+                      <summary>Project capability recipes</summary>
+                      <div v-for="(instructions, name) in task.project_requirements.capabilities" :key="name" class="fr-check-row">
+                        <div class="fr-check-main" style="white-space:pre-wrap;">
+                          <strong>{{ name }}</strong>
+                          <span>{{ instructions }}</span>
+                        </div>
+                      </div>
+                    </details>
+                  </section>
+
                   <section v-if="planExecutionSettings.length" class="fr-card">
                     <div class="fr-sec-head">
                       <span class="fr-sec-tag">Runtime &amp; finish</span>
@@ -4342,6 +4410,24 @@
                           <span class="ac-num">#{{ dc.n || (idx + 1) }}</span>
                           <div class="ac-body">
                             <div class="ac-title md-inline" v-html="renderInlineMarkdown(dc.text)"></div>
+                            <details v-if="task.verification?.[dc.n]" class="ac-verify">
+                              <summary>E2E scenario</summary>
+                              <dl style="white-space:pre-wrap;">
+                                <dt>Setup</dt><dd>{{ task.verification[dc.n].setup }}</dd>
+                                <dt>Action</dt><dd>{{ task.verification[dc.n].action }}</dd>
+                                <dt>Interactions</dt>
+                                <dd>
+                                  <ol v-if="task.verification[dc.n].interactions?.length">
+                                    <li v-for="(step, index) in task.verification[dc.n].interactions" :key="index">{{ step }}</li>
+                                  </ol>
+                                  <span v-else>None listed</span>
+                                </dd>
+                                <dt>Expected effect</dt><dd>{{ task.verification[dc.n].expected }}</dd>
+                                <dt>Cleanup</dt><dd>{{ task.verification[dc.n].cleanup }}</dd>
+                                <dt>Requirements</dt><dd>{{ task.verification[dc.n].needs?.join(', ') || 'None' }}</dd>
+                                <dt>Permitted mocks</dt><dd>{{ task.verification[dc.n].mocks?.join(', ') || 'None' }}</dd>
+                              </dl>
+                            </details>
                           </div>
                         </div>
                         <span class="tag" :class="dc.manual ? 'tag-muted' : 'tag-bl'">{{ dc.manual ? 'Manual' : 'Automated' }}</span>
@@ -4744,6 +4830,9 @@
                       <p v-else class="ink-muted" style="font-size:12.4px;">No done cases recorded.</p>
                     </div>
                   </section>
+
+                  <verification-attempts :cycle="reviewCycle" :head="reviewHeadForCycle(reviewCycle)"
+                    :capture-file="reviewCaptureFile" @open-evidence="openEvidenceModal"></verification-attempts>
 
                   <!-- 3. Scalable Verification Screenshot Gallery -->
                   <section v-if="reviewScreenshots.length" class="fr-card">
@@ -5268,6 +5357,9 @@
                     </template>
                     <p v-else class="ink-muted" style="font-size:12.5px;">Cycle review has not started for Round {{ viewedRoundN }} yet.</p>
                   </section>
+
+                  <verification-attempts :cycle="viewedRoundCycle" :head="reviewHeadForCycle(viewedRoundCycle)"
+                    :capture-file="reviewCaptureFile" @open-evidence="openEvidenceModal"></verification-attempts>
 
                   <!-- 4. Judge Verdict & Landing (Cycle C) -->
                   <section class="fr-card" :class="{ 'stage-running': viewedRoundIsRunning && task.stage === 'judge' }">
@@ -6545,6 +6637,10 @@
                     </div>
                   </div>
                   <p v-else class="ink-muted" style="font-size:12.4px;">No checks configured in <code>run.toml</code>.</p>
+                  <div v-if="task.project_requirements?.required?.length" class="fr-card-soft rw-col" style="gap:4px;">
+                    <strong>Mandatory project checks</strong>
+                    <code v-for="cmd in task.project_requirements.required" :key="cmd" class="ac-verify">{{ cmd }}</code>
+                  </div>
                 </section>
 
                 <!-- Human Gate Right Rail: Sign-off & Merge (No Executors) -->
@@ -8360,8 +8456,42 @@
       return data;
     }
 
+    const VerificationAttempts = {
+      props: ['cycle', 'head', 'captureFile'],
+      emits: ['open-evidence'],
+      setup: () => ({ statusLabel, statusClass, shortSha }),
+      template: `
+        <section v-if="cycle?.results?.some(result => result.steps?.length)" class="fr-card">
+          <div class="fr-sec-head"><span class="fr-sec-tag">Verification attempts</span></div>
+          <template v-for="attempt in cycle.results" :key="attempt.id">
+            <details v-if="attempt.steps?.length" class="fr-card-soft">
+              <summary>
+                <strong>Done #{{ attempt.case }}</strong>
+                <span class="tag" :class="statusClass(attempt.outcome)">{{ statusLabel(attempt.outcome) }}</span>
+                <code :title="attempt.head">{{ shortSha(attempt.head) }}</code>
+                <span v-if="head && attempt.head !== head" class="tag tag-muted">Earlier revision</span>
+              </summary>
+              <div class="ac-verify"><code>{{ attempt.id }}</code></div>
+              <div v-if="attempt.retry_of" class="ac-verify">Retry of <code>{{ attempt.retry_of }}</code></div>
+              <ol class="ac-verify">
+                <li v-for="step in attempt.steps" :key="step.step" style="margin:8px 0;">
+                  <strong>{{ statusLabel(step.step) }}</strong>
+                  <span class="tag" :class="statusClass(step.outcome)">{{ statusLabel(step.outcome) }}</span>
+                  <button v-if="captureFile(step)" type="button" class="btn btn-xs"
+                    @click="$emit('open-evidence', captureFile(step), 'Done #' + attempt.case + ' · ' + statusLabel(step.step))">Open evidence ↗</button>
+                  <span v-else-if="step.capture" class="ink-faint">Evidence unavailable</span>
+                  <div v-if="step.detail">{{ step.detail }}</div>
+                  <div v-if="step.mock">Mock used · {{ step.mock }}</div>
+                </li>
+              </ol>
+            </details>
+          </template>
+        </section>
+      `,
+    };
+
     createApp({
-      components: { CommitView, DocumentView, HistoryList },
+      components: { CommitView, DocumentView, HistoryList, VerificationAttempts },
       setup() {
         const state = ref(null);
         const loading = ref(true);
@@ -8620,6 +8750,7 @@
             normalizeStageId(t?.stage) === 'plan'
             && t.plan?.review_revision
             && t.plan?.ready_for_approval !== false
+            && !t.plan?.contract_problems?.length
             && !(Array.isArray(t.plan?.questions) && t.plan.questions.length > 0)
             && !(t.plan?.imported && t.plan.imported.processed === false)
           ) {
@@ -9339,9 +9470,9 @@
             if (!cmd || seen.has(cmd)) continue;
             seen.add(cmd);
             const scopes = [];
-            if (phaseSet.has(cmd)) scopes.push('phase');
-            if (fullSet.has(cmd)) scopes.push('full');
-            if (reqSet.has(cmd)) scopes.push('required');
+            if (phaseSet.has(cmd)) scopes.push('phase candidate');
+            if (fullSet.has(cmd)) scopes.push('full review');
+            if (reqSet.has(cmd)) scopes.push('required review');
             ordered.push({ cmd, scope: scopes.join(' · ') || 'configured' });
           }
           return ordered;
@@ -9736,7 +9867,7 @@
               badgeCls = 'tag-del';
             } else if (outcome === 'not_reached' || outcome === 'not-reached' || dc.manual) {
               status = 'not_reached';
-              badgeLabel = 'Not reached · manual';
+              badgeLabel = dc.manual ? 'Not reached · manual' : 'Not reached';
               badgeCls = 'tag-ac';
             }
             items.push({
@@ -9761,7 +9892,7 @@
               label: 'Done case #' + key,
               detail: r.detail || '',
               status,
-              manual: status === 'not_reached',
+              manual: false,
               badgeLabel: status === 'passed' ? 'Automated' : (status === 'failed' ? 'Failed' : statusLabel(r.outcome)),
               badgeCls: status === 'passed' ? 'tag-muted' : (status === 'failed' ? 'tag-del' : 'tag-ac'),
             });
@@ -9781,15 +9912,26 @@
           );
           return checksSummaryForCycle(cyc, { isActiveCycle, fallbackConfigured: true });
         });
-        const stageDoneCasesSummary = computed(() => {
-          const results = viewedStage.value === 'review' ? (reviewCycle.value?.results || []) : latestReviewResults.value;
-          return doneCasesSummaryForResults(results);
-        });
+        function reviewHeadForCycle(cycle) {
+          return cycle === reviewCycles.value[0] ? (task.value?.review?.current_head || cycle?.head) : cycle?.head;
+        }
+        function doneCasesForCycle(cycle) {
+          const head = reviewHeadForCycle(cycle);
+          return doneCasesSummaryForResults((cycle?.results || []).filter(r => !head || !r.head || r.head === head));
+        }
+        const stageDoneCasesSummary = computed(() =>
+          doneCasesForCycle(viewedStage.value === 'review' ? reviewCycle.value : reviewCycles.value[0])
+        );
+        function cycleCaptures(cycle) {
+          return (cycle?.results || []).flatMap(r =>
+            r.steps?.length ? r.steps.map(step => ({ ...step, case: r.case })) : [r]
+          );
+        }
         const reviewScreenshots = computed(() => {
           const t = task.value;
           if (!t) return [];
           const selectedCycle = viewedStage.value === 'review' ? reviewCycle.value : reviewCycles.value[0];
-          const results = selectedCycle?.results || [];
+          const results = cycleCaptures(selectedCycle);
           const out = [];
           const seenIds = new Set();
           for (let i = 0; i < results.length; i++) {
@@ -9811,7 +9953,7 @@
           if (viewedStage.value === 'review' && selectedCycle) {
             for (const c of t.review?.cycles || []) {
               if (!c || c.id === selectedCycle.id) continue;
-              for (const r of c.results || []) {
+              for (const r of cycleCaptures(c)) {
                 if (r?.capture_id) otherCycleCaptureIds.add(r.capture_id);
               }
             }
@@ -9974,13 +10116,13 @@
         const viewedRoundDoneCases = computed(() => {
           const cyc = viewedRoundCycle.value;
           if (!cyc) return { items: [], passed: 0, total: 0 };
-          return doneCasesSummaryForResults(cyc.results || []);
+          return doneCasesForCycle(cyc);
         });
         const viewedRoundScreenshots = computed(() => {
           const t = task.value;
           const cyc = viewedRoundCycle.value;
           if (!t || !cyc) return [];
-          const results = cyc.results || [];
+          const results = cycleCaptures(cyc);
           const out = [];
           const seenIds = new Set();
           for (let i = 0; i < results.length; i++) {
@@ -10233,8 +10375,8 @@
             if (dc.status === 'not_reached' || dc.status === 'failed') {
               out.push({
                 title: 'Done #' + dc.id + ' · ' + dc.label,
-                badge: dc.status === 'failed' ? 'failed' : 'not reached · manual',
-                detail: dc.detail || 'Manual check required before acceptance.',
+                badge: dc.status === 'failed' ? 'failed' : dc.badgeLabel,
+                detail: dc.detail || (dc.manual ? 'Manual check required before acceptance.' : 'Verification evidence required.'),
               });
             }
           }
@@ -11151,6 +11293,8 @@
               tiers: eff.tiers || {},
               assignments: cfg.assignments || [],
               exceptions: eff.executors || {},
+              capabilities: eff.capabilities || {},
+              check_audit: cfg.check_audit || [],
               checks: {
                 build: eff.checks?.build || '',
                 phase: Array.isArray(eff.checks?.phase) ? eff.checks.phase : [],
@@ -11801,7 +11945,7 @@
           reviewCycles, reviewCycle, reviewCycleId, latestReviewResults, findingFilter, findingFilters, visibleFindings,
           reviewChecks, checkHistory, reviewCounts, findingFile, findingFileForCycle, captureFile, reviewCaptureFile,
           reviewIsRunning, reviewLiveWorkers, findingFixCommits, findingFixCommitsForCycle, unmatchedReviewFixCommits, unmatchedFixCommitsForCycle,
-          stageChecksSummary, stageDoneCasesSummary,
+          stageChecksSummary, stageDoneCasesSummary, reviewHeadForCycle,
           shotFilter, shotsExpanded, setShotFilter, activeReviewShotFilter, activeFrShotFilter,
           reviewScreenshots, reviewShotCases, filteredReviewShots, visibleReviewShots, hiddenReviewShotsCount,
           judgeIsRunning, judgeLiveWorkers, latestVerdict, judgeChanges, judgeChangesStats,

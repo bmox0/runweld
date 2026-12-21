@@ -23,6 +23,7 @@ from runweld.factory.config import (
     read_local_secrets,
     read_project_file,
 )
+from runweld.factory.detect import audit_project_checks
 from runweld.factory.models import ProjectRef, TaskRef
 from runweld.runners import DEFAULT_REGISTRY
 from runweld.state import db
@@ -89,6 +90,7 @@ def api_get_project_config(project_key: str) -> dict[str, Any]:
         "raw": raw,
         "effective": effective,
         "assignments": task_tier_assignments(effective),
+        "check_audit": audit_project_checks(pref.checkout, effective["checks"]),
     }
 
 
