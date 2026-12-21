@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import sqlite3
 import struct
+import subprocess
 import sys
 import time
 from typing import Any, Callable
@@ -50,12 +51,17 @@ def _probe_process_info(pid: int | None) -> tuple[bool, str]:
             if n >= _PROC_BSDINFO_SIZE:
                 vals = struct.unpack("<12I16s32s5IiQQ", buf.raw)
                 status = vals[1]
-                if status == _DARWIN_SZOMB:
-                    return False, ""
-                return True, f"darwin:{vals[20]}.{vals[21]:06d}"
-            # proc_pidinfo returns 0 when the PID does not exist (or cannot be inspected under EPERM)
+                return status != _DARWIN_SZOMB, f"darwin:{vals[20]}.{vals[21]:06d}"
             if not pid_alive(ipid):
                 return False, ""
+            # KERN_PROC_PID retains the start time in extern_proc after proc_pidinfo stops reporting a zombie.
+            mib = (ctypes.c_int * 4)(1, 14, 1, ipid)
+            buf = ctypes.create_string_buffer(1024)
+            size = ctypes.c_size_t(len(buf))
+            if libc.sysctl(mib, len(mib), buf, ctypes.byref(size), None, 0) == 0 and size.value >= 44:
+                sec, usec, status, found_pid = struct.unpack_from("@qi24xB3xi", buf)
+                if found_pid == ipid:
+                    return status != _DARWIN_SZOMB, f"darwin:{sec}.{usec:06d}"
             return True, ""
     elif sys.platform.startswith("linux"):
         stat_path = Path(f"/proc/{ipid}/stat")
@@ -68,9 +74,7 @@ def _probe_process_info(pid: int | None) -> tuple[bool, str]:
             fields = raw[rparen + 2 :].split()
             if len(fields) > 19:
                 state_ch = fields[0]
-                if state_ch in ("Z", "X", "x"):
-                    return False, ""
-                return True, f"linux:{fields[19]}"
+                return state_ch not in ("Z", "X", "x"), f"linux:{fields[19]}"
     return pid_alive(ipid), ""
 
 
@@ -135,7 +139,7 @@ def pgid_matches(
     if worker_pid is not None and exp:
         # If the leader PID is alive with a DIFFERENT start token, the old process group exited
         # and the OS recycled the PID/PGID for an unrelated process.
-        if pid_alive(worker_pid) and not pid_matches(worker_pid, exp):
+        if pid_alive(worker_pid) and _probe_process_info(worker_pid)[1] != exp:
             return False
     return True
 
@@ -144,6 +148,37 @@ def _row_field(row: dict[str, Any] | sqlite3.Row, key: str, default: Any = None)
     if isinstance(row, dict):
         return row.get(key, default)
     return row[key] if key in row.keys() else default
+
+
+def check_group_exited(attempt: dict[str, Any] | sqlite3.Row) -> bool:
+    pgid = attempt["worker_pgid"]
+    if pgid is None:
+        return True
+    if pgid <= 1:
+        return False
+    observable = True
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        observable = False
+    except OSError:
+        return False
+    leader = attempt["worker_pid"]
+    expected = attempt["worker_start_token"]
+    alive, token = _probe_process_info(leader)
+    if leader == pgid and expected and token and token != expected:
+        return True
+    if alive and token:
+        return False
+    # Unreaped processes keep a group ID but cannot execute work.
+    try:
+        rows = subprocess.check_output(["ps", "-axo", "pgid=,stat="], text=True, timeout=1).splitlines()
+        states = [state for group, state in (row.split() for row in rows) if group == str(pgid)]
+        return (observable or bool(states)) and all(state[0] in "ZXx" for state in states)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
 
 
 def attempt_process_alive(attempt: dict[str, Any] | sqlite3.Row) -> bool:
@@ -186,21 +221,33 @@ def stop_task_processes(
         self_pgid = self_pid
 
     owners: dict[int, str] = {}
-    worker_pgids: dict[int, tuple[int | None, str]] = {}
+    worker_pgids: dict[int, tuple[int | None, str, sqlite3.Row | None]] = {}
     worker_pids: dict[int, str] = {}
     herdr_terminals: set[str] = set()
 
+    targets = """SELECT a.* FROM task_attempts a WHERE a.task_pk = ? AND (a.status = 'running' OR (
+                 a.provider = 'shell' AND EXISTS (SELECT 1 FROM resource_slots s WHERE s.attempt_id = a.id)))"""
     with readonly(db_file) as conn:
         lease_rows = conn.execute(
             "SELECT owner_pid, owner_start_token, worker_pid, worker_pgid, worker_start_token, herdr_terminal "
             "FROM task_leases WHERE task_pk = ?",
             (task_pk,),
         ).fetchall()
-        att_rows = conn.execute(
-            "SELECT owner_pid, owner_start_token, worker_pid, worker_pgid, worker_start_token "
-            "FROM task_attempts WHERE task_pk = ? AND status = 'running'",
-            (task_pk,),
-        ).fetchall()
+        att_rows = conn.execute(targets, (task_pk,)).fetchall()
+
+    def group_alive(pgid: int, pid: int | None, token: str, check: sqlite3.Row | None) -> bool:
+        return (check is None or not check_group_exited(check)) and pgid_matches(pgid, pid, token)
+
+    def collect_worker(row: sqlite3.Row) -> None:
+        wpid, wpgid = row["worker_pid"], row["worker_pgid"]
+        wtok = str(row["worker_start_token"] or "")
+        check = row if _row_field(row, "provider") == "shell" else None
+        if check is not None and (not wtok or wpid is None or wpid != wpgid):
+            return
+        if wpgid is not None and wpgid != self_pgid and group_alive(wpgid, wpid, wtok, check):
+            worker_pgids[wpgid] = (wpid, wtok, check)
+        elif wpid is not None and wpid != self_pid and pid_matches(wpid, wtok):
+            worker_pids[wpid] = wtok
 
     for row in (*lease_rows, *att_rows):
         ht = str(_row_field(row, "herdr_terminal", "") or "").strip()
@@ -208,15 +255,9 @@ def stop_task_processes(
             herdr_terminals.add(ht)
         opid = row["owner_pid"]
         otok = str(_row_field(row, "owner_start_token", "") or "")
-        if opid is not None and int(opid) != self_pid and pid_matches(int(opid), otok):
+        if _row_field(row, "status", "running") == "running" and opid is not None and opid != self_pid and pid_matches(opid, otok):
             owners[int(opid)] = otok
-        wpid = row["worker_pid"]
-        wpgid = row["worker_pgid"]
-        wtok = str(_row_field(row, "worker_start_token", "") or "")
-        if wpgid is not None and int(wpgid) != self_pgid and pgid_matches(int(wpgid), wpid, wtok):
-            worker_pgids[int(wpgid)] = (int(wpid) if wpid is not None else None, wtok)
-        elif wpid is not None and int(wpid) != self_pid and pid_matches(int(wpid), wtok):
-            worker_pids[int(wpid)] = wtok
+        collect_worker(row)
 
     signaled_owners: list[int] = []
     signaled_workers: list[int] = []
@@ -225,7 +266,7 @@ def stop_task_processes(
     def _any_target_alive() -> bool:
         if any(pid_matches(p, tok) for p, tok in owners.items()):
             return True
-        if any(pgid_matches(g, wp, tok) for g, (wp, tok) in worker_pgids.items()):
+        if any(group_alive(g, *identity) for g, identity in worker_pgids.items()):
             return True
         if any(pid_matches(p, tok) for p, tok in worker_pids.items()):
             return True
@@ -247,20 +288,11 @@ def stop_task_processes(
 
     # Step 2: Re-check for any orphaned or still-alive verified workers (or freshly spawned ones)
     with readonly(db_file) as conn:
-        for row in conn.execute(
-            "SELECT worker_pid, worker_pgid, worker_start_token FROM task_attempts WHERE task_pk = ? AND status = 'running'",
-            (task_pk,),
-        ).fetchall():
-            wpid = row["worker_pid"]
-            wpgid = row["worker_pgid"]
-            wtok = str(_row_field(row, "worker_start_token", "") or "")
-            if wpgid is not None and int(wpgid) != self_pgid and pgid_matches(int(wpgid), wpid, wtok):
-                worker_pgids[int(wpgid)] = (int(wpid) if wpid is not None else None, wtok)
-            elif wpid is not None and int(wpid) != self_pid and pid_matches(int(wpid), wtok):
-                worker_pids[int(wpid)] = wtok
+        for row in conn.execute(targets, (task_pk,)).fetchall():
+            collect_worker(row)
 
-    for wpgid, (wpid, wtok) in list(worker_pgids.items()):
-        if pgid_matches(wpgid, wpid, wtok):
+    for wpgid, identity in list(worker_pgids.items()):
+        if group_alive(wpgid, *identity):
             try:
                 os.killpg(wpgid, signal.SIGTERM)
                 signaled_workers.append(wpgid)
@@ -280,8 +312,8 @@ def stop_task_processes(
             time.sleep(0.05)
 
     # Step 3: Force SIGKILL ONLY on verified targets that ignored SIGTERM
-    for wpgid, (wpid, wtok) in list(worker_pgids.items()):
-        if pgid_matches(wpgid, wpid, wtok):
+    for wpgid, identity in list(worker_pgids.items()):
+        if group_alive(wpgid, *identity):
             try:
                 os.killpg(wpgid, signal.SIGKILL)
             except OSError:
@@ -316,16 +348,21 @@ def stop_task_processes(
     still_alive = [
         *[p for p, tok in owners.items() if pid_matches(p, tok)],
         *[p for p, tok in worker_pids.items() if pid_matches(p, tok)],
-        *[g for g, (wp, tok) in worker_pgids.items() if pgid_matches(g, wp, tok)],
+        *[g for g, identity in worker_pgids.items() if group_alive(g, *identity)],
     ]
     now = utc_now()
     cleaned_stale = 0
+    from runweld.state.repos.resource_slots import release_in_tx
+
     with transaction(db_file) as conn:
-        for row in conn.execute(
-            "SELECT * FROM task_attempts WHERE task_pk = ? AND status = 'running'",
-            (task_pk,),
-        ).fetchall():
-            if attempt_process_alive(row):
+        for row in conn.execute(targets, (task_pk,)).fetchall():
+            if row["provider"] == "shell":
+                if not check_group_exited(row):
+                    if row["worker_pgid"] is not None:
+                        still_alive.append(row["worker_pgid"])
+                    continue
+                release_in_tx(conn, row["id"])
+            if row["status"] != "running" or (row["provider"] != "shell" and attempt_process_alive(row)):
                 continue
             conn.execute(
                 "UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = COALESCE(NULLIF(error, ''), ?) "

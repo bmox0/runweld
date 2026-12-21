@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from runweld.errors import RunweldError
-from runweld.guides.loader import resources_root
+from runweld.guides.loader import read_guide_file, resources_root
 
 _VAR_RE = re.compile(r"\{\{(\w+)\}\}")
 
@@ -52,6 +52,8 @@ def render_prompt(
         return re.sub(r"\n{3,}", "\n\n", _VAR_RE.sub(_replace, part))
 
     raw = read_prompt_template(name)
+    if name.removesuffix(".md") in ("planner", "verifier", "lander"):
+        raw = f"{raw.rstrip()}\n\n{read_guide_file('references/RUNTIME.md')}"
     if verbatim_block is None:
         return _render(raw).strip() + "\n"
     # Normalize the template around the block so its contents retain their whitespace.

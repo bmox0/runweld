@@ -10,6 +10,7 @@ resources/agents/reporter.md 115
 resources/agents/reviewer.md 100
 resources/agents/scout.md 100
 resources/references/CODEX.md 400
+resources/references/RUNTIME.md 80
 resources/references/SESSIONS.md 650
 resources/references/VOCABULARY.md 705
 resources/references/WORKFLOW-PATHS.md 320

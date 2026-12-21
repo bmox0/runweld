@@ -10,11 +10,12 @@ import shutil
 from typing import Any
 
 from runweld.core.final_report import FINAL_REPORT_FILENAME
+from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.structured import StructuredValidationError, extract_json_object, validate_implementer_phase
 from runweld.errors import RunweldError
 from runweld.state import db
-from runweld.core.io import atomic_write_text
+from runweld.state.repos.resource_slots import held_tasks
 from runweld.state.store import EPHEMERAL_TASK_DIRS
 from runweld.workflow.review import verify_secret_values
 
@@ -772,6 +773,7 @@ def prune_expired_ephemeral_files(
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
     tasks = db.list_tasks(db_file=db_file)
+    held = held_tasks(db_file=db_file)
     updated_by_pk: dict[int, str] = {}
     with db.readonly(db_file) as conn:
         for row in conn.execute("SELECT pk, updated_at FROM tasks").fetchall():
@@ -780,7 +782,7 @@ def prune_expired_ephemeral_files(
     pruned: list[dict[str, Any]] = []
     for ref, state in tasks:
         status = str(state.get("status") or "active")
-        if status == "active":
+        if status == "active" or ref.pk in held:
             continue
         updated_dt = _task_updated_datetime(ref.pk, state, updated_by_pk)
         if updated_dt is None or updated_dt >= cutoff:

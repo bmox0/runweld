@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 from runweld import __version__
-from runweld.cli.commands import base, build_review, factory, inbox, judge_finish, runtime_ops, skills
+from runweld.cli.commands import base, build_review, factory, inbox, judge_finish, resources, runtime_ops, skills
 from runweld.cli.commands.next import cmd_next
 from runweld.cli.common import cli_handler
 from runweld.cli.help import TreeParser, cmd_help
@@ -474,6 +474,26 @@ Examples:
         p_daemon_action = s_daemon.add_parser(action, help=help_text, description=help_text)
         _add_json(p_daemon_action)
         p_daemon_action.set_defaults(handler=runtime_ops.cmd_daemon)
+
+    p_resources = top.add_parser(
+        "resources",
+        help="inspect or configure local agent and check limits",
+        description="Limits apply across the current RUNWELD_STATE_DIR and are read from local/resources.toml without restarting.",
+    )
+    s_resources = p_resources.add_subparsers(dest="l2", metavar="ACTION", required=True)
+    p_resources_show = s_resources.add_parser("show", help="show effective agent and check limits (defaults: 2 and 1)")
+    _add_json(p_resources_show)
+    p_resources_show.set_defaults(handler=resources.cmd_resources)
+
+    p_resources_set = s_resources.add_parser(
+        "set",
+        help="update one or both limits",
+        description="Supply --agents, --checks, or both. Each limit must be a positive integer.",
+    )
+    p_resources_set.add_argument("--agents", type=int, metavar="N", help="maximum concurrent agents")
+    p_resources_set.add_argument("--checks", type=int, metavar="N", help="maximum concurrent engine checks")
+    _add_json(p_resources_set)
+    p_resources_set.set_defaults(handler=resources.cmd_resources)
 
     # 9. inbox {connect|disconnect|configure|status|test|sync|disable|schema}
     p_inb = top.add_parser(

@@ -24,6 +24,7 @@ GUIDE_CLI_COMMANDS = frozenset({
     "run",
     "stop",
     "daemon",
+    "resources",
     "inbox",
     "tools",
     "skills",

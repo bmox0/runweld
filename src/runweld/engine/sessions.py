@@ -9,6 +9,7 @@ from typing import Any
 
 from runweld.core.io import atomic_write_json, read_task_text, sha256_json
 from runweld.core.models import TaskRef
+from runweld.engine.results import attempt_assignment
 from runweld.runners.base import RunRequest
 from runweld.state import db
 
@@ -32,9 +33,10 @@ def _scope_key(stage: str, assignment: str, role: str = "implementer") -> str:
 
 def session_record(
     st: dict[str, Any], req: RunRequest, *, stage: str, subkey: str, role: str, binary: str,
+    assignment: str | None = None,
 ) -> tuple[dict[str, Any], str, int]:
-    repair = re.fullmatch(r"(.+)-repair-([1-9][0-9]*)", subkey)
-    assignment = repair[1] if repair else subkey
+    repair = re.fullmatch(r"(.+)-repair-([1-9][0-9]*)", subkey) if assignment != subkey else None
+    assignment = assignment or (repair[1] if repair else subkey)
     scope = _scope_key(stage, assignment, role) if role in ("implementer", "planner") and not req.read_only else ""
     phase = {}
     if scope.startswith("phase-"):
@@ -136,13 +138,16 @@ def prior_session(
     for attempt in reversed(db.list_attempts(task_ref.pk)):
         if attempt["role"] != role:
             continue
-        attempt_assignment = attempt["subkey"].rsplit("-repair-", 1)[0]
+        base_subkey = (
+            attempt_assignment(attempt)["subkey"] if role == "scout" and attempt["assignment_json"]
+            else attempt["subkey"].rsplit("-repair-", 1)[0]
+        )
         if repair:
-            if attempt["stage"] != stage or attempt_assignment != assignment:
+            if attempt["stage"] != stage or base_subkey != assignment:
                 continue
             if attempt["subkey"] != previous_key:
                 return None
-        elif _scope_key(attempt["stage"], attempt_assignment, attempt["role"]) != scope:
+        elif _scope_key(attempt["stage"], base_subkey, attempt["role"]) != scope:
             continue
 
         # A newer attempt in this scope supersedes older context even if it failed.

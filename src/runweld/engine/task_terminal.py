@@ -332,9 +332,11 @@ def _has_child_workers(
     task_ref: TaskRef,
     parent_address: str,
     hc_path: str | None = None,
+    *,
+    include_finished: bool = True,
 ) -> bool:
-    """Return True if any live OR retained uncleaned child worker still references `parent_address`."""
-    from runweld.engine.worker import confirmed_active_workers
+    """Check for active children and optionally retained finished children."""
+    from runweld.engine.worker import _matching_terminal, confirmed_active_workers
 
     attempts = list_attempts(task_ref.pk)
     if confirmed_active_workers(task_ref, attempts):
@@ -367,7 +369,16 @@ def _has_child_workers(
         except RunweldError:
             return True
         if child_term is not None:
-            return True
+            if include_finished or child_term.get("state") != "finished":
+                return True
+            if not ready or type(ready.get("pid")) is not int or ready["pid"] != child_term.get("pid"):
+                return True
+            try:
+                matched = _matching_terminal(hc_path, lookup, resv, wdir)
+                if not matched or matched.get("state") != "finished" or matched.get("pid") != ready["pid"]:
+                    return True
+            except (KeyError, RunweldError):
+                return True
         if ready is None and (wdir / ".request.json").exists():
             return True
     return False
@@ -653,7 +664,7 @@ def close_task_terminal(
                 return False
             hc_path = str(host["path"])
 
-            if force_check_workers and _has_child_workers(task_ref, address, hc_path):
+            if force_check_workers and _has_child_workers(task_ref, address, hc_path, include_finished=False):
                 return False
 
             terminal = hc_get_terminal(hc_path, address)

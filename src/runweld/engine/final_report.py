@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import fcntl
 import json
 import os
@@ -31,6 +31,7 @@ from runweld.prompts import render_prompt
 from runweld.runners import DEFAULT_REGISTRY, RunEvent, RunRequest, RunResult
 from runweld.runners.base import resolve_binary
 from runweld.state import db
+from runweld.state.repos import resource_slots
 from runweld.state.store import effective_task_run, executor_selection, load_state
 from runweld.workflow.final_report import (
     publish_final_report_document,
@@ -364,12 +365,15 @@ async def _drive_final_report_async(
     hc_bin: str | None = None,
     outcome_state: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
+    from runweld.engine.supervisor import recover_unlaunched_agents
+
     st = load_state(task_ref)
     if st.get("status") != "merged":
         return None
     rec = db.get_final_report_record(task_ref.pk)
     if rec is None or rec["status"] not in ("pending", "running") or rec["generation_id"] != generation_id:
         return rec
+    recover_unlaunched_agents(task_ref.pk)
 
     forbidden_roots = task_forbidden_roots(task_ref, st)
     recorded_facts = rec["recorded_facts"]
@@ -441,9 +445,6 @@ async def _drive_final_report_async(
 
         # Deterministic isolated empty working directory per (task, generation, turn).
         isolated_cwd = task_ref.task_dir.resolve() / "logs" / f"reporter-{generation_id[:12]}-t{turn}"
-        isolated_cwd.mkdir(parents=True, exist_ok=True)
-        with suppress(OSError):
-            isolated_cwd.chmod(0o700)
 
         if prior is not None:
             attempt = {**prior, "recovered": True}
@@ -555,30 +556,14 @@ async def _drive_final_report_async(
                 }
             }
 
-            if os.environ.get("RUNWELD_REPORT_DRIVER") == "1":
-                from runweld.engine.supervisor import DaemonPaused, report_dispatch_permit
+            from runweld.engine.slots import reserve_slot
+            from runweld.engine.supervisor import DaemonPaused, report_dispatch_permit
 
-                try:
-                    with report_dispatch_permit():
-                        attempt = db.insert_attempt(
-                            task_ref.pk,
-                            stage="finish",
-                            subkey=subkey,
-                            role="reporter",
-                            provider=runner.name,
-                            model=model,
-                            effort=effort,
-                            status="running",
-                            session_id="",
-                            owner_pid=os.getpid(),
-                            assignment=assignment,
-                        )
-                except DaemonPaused:
-                    if outcome_state is not None:
-                        outcome_state["paused"] = True
-                    return None
-            else:
-                attempt = db.insert_attempt(
+            def reserve() -> dict[str, Any]:
+                current = db.get_final_report_meta(task_ref.pk) or {}
+                if current.get("generation_id") != generation_id or current.get("status") not in ("pending", "running"):
+                    raise RunweldError("report-generation-changed", "The report generation changed before Reporter admission")
+                return db.insert_attempt(
                     task_ref.pk,
                     stage="finish",
                     subkey=subkey,
@@ -591,12 +576,29 @@ async def _drive_final_report_async(
                     owner_pid=os.getpid(),
                     assignment=assignment,
                 )
+            try:
+                attempt = await reserve_slot(
+                    task_ref, kind="agents", stage="finish", role="reporter", subkey=subkey,
+                    permit=report_dispatch_permit if os.environ.get("RUNWELD_REPORT_DRIVER") == "1" else nullcontext,
+                    reserve=reserve, report_generation=generation_id,
+                )
+            except DaemonPaused:
+                if outcome_state is not None:
+                    outcome_state["paused"] = True
+                return None
 
-        logs_dir = task_ref.task_dir / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        log_path = logs_dir / f"attempt-{attempt['id']}.log"
-        with db.transaction() as conn:
-            conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
+        from runweld.engine.supervisor import retire_on_prelaunch_error
+
+        with retire_on_prelaunch_error(attempt["id"]):
+            isolated_cwd.mkdir(parents=True, exist_ok=True)
+            with suppress(OSError):
+                isolated_cwd.chmod(0o700)
+            logs_dir = task_ref.task_dir / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            log_path = logs_dir / f"attempt-{attempt['id']}.log"
+            with db.transaction() as conn:
+                conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
+            log_handle = log_path.open("a", encoding="utf-8")
 
         def on_confirmed(att_id: int = int(attempt["id"])) -> None:
             _mark_report_running(task_ref, generation_id, att_id, forbidden_roots=forbidden_roots)
@@ -605,7 +607,6 @@ async def _drive_final_report_async(
             db.update_attempt_process(att_id, worker_pid=pid, worker_pgid=pgid)
 
         req.on_spawn = on_spawn
-        log_handle = log_path.open("a", encoding="utf-8")
 
         def on_event(ev: RunEvent) -> None:
             line = ""
@@ -652,12 +653,14 @@ async def _drive_final_report_async(
                 on_confirmed=on_confirmed,
                 extra_payload=extra_payload,
             )
+            resource_slots.release(attempt["id"])
         except DaemonPaused:
             defer_unstarted_dispatch(int(attempt["id"]))
             if outcome_state is not None:
                 outcome_state["paused"] = True
             return None
         except RunweldError as exc:
+            resource_slots.release(attempt["id"], unlaunched=True)
             db.finish_attempt(
                 int(attempt["id"]),
                 status="failed",

@@ -8,7 +8,9 @@ from runweld.core.io import read_task_text, sha256_text
 from runweld.core.machine import has_open_questions
 from runweld.core.models import TaskRef
 from runweld.core.schema import NAMED_AGENT_ROLES, resolve_role_executor, validate_run_executors
-from runweld.engine.status import active_workers_for_task, classify_task_status, last_worker_result, task_dashboard_url
+from runweld.engine.status import (
+    active_workers_for_task, classify_task_status, last_worker_result, resource_counts, task_dashboard_url,
+)
 from runweld.errors import RunweldError
 from runweld.factory.config import load_effective_project_config, load_project_knowledge, read_factory_config
 from runweld.git_ops.verify import (
@@ -19,6 +21,7 @@ from runweld.git_ops.verify import (
 )
 from runweld.guides.loader import read_guide_file
 from runweld.state import db
+from runweld.state.repos.resource_slots import slot_snapshot
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     effective_task_run,
@@ -181,13 +184,17 @@ def _build_durable_context(
     }
 
 
-def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
+def _route_task(
+    task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False, slots: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     tdir = task_ref.task_dir
     tree = task_worktree_path(task_ref, st)
     tid = st["id"]
     goal = st.get("goal", "")
     stage = st["stage"]
     status = st["status"]
+    if slots is None:
+        slots = slot_snapshot()
     actions: list[dict[str, Any]] = []
     guide_ref: str | None = None
     run_error: str | None = None
@@ -245,7 +252,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         pending = (st.get("finish") or {}).get("cleanup_pending") or []
         if pending:
             actions.append(_act("run", f"Remove leftover ignored files ({', '.join(pending)}) and finish cleanup", command=f"runweld finish cleanup {tid}"))
-        display = classify_task_status(task_ref, st, routed={"actions": actions}, live_process=False, direct=direct)
+        display = classify_task_status(task_ref, st, routed={"actions": actions}, live_process=False, direct=direct, slots=slots)
         return {
             "scope": "task",
             "project": task_ref.project.key,
@@ -254,6 +261,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "status": status,
             "state": display["state"],
             "display_status": display,
+            "resources": resource_counts(slots),
             "stage": stage,
             "created_at": created_at,
             "updated_at": updated_at,
@@ -268,7 +276,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "context": context,
         }
     if status in ("completed", "cancelled"):
-        display = classify_task_status(task_ref, st, routed={"actions": []}, live_process=False, direct=direct)
+        display = classify_task_status(task_ref, st, routed={"actions": []}, live_process=False, direct=direct, slots=slots)
         return {
             "scope": "task",
             "project": task_ref.project.key,
@@ -277,6 +285,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             "status": status,
             "state": display["state"],
             "display_status": display,
+            "resources": resource_counts(slots),
             "stage": stage,
             "created_at": created_at,
             "updated_at": updated_at,
@@ -717,7 +726,15 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         routed={"actions": actions},
         live_process=(live_proc if live_proc is not None else False),
         direct=direct,
+        slots=slots,
     )
+    if display["queue"] and display["state"] in ("queued", "running", "idle") and any(
+        item["stage"] == stage and item["role"] in ("planner", "scout", "prototyper")
+        for item in display["queue"]
+    ):
+        actions = [_act("run", display["reason"], command=display["next_action"])]
+    elif display["state"] == "queued":
+        actions = [_act("run", "Check queue progress", command=display["next_action"])]
     return {
         "scope": "task",
         "project": task_ref.project.key,
@@ -726,6 +743,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         "status": status,
         "state": display["state"],
         "display_status": display,
+        "resources": resource_counts(slots),
         "stage": stage,
         "bug": st["bug"],
         "created_at": created_at,
@@ -816,10 +834,11 @@ def build_next_payload(
             if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending"))
         ]
         ts_map = db.task_activity_timestamps([tref.pk for tref, _ in open_items])
+        slots = slot_snapshot()
         open_tasks = []
         actions = []
         for tref, st in open_items:
-            disp = classify_task_status(tref, st)
+            disp = classify_task_status(tref, st, slots=slots)
             ts = ts_map.get(tref.pk, {})
             created_at = ts.get("created_at") or str(st.get("created_at") or "")
             updated_at = ts.get("updated_at") or created_at
@@ -831,6 +850,7 @@ def build_next_payload(
                 "status": st["status"],
                 "state": disp["state"],
                 "reason": disp["reason"],
+                "queue": disp["queue"],
                 "goal": st["goal"],
                 "created_at": created_at,
                 "updated_at": updated_at,
@@ -839,7 +859,8 @@ def build_next_payload(
             actions.append(_act("run", f"Resume `{tref.project.key}:{tref.task_id}` [{disp['state']}] (stage: {st['stage']}) — {st['goal']}", command=f"runweld next -p {tref.project.key} {tref.task_id}"))
         if not actions:
             actions.append(_act("ask", "Open a linked repository and start a task, or open the global UI", command="runweld ui", checkpoint="new-task"))
-        return {"scope": "global", "factories": [f.name for f in factories], "tasks": open_tasks, "actions": actions}
+        return {"scope": "global", "factories": [f.name for f in factories], "tasks": open_tasks, "actions": actions,
+                "resources": resource_counts(slots)}
 
     # 3. Linked project root: verify config & head commit, then list active tasks
     cfg = load_effective_project_config(pref, required=False)
@@ -866,10 +887,11 @@ def build_next_payload(
         if st["status"] == "active" or (st["status"] == "merged" and (st.get("finish") or {}).get("cleanup_pending"))
     ]
     ts_map = db.task_activity_timestamps([tref.pk for tref, _ in open_items])
+    slots = slot_snapshot()
     open_tasks = []
     actions = []
     for tref, st in open_items:
-        disp = classify_task_status(tref, st)
+        disp = classify_task_status(tref, st, slots=slots)
         ts = ts_map.get(tref.pk, {})
         created_at = ts.get("created_at") or str(st.get("created_at") or "")
         updated_at = ts.get("updated_at") or created_at
@@ -880,6 +902,7 @@ def build_next_payload(
             "status": st["status"],
             "state": disp["state"],
             "reason": disp["reason"],
+            "queue": disp["queue"],
             "goal": st["goal"],
             "created_at": created_at,
             "updated_at": updated_at,
@@ -892,6 +915,7 @@ def build_next_payload(
         "project": pref.key,
         "checkout": str(pref.checkout),
         "tasks": open_tasks,
+        "resources": resource_counts(slots),
         "actions": actions,
         "knowledge": load_project_knowledge(pref),
     }

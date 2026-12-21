@@ -114,6 +114,22 @@ CREATE TABLE IF NOT EXISTS task_leases (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS resource_slots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_pk INTEGER NOT NULL REFERENCES tasks(pk) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('agents', 'checks')),
+    stage TEXT NOT NULL,
+    role TEXT NOT NULL,
+    subkey TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    owner_pid INTEGER NOT NULL,
+    owner_start_token TEXT NOT NULL,
+    queued_at TEXT NOT NULL,
+    attempt_id INTEGER UNIQUE REFERENCES task_attempts(id) ON DELETE CASCADE,
+    launch_started INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (task_pk, kind, stage, role, subkey, request_id)
+);
+
 CREATE TABLE IF NOT EXISTS task_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_pk INTEGER NOT NULL REFERENCES tasks(pk) ON DELETE CASCADE,
@@ -179,6 +195,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
 CREATE INDEX IF NOT EXISTS idx_tasks_active_port ON tasks(port) WHERE status = 'active' AND port IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_task_events_task_pk ON task_events(task_pk, id);
 CREATE INDEX IF NOT EXISTS idx_task_attempts_task_pk ON task_attempts(task_pk, id);
+CREATE INDEX IF NOT EXISTS idx_resource_slots_fifo ON resource_slots(kind, id);
 CREATE INDEX IF NOT EXISTS idx_task_messages_task_pk ON task_messages(task_pk, id);
 CREATE INDEX IF NOT EXISTS idx_task_final_reports_status ON task_final_reports(status);
 CREATE INDEX IF NOT EXISTS idx_task_final_report_candidates_seq ON task_final_report_candidates(task_pk, seq);

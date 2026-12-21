@@ -22,6 +22,7 @@ from runweld.errors import RunweldError
 from runweld.runners import RunResult, RunnerRegistry
 from runweld.runners.base import RunnerCapabilities
 from runweld.state import db
+from runweld.state.repos.resource_slots import mark_launch
 from runweld.state.schema import initial_task_state
 from runweld.state.store import load_state
 
@@ -347,6 +348,7 @@ class CleanupTests(unittest.TestCase):
 
         async def run(_task, attempt, _request, _event):
             if attempt["subkey"] == "phase-1-repair-1" and not attempt.get("recovered"):
+                mark_launch(attempt["id"])
                 worker.worker_result_path(task, attempt["id"]).parent.mkdir(mode=0o700)
                 raise Rollback
             dispatched.append(attempt["subkey"])

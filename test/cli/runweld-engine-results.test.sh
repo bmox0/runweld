@@ -29,6 +29,7 @@ from runweld.factory.models import db_path
 from runweld.runners import RunResult, RunnerRegistry
 from runweld.runners.base import RunnerCapabilities
 from runweld.state import db
+from runweld.state.repos.resource_slots import mark_launch
 from runweld.state.store import load_state, mutate_state, write_task_run_toml
 
 
@@ -402,7 +403,8 @@ class ResultsTests(unittest.TestCase):
             }]
         calls = []
 
-        async def lose_worker(*args, **kwargs):
+        async def lose_worker(_task, attempt, _request, _event):
+            mark_launch(attempt["id"])
             calls.append(True)
             git_run(["commit", "--allow-empty", "-m", "Worker committed before interruption"], cwd=self.tree)
             raise Crash()
@@ -429,9 +431,10 @@ class ResultsTests(unittest.TestCase):
         payload = {"status": "done", "became": "Saved worker output"}
         launched = []
 
-        async def run(*args, **kwargs):
+        async def run(_task, attempt, _request, _event):
             if worker_path.is_file():
                 return RunResult(ok=True, text=json.dumps(payload))
+            mark_launch(attempt["id"])
             launched.append(True)
             worker_path.parent.mkdir()
             worker_path.write_text(json.dumps({"output_head": self.head}))

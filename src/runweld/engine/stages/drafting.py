@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from runweld.core.io import atomic_write_text
+from runweld.core.io import atomic_write_text, read_task_text
 from runweld.core.machine import has_open_questions, question_text, record_history, transition
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor, utc_now
@@ -28,12 +28,13 @@ from runweld.engine.handoff import (
     is_state_synthesized_handoff,
     write_durable_handoff,
 )
-from runweld.engine.results import apply_result, run_commands
+from runweld.engine.results import apply_result, attempt_assignment, run_commands
 from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge
 from runweld.guides.loader import load_role_guide, load_stage_guide
 from runweld.prompts import render_prompt
 from runweld.state import db
+from runweld.state.repos.resource_slots import tickets
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     effective_task_run,
@@ -228,7 +229,7 @@ class DraftingStageMixin:
         return resolved, None
 
     @staticmethod
-    def _next_prep_subkey(task_ref: TaskRef, stage: str) -> tuple[str, int]:
+    def _next_prep_subkey(task_ref: TaskRef, stage: str, queued_subkey: str = "") -> tuple[str, int]:
         from runweld.engine.supervisor import is_unstarted_dispatch
         from runweld.engine.worker import worker_result_path
 
@@ -247,6 +248,10 @@ class DraftingStageMixin:
                 and not is_unstarted_dispatch(a)
             )
             return max(1, seq)
+
+        if queued_subkey:
+            base = queued_subkey.rsplit("-repair-", 1)[0]
+            return base, _turn_seq_for(base)
 
         for idx in range(len(attempts) - 1, -1, -1):
             att = attempts[idx]
@@ -563,7 +568,7 @@ class DraftingStageMixin:
         scout_reports_collected: list[dict[str, Any]],
         cancel_event: asyncio.Event | None,
     ) -> tuple[list[str], str | None, dict[str, Any] | None, tuple[str, dict[str, Any] | None, bool] | None]:
-        """Reattach/recover any pending unapplied Scout or Prototyper attempts before launching Planner (C2)."""
+        """Resume queued or unapplied Scout and Prototyper work before launching Planner."""
         from runweld.engine.supervisor import is_unstarted_dispatch
         from runweld.engine.worker import worker_result_path
 
@@ -571,8 +576,8 @@ class DraftingStageMixin:
         attempts = db.list_attempts(task_ref.pk)
         recover_stopped = getattr(db, "can_recover_stopped_result", lambda _attempt: False)
 
-        pending_scouts: dict[str, dict[str, Any]] = {}
-        pending_protos: dict[str, dict[str, Any]] = {}
+        pending_scouts: dict[str, dict[str, Any] | None] = {}
+        pending_protos: dict[str, dict[str, Any] | None] = {}
         for att in attempts:
             if att["stage"] != cur_stage or att.get("applied_at") or not att.get("assignment_json"):
                 continue
@@ -587,11 +592,22 @@ class DraftingStageMixin:
                 )
             ):
                 continue
-            base = att["subkey"].rsplit("-repair-", 1)[0]
             if att["role"] == "scout":
-                pending_scouts[base] = att
+                pending_scouts[attempt_assignment(att)["subkey"]] = att
             elif att["role"] == "prototyper":
-                pending_protos[base] = att
+                pending_protos[attempt_assignment(att)["subkey"]] = att
+
+        request_id = os.environ.get("RUNWELD_SUPERVISOR_REQUEST", "")
+        for ticket in tickets(task_ref.pk):
+            if (
+                ticket["attempt_id"] is not None or ticket["request_id"] != request_id
+                or ticket["stage"] != cur_stage
+            ):
+                continue
+            if ticket["role"] == "scout":
+                pending_scouts.setdefault(ticket["subkey"], None)
+            elif ticket["role"] == "prototyper":
+                pending_protos.setdefault(ticket["subkey"].rsplit("-repair-", 1)[0], None)
 
         followup_parts: list[str] = []
         recovered_proto_art: str | None = None
@@ -865,8 +881,16 @@ class DraftingStageMixin:
                 if cur_stage not in ("clarify", "prototype", "plan"):
                     break
 
+                request_id = os.environ.get("RUNWELD_SUPERVISOR_REQUEST", "")
+                queued_subkey = next((
+                    ticket["subkey"] for ticket in tickets(task_ref.pk)
+                    if ticket["attempt_id"] is None and ticket["request_id"] == request_id
+                    and ticket["stage"] == cur_stage and ticket["role"] == "planner"
+                ), "")
+                subkey, turn_seq = self._next_prep_subkey(task_ref, cur_stage, queued_subkey)
+                awaiting_result = self._awaiting_planner_result(task_ref, cur_stage)
                 queued_messages = self._planner_session(st)["queued_messages"]
-                if queued_messages and not self._awaiting_planner_result(task_ref, cur_stage):
+                if queued_messages and not (queued_subkey or awaiting_result):
                     with db.transaction():
                         for queued in queued_messages:
                             st = self._record_incoming_prep_message(
@@ -1085,9 +1109,16 @@ class DraftingStageMixin:
                                 errors.append(f"runweld plan compile failed: {exc.message}")
                     return errors
 
-                subkey, turn_seq = self._next_prep_subkey(task_ref, cur_stage)
                 planner_brief_path = tdir / "briefs" / f"brief-{subkey}.md"
-                atomic_write_text(planner_brief_path, prompt)
+                if queued_subkey or (awaiting_result and planner_brief_path.is_file()):
+                    try:
+                        prompt = read_task_text(planner_brief_path, direct=True)
+                    except (OSError, UnicodeError) as exc:
+                        raise RunweldError("planner-brief-unavailable", f"Cannot recover Planner brief {planner_brief_path}") from exc
+                    if not prompt.strip():
+                        raise RunweldError("planner-brief-unavailable", f"Planner brief is empty: {planner_brief_path}")
+                else:
+                    atomic_write_text(planner_brief_path, prompt)
                 attempt, res, parsed = await self._run_structured_attempt(
                     task_ref,
                     st,

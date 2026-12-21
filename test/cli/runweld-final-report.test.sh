@@ -19,6 +19,7 @@ from v9_helpers import complete_clarify, git_run, init_state_env, make_repo, onb
 os.environ.pop("RUNWELD_DISABLE_FINAL_REPORT_WAKE", None)
 from runweld.factory.config import write_local_secrets
 from runweld.state import db, store
+from runweld.state.repos.resource_slots import slot_snapshot
 
 # Minimal valid 1x1 PNG
 PNG_1X1 = base64.b64decode(
@@ -315,9 +316,13 @@ class FinalReportEngineTests(unittest.TestCase):
         return tref
 
     def test_1_nonblocking_merge_hold_coalesce_restart_and_isolation(self):
+        """build#fifo-admission"""
         tref = self._advance_to_finish("t-merge", finish_how="ff-only", add_screenshot=True)
         # Hold the reporter so finish apply must return immediately without waiting
         (self.ctrl_dir / "hold").write_text("1", encoding="utf-8")
+        slots_file = self.state / "local" / "resources.toml"
+        slots_file.parent.mkdir(exist_ok=True)
+        slots_file.write_text("[slots]\nagents = 0\n", encoding="utf-8")
 
         t0 = time.monotonic()
         res = json.loads(self.cli("finish", "apply", "t-merge", "--json").stdout)
@@ -326,6 +331,18 @@ class FinalReportEngineTests(unittest.TestCase):
         self.assertEqual(res["status"], "merged")
         self.assertTrue((tref.task_dir / "report.md").is_file())
         self.assertFalse(tref.worktree.exists(), "cleanup should proceed independently")
+        queued = self.wait_for(lambda: slot_snapshot()["tasks"].get(tref.pk), "Reporter never entered agent queue")
+        self.assertEqual(queued[0]["role"], "reporter")
+        self.assertEqual(db.get_final_report_meta(tref.pk)["status"], "pending")
+        self.assertFalse(any(row["role"] == "reporter" for row in db.list_attempts(tref.pk)))
+        with db.transaction() as conn:
+            conn.execute("UPDATE tasks SET updated_at = '2000-01-01T00:00:00Z' WHERE pk = ?", (tref.pk,))
+        self.assertFalse(list((tref.task_dir / "logs").glob("reporter-*")),
+                         "Reporter creates its isolated directory only after admission")
+        pruned = json.loads(self.cli("prune", "--days", "1", "--json").stdout)
+        self.assertFalse(pruned["pruned"], "the authorized queued Reporter protects its task logs")
+        self.assertEqual(json.loads(self.cli("next", "t-merge", "--json").stdout)["state"], "completed")
+        slots_file.unlink()
 
         # Wait until worker is confirmed live -> status transitions to running
         self.wait_for(

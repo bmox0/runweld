@@ -27,7 +27,7 @@ Start here:
   Autonomous execution requires running local herdr-core (hc), auto-started on clean runs when installed. See `runweld help guide install`.
   The execution daemon starts automatically. Check `runweld daemon status` for pending notifications.
 
-Base commands (17):
+Base commands (18):
   help         Terminal help, workflow guides (`help guide`), agent roles (`help role`), `help agents`
   factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `schema`, `validate`, `secrets`, `lesson`)
@@ -36,6 +36,7 @@ Base commands (17):
   profile      Manage named executor profiles in `factory.toml` (`list`, `add`, `use`)
   ui           Read-only multi-project observatory (`ui [start|stop|status|serve|open]`)
   daemon       Start, stop, or inspect the local execution coordinator (`start|stop|status`)
+  resources    Inspect or configure local agent and check limits (`show|set`)
   run          Autonomously drive preparation (`--prep`, `--message`), `plan` drafting, and `build -> review -> judge -> land` (supports `--detach`)
   stop         Stop one task's run and workers until explicitly resumed
   tools        Probe, inspect models, and test installed CLI runners (`check`, `models <provider>`, `test <provider>`)

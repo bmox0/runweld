@@ -48,6 +48,7 @@ from runweld.guides.loader import package_repo_root
 from runweld.runners import RunEvent, RunRequest, RunResult
 from runweld.runners.base import clean_subprocess_env, resolve_binary
 from runweld.state import db
+from runweld.state.repos import resource_slots
 from runweld.state.store import (
     effective_task_run,
     executor_selection,
@@ -249,7 +250,10 @@ class AttemptMixin:
                 cancel_event=cancel_event,
             )
             if runner.capabilities.supports_resume and role != "reviewer":
-                record, assignment, repair = session_record(st, req, stage=stage, subkey=subkey, role=role, binary=binary)
+                record, assignment, repair = session_record(
+                    st, req, stage=stage, subkey=subkey, role=role, binary=binary,
+                    assignment=result_assignment.get("subkey") if role == "scout" else None,
+                )
                 req.persist_session = bool(record["scope"] and prompt.strip())
                 req.resume_session = prior_session(
                     task_ref, req, record, provider=runner.name, stage=stage, role=role, assignment=assignment,
@@ -257,8 +261,12 @@ class AttemptMixin:
                 )
                 if not req.prompt.strip() or (runner.name == "codex" and not req.persist_session):
                     record = None
-            with self._dispatch_permit(task_ref), db.transaction():
+            from runweld.engine.slots import reserve_slot
+
+            def reserve() -> dict[str, Any]:
                 current = load_state(task_ref)
+                if current["status"] != "active" or current["stage"] != latest["stage"]:
+                    raise RunweldError("worker-stage-changed", "The workflow stage changed before worker admission")
                 current_run, _, _ = effective_task_run(task_ref.task_dir, current)
                 if require_executor_selection(current, current_run) != selection_revision:
                     raise RunweldError("executor-selection-raced", "Executor assignments changed while preparing the worker")
@@ -267,7 +275,7 @@ class AttemptMixin:
                 if current_revision != latest_revision:
                     raise RunweldError("plan-approval-raced", "Plan approval changed while preparing the worker")
                 req.env = self._runner_env(task_ref, current, run_cfg=current_run)
-                attempt = db.insert_attempt(
+                return db.insert_attempt(
                     task_ref.pk,
                     stage=stage,
                     subkey=subkey,
@@ -280,102 +288,110 @@ class AttemptMixin:
                     owner_pid=os.getpid(),
                     assignment=result_assignment,
                 )
-
-        logs_dir = task_ref.task_dir / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        log_path = logs_dir / f"attempt-{attempt['id']}.log"
-        with db.transaction() as conn:
-            conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
-        attempt["log_path"] = str(log_path)
-        if record is not None:
-            save_session_record(task_ref, attempt["id"], record)
-
-        self._emit(
-            "attempt.started",
-            {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "attempt": attempt},
-        )
-        from runweld.engine.task_terminal import append_task_timeline
-        from runweld.engine.terminal_ui import format_worker_title
-
-        worker_title = format_worker_title(
-            role, subkey, str(attempt.get("model") or ""), str(attempt.get("effort") or ""),
-        )
-        rn = attempt_round_number(attempt, state=st)
-        started_ev: dict[str, Any] = {
-            "kind": "worker.started",
-            "attempt_id": attempt["id"],
-            "stage": stage,
-            "display_stage": f"round-{rn}" if rn is not None else stage,
-            "role": role,
-            "subkey": subkey,
-            "provider": attempt["provider"],
-            "model": attempt.get("model") or "",
-            "effort": attempt.get("effort") or "",
-            "title": worker_title,
-            "msg": f"Running {worker_title}",
-        }
-        if rn is not None:
-            started_ev["round"] = rn
-        if review := result_assignment.get("review"):
-            started_ev.update(assignment=review["assignment"], range=review["range"], review_scope=review["scope"])
-        append_task_timeline(task_ref, started_ev)
-
-        log_handle = log_path.open("a", encoding="utf-8")
-
-        def on_event(ev: RunEvent) -> None:
-            line = ""
-            if ev.kind == "text":
-                line = ev.text if ev.delta else (ev.text + "\n")
-            elif ev.kind == "thinking":
-                line = f"[thinking] {ev.text}\n"
-            elif ev.kind == "tool":
-                line = f"▸ {ev.text}\n"
-            elif ev.kind == "tool_result":
-                tag = "✓" if ev.ok else "✕"
-                line = f"  {tag} {ev.text}\n" if ev.text else f"  {tag}\n"
-            elif ev.kind == "error":
-                line = f"[error] {ev.text}\n"
-            elif ev.kind == "status" and ev.text:
-                line = f"{ev.text}\n"
-            if line:
-                log_handle.write(line)
-                log_handle.flush()
-            self._emit(
-                "attempt.event",
-                {
-                    "task_uid": task_ref.full_id,
-                    "attempt_id": attempt["id"],
-                    "stage": stage,
-                    "subkey": subkey,
-                    "event": {
-                        "kind": ev.kind,
-                        "text": ev.text,
-                        "tool_id": ev.tool_id,
-                        "ok": ev.ok,
-                        "delta": ev.delta,
-                        "data": ev.data,
-                    },
-                },
+            attempt = await reserve_slot(
+                task_ref, kind="agents", stage=stage, role=role,
+                subkey=result_assignment["subkey"] if role == "scout" and "subkey" in result_assignment else subkey,
+                permit=lambda: self._dispatch_permit(task_ref), reserve=reserve, cancel=cancel_event,
             )
 
-        def on_spawn(pid: int, pgid: int) -> None:
-            db.update_attempt_process(attempt["id"], worker_pid=pid, worker_pgid=pgid)
-            db.update_task_lease_worker(task_ref.pk, worker_pid=pid, worker_pgid=pgid)
+        from runweld.engine.supervisor import DaemonPaused, defer_unstarted_dispatch, retire_on_prelaunch_error
 
-        req.on_spawn = on_spawn
-        from runweld.engine.supervisor import DaemonPaused, defer_unstarted_dispatch
+        with retire_on_prelaunch_error(attempt["id"]):
+            logs_dir = task_ref.task_dir / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            log_path = logs_dir / f"attempt-{attempt['id']}.log"
+            with db.transaction() as conn:
+                conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
+            attempt["log_path"] = str(log_path)
+            if record is not None:
+                save_session_record(task_ref, attempt["id"], record)
 
-        try:
-            from runweld.engine.worker import run_worker
+            self._emit(
+                "attempt.started",
+                {"task_uid": task_ref.full_id, "task_id": task_ref.task_id, "attempt": attempt},
+            )
+            from runweld.engine.task_terminal import append_task_timeline
+            from runweld.engine.terminal_ui import format_worker_title
 
-            res = await run_worker(task_ref, attempt, req, on_event)
-        except DaemonPaused:
-            defer_unstarted_dispatch(attempt["id"])
-            self._paused_dispatch.add(task_ref.full_id)
-            raise
-        finally:
-            log_handle.close()
-            db.update_task_lease_worker(task_ref.pk, worker_pid=None, worker_pgid=None)
+            worker_title = format_worker_title(
+                role, subkey, str(attempt.get("model") or ""), str(attempt.get("effort") or ""),
+            )
+            rn = attempt_round_number(attempt, state=st)
+            started_ev: dict[str, Any] = {
+                "kind": "worker.started",
+                "attempt_id": attempt["id"],
+                "stage": stage,
+                "display_stage": f"round-{rn}" if rn is not None else stage,
+                "role": role,
+                "subkey": subkey,
+                "provider": attempt["provider"],
+                "model": attempt.get("model") or "",
+                "effort": attempt.get("effort") or "",
+                "title": worker_title,
+                "msg": f"Running {worker_title}",
+            }
+            if rn is not None:
+                started_ev["round"] = rn
+            if review := result_assignment.get("review"):
+                started_ev.update(assignment=review["assignment"], range=review["range"], review_scope=review["scope"])
+            append_task_timeline(task_ref, started_ev)
+
+            log_handle = log_path.open("a", encoding="utf-8")
+
+            def on_event(ev: RunEvent) -> None:
+                line = ""
+                if ev.kind == "text":
+                    line = ev.text if ev.delta else (ev.text + "\n")
+                elif ev.kind == "thinking":
+                    line = f"[thinking] {ev.text}\n"
+                elif ev.kind == "tool":
+                    line = f"▸ {ev.text}\n"
+                elif ev.kind == "tool_result":
+                    tag = "✓" if ev.ok else "✕"
+                    line = f"  {tag} {ev.text}\n" if ev.text else f"  {tag}\n"
+                elif ev.kind == "error":
+                    line = f"[error] {ev.text}\n"
+                elif ev.kind == "status" and ev.text:
+                    line = f"{ev.text}\n"
+                if line:
+                    log_handle.write(line)
+                    log_handle.flush()
+                self._emit(
+                    "attempt.event",
+                    {
+                        "task_uid": task_ref.full_id,
+                        "attempt_id": attempt["id"],
+                        "stage": stage,
+                        "subkey": subkey,
+                        "event": {
+                            "kind": ev.kind,
+                            "text": ev.text,
+                            "tool_id": ev.tool_id,
+                            "ok": ev.ok,
+                            "delta": ev.delta,
+                            "data": ev.data,
+                        },
+                    },
+                )
+
+            def on_spawn(pid: int, pgid: int) -> None:
+                db.update_attempt_process(attempt["id"], worker_pid=pid, worker_pgid=pgid)
+                db.update_task_lease_worker(task_ref.pk, worker_pid=pid, worker_pgid=pgid)
+
+            req.on_spawn = on_spawn
+
+            try:
+                from runweld.engine.worker import run_worker
+
+                res = await run_worker(task_ref, attempt, req, on_event)
+                resource_slots.release(attempt["id"])
+            except DaemonPaused:
+                defer_unstarted_dispatch(attempt["id"])
+                self._paused_dispatch.add(task_ref.full_id)
+                raise
+            finally:
+                log_handle.close()
+                db.update_task_lease_worker(task_ref.pk, worker_pid=None, worker_pgid=None)
 
         return attempt, res
 
@@ -574,6 +590,7 @@ class AttemptMixin:
             and (item["subkey"] == subkey or item["subkey"].startswith(f"{subkey}-repair-"))
             and not is_unstarted_dispatch(item)
             and not (item["id"] in acknowledged and item["status"] == "stopped" and not item["assignment_json"])
+            and (role != "scout" or not item["assignment_json"] or attempt_assignment(item)["subkey"] == subkey)
         ]
         matched = {item["id"] for item in attempts}
         for item in task_attempts:
@@ -596,6 +613,14 @@ class AttemptMixin:
             if meta["before_head"] == origin_head and not dirty_paths(tree):
                 attempts = []
                 last = None
+        if last and db.can_recover_stopped_result(last):
+            from runweld.engine.worker import saved_worker_result
+
+            saved = saved_worker_result(task_ref, last, tree)
+            if saved and saved[0].stopped and saved[1] == attempt_assignment(last)["before_head"] == origin_head:
+                if not dirty_paths(tree):
+                    attempts = []
+                    last = None
         if last and last["status"] == "done":
             parsed = result_payload(task_ref, last, registry=self.registry)
             return last, RunResult(ok=True, session_id=last["session_id"]), parsed
@@ -685,7 +710,9 @@ class AttemptMixin:
                         except (OSError, ValueError) as exc:
                             raise recovery_error(attempt, "could not read the saved worker result revision") from exc
                 if res.stopped:
-                    stopped = self._finish_agent_attempt(task_ref, attempt, res, status="stopped", output_head=output_head)
+                    stopped = self._finish_agent_attempt(
+                        task_ref, attempt, res, status="stopped", output_head=output_head or origin_head,
+                    )
                     return stopped, res, None
                 if not res.ok:
                     failed = self._finish_agent_attempt(task_ref, attempt, res, status="failed", output_head=output_head)
@@ -854,7 +881,7 @@ class AttemptMixin:
         cancel_event: asyncio.Event,
     ) -> dict[str, Any]:
         from runweld.engine.supervisor import (
-            DaemonPaused, apply_shell_check, is_unstarted_dispatch, require_shell_check_head, run_shell_check,
+            LOST_CHECK, DaemonPaused, apply_shell_check, is_unstarted_dispatch, require_shell_check_head, run_shell_check,
             shell_check_result,
         )
 
@@ -865,12 +892,17 @@ class AttemptMixin:
         require_shell_check_head(tree, cur_head, required=required)
         digest = sha256_text(f"{cur_head}\0{cmd_str}")
         assignment = f"check-v11-{cycle_id}-{digest}"
-        attempt = next(
-            (a for a in reversed(db.list_attempts(task_ref.pk))
-             if a["provider"] == "shell" and a["subkey"] == assignment),
-            None,
-        )
-        if attempt is not None and is_unstarted_dispatch(attempt):
+        attempts = [
+            a for a in db.list_attempts(task_ref.pk) if a["provider"] == "shell" and a["subkey"] == assignment
+        ]
+        attempt = attempts[-1] if attempts else None
+        lost = sum(a["status"] == "stopped" and a["error"] == LOST_CHECK for a in attempts)
+        if attempt is not None and attempt["error"] == LOST_CHECK and lost > 1:
+            raise RunweldError("check-outcome-unknown", f"Check #{attempt['id']} was lost after one retry")
+        if attempt is not None and (
+            is_unstarted_dispatch(attempt)
+            or attempt["status"] == "stopped" and attempt["error"] in (LOST_CHECK, "stopped by user")
+        ):
             attempt = None
         if attempt is not None and attempt["status"] in ("done", "failed"):
             result = shell_check_result(attempt, cmd=cmd_str, head=cur_head)
@@ -880,11 +912,20 @@ class AttemptMixin:
                 attempt = None
         new_attempt = attempt is None
         if attempt is None:
-            with self._dispatch_permit(task_ref):
-                attempt = db.insert_attempt(
+            from runweld.engine.slots import reserve_slot
+
+            def reserve() -> dict[str, Any]:
+                current = load_state(task_ref)
+                if current["status"] != "active" or current["stage"] != st["stage"]:
+                    raise RunweldError("check-stage-changed", "The workflow stage changed before check admission")
+                return db.insert_attempt(
                     task_ref.pk, stage="review", subkey=assignment, role="checks", provider="shell",
                     model=cmd_str[:80], status="running", owner_pid=os.getpid(),
                 )
+            attempt = await reserve_slot(
+                task_ref, kind="checks", stage="review", role="checks", subkey=assignment,
+                permit=lambda: self._dispatch_permit(task_ref), reserve=reserve, cancel=cancel_event,
+            )
         logs_dir = task_ref.task_dir / "logs"
         logs_dir.mkdir(exist_ok=True)
         log_path = logs_dir / f"attempt-{attempt['id']}.log"
@@ -903,6 +944,12 @@ class AttemptMixin:
         except DaemonPaused:
             self._paused_dispatch.add(task_ref.full_id)
             raise
+        except RunweldError as exc:
+            if exc.code != "check-lost" or lost:
+                raise
+            return await self._run_shell_check(
+                task_ref, st, cycle_id=cycle_id, cmd_str=cmd_str, cur_head=cur_head, cancel_event=cancel_event,
+            )
         code = shell_check_result(finished, cmd=cmd_str, head=cur_head)["exit_code"]
         self._emit("attempt.finished", {"task_uid": task_ref.full_id, "attempt": finished})
         if not cancel_event.is_set():

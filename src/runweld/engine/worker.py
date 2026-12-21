@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import asdict, fields
 from hashlib import sha256
 import json
@@ -33,6 +33,7 @@ from runweld.git_ops.verify import head_sha
 from runweld.runners import DEFAULT_REGISTRY, EventCallback, RunEvent, RunRequest, RunResult, RunUsage
 from runweld.runners.base import clean_subprocess_env
 from runweld.state.db import attempt_process_alive, list_attempts, pid_matches, process_start_token
+from runweld.state.repos import resource_slots
 
 _START_SECONDS = 8.0
 _STALL_SECONDS = 15.0
@@ -278,20 +279,18 @@ def _follow_events(path: Path, offset: int, on_event: EventCallback | None) -> i
     return offset
 
 
-def _launch_worker(task_ref: TaskRef, hc_bin: str, args: list[str]) -> None:
-    if os.environ.get("RUNWELD_REPORT_DRIVER") == "1":
-        from runweld.engine.supervisor import report_dispatch_permit
+def _launch_worker(task_ref: TaskRef, attempt_id: int, hc_bin: str, args: list[str]) -> None:
+    from runweld.engine.supervisor import dispatch_permit, report_dispatch_permit
 
-        with report_dispatch_permit():
-            _run_bin(hc_bin, args, timeout=_START_SECONDS)
-        return
-    if not os.environ.get("RUNWELD_SUPERVISOR_REQUEST"):
-        _run_bin(hc_bin, args, timeout=_START_SECONDS)
-        return
-    from runweld.engine.supervisor import dispatch_permit
+    permit = nullcontext()
+    if os.environ.get("RUNWELD_REPORT_DRIVER") == "1":
+        permit = report_dispatch_permit()
+    elif os.environ.get("RUNWELD_SUPERVISOR_REQUEST"):
+        permit = dispatch_permit(task_ref)
 
     # Daemon stop drains the bounded launch RPC before reporting stopped.
-    with dispatch_permit(task_ref):
+    with permit:
+        resource_slots.mark_launch(attempt_id)
         _run_bin(hc_bin, args, timeout=_START_SECONDS)
 
 
@@ -378,7 +377,7 @@ async def run_worker(
                     "--label", f"{_LABEL}={reservation['nonce']}", "--", *reservation["argv"],
                 ]
             # A lost launch reply leaves the same reservation discoverable by name.
-            await asyncio.to_thread(_launch_worker, task_ref, hc_bin, args)
+            await asyncio.to_thread(_launch_worker, task_ref, attempt_id, hc_bin, args)
         return await _watch_worker(directory, reservation, result_path, hc_bin, attempt, req, on_event, on_confirmed=on_confirmed)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise _worker_error(directory, f"could not read or write worker evidence ({type(exc).__name__})") from exc
@@ -488,6 +487,50 @@ def saved_worker_result(
         return _decode_result(path.parent, reservation, raw) if raw else None
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise _worker_error(path.parent, "could not read saved worker evidence") from exc
+
+
+def worker_slot_finished(
+    task_ref: TaskRef, attempt: dict[str, Any], host_cache: dict[str | None, dict[str, Any]],
+) -> bool:
+    """Confirm an admitted worker finished even if its driver cannot apply a result."""
+    directory = _worker_dir(task_ref, attempt["id"])
+    try:
+        if not _private_directory(directory):
+            return False
+        saved = _read_json(directory / "reservation.json")
+        if not saved:
+            return False
+        reservation = _check_reservation(directory, task_ref, attempt, Path(saved["cwd"]), saved)
+        result = _read_result(directory / "result.json", reservation)
+        if result is not None:
+            _decode_result(directory, reservation, result)
+            return True
+        ready = _read_json(directory / "ready.json")
+        provider = _read_json(directory / "provider.json")
+        if ready is not None and (
+            ready.get("nonce") != reservation["nonce"] or not ready.get("token")
+            or type(ready.get("pid")) is not int or not _TERMINAL_ADDRESS.fullmatch(ready["address"])
+            or pid_matches(ready["pid"], ready["token"])
+        ):
+            return False
+        if provider and (
+            not provider.get("token") or pid_matches(provider["pid"], provider["token"])
+        ):
+            return False
+        hint = (os.environ.get("RUNWELD_HC_BIN") or reservation.get("hc_bin") or "").strip() or None
+        if hint not in host_cache:
+            host_cache[hint] = hc_status(hint)
+        host = host_cache[hint]
+        if not host.get("server_running") or host.get("core_id") != reservation["core_id"]:
+            return False
+        address = ready["address"] if ready else reservation["name"]
+        terminal = _matching_terminal(host["path"], address, reservation, directory)
+        return bool(
+            terminal and terminal["state"] == "finished"
+            and (ready is None or terminal["pid"] == ready["pid"] and terminal["address"] == address)
+        )
+    except (OSError, RunweldError, KeyError, ValueError, TypeError, RecursionError):
+        return False
 
 
 async def _watch_worker(

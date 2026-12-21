@@ -777,9 +777,10 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
             self.assertTrue(child_json_path.exists())
 
         child_json_path.write_text(json.dumps(saved_child_json), encoding="utf-8")
-        # Before child is cleaned, close_task_terminal MUST defer so retained child is never orphaned!
+        # The idle process can exit while both terminals remain available for cleanup.
         self.assertFalse(close_task_terminal(self.task, final_state="done", final_msg="Wait for child"))
-        self.assertIsNotNone(hc_get_terminal(self.hc_bin, root_addr))
+        self.assertEqual(hc_get_terminal(self.hc_bin, root_addr)["state"], "finished")
+        self.assertIsNotNone(hc_get_terminal(self.hc_bin, child_addr))
 
         self.assertTrue(worker.cleanup_applied_worker(self.task, attempt["id"]))
         self.assertIsNone(hc_get_terminal(self.hc_bin, child_addr))

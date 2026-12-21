@@ -141,8 +141,7 @@ class ReviewStageMixin:
         missing_case_objs = [c for c in st["plan"]["done_cases"] if c["n"] in missing]
         missing_cases = [c["n"] for c in missing_case_objs]
 
-        # Phase A1: run missing shell checks in parallel first while the worktree is untouched,
-        # before the full-access reviewer runs and may create untracked diagnostic fixtures.
+        # Check clean inputs before the reviewer can create diagnostic fixtures.
         if missing_chk:
             check_jobs: list[Awaitable[dict[str, Any]]] = [
                 self._run_shell_check(

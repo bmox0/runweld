@@ -123,4 +123,7 @@ def load_topic_guide(topic: str) -> str:
 def load_role_guide(role: str) -> str:
     if role not in ROLE_GUIDES:
         raise RunweldError("unknown-role", f"unknown role {role!r}", f"available: {', '.join(ROLE_GUIDES)}")
-    return read_guide_file(ROLE_GUIDES[role])
+    guide = read_guide_file(ROLE_GUIDES[role])
+    if role == "reporter":
+        return guide
+    return f"{guide.rstrip()}\n\n{read_guide_file('references/RUNTIME.md')}"

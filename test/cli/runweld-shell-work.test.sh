@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -18,10 +20,11 @@ from unittest.mock import patch
 
 from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.engine.runner import TaskOrchestrator
-from runweld.engine.supervisor import _check_input_stamp, _check_inputs_unchanged
+from runweld.engine.supervisor import _PYTHON_ENTRY, _check_input_stamp, _check_inputs_unchanged
 from runweld.errors import RunweldError
 from runweld.runners import RunResult
 from runweld.state import db
+from runweld.state.repos import resource_slots
 from runweld.state.store import sha256_text
 from runweld.workflow.workspace import run_supervised_task_setup
 
@@ -46,6 +49,83 @@ def fixture(*, allocate=True):
 
 
 class ShellWork(unittest.TestCase):
+    def test_ready_checks_wait_in_order_before_attempts_start(self):
+        """build#fifo-admission"""
+        with fixture() as (tmp, _, ref):
+            head = git_run(["rev-parse", "HEAD"], cwd=ref.worktree)
+            starts = tmp / "starts"
+            release = tmp / "release"
+            commands = [
+                f"echo {number} >> {shlex.quote(str(starts))}; "
+                f"while test ! -f {shlex.quote(str(release))}; do sleep 0.02; done"
+                for number in (1, 2, 3)
+            ]
+            with db.mutate_task_state(ref.pk) as state:
+                state["stage"] = "review"
+                state["review"]["cycles"] = [{"id": 1, "fixes": [], "checks": []}]
+                state["run"]["checks"]["required"] = commands
+            orch = TaskOrchestrator(owner_kind="cli")
+            self.assertTrue(db.acquire_task_lease(ref.pk, owner_pid=os.getpid(), worktree_path=str(ref.worktree))[0])
+
+            async def exercise():
+                state = db.load_task_state(ref.pk)
+                cancel = asyncio.Event()
+                work = [asyncio.create_task(orch._run_shell_check(
+                    ref, state, cycle_id=1, cmd_str=cmd, cur_head=head, cancel_event=cancel,
+                )) for cmd in commands]
+                try:
+                    async with asyncio.timeout(5):
+                        while not starts.exists():
+                            await asyncio.sleep(0.02)
+                    self.assertEqual(len(db.list_attempts(ref.pk)), 1, "waiting checks already created attempts")
+                    self.assertEqual(starts.read_text().splitlines(), ["1"])
+                finally:
+                    release.touch()
+                    await asyncio.wait_for(asyncio.gather(*work), timeout=10)
+                self.assertEqual(starts.read_text().splitlines(), ["1", "2", "3"])
+
+            try:
+                asyncio.run(exercise())
+            finally:
+                db.release_task_lease(ref.pk, owner_pid=os.getpid())
+
+    def test_background_child_keeps_check_slot_until_exit(self):
+        """build#fifo-admission"""
+        with fixture() as (tmp, _, ref):
+            from runweld.state.repos.resource_slots import slot_snapshot
+
+            head = git_run(["rev-parse", "HEAD"], cwd=ref.worktree)
+            release, finished, next_started = (tmp / name for name in ("release", "finished", "next"))
+            first = f"(while test ! -f {shlex.quote(str(release))}; do sleep 0.05; done; touch {shlex.quote(str(finished))}) &"
+            second = f"test -f {shlex.quote(str(finished))} && touch {shlex.quote(str(next_started))}"
+            with db.mutate_task_state(ref.pk) as state:
+                state["stage"] = "review"
+                state["review"]["cycles"] = [{"id": 1, "fixes": [], "checks": []}]
+                state["run"]["checks"]["required"] = [first, second]
+            orch = TaskOrchestrator(owner_kind="cli")
+            self.assertTrue(db.acquire_task_lease(ref.pk, owner_pid=os.getpid(), worktree_path=str(ref.worktree))[0])
+
+            async def exercise():
+                state = db.load_task_state(ref.pk)
+                cancel = asyncio.Event()
+                work = [asyncio.create_task(orch._run_shell_check(
+                    ref, state, cycle_id=1, cmd_str=cmd, cur_head=head, cancel_event=cancel,
+                )) for cmd in (first, second)]
+                try:
+                    async with asyncio.timeout(5):
+                        while not any(a["status"] == "done" for a in db.list_attempts(ref.pk)):
+                            await asyncio.sleep(0.02)
+                    self.assertEqual(slot_snapshot()["checks"], {"running": 1, "queued": 1, "limit": 1})
+                finally:
+                    release.touch()
+                    await asyncio.wait_for(asyncio.gather(*work), timeout=10)
+                self.assertTrue(next_started.exists(), "the CLI check queue did not advance after confirmed exit")
+
+            try:
+                asyncio.run(exercise())
+            finally:
+                db.release_task_lease(ref.pk, owner_pid=os.getpid())
+
     def check_runner(self, ref, cmd, *, owner_kind="cli"):
         head = git_run(["rev-parse", "HEAD"], cwd=ref.worktree)
         with db.mutate_task_state(ref.pk) as state:
@@ -65,6 +145,53 @@ class ShellWork(unittest.TestCase):
                 db.release_task_lease(ref.pk, owner_pid=os.getpid())
 
         return run
+
+    def test_stop_reaps_held_check_with_exited_leader_and_resistant_child(self):
+        """build#fifo-admission"""
+        with fixture() as (tmp, _, ref):
+            with db.mutate_task_state(ref.pk) as state:
+                state["stage"] = "review"
+                state["review"]["cycles"] = [{"id": 1, "fixes": [], "checks": []}]
+            head = git_run(["rev-parse", "HEAD"], cwd=ref.worktree)
+            path = tmp / "child-pid"
+            child_code = (
+                "import os, pathlib, signal, time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                f"marker = pathlib.Path({str(path)!r})\n"
+                "marker.with_suffix('.tmp').write_text(str(os.getpid()))\n"
+                "marker.with_suffix('.tmp').replace(marker)\n"
+                "time.sleep(30)\n"
+            )
+            cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(child_code)} &"
+            self.assertTrue(db.acquire_task_lease(ref.pk, owner_pid=os.getpid(), worktree_path=str(ref.worktree))[0])
+            _, attempt = resource_slots.admit(
+                ref.pk, kind="checks", stage="review", role="checks", subkey="check", request_id="",
+                owner_pid=os.getpid(), owner_start_token=db.process_start_token(os.getpid()),
+                reserve=lambda: db.insert_attempt(ref.pk, stage="review", subkey="check", role="checks",
+                                                  provider="shell", status="running", owner_pid=os.getpid()),
+            )
+            helper = subprocess.Popen([*_PYTHON_ENTRY, "check", str(attempt["id"]), cmd, head],
+                                      cwd=ref.worktree, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and (not path.is_file() or db.pid_matches(helper.pid)):
+                    time.sleep(0.02)
+                self.assertTrue(path.is_file(), "the check descendant never started")
+                child_pid = int(path.read_text())
+                self.assertTrue(db.pid_matches(child_pid))
+                self.assertFalse(db.pid_matches(helper.pid), "the check helper has not exited")
+                self.assertEqual(db.list_attempts(ref.pk)[0]["status"], "done")
+                self.assertEqual(resource_slots.slot_snapshot()["checks"]["running"], 1)
+                stop = db.stop_task_processes(ref.pk, kill_grace_seconds=0.2)
+                self.assertFalse(db.pid_matches(child_pid), f"the descendant survived stop: {stop}")
+                self.assertEqual(stop["still_alive"], [])
+                self.assertEqual(resource_slots.slot_snapshot()["checks"]["running"], 0)
+            finally:
+                try:
+                    os.killpg(helper.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                helper.wait(timeout=5)
 
     def test_paused_daemon_does_not_dispatch_a_new_check(self):
         """build#live-process-recovery"""
@@ -88,6 +215,25 @@ class ShellWork(unittest.TestCase):
                 run()
             flag.unlink()
             self.assertNotEqual(run()["exit"], 0, "a pass on the dirty tree was reused")
+
+    def test_confirmed_lost_check_retries_once(self):
+        """build#fifo-admission"""
+        with fixture() as (tmp, _, ref):
+            gate = shlex.quote(str(tmp / "first-check-started"))
+            run = self.check_runner(ref, f"if test ! -f {gate}; then touch {gate}; kill -KILL 0; fi")
+            try:
+                result = run()
+            except RunweldError as exc:
+                self.fail(f"a confirmed lost check was never recovered: {exc}")
+            self.assertEqual(result["exit"], 0)
+            self.assertEqual([row["status"] for row in db.list_attempts(ref.pk)], ["stopped", "done"])
+            always_lost = self.check_runner(ref, "kill -KILL 0")
+            with self.assertRaises(RunweldError):
+                always_lost()
+            self.assertEqual(
+                [row["status"] for row in db.list_attempts(ref.pk)[2:]], ["stopped", "stopped"],
+                "a second confirmed loss must end automatic retry",
+            )
 
     def test_legacy_pass_with_no_clean_input_evidence_is_rechecked(self):
         """build#recovery-evidence"""
@@ -137,7 +283,7 @@ class ShellWork(unittest.TestCase):
 
     def test_root_ignored_file_and_concurrent_checks_with_pycache_pass(self):
         """run#mandatory-checks"""
-        with fixture() as (tmp, _, ref):
+        with fixture() as (tmp, state_dir, ref):
             (ref.worktree / ".gitignore").write_text(".coverage\n__pycache__/\n", encoding="utf-8")
             (ref.worktree / "sub").mkdir()
             (ref.worktree / "sub" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
@@ -198,6 +344,8 @@ class ShellWork(unittest.TestCase):
             self.assertFalse(_check_inputs_unchanged(stamp_before, stamp_after_untouched))
 
             # Two concurrent required checks where one creates sub/__pycache__/ both pass.
+            (state_dir / "local").mkdir(exist_ok=True)
+            (state_dir / "local" / "resources.toml").write_text("[slots]\nchecks = 2\n")
             head = git_run(["rev-parse", "HEAD"], cwd=ref.worktree)
             reader_started = shlex.quote(str(tmp / "reader-started"))
             writer_done = shlex.quote(str(tmp / "writer-done"))

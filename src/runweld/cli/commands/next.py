@@ -8,6 +8,7 @@ from typing import Any
 from runweld.core.machine import question_text
 from runweld.core.schema import format_tier_assignment
 from runweld.engine.next_router import build_next_payload
+from runweld.engine.status import queue_lines
 from runweld.workflow.spec_plan import executor_selection_lines
 
 
@@ -98,6 +99,8 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
             print(f"Goal: {payload['goal']}")
         if disp.get("reason"):
             print(f"Reason: {disp['reason']}")
+        for line in queue_lines(disp["queue"], payload["resources"]):
+            print(line)
         if payload.get("last_worker_result"):
             print("Last worker: " + json.dumps(payload["last_worker_result"], ensure_ascii=False))
         wt = payload.get("worktree")
@@ -144,6 +147,10 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
         print(f"Runweld Global Factory (factories: {facs})")
     else:
         print("Outside Git repository")
+
+    for task in payload.get("tasks", []):
+        for line in queue_lines(task["queue"], payload["resources"]):
+            print(f"{task['id']}: {line}")
 
     actions = payload.get("actions") or []
     if not actions:

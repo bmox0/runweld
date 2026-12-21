@@ -40,7 +40,7 @@ from runweld.core.io import read_direct_bytes, sha256_text
 from runweld.core.models import FactoryRef, ProjectRef, TaskRef, state_dir
 from runweld.core.phase_graph import phase_dependencies
 from runweld.core.schema import utc_now
-from runweld.engine.status import classify_task_status, last_worker_result
+from runweld.engine.status import classify_task_status, last_worker_result, queue_lines
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     env_value_is_secret,
@@ -49,6 +49,7 @@ from runweld.factory.config import (
     resolve_effective_inbox_policy,
 )
 from runweld.state import db
+from runweld.state.repos.resource_slots import slot_snapshot
 from runweld.workflow.final_report import task_forbidden_roots
 
 DEFAULT_TIMEOUT_SECONDS = 8.0
@@ -492,11 +493,22 @@ def _assemble_session_for_delivery(
     db_file: Path | None = None,
 ) -> dict[str, Any]:
     attempts = db.list_attempts(task_ref.pk, db_file=db_file)
-    disp = classify_task_status(task_ref, st, attempts=attempts, direct=True)
+    slots = slot_snapshot(db_file=db_file)
+    disp = classify_task_status(task_ref, st, attempts=attempts, direct=True, slots=slots)
+    last_worker = last_worker_result(task_ref, attempts)
+    queued = disp["state"] == "queued"
+    queue_text = "\n".join(queue_lines(disp["queue"], slots))
+    reason = str(disp.get("reason") or "").strip()
+    summary = _build_session_summary(st, disp, last_worker)
+    if queue_text:
+        if queued:
+            reason = queue_text
+        elif disp["state"] == "running":
+            reason = "\n".join(filter(None, (reason, queue_text)))
+        summary = queue_text if queued else "\n".join(filter(None, (queue_text, summary)))
     ts_map = db.task_activity_timestamps([task_ref.pk], db_file=db_file)
     ts_info = ts_map.get(task_ref.pk) or {}
     fr_meta = db.get_final_report_meta(task_ref.pk, db_file=db_file)
-    last_worker = last_worker_result(task_ref, attempts)
     forbidden_roots = task_forbidden_roots(task_ref, st)
 
     created_at = ts_info.get("created_at") or str(st.get("created_at") or now_iso)
@@ -513,7 +525,7 @@ def _assemble_session_for_delivery(
         seq=seq,
         status=str(st.get("status") or "active"),
         stage=str(st.get("stage") or "clarify"),
-        display_state=str(disp["state"]),
+        display_state="idle" if queued else str(disp["state"]),
         created_at=created_at,
         updated_at=updated_at,
         last_activity_at=last_activity_at,
@@ -524,10 +536,10 @@ def _assemble_session_for_delivery(
         outcome=disp.get("outcome"),
         selected_fields=policy["fields"],
         goal=str(st.get("goal") or "").strip() or None,
-        reason=str(disp.get("reason") or "").strip() or None,
+        reason=reason or None,
         progress=_build_session_progress(st, attempts),
         questions=_build_session_questions(st, disp, last_worker),
-        summary=_build_session_summary(st, disp, last_worker),
+        summary=summary,
         integration=_build_session_integration(st),
         stats=_build_session_stats(st, attempts),
         forbidden_roots=forbidden_roots,

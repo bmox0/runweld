@@ -10,10 +10,12 @@ import json
 import os
 from pathlib import Path
 import pwd
+from queue import Empty, SimpleQueue
 import re
 import secrets
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -43,6 +45,8 @@ from runweld.state import db
 from runweld.state.notifications import (
     dismiss_task_notifications, notification_lock, notifications_dir, update_notification_if_pending,
 )
+from runweld.state.process import check_group_exited as _check_group_exited
+from runweld.state.repos import resource_slots
 from runweld.state.store import effective_task_run, executor_selection, load_state, resolve_task_ref, task_worktree_path
 from runweld.workflow.build import pending_round_decision
 
@@ -175,6 +179,7 @@ def _daemon_record() -> Path:
 _DISPATCH_DRAIN_SECONDS = 10.0
 _MESSAGE_LIMIT = 1024 * 1024
 _UNSTARTED_DISPATCH = "daemon paused before launch"
+_PRELAUNCH_FAILURE = "worker failed before launch"
 _DAEMON_BINARIES = {"RUNWELD_HC_BIN": find_hc, "RUNWELD_HERDR_BIN": find_herdr}
 
 
@@ -203,16 +208,54 @@ class DaemonPaused(asyncio.CancelledError):
 
 def defer_unstarted_dispatch(attempt_id: int) -> None:
     with db.transaction() as conn:
-        conn.execute(
+        changed = conn.execute(
             """UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = ?,
                    worker_pid = NULL, worker_pgid = NULL, worker_start_token = ''
                WHERE id = ? AND status = 'running' AND (worker_pid IS NULL OR worker_pid = ?)""",
             (utc_now(), _UNSTARTED_DISPATCH, attempt_id, os.getpid()),
         )
+        if changed.rowcount:
+            resource_slots.release_in_tx(conn, attempt_id, defer=True)
+
+
+@contextmanager
+def retire_on_prelaunch_error(attempt_id: int) -> Iterator[None]:
+    try:
+        yield
+    except Exception:
+        with db.transaction() as conn:
+            if resource_slots.release_in_tx(conn, attempt_id, unlaunched=True):
+                conn.execute(
+                    "UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = ? "
+                    "WHERE id = ? AND status = 'running'",
+                    (utc_now(), _PRELAUNCH_FAILURE, attempt_id),
+                )
+        raise
 
 
 def is_unstarted_dispatch(attempt: dict[str, Any]) -> bool:
-    return attempt["status"] == "stopped" and attempt.get("error") == _UNSTARTED_DISPATCH
+    return attempt["status"] == "stopped" and attempt.get("error") in (_UNSTARTED_DISPATCH, _PRELAUNCH_FAILURE)
+
+
+def recover_unlaunched_agents(task_pk: int) -> None:
+    for ticket in resource_slots.tickets(task_pk):
+        if (
+            ticket["kind"] == "agents" and ticket["attempt_id"] is not None and not ticket["launch_started"]
+            and not db.pid_matches(ticket["owner_pid"], ticket["owner_start_token"])
+        ):
+            _settle_unlaunched_agent(ticket["attempt_id"])
+
+
+def _settle_unlaunched_agent(attempt_id: int) -> None:
+    with db.transaction() as conn:
+        changed = conn.execute(
+            "UPDATE task_attempts SET error = ? WHERE id = ? AND status = 'stopped' AND error = 'stopped by user'",
+            (_UNSTARTED_DISPATCH, attempt_id),
+        )
+        if changed.rowcount:
+            resource_slots.release_in_tx(conn, attempt_id)
+        else:
+            defer_unstarted_dispatch(attempt_id)
 
 
 def _owns_intent(task_ref: TaskRef, intent: dict[str, Any]) -> bool:
@@ -586,7 +629,11 @@ def run_supervised(
                 return {**_base_result(task_ref, detach=finished_detached, pid=pid), **response}
             if current.get("id") != request_id:
                 break
-            if detach and pid is not None and _confirmed_worker(task_ref, pid):
+            started = detach and pid is not None and _confirmed_worker(task_ref, pid)
+            queued = detach and current.get("phase") == "running" and resource_slots.request_is_queued(
+                task_ref.pk, request_id,
+            )
+            if started or queued:
                 delivery = "wait"
                 with suppress(OSError, RunweldError, ValueError, KeyError):
                     session = coordinator_session(host, os.environ.get("HC_TERMINAL_ID", ""), submitting=True) if host else None
@@ -599,8 +646,11 @@ def run_supervised(
                                 "delivered": False,
                             })
                         delivery = "hc"
-                return {**_base_result(task_ref, detach=True, pid=pid), "ok": True, "outcome": "started",
-                        "state": "running", "request_id": request_id, "delivery": delivery}
+                return {
+                    **_base_result(task_ref, detach=True, pid=pid), "ok": True,
+                    "outcome": "started" if started else "queued", "state": "running" if started else "queued",
+                    "request_id": request_id, "delivery": delivery,
+                }
             if detach and time.monotonic() >= deadline:
                 break
             if not daemon_status()["running"]:
@@ -770,6 +820,7 @@ def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
     lease = db.get_task_lease(task_ref.pk)
     dead_lease = lease if lease and not db.attempt_process_alive(lease) else None
     inspection = pending_run_inspection(task_ref, st, previous_record, db.list_attempts(task_ref.pk), dead_lease)
+    resource_slots.withdraw(task_ref.pk, request_id=intent.get("id") if requested else "")
     if inspection and inspection != previous_record.get("inspection") and (dead_lease or inspection["legacy_attempt_ids"]):
         write_run_status(task_ref, {**previous, "inspection": inspection}, state=st)
     terminals = _request_worker_stops(task_ref)
@@ -787,6 +838,7 @@ def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
             break
         time.sleep(0.05)
     result["still_alive"] = sorted(set(result["still_alive"]) | pending)
+    resource_slots.withdraw(task_ref.pk, request_id=intent.get("id") if requested else "")
     if result["still_alive"]:
         record_run_failure(task_ref, previous.get("step") or st["stage"],
                            f"Stop is pending for process(es) {result['still_alive']}",
@@ -794,7 +846,9 @@ def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
     elif requested or terminals or pid is not None or result["stopped"] or previous.get("outcome") == "running":
         final_st = load_state(task_ref)
         stop_state = final_st if final_st["stage"] == st["stage"] else st
-        inspection = run_inspection(task_ref, stop_state, {**previous_record, "inspection": inspection})
+        inspection = run_inspection(
+            task_ref, stop_state, {**previous_record, "outcome": "stopped", "inspection": inspection},
+        )
         write_run_status(task_ref, {
             "outcome": "stopped", "step": previous.get("step") or st["stage"], "inspection": inspection,
         }, state=stop_state)
@@ -822,7 +876,9 @@ def _stop_locked(task_ref: TaskRef) -> dict[str, Any]:
 
 
 def _request_worker_stops(task_ref: TaskRef) -> set[Path]:
-    attempts = [a for a in db.list_attempts(task_ref.pk) if a["status"] == "running" and a.get("assignment_json")]
+    held = {row["attempt_id"] for row in resource_slots.tickets(task_ref.pk)}
+    attempts = [a for a in db.list_attempts(task_ref.pk)
+                if (a["status"] == "running" or a["id"] in held) and a.get("assignment_json")]
     if not attempts:
         return set()
     from runweld.engine.worker import request_worker_stop, worker_result_path
@@ -866,9 +922,54 @@ def _recovery_progress(task_ref: TaskRef, st: dict[str, Any]) -> str:
     return sha256_text(json.dumps([st["stage"], (st.get("alloc") or {}).get("setup_done"), attempts]))
 
 
+class _RecoveryHosts:
+    def __init__(self) -> None:
+        self._needed: dict[str | None, None] = {}
+        self._readings: dict[str | None, tuple[float, bool]] = {}
+        self._results: SimpleQueue[tuple[str | None, bool]] = SimpleQueue()
+        self._thread: threading.Thread | None = None
+
+    def ready(self, hc_bin: str | None) -> bool:
+        key = hc_bin or os.environ.get("RUNWELD_HC_BIN")
+        self._needed[key] = None
+        expires, available = self._readings.get(key, (0, False))
+        return available and time.monotonic() < expires
+
+    def _probe(self, hc_bin: str | None) -> None:
+        available = False
+        try:
+            available = hc_status(hc_bin)["server_running"]
+        finally:
+            self._results.put((hc_bin, available))
+
+    def refresh(self) -> None:
+        busy = self._thread is not None and self._thread.is_alive()
+        now = time.monotonic()
+        with suppress(Empty):
+            key, available = self._results.get_nowait()
+            self._readings[key] = (now + (5 if available else 1), available)
+        needed, self._needed = self._needed, {}
+        self._readings = {key: value for key, value in self._readings.items() if key in needed}
+        if not needed or busy:
+            return
+        key = min(needed, key=lambda key: self._readings.get(key, (0, False))[0])
+        if self._readings.get(key, (0, False))[0] <= now:
+            self._thread = threading.Thread(target=self._probe, args=(key,), daemon=True)
+            self._thread.start()
+
+
+def _recovery_host_ready(
+    task_pk: int, request_id: str, hc_bin: str | None, hosts: _RecoveryHosts,
+) -> bool:
+    if not any(ticket["request_id"] == request_id and ticket["kind"] == "agents"
+               for ticket in resource_slots.tickets(task_pk)):
+        return True
+    return hosts.ready(hc_bin)
+
+
 def _reconcile(
     task_ref: TaskRef, st: dict[str, Any], forwarded: dict[tuple[int, str], dict[str, str]],
-    children: dict[int, subprocess.Popen[bytes]],
+    children: dict[int, subprocess.Popen[bytes]], hosts: _RecoveryHosts,
 ) -> None:
     intent_path = _intent_path(task_ref)
     if not intent_path.is_file():
@@ -904,6 +1005,8 @@ def _reconcile(
                       "error": view.get("error"), "checkpoint": view["checkpoint"], "next_action": view["next_action"]}
         elif faults <= 1:
             restarting = intent["starts"] > 0
+            if restarting and not _recovery_host_ready(task_ref.pk, intent["id"], intent.get("hc_bin"), hosts):
+                return
             if restarting and not paused_driver:
                 queue_run_notice(task_ref, "recovering", "The Engine driver exited. Reconciling saved and live work.",
                                  f"runweld task status {task_ref.task_id}", request_id=intent["id"])
@@ -1120,6 +1223,7 @@ def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
     from runweld.engine.worker import cleanup_applied_worker, expire_abandoned_worker_requests
 
     tasks = db.list_tasks()
+    _reconcile_slots(tasks)
     candidates = []
     for tref, _st in tasks:
         attempts = db.list_attempts(tref.pk)
@@ -1161,6 +1265,63 @@ def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
                 close_task_terminal(tref)
         except (OSError, RunweldError, ValueError):
             continue
+
+
+def _reconcile_slots(tasks: list[tuple[TaskRef, dict[str, Any]]]) -> None:
+    from runweld.engine.worker import worker_slot_finished
+
+    tickets = resource_slots.tickets()
+    if not tickets:
+        return
+    by_pk = {task_ref.pk: (task_ref, state) for task_ref, state in tasks}
+    attempts: dict[int, dict[int, dict[str, Any]]] = {}
+    host_cache: dict[str | None, dict[str, Any]] = {}
+    for ticket in tickets:
+        task_pk = ticket["task_pk"]
+        if task_pk not in by_pk:
+            continue
+        task_ref, state = by_pk[task_pk]
+        owner_alive = db.pid_matches(ticket["owner_pid"], ticket["owner_start_token"])
+        if ticket["attempt_id"] is None:
+            request_id = ticket["request_id"]
+            if request_id.startswith("report:"):
+                meta = db.get_final_report_meta(task_pk) or {}
+                authorized = state["status"] == "merged" and (
+                    meta.get("status") in ("pending", "running") and request_id == f"report:{meta.get('generation_id')}"
+                )
+            elif request_id:
+                intent = _read(_intent_path(task_ref))
+                authorized = state["status"] == "active" and intent.get("phase") in ("queued", "running") and (
+                    intent.get("id") == request_id and _owns_intent(task_ref, intent)
+                )
+                if authorized and not owner_alive:
+                    runtime = read_run_status_record(task_ref)
+                    authorized = runtime.get("request_id") != request_id or runtime.get("outcome") not in (
+                        "failed", "waiting_human", "stopped",
+                    )
+            else:
+                authorized = state["status"] == "active" and owner_alive
+            if not authorized:
+                resource_slots.withdraw(task_pk, ticket_id=ticket["id"], owner_pid=ticket["owner_pid"])
+            continue
+        if task_pk not in attempts:
+            attempts[task_pk] = {a["id"]: a for a in db.list_attempts(task_pk)}
+        attempt = attempts[task_pk].get(ticket["attempt_id"])
+        if attempt is None:
+            continue
+        if ticket["kind"] == "checks":
+            if _check_group_exited(attempt):
+                if attempt["status"] == "running":
+                    _retire_check_without_result(attempt)
+                else:
+                    resource_slots.release(attempt["id"])
+        elif not ticket["launch_started"] and not owner_alive:
+            if attempt["status"] in ("running", "stopped"):
+                _settle_unlaunched_agent(attempt["id"])
+            else:
+                resource_slots.release(attempt["id"])
+        elif worker_slot_finished(task_ref, attempt, host_cache):
+            resource_slots.release(attempt["id"])
 
 
 def _notice_pass() -> None:
@@ -1240,7 +1401,7 @@ def _launch_report_driver(
 def _reconcile_final_reports(
     tasks_by_pk: dict[int, tuple[TaskRef, dict[str, Any]]],
     forwarded_reports: dict[tuple[int, str], dict[str, Any]],
-    report_children: dict[int, subprocess.Popen[bytes]],
+    report_children: dict[int, subprocess.Popen[bytes]], hosts: _RecoveryHosts,
 ) -> None:
     from runweld.engine.final_report import live_report_driver_pid
 
@@ -1257,10 +1418,12 @@ def _reconcile_final_reports(
             continue
         if live_report_driver_pid(tref) is not None:
             continue
-        hint = forwarded_reports.pop((task_pk, gen_id), None) or {}
+        hint = forwarded_reports.get((task_pk, gen_id)) or {}
         saved_hints = _read(tref.task_dir / ".final-report-hints.json")
         runner_bins = hint.get("runner_bins") or saved_hints.get("runner_bins") or {}
         hc_bin = hint.get("hc_bin") or saved_hints.get("hc_bin") or os.environ.get("RUNWELD_HC_BIN")
+        if not _recovery_host_ready(task_pk, f"report:{gen_id}", hc_bin, hosts):
+            continue
         env = hint.get("env") or _runtime_env()
         try:
             with _dispatch_control(shared=True):
@@ -1274,6 +1437,7 @@ def _reconcile_final_reports(
                     env=env,
                 )
                 report_children[child.pid] = child
+                forwarded_reports.pop((task_pk, gen_id), None)
         except (OSError, RunweldError):
             traceback.print_exc()
 
@@ -1305,6 +1469,7 @@ def _serve_daemon() -> None:
         forwarded_reports: dict[tuple[int, str], dict[str, Any]] = {}
         children: dict[int, subprocess.Popen[bytes]] = {}
         report_children: dict[int, subprocess.Popen[bytes]] = {}
+        hosts = _RecoveryHosts()
         cleaned: set[int] = set()
         cursor = [0]
         notices = cleanup = stops = None
@@ -1397,16 +1562,17 @@ def _serve_daemon() -> None:
                     if stopping or not _read(meta).get("accepting", True):
                         break
                     try:
-                        _reconcile(tref, st, forwarded, children)
+                        _reconcile(tref, st, forwarded, children, hosts)
                     except BlockingIOError:
                         continue
                     except Exception:
                         traceback.print_exc()
                 if not stopping and _read(meta).get("accepting", True):
                     try:
-                        _reconcile_final_reports(tasks_by_pk, forwarded_reports, report_children)
+                        _reconcile_final_reports(tasks_by_pk, forwarded_reports, report_children, hosts)
                     except Exception:
                         traceback.print_exc()
+                    hosts.refresh()
         finally:
             meta.unlink(missing_ok=True)
 
@@ -1417,6 +1583,30 @@ def shell_check_result(attempt: dict[str, Any], *, cmd: str, head: str) -> dict[
     except ValueError:
         return {}
     return result if isinstance(result, dict) and result.get("head") == head and result.get("cmd") == cmd else {}
+
+
+LOST_CHECK = "Check process exited without a result"
+
+
+def _retire_check_without_result(
+    attempt: dict[str, Any], *, child_exited: bool = False, reason: str = LOST_CHECK,
+) -> bool:
+    with db.transaction() as conn:
+        current = conn.execute("SELECT * FROM task_attempts WHERE id = ?", (attempt["id"],)).fetchone()
+        if current is None or current["provider"] != "shell" or current["status"] != "running":
+            return False
+        if current["worker_pid"] is None and not child_exited:
+            if db.pid_matches(current["owner_pid"], current["owner_start_token"]):
+                return False
+        # Recording terminal state also fences any helper that hasn't claimed the attempt.
+        if not _check_group_exited(current):
+            return False
+        conn.execute(
+            "UPDATE task_attempts SET status = 'stopped', ended_at = ?, error = ? WHERE id = ?",
+            (utc_now(), reason, attempt["id"]),
+        )
+        resource_slots.release_in_tx(conn, attempt["id"])
+        return True
 
 
 def require_shell_check_head(cwd: Path, head: str, *, required: bool) -> None:
@@ -1581,6 +1771,10 @@ async def run_shell_check(
         except DaemonPaused:
             defer_unstarted_dispatch(attempt_id)
             raise
+        except OSError as exc:
+            if _retire_check_without_result(attempt, child_exited=True):
+                raise RunweldError("check-lost", LOST_CHECK) from exc
+            raise
         append_task_timeline(
             task_ref,
             {
@@ -1599,6 +1793,12 @@ async def run_shell_check(
         if is_unstarted_dispatch(current):
             raise DaemonPaused
         if current["status"] != "running":
+            if not _check_group_exited(current):
+                await asyncio.sleep(0.1)
+                continue
+            resource_slots.release(attempt_id)
+            if current["error"] == LOST_CHECK:
+                raise RunweldError("check-lost", LOST_CHECK)
             result = shell_check_result(current, cmd=cmd, head=head)
             if current["status"] in ("done", "failed") and type(result.get("exit_code")) is int:
                 if watched_running:
@@ -1621,17 +1821,32 @@ async def run_shell_check(
         if not current["worker_start_token"] or not db.pgid_matches(
             current["worker_pgid"], current["worker_pid"], current["worker_start_token"],
         ):
+            if _retire_check_without_result(current, child_exited=process is not None and process.returncode is not None):
+                raise RunweldError("check-lost", LOST_CHECK)
             if time.monotonic() >= deadline or (process is not None and process.returncode is not None):
                 break
         await asyncio.sleep(0.1)
     if cancel.is_set():
-        if process is not None:
+        current = next((a for a in db.list_attempts(task_ref.pk) if a["id"] == attempt_id), None) or attempt
+        pgid, pid, token = current["worker_pgid"], current["worker_pid"], current["worker_start_token"]
+        if token and pgid == pid:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                if _check_group_exited(current) or not db.pgid_matches(pgid, pid, token):
+                    break
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pgid, sig)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline and not _check_group_exited(current):
+                    await asyncio.sleep(0.05)
+        elif process is not None and process.returncode is None:
             await terminate_process_group(process)
-        elif attempt["worker_start_token"] and db.pgid_matches(
-            attempt["worker_pgid"], attempt["worker_pid"], attempt["worker_start_token"],
-        ):
-            with suppress(ProcessLookupError):
-                os.killpg(attempt["worker_pgid"], signal.SIGTERM)
+        if current["status"] == "running":
+            _retire_check_without_result(
+                current, child_exited=launch and (process is None or process.returncode is not None),
+                reason="stopped by user",
+            )
+        elif _check_group_exited(current):
+            resource_slots.release(attempt_id)
         raise asyncio.CancelledError
     detail = attempt.get("error") or "no confirmed exit result"
     raise RunweldError("check-outcome-unknown", f"Check #{attempt_id} ({cmd} at {head[:12]}): {detail}", f"inspect {log_path}")

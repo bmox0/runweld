@@ -52,6 +52,7 @@ from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
 from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
 from runweld.state import db
+from runweld.state.repos import resource_slots
 from runweld.state.store import effective_task_run, executor_selection, load_state, task_worktree_path
 from runweld.workflow.build import start_feedback_round
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
@@ -206,7 +207,7 @@ class TaskOrchestrator(
             run_step_checkpoint,
             write_run_status,
         )
-        from runweld.engine.supervisor import has_unresolved_hc_worker, require_hc
+        from runweld.engine.supervisor import has_unresolved_hc_worker, recover_unlaunched_agents, require_hc
         from runweld.engine.task_terminal import append_task_timeline, close_task_terminal
         from runweld.engine.worker import worker_result_path
 
@@ -220,6 +221,7 @@ class TaskOrchestrator(
         prep_requested = bool(prep or prep_message)
         eff_request_id = (request_id or os.environ.get("RUNWELD_SUPERVISOR_REQUEST") or "").strip() or None
         st0 = load_state(task_ref)
+        recover_unlaunched_agents(task_ref.pk)
         if st0["status"] == "active" and prep_requested and st0["stage"] not in ("clarify", "prototype", "plan", "spec"):
             raise RunweldError(
                 "invalid-prep-stage",
@@ -518,6 +520,8 @@ class TaskOrchestrator(
                 if current is None or self._running.get(uid) is current:
                     self._running.pop(uid, None)
                 db.release_task_lease(task_ref.pk, owner_pid=os.getpid())
+                if outcome != "paused":
+                    resource_slots.withdraw(task_ref.pk, request_id=eff_request_id or "")
 
         final_st = load_state(task_ref)
         from runweld.engine.next_router import _route_task

@@ -22,15 +22,17 @@ from runweld.errors import RunweldError
 from runweld.git_ops.verify import head_sha, tracked_dirty_paths
 from runweld.state import db
 from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS, notification_lock, notifications_dir
+from runweld.state.repos.resource_slots import request_is_queued, slot_snapshot
 from runweld.state.store import load_state, task_worktree_path
 
-TASK_DISPLAY_STATUSES = ("waiting", "running", "blocked", "idle", "completed", "cancelled")
+TASK_DISPLAY_STATUSES = ("waiting", "running", "queued", "blocked", "idle", "completed", "cancelled")
 
 STATUS_LABELS: dict[str, str] = {
     "completed": "Completed",
     "cancelled": "Cancelled",
     "waiting": "Waiting on you",
     "running": "Running",
+    "queued": "Queued",
     "blocked": "Blocked",
     "idle": "Idle",
 }
@@ -114,6 +116,8 @@ def run_inspection(
             "error": record.get("error") or "The interrupted step has no recorded outcome. Inspect the run log and worktree.",
         }
     if record.get("outcome") != "running" or db.pid_matches(record.get("pid"), record.get("token")):
+        return {}
+    if record.get("request_id") and request_is_queued(task_ref.pk, record["request_id"]):
         return {}
     if attempts is None:
         attempts = db.list_attempts(task_ref.pk)
@@ -454,6 +458,35 @@ def _latest_live_attempt(attempts: list[dict[str, Any]]) -> dict[str, Any] | Non
     return None
 
 
+def resource_counts(slots: dict[str, Any]) -> dict[str, Any]:
+    return {kind: slots[kind] for kind in ("agents", "checks")}
+
+
+def queue_lines(queue: list[dict[str, Any]], slots: dict[str, Any]) -> list[str]:
+    lines = []
+    for item in queue:
+        kind = item["kind"]
+        counts = slots[kind]
+        limit = counts["limit"] if counts["limit"] is not None else "?"
+        assignment = (item["subkey"] or item["role"]) if kind == "agents" else "check"
+        lines.append(
+            f"Queued {item['stage']}/{assignment} — {item['reason']}, position {item['position']}, "
+            f"waited {item['wait_seconds']}s ({counts['running']}/{limit} {kind[:-1]} slots occupied)"
+        )
+    return lines
+
+
+def phase_display_status(phase: dict[str, Any], queue: list[dict[str, Any]]) -> str:
+    subkey = f"phase-{phase.get('n')}"
+    status = phase.get("status") or "waiting"
+    if status != "done" and any(
+        item["stage"] == "build" and (item["subkey"] == subkey or item["subkey"].startswith(f"{subkey}-repair-"))
+        for item in queue
+    ):
+        return "queued"
+    return status
+
+
 def classify_task_status(
     task_ref: TaskRef,
     st: dict[str, Any],
@@ -461,6 +494,7 @@ def classify_task_status(
     routed: dict[str, Any] | None = None,
     live_process: dict[str, Any] | bool | None = None,
     attempts: list[dict[str, Any]] | None = None,
+    slots: dict[str, Any] | None = None,
     direct: bool = False,
 ) -> dict[str, Any]:
     """Compute canonical display status with strict priority order.
@@ -469,14 +503,19 @@ def classify_task_status(
     1. cancelled — archived cancelled task
     2. completed — completed or cleanly merged task
     3. waiting   — active task awaiting an explicit human decision (`kind == "ask"`)
-    4. running   — active task with a verified live lease/worker process
-    5. blocked   — non-running task stopped by an active error/blocker/cleanup/failed attempt
-    6. idle      — active task with no live worker, no required human decision, and no blocker
+    4. running   — active task with admitted work or verified live work
+    5. queued    — active task waiting for a host resource slot
+    6. blocked   — non-running task stopped by an active error/blocker/cleanup/failed attempt
+    7. idle      — active task with no live worker, no required human decision, and no blocker
     """
     raw_status = str(st.get("status") or "active")
     stage = str(st.get("stage") or "clarify")
     tid = str(st.get("id") or task_ref.task_id)
     outcome_obj = st.get("outcome") if isinstance(st.get("outcome"), dict) else None
+    if slots is None:
+        slots = slot_snapshot()
+    queue = slots["tasks"].get(task_ref.pk, [])
+    admitted = bool(slots["active"].get(task_ref.pk))
 
     def _result(
         state: str,
@@ -493,6 +532,7 @@ def classify_task_status(
             "outcome": outcome,
             "reason": reason,
             "checkpoint": checkpoint,
+            "queue": queue,
             "next_action": next_action,
             "needs_human": state == "waiting",
             "is_running": state == "running",
@@ -523,6 +563,8 @@ def classify_task_status(
     runtime = read_run_status(task_ref, state=st)
     run_outcome = runtime.get("outcome")
     lost_owner = run_outcome == "running" and not db.pid_matches(runtime.get("pid"), runtime.get("token"))
+    if lost_owner and queue and runtime.get("request_id") and request_is_queued(task_ref.pk, runtime["request_id"]):
+        lost_owner = False
     inspection = run_inspection(task_ref, st, runtime, attempts=attempts)
     if run_outcome == "failed" or lost_owner or inspection:
         step = str(runtime.get("step") or inspection.get("step") or stage)
@@ -552,7 +594,7 @@ def classify_task_status(
         from runweld.engine.next_router import _route_task
 
         try:
-            routed = _route_task(task_ref, st, direct=direct)
+            routed = _route_task(task_ref, st, direct=direct, slots=slots)
         except (RunweldError, OSError, KeyError, UnicodeError) as exc:
             msg = exc.message if isinstance(exc, RunweldError) else str(exc)
             routed = {"actions": [{"kind": "wait", "summary": msg or "Task records unavailable"}]}
@@ -562,7 +604,9 @@ def classify_task_status(
     wait_actions = [a for a in actions if a.get("kind") == "wait"]
 
     # 3. Waiting on human decision
-    if ask_actions:
+    if ask_actions and not any(
+        item["stage"] == stage and item["role"] in ("planner", "scout", "prototyper") for item in queue
+    ):
         first = ask_actions[0]
         return _result(
             "waiting",
@@ -587,9 +631,10 @@ def classify_task_status(
         live_proc = live_process
         is_live = True
 
-    # 4. Running (verified live lease or worker process — takes precedence over failed checks being fixed)
-    if is_live:
-        live_att = _latest_live_attempt(attempts)
+    live_att = _latest_live_attempt(attempts) if admitted or is_live or queue else None
+
+    # 4. Running (takes precedence over failed checks being fixed)
+    if admitted or live_att is not None or (is_live and not queue):
         if live_att is not None:
             sub = live_att.get("subkey") or live_att.get("role") or stage
             model = live_att.get("model") or live_att.get("provider") or ""
@@ -600,7 +645,12 @@ def classify_task_status(
             reason = f"Running {stage}"
         return _result("running", reason, outcome="running", next_action=f"runweld stop {tid}")
 
-    # 5. Blocked (not waiting, not running, stopped due to an actual problem)
+    if queue and run_outcome != "paused":
+        return _result(
+            "queued", queue[0]["reason"], outcome="queued", next_action=f"runweld task status {tid}",
+        )
+
+    # 6. Blocked (not waiting, not running, stopped due to an actual problem)
     if wait_actions:
         first_wait = wait_actions[0]
         return _result(
@@ -628,7 +678,7 @@ def classify_task_status(
         reason = f"{stage}/{sub} failed: {err}" if err else f"{stage}/{sub} failed"
         return _result("blocked", reason, outcome="failed", next_action=default_resume_command(tid, stage, step=sub))
 
-    # 6. Idle (active, no live worker, no required human decision, no blocker)
+    # 7. Idle (active, no live worker, no required human decision, no blocker)
     if run_outcome == "paused":
         return _result("idle", "Coordination paused", outcome="paused", next_action="runweld daemon start")
 

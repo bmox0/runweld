@@ -100,6 +100,8 @@ with tempfile.TemporaryDirectory() as td:
     tref1, tree1, tdir1 = prepare_compiled_plan(repo1, sdir1, "bg-run", gate="small", done_line="1. Works — you check")
 
     # Recover two surviving shell checks without rerunning either [build#live-process-recovery].
+    (sdir1 / "local").mkdir(exist_ok=True)
+    (sdir1 / "local" / "resources.toml").write_text("[slots]\nchecks = 2\n")
     check_log, gate = tmp / "checks-ran", tmp / "checks-can-finish"
     run_cli(["task", "start", "check-recovery", "--goal", "Recover checks"], cwd=repo1, state_dir=sdir1, check=True)
     project = db.get_project_by_key("f", "app")

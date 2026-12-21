@@ -20,6 +20,9 @@ from runweld.engine.status import (
     active_workers_for_task,
     classify_task_status,
     last_worker_result,
+    phase_display_status,
+    queue_lines,
+    resource_counts,
     sanitize_attempts_for_status,
     task_dashboard_url,
     task_runtime_diagnostics,
@@ -36,6 +39,7 @@ from runweld.factory.models import state_dir
 from runweld.git_ops.verify import has_head_commit, resolve_commit
 from runweld.guides.loader import package_repo_root
 from runweld.state import db
+from runweld.state.repos.resource_slots import slot_snapshot
 from runweld.state.schema import (
     FINISH_MODES,
     NAMED_AGENT_ROLES,
@@ -338,9 +342,10 @@ def cmd_task_list(args: Any) -> int:
         if args.all or st.get("status") not in ("completed", "cancelled", "merged") or (st.get("finish") or {}).get("cleanup_pending")
     ]
     ts_map = db.task_activity_timestamps([tref.pk for tref, _ in visible])
+    slots = slot_snapshot()
     rows: list[dict[str, Any]] = []
     for tref, st in visible:
-        disp = classify_task_status(tref, st)
+        disp = classify_task_status(tref, st, slots=slots)
         ts = ts_map.get(tref.pk, {})
         created_at = ts.get("created_at") or str(st.get("created_at") or "")
         updated_at = ts.get("updated_at") or created_at
@@ -353,6 +358,8 @@ def cmd_task_list(args: Any) -> int:
                 "state": disp["state"],
                 "state_label": disp["label"],
                 "reason": disp["reason"],
+                "queue": disp["queue"],
+                "resources": resource_counts(slots),
                 "next_action": disp["next_action"],
                 "stage": st["stage"],
                 "bug": st["bug"],
@@ -364,10 +371,11 @@ def cmd_task_list(args: Any) -> int:
                 "last_activity_at": last_activity_at,
             }
         )
-    if pref is None:
-        lines = [f"{r['project']:<24} {r['id']:<20} {r['state']:<10} stage={r['stage']:<12} branch={r['branch']}" for r in rows]
-    else:
-        lines = [f"{r['id']:<24} {r['state']:<10} stage={r['stage']:<12} branch={r['branch']}" for r in rows]
+    lines = []
+    for row in rows:
+        ident = f"{row['project']:<24} {row['id']:<20}" if pref is None else f"{row['id']:<24}"
+        lines.append(f"{ident} {row['state']:<10} stage={row['stage']:<12} branch={row['branch']}")
+        lines.extend(f"  {text}" for text in queue_lines(row["queue"], slots))
     if not lines:
         lines = ["No active tasks. Start one with `runweld task start <id> --goal \"...\"`."]
     return _emit(rows, as_json=args.json, lines=lines)
@@ -385,7 +393,12 @@ def cmd_task_status(args: Any) -> int:
         return 0 if receipt["ok"] else 1
     st = load_state(tref)
     attempts = db.list_attempts(tref.pk)
-    disp = classify_task_status(tref, st, attempts=attempts)
+    slots = slot_snapshot()
+    disp = classify_task_status(tref, st, attempts=attempts, slots=slots)
+    phases = [
+        {**phase, "display_status": phase_display_status(phase, disp["queue"])}
+        for phase in st["plan"]["phases"]
+    ]
     ts = db.task_activity_timestamps([tref.pk]).get(tref.pk, {})
     created_at = ts.get("created_at") or str(st.get("created_at") or "")
     updated_at = ts.get("updated_at") or created_at
@@ -402,6 +415,7 @@ def cmd_task_status(args: Any) -> int:
         f"Worktree: {tree}",
         f"Task dir: {tref.task_dir}",
     ]
+    lines.extend(queue_lines(disp["queue"], slots))
     if dashboard_url:
         lines.append(f"Dashboard: {dashboard_url}")
     if active_workers:
@@ -420,10 +434,12 @@ def cmd_task_status(args: Any) -> int:
         lines.append(f"Outcome: {o['kind']} by {o['by']} — {o['reason']}")
     payload: dict[str, Any] = {
         **st,
+        "plan": {**st["plan"], "phases": phases},
         "created_at": created_at,
         "updated_at": updated_at,
         "last_activity_at": last_activity_at,
         "display_status": disp,
+        "resources": resource_counts(slots),
         "state": disp["state"],
         "dashboard_url": dashboard_url,
         "active_workers": active_workers,
@@ -438,10 +454,10 @@ def cmd_task_status(args: Any) -> int:
         payload["diagnostics"] = diagnostics
         if diagnostics.get("needs_inspection") and isinstance(diagnostics.get("inspection"), dict):
             lines.append(f"Needs inspection: {diagnostics['inspection'].get('error') or 'Inspect logs and worktree'}")
-        if st["plan"]["phases"]:
+        if phases:
             lines.append("Phases:")
-            for ph in st["plan"]["phases"]:
-                lines.append(f"  P{ph['n']} [{ph['status']}]: {ph['title']}")
+            for ph in phases:
+                lines.append(f"  P{ph['n']} [{ph['display_status']}]: {ph['title']}")
         if sanitized_attempts:
             lines.append("Recent attempts:")
             for att in sanitized_attempts[-10:]:
