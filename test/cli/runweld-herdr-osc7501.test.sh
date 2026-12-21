@@ -18,6 +18,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import fake_hc
 from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
 
 from runweld.core.machine import (
@@ -653,6 +654,34 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
         self.assertEqual(term2["status"]["msg"], "Running check")
         self.assertTrue(term2["status"]["reported"])
         self.assertEqual(len(term2["records"]), 1)
+
+    def test_fake_hc_get_skips_a_terminal_removed_during_lookup(self):
+        """Keep fixture lookup independent of terminal cleanup [validation#portable-default]."""
+        hc_dir = self.state_dir / "fake-hc"
+        hc_dir.mkdir(parents=True, exist_ok=True)
+        target = {"address": "t98", "name": "target", "state": "live"}
+        (hc_dir / "t98.json").write_text(json.dumps(target))
+        removed = hc_dir / "t99.json"
+        removed_exit = removed.with_suffix(".exit")
+        read_text = Path.read_text
+
+        def read_during_removal(path, *args, **kwargs):
+            if path == remove_on_read:
+                removed.unlink()
+                removed_exit.unlink()
+            return read_text(path, *args, **kwargs)
+
+        for remove_on_read in (removed, removed_exit):
+            with self.subTest(remove_on_read=remove_on_read.name):
+                removed.write_text(json.dumps({**target, "address": "t99"}))
+                removed_exit.write_text("0")
+                with (
+                    patch.object(Path, "read_text", read_during_removal),
+                    patch.object(sys, "argv", [self.hc_bin, "get", "target", "--json"]),
+                    patch("sys.stdout", new_callable=io.StringIO) as out,
+                ):
+                    fake_hc.main()
+                self.assertEqual(json.loads(out.getvalue()), target)
 
     def test_three_level_hierarchy_redaction_and_cleanup(self):
         secret = "super-secret-api-key-98765"

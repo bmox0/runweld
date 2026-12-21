@@ -33,6 +33,18 @@ def _sorted_terminals(root, *, reverse=False):
     return sorted(root.glob("t*.json"), key=_term_num, reverse=reverse)
 
 
+def _terminals(root, *, target=None):
+    for path in _sorted_terminals(root, reverse=target is not None):
+        try:
+            terminal = json.loads(path.read_text())
+            if target is not None and target != path.stem and target != terminal["name"]:
+                continue
+            terminal = _with_status(path, terminal)
+        except FileNotFoundError:
+            continue
+        yield terminal
+
+
 def _decode_b64_utf8(value):
     try:
         raw = base64.b64decode(value.encode("ascii"), validate=True)
@@ -136,14 +148,12 @@ def main():
             run(args, root, lock)
         return
     if args[0] == "ls":
-        items = [get(path) for path in _sorted_terminals(root)]
-        reply({"terminals": [item for item in items if "--all" in args or item["state"] == "live"]})
+        reply({"terminals": [item for item in _terminals(root) if "--all" in args or item["state"] == "live"]})
         return
     if args[0] == "rm":
         with (root / "rm.calls").open("a") as log:
             log.write(args[1] + "\n")
-    terminal = next((get(path) for path in _sorted_terminals(root, reverse=True)
-                     if args[1] in (path.stem, json.loads(path.read_text())["name"])), None)
+    terminal = next(_terminals(root, target=args[1]), None)
     if terminal is None:
         print('{"error":{"kind":"not_found"}}', file=sys.stderr)
         sys.exit(3)
@@ -151,8 +161,11 @@ def main():
         reply(terminal)
     elif args[0] == "read":
         out_path = root / f"{terminal['address']}.out"
-        if out_path.is_file():
-            sys.stdout.write(out_path.read_text(encoding="utf-8", errors="replace"))
+        try:
+            if out_path.is_file():
+                sys.stdout.write(out_path.read_text(encoding="utf-8", errors="replace"))
+        except FileNotFoundError:
+            pass
     elif args[0] == "kill" and terminal["state"] == "live":
         os.kill(terminal["pid"], signal.SIGHUP)
         reply({"stopped": True})
@@ -188,7 +201,7 @@ def main():
         reply({"sent": True, "address": terminal["address"], "force": force})
     elif args[0] == "rm" and terminal["state"] == "finished":
         path = root / f"{terminal['address']}.json"
-        path.unlink()
+        path.unlink(missing_ok=True)
         path.with_suffix(".exit").unlink(missing_ok=True)
         path.with_suffix(".out").unlink(missing_ok=True)
         reply({"removed": True})
@@ -196,12 +209,15 @@ def main():
         sys.exit(2)
 
 
-def get(path):
-    terminal = json.loads(path.read_text())
-    result = path.with_suffix(".exit")
-    if result.exists():
+def _with_status(path, terminal):
+    try:
+        result = path.with_suffix(".exit").read_text()
+    except FileNotFoundError:
+        # Removal unlinks metadata before the exit marker.
+        path.stat()
+    else:
         terminal["state"] = "finished"
-        terminal["exit_code"] = int(result.read_text())
+        terminal["exit_code"] = int(result)
     out_path = path.with_suffix(".out")
     if out_path.is_file():
         try:
@@ -244,7 +260,7 @@ def run(args, root, lock):
     ):
         sys.exit(2)
 
-    terminals = [get(path) for path in _sorted_terminals(root)]
+    terminals = list(_terminals(root))
     parent_addr = None
     if has_parent:
         try:

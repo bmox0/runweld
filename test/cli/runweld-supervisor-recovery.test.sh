@@ -351,7 +351,9 @@ print(json.dumps({"type": "turn.completed", "usage": {}}))
         config = self.state / "local" / "resources.toml"
         config.parent.mkdir(exist_ok=True)
         config.write_text("[slots]\nagents = 0\n")
-        receipt = json.loads(self.cli("run", "recover", "--message", "Inspect the task", "--detach", "--json").stdout)
+        receipt = json.loads(self.cli(
+            "run", "recover", "--message", "Inspect the task", "--detach", "--json", "--runner-bin", "codex=false",
+        ).stdout)
         self.assertEqual((receipt["outcome"], receipt["state"]), ("queued", "queued"))
         self.assertFalse(db.list_attempts(self.task.pk))
         route = json.loads(self.cli("next", "recover", "--json").stdout)

@@ -364,8 +364,12 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
         assert direct_res["outcome"] == "already_running"
         assert len(db.list_attempts(tref3.pk)) == 1
     finally:
-        live_proc.terminate()
-        live_proc.wait(timeout=5)
+        try:
+            # Keep the daemon from recovering the attempt before the assertion below.
+            run_cli(["daemon", "stop"], cwd=tree3, state_dir=sdir3, check=True)
+        finally:
+            live_proc.terminate()
+            live_proc.wait(timeout=5)
 
     # Once process is dead, recover() cleanly marks it stopped
     orch_clean = TaskOrchestrator()
