@@ -10,9 +10,11 @@ Done: Start with `runweld ui start --port 0`, check `/`, `/healthz` and `/api/st
 
 ## live-state-snapshot
 
-`GET /api/state` returns `read_only`, factories, linked projects, task snapshots, live attempts, `running_tasks` and `needs_human`. Each task preserves its canonical `stage` alongside derived `display_stage` (`round-N` when a follow-up round is active in Build, Review, or Judge), `active_round`, and `display_stages` (inserting `round-1`..`round-N` between `judge` and `human-gate` when rounds exist), plus its display state, available evidence, next command, configured `checks` (`phase`, `full`, `required` from effective `run.toml`), normalized `scouts`, `landed_commits` for verified landed stacks, sanitized `live_workers` (derived from running attempts plus symlink-safe direct reads of worker `ready.json` and redacted `events.jsonl` without spawning `hc` subprocesses during polling), and `plan` metadata (`readiness`, `ready_for_approval`, open `questions`, archived `qa`, sanitized `imported` status, approved `revisions`, and per-phase `description` extracted from `plan.md`, with file bodies fetched lazily via `/api/evidence`). The dashboard polls with ETags, keeping selection across refreshes. `GET /api/tools` reports runner availability separately.
-Why: A single lightweight snapshot lets operators follow parallel workers, scouts, follow-up rounds, checks, phase descriptions, and preparation state without modifying tasks, spawning subprocesses on poll, leaking host paths or secrets, or loading large file bodies on every poll.
-Done: Repeat `/api/state` with `If-None-Match` and expect 304 while unchanged; advance a task (including through follow-up rounds) or update worker `ready.json`/`events.jsonl` and verify the next poll returns 200 with accurate `display_stage`, `active_round`, `display_stages`, phase descriptions, `checks`, `scouts`, `landed_commits`, and redacted `live_workers` while preserving the selected stage and phase.
+GET /api/state returns read-only factories, projects, running tasks, human decisions, canonical and displayed stages, rounds, task states, queue progress, live attempts, configured checks, scouts, landed commits and planning metadata including approvals, questions, imports and phase descriptions. Keep worker events redacted and symlink-safe without hc subprocesses. Preserve selection across ETag polls, discover evidence for the selected task on demand via conditional GET /api/task/evidence and fetch file content via /api/evidence. Include X-Runweld-Snapshot-At and mark stale results with X-Runweld-Snapshot-Stale. Check tools separately via /api/tools.
+Why: Browsing the factory must avoid a full artifact scan and protect local data.
+Done: Open several clients, delay builds and disconnect → one snapshot build, bounded threads and descriptors, responsive health, correct ETags and recovery.
+Done: Add 23,000 scratch files → no global crawl. Open a task, change a capture and refresh → current authorized evidence appears, symlinks remain unavailable.
+Done: Observe visible tabs every five seconds, hide or close them → periodic work stops. Return → immediate refresh. Repeated manual reloads share results for two seconds. Failure shows last good state, timestamp and warning.
 
 ## interactive-controls
 
@@ -29,9 +31,9 @@ Done: Copy each command, confirm the task has not advanced, then change the plan
 
 ## cockpit-layout-and-navigation
 
-All Projects groups repositories by factory and highlights tasks waiting for a decision or blocked. Project filters include Waiting, Running, Blocked and Idle. A project lists tasks as cards or a table, with Completed and Cancelled grouped in Archive and separately filterable. Settings and inspectors open on dedicated screens. Task History shows events and, when available, a recorded transcript. Run Files lets operators inspect `run.toml`, `spec.md`, `plan.md`, and `summary.md`.
-Why: Operators can find pending decisions across projects and review the context in one place.
-Done: Open a project with tasks in all six states, compare filter counts, expand Archive and verify each task appears once. Open a task and inspect its History, Run files (`run.toml`, `spec.md`, `plan.md`, `summary.md`) and `run.toml`.
+Group projects by factory and highlight decisions and blockers. Filter tasks by Waiting, Running, Queued, Blocked and Idle. Preserve card and table views, separate Completed and Cancelled filters in Archive, settings, inspectors, task history, transcripts and run files.
+Why: Operators need to distinguish a capacity wait from a decision while preserving navigation.
+Done: Inspect CLI, dashboard and Inbox → show Queued, reason, position, occupancy and time without alert. A partially running task stays Running with waiting phases identified. Compare all seven state filters and Archive, then inspect history and run files.
 
 ## stage-workspace-and-evidence
 
@@ -86,3 +88,13 @@ Expose the selected phase checks, requirements, mandatory checks, approval gaps,
 Why: Owners need to compare the plan with what actually ran.
 Done: Review the summary and resolved draft → phases, checks, E2E, environment, executors and finish are visible together. Reject stale approval, changes to fixed workspace choices and removal of mandatory project checks. Preserve approved settings across resume.
 Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
+
+## bounded-observation
+
+Share bounded snapshots, show queue progress, load evidence on demand and pause polling when hidden. Keep the last good view clearly dated during failures.
+Why: Observing the factory must leave resources available for execution.
+Done: Inspect CLI, dashboard and Inbox → show Queued, reason, position, occupancy and time without alert. A partially running task stays Running with waiting phases identified. Compare all seven state filters and Archive, then inspect history and run files.
+Done: Open several clients, delay builds and disconnect → one snapshot build, bounded threads and descriptors, responsive health, correct ETags and recovery.
+Done: Add 23,000 scratch files → no global crawl. Open a task, change a capture and refresh → current authorized evidence appears, symlinks remain unavailable.
+Done: Observe visible tabs every five seconds, hide or close them → periodic work stops. Return → immediate refresh. Repeated manual reloads share results for two seconds. Failure shows last good state, timestamp and warning.
+Done: Combine five tasks, concurrent phases, checks, large artifacts, multiple clients, disconnects, human waits and restart → log CPU, memory, threads, descriptors and response times before, during and after. Resources settle after work ends.

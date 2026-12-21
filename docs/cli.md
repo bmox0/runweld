@@ -123,6 +123,23 @@ One execution daemon holds an exclusive lock per `RUNWELD_STATE_DIR` and coordin
 - `runweld daemon stop [--json]` — stop coordination while live `hc` workers keep running. Start the daemon again to reconcile eligible work across all tasks.
 - `runweld daemon status [--json]` — inspect the local coordinator, its log path, lightweight secret-free Inbox outbox counts (`inbox`), and pending notifications, even when the UI or coordinator is stopped. Each entry in `pending_notifications` includes `task_uid`, `outcome`, `cause` and `next_action`. Use `runweld task status [TASK_ID] --details` to inspect an individual task.
 
+### `resources`
+
+All factories sharing a `RUNWELD_STATE_DIR` share these execution limits. By default, up to two agents and one engine check can run concurrently. The existing per-task phase limit also applies.
+
+- `runweld resources show [--json]` — show the effective limits. JSON contains the integer fields `agents` and `checks`.
+- `runweld resources set [--agents N] [--checks N] [--json]` — supply one or both positive integer limits and save them atomically. The command reports the resulting limits.
+
+You can also edit `$RUNWELD_STATE_DIR/local/resources.toml` directly. Missing keys use their defaults.
+
+```toml
+[slots]
+agents = 2
+checks = 1
+```
+
+Changes apply to new admissions without a daemon restart. Raising a limit lets queued work start when capacity is available. Lowering a limit lets active work finish before granting more slots. If the file is invalid, repair it or remove it to restore the defaults.
+
 ### `inbox`
 
 Opt-in, strictly one-way HTTPS publication of sanitized canonical task Session status and ready Final Reports to an external Runweld Inbox. Pairing a Mac at host level (`runweld inbox connect` or `runweld ui` General Settings) writes `0600` `$RUNWELD_STATE_DIR/local/inbox.toml` and automatically enables publication across all factories on this Mac (factories or projects can still opt out via `[inbox].enabled = false`). Legacy per-factory configuration (`[inbox]` in `factory.toml` + `0600` `$RUNWELD_STATE_DIR/local/<factory>/inbox.toml`) remains supported when host pairing is not configured:
@@ -153,8 +170,8 @@ Autonomous execution requires local herdr-core (`hc`). Install it and verify ava
 - `runweld run [TASK_ID] [--prep] [--message TEXT] [--detach] [--grant-round [--owner-comment TEXT]] [--clear-blocker] [--max-parallel N] [--runner-bin NAME=PATH ...] [--json]` — drive preparation, drafting, build, review, judge and landing until the next checkpoint or blocker. The daemon preserves exclusive worktree ownership. Each agent attempt has its own `hc` terminal, grouped by task. JSON responses include `dashboard_url` (or `null` when `runweld ui` is stopped) and any already-confirmed `active_workers[]`.
   - `--prep` — during `clarify`, `prototype`, or `plan`, drive reactive Orchestrator preparation using a hot `planner` session that can spawn parallel `scout` workers, run a `prototyper`, persist structured `ask_human` questions, review/adapt a staged external plan, or draft `spec.md` + `plan.md` + `summary.md` for Iron Gate #1. Plain `runweld run` during `clarify` / `prototype` (without `--prep` or `--message`), or during `plan` while open Planner questions remain unanswered, returns `waiting_human` immediately without launching an LLM.
   - `--message TEXT` — durably record a verbatim human reply (archiving open discovery or plan questions when present) and feed it directly into the hot `planner` session during `clarify`, `prototype`, or `plan`.
-  - `--detach` — return after a confirmed worker start (`started`) or an immediate outcome (`finished_immediately` on success). Without it, the client waits for the outcome. A client disconnect leaves the request with the daemon.
-  - A confirmed detached start returns `request_id` and `delivery` in JSON. With `hc`, the daemon sends a completion summary to the originating agent once that same process is idle or done. It requires only herdr-core. With `wait`, run the wait command once in the calling session’s background tool to receive the result there.
+  - `--detach` — return after a confirmed worker start (`started`), a confirmed wait for host capacity (`queued`), or an immediate outcome (`finished_immediately` on success). Without it, the client waits for the outcome. A client disconnect leaves the request with the daemon.
+  - A confirmed detached start or queue receipt returns `request_id` and `delivery` in JSON. With `hc`, the daemon sends a completion summary to the originating agent once that same process is idle or done. It requires only herdr-core. With `wait`, run the wait command once in the calling session’s background tool to receive the result there.
   - `--grant-round` — with human consent, grant one additional judge round when paused at the round limit.
   - `--owner-comment TEXT` — include the owner's verbatim feedback below the Judge notes in both implementer briefs. Requires `--grant-round` and a pending round-limit decision. Works in foreground and detached runs.
   - `--clear-blocker` — clear a resolved non-round build blocker or acknowledge an interrupted step after inspection. This can resume work immediately. Approval, live-worker and round-limit guards still apply.
@@ -234,16 +251,19 @@ Update the installed CLI:
 
 ---
 
-## Canonical task states (6)
+## Canonical task states (7)
 
-Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and the read-only `runweld ui` observatory classify every task into exactly one of **6 canonical states** as follows. A current run failure or confirmed stop takes precedence over ordinary routing until superseded by a new checkpoint.
+Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and the read-only `runweld ui` observatory classify every task into exactly one of **7 canonical states**. A current run failure or confirmed stop takes precedence over ordinary routing until superseded by a new checkpoint.
 
 1. **`Cancelled`** (`cancelled`) — archived cancelled task (`runweld task cancel`).
 2. **`Completed`** (`completed`) — integrated locally or confirmed merged remotely.
 3. **`Waiting on you`** (`waiting`) — active task paused at an explicit human decision or approval checkpoint.
-4. **`Running`** (`running`) — active task with a verified live supervisor or worker.
-5. **`Blocked`** (`blocked`) — an Engine error, uncertain attempt, failed mandatory check or pending finish cleanup needs attention. An interrupted run can still have a live worker.
-6. **`Idle`** (`idle`) — active task with no live worker, no pending human decision, and no blocker (including tasks stopped via `runweld stop` and ready to resume via `runweld run --detach`).
+4. **`Running`** (`running`) — active task with admitted work or a verified live process. If one assignment is running while another waits for capacity, the task stays Running and the waiting assignment shows as Queued.
+5. **`Queued`** (`queued`) — ready work waits for a host agent or check slot. The daemon admits it automatically when its turn comes. Each assignment shows the reason, position in its queue, elapsed wait and occupancy. Use `runweld stop <TASK_ID>` to withdraw waiting work.
+6. **`Blocked`** (`blocked`) — an Engine error, uncertain attempt, failed mandatory check or pending finish cleanup needs attention. An interrupted run can still have a live worker.
+7. **`Idle`** (`idle`) — active task with no live worker, no pending human decision, and no blocker (including tasks stopped via `runweld stop` and ready to resume via `runweld run --detach`).
+
+In JSON, task status and task-scoped `next` report assignments in `display_status.queue` and host counts under `resources`. List rows include `queue` and `resources`. Inbox v1 publishes Queued text through the allowed `reason` and `summary` fields, using the existing `idle` envelope state for queue-only tasks. Queue progress generates no operator alert.
 
 ---
 
@@ -421,9 +441,10 @@ runweld ui open reports/report-search
 Run `runweld ui` to start (or open) the strictly **read-only** loopback-only HTTP observatory (`127.0.0.1:7340`) serving all factories and projects stored in `$RUNWELD_STATE_DIR/runweld.db`:
 
 - **Strictly read-only (`GET`/`HEAD` only):** zero mutation endpoints, zero browser chat panels, and zero browser onboarding or settings forms — every approval, stop, config edit, and merge happens explicitly in your terminal.
-- **Overview & live status:** All Projects groups repositories by factory. Filter projects by Waiting, Running, Blocked or Idle. Inside a project, Completed and Cancelled also have filters and share the Archive section. The dashboard polls with ETags and shows live execution and blocker details.
+- **Overview & live status.** All Projects groups repositories by factory. Filter projects by Waiting, Running, Queued, Blocked or Idle. Inside a project, Completed and Cancelled also have filters and share Archive. The dashboard polls with ETags and shows host slot occupancy, queued assignments, live execution and blocker details.
 - **Terminal decisions.** Copy a command from the status strip. For Plan and Human Gate, confirm the revision, replace the name placeholder and supply the human’s words before executing it. Stopping the UI daemon leaves workers running.
-- **Inspection & evidence:** SVG phase dependency graph, discovery Q&A and recorded decisions, `handoff.md`, sandboxed HTML prototype previews, unified and side-by-side commit diffs with `.patch` download, review guides, E2E screenshots, and redacted local-secret key status (never secret values).
+- **Inspection & evidence.** Open the phase dependency graph, recorded decisions, `handoff.md`, prototype previews, commit diffs, review guides, and E2E screenshots. The selected task loads its evidence catalog from `GET /api/task/evidence` and loads individual files through `GET /api/evidence`.
+- **Snapshot freshness.** Visible tabs poll `GET /api/state` every five seconds. Hidden tabs pause and refresh on return. The server reuses the latest snapshot for two seconds across clients, including manual refreshes. A failed refresh keeps the last available snapshot and displays its timestamp and a warning.
 
 ## Workflow actions
 

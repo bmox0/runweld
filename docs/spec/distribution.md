@@ -41,8 +41,8 @@ Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → s
 
 ## command-help
 
-`runweld help [PATH...]` and `runweld <PATH...> --help` produce identical help across all 26 top-level commands (17 base commands including `daemon` and 9 ordered stages), alongside `runweld help agents`, `runweld help guide <topic>`, and `runweld help role <name>`. Unknown command paths return a structured usage error naming the valid parent help command.
-Why: Both humans and fresh agents need authoritative, discoverable command syntax and workflow guides directly from the installed binary.
+Keep both forms of command help identical throughout the command tree including resources show and set. Retain agent help, guides, role cards and actionable usage errors for invalid paths.
+Why: Operators and agents need accurate commands from the installed binary.
 Done: Compare both help forms across the command tree, including `daemon start|stop|status`. Verify that `runweld help agents`, all guides and all role cards resolve. Confirm unknown paths return exit code 2 with a recovery hint.
 
 ## execution-host

@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -267,6 +268,9 @@ with tempfile.TemporaryDirectory() as td:
 
         # Execute the code served to the dashboard with HTTP and browser edges stubbed.
         script = re.findall(r"<script>(.*?)</script>", html_text, flags=re.S)[-1]
+        catalog_status, _, catalog_body = http_get(f"{base_url}/api/task/evidence?project=work%2Fproject&task=feat-build")
+        assert catalog_status == 200
+        by_id["feat-build"]["evidence"] = json.loads(catalog_body)["evidence"]
         result = subprocess.run(
             ["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
@@ -276,12 +280,13 @@ import { runInNewContext } from 'node:vm';
 const { script, snapshot, baseUrl, patch } = JSON.parse(readFileSync(0, 'utf8'));
 const workProj = snapshot.projects.find(p => p.key === 'work/project');
 
-function dashboard(search = '', document = {}) {
+function dashboard(search = '', document = {}, fixture = {}) {
   let ui, components, mounted, heldStateRequest;
   let nextTimerId = 1;
   let setIntervalCalls = 0;
   const timers = new Map();
   const requests = [];
+  const catalogRequests = [];
   const commitRequests = [];
   const mutatingRequests = [];
   const copied = [];
@@ -347,6 +352,10 @@ function dashboard(search = '', document = {}) {
         mutatingRequests.push([path, method]);
       }
       if (path !== '/api/state') {
+        if (String(path).startsWith('/api/task/evidence?')) {
+          catalogRequests.push(String(path));
+          return { status: 200, ok: true, headers: new Headers(), json: async () => ({ evidence: fixture.evidence || {} }) };
+        }
         if (String(path).startsWith('/api/commit')) {
           commitRequests.push([path, method]);
         }
@@ -356,7 +365,9 @@ function dashboard(search = '', document = {}) {
       const held = heldStateRequest;
       heldStateRequest = null;
       if (held) await held;
-      return { status: 200, ok: true, headers: new Headers({ETag: '"fixture"'}),
+      const headers = new Headers({ETag: '"fixture"', 'X-Runweld-Snapshot-At': '2026-12-21T08:00:00Z'});
+      if (fixture.stale) headers.set('X-Runweld-Snapshot-Stale', 'true');
+      return { status: fixture.stale ? 304 : 200, ok: !fixture.stale, headers,
         json: async () => ({
           ...snapshot,
           projects: snapshot.projects.map(p => ({ ...p, tasks: [...p.tasks] })),
@@ -379,10 +390,11 @@ function dashboard(search = '', document = {}) {
   const resolveTaskMarkdownTarget = helpers.resolveTaskMarkdownTarget;
   mounted();
   return {
-    ui, location, requests, commitRequests, mutatingRequests, copied, browserNotifications, splitRows, resolveTaskMarkdownTarget,
+    ui, location, requests, catalogRequests, commitRequests, mutatingRequests, copied, browserNotifications, splitRows, resolveTaskMarkdownTarget,
     flush, tick,
     setIntervalCalls: () => setIntervalCalls,
     hasPendingTimer: () => timers.size > 0,
+    nextPollDelay: () => Array.from(timers.values()).at(-1)?.delay,
     holdStateRequest() {
       let release;
       heldStateRequest = new Promise(resolve => { release = resolve; });
@@ -405,6 +417,7 @@ await ui.pollState();
 assert.equal(run0.setIntervalCalls(), 0, 'polling must use setTimeout + clearTimeout, not setInterval');
 assert.deepEqual(run0.mutatingRequests, [], 'read-only dashboard must never issue mutating requests');
 assert.equal(ui.task.value, null, 'ui#cockpit-layout: project opens on the overview');
+assert.deepEqual(run0.catalogRequests, [], 'ui#bounded-observation project overview never loads task catalogs');
 assert.equal(ui.selectedProjectKey.value, 'work/project');
 assert.deepEqual(ids(ui.waitingTasks), ['feat-spec']);
 assert.deepEqual(ids(ui.runningTasks), [], 'no live process means runningTasks is empty');
@@ -470,6 +483,43 @@ assert.equal(requests.at(-1)['If-None-Match'], '"fixture"');
 ui.selectTask('');
 assert.equal(ui.task.value, null);
 assert.equal(location.searchParams.has('task'), false);
+
+const visibilityListeners = new Map();
+const visibilityDocument = {
+  hidden: false,
+  addEventListener(name, fn) { visibilityListeners.set(name, fn); },
+};
+const catalogOptions = { evidence: { plan: [{ id: 'plan:plan.md', name: 'plan.md' }] } };
+const visibilityRun = dashboard('?project=work%2Fproject&task=feat-spec', visibilityDocument, catalogOptions);
+await visibilityRun.ui.pollState(true);
+assert.equal(visibilityRun.nextPollDelay(), 5000, 'ui#bounded-observation polls visible tabs every five seconds');
+assert.equal(new URL(visibilityRun.catalogRequests[0], baseUrl).searchParams.get('task'), 'feat-spec');
+assert.equal(visibilityRun.ui.task.value.evidence.plan[0].id, 'plan:plan.md');
+visibilityDocument.hidden = true;
+visibilityListeners.get('visibilitychange')();
+const hiddenRequests = visibilityRun.requests.length;
+await visibilityRun.tick();
+assert.equal(visibilityRun.requests.length, hiddenRequests, 'ui#bounded-observation hidden tabs stop polling');
+visibilityDocument.hidden = false;
+catalogOptions.stale = true;
+visibilityListeners.get('visibilitychange')();
+await visibilityRun.flush();
+assert.equal(visibilityRun.requests.length, hiddenRequests + 1, 'ui#bounded-observation returning to a tab refreshes immediately');
+assert.equal(visibilityRun.ui.task.value.id, 'feat-spec');
+assert.equal(visibilityRun.ui.snapshotAt.value, '2026-12-21T08:00:00Z');
+assert.match(visibilityRun.ui.snapshotWarning.value, /refresh failed/i);
+
+const queueFixture = workProj.tasks.find(task => task.id === 'feat-build');
+const previousQueueState = queueFixture.state;
+queueFixture.state = 'queued';
+const queueView = dashboard('?project=work%2Fproject').ui;
+await queueView.pollState();
+queueView.statusFilter.value = 'queued';
+assert.deepEqual(Array.from(queueView.visibleActiveSections.value, section => section.key), ['queued']);
+assert.equal(queueView.queuedProjectsCount.value, 1, 'ui#cockpit-layout-and-navigation: Queued filter counts projects');
+assert.ok(queueView.activeTasks.value.some(t => t.id === queueFixture.id));
+assert.ok(queueView.archiveTasks.value.every(t => t.id !== queueFixture.id));
+queueFixture.state = previousQueueState;
 
 workProj.tasks.find(task => task.id === 'feat-build').rounds_count = 1;
 const directRun = dashboard('?project=work%2Fproject&task=feat-build');
@@ -1725,6 +1775,7 @@ assert.deepEqual(failures, []);
                         cwd=repo, state_dir=sdir, check=True)
 
         def review_snapshot(headers=None):
+            time.sleep(2.05)
             status, response_headers, body = http_get(f"{base_url}/api/state", headers)
             assert status == 200, "an active Review change invalidates the snapshot"
             task = next(t for t in all_tasks_from_snapshot(json.loads(body)) if t["id"] == "feat-build")
@@ -1744,7 +1795,9 @@ assert.deepEqual(failures, []);
             assert review_task["artifacts"][f"{doc_name}_md"] is None
             assert review_task["next_actions"][0]["summary"].startswith("unavailable-document")
             item = f"plan:{doc_name}.md"
-            assert any(f["id"] == item and not f["available"] for f in review_task["evidence"]["plan"])
+            status, _, body = http_get(f"{base_url}/api/task/evidence?project=work%2Fproject&task=feat-build")
+            assert status == 200
+            assert any(f["id"] == item and not f["available"] for f in json.loads(body)["evidence"]["plan"])
             assert http_get(f"{base_url}/api/evidence?project=work%2Fproject&task=feat-build&id={item}")[0] == 404
             review = review_task["review"]
             assert review["current_head"] == sha, f"D13: active Review must resolve HEAD with linked {doc_name}.md"

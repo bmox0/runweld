@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as td:
     ver = run_cli(["--version"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
     assert ver.stdout.strip() == f"runweld {version}", ver.stdout
     h = run_cli(["help"], cwd=tmp, binary=installed, state_dir=sdir, check=True)
-    assert "Base commands (" in h.stdout and "Workflow stages (8" in h.stdout
+    assert "Base commands (18)" in h.stdout and "Workflow stages (8" in h.stdout
     assert "skills" in h.stdout and "\n  session " not in h.stdout
     # [distribution#execution-host] Installed help directs operators to the required host.
     assert "requires running local herdr-core (hc)" in h.stdout, h.stdout
@@ -161,11 +161,15 @@ with tempfile.TemporaryDirectory() as td:
             snap = json.load(response)
             task, = [t for p in snap["projects"] for t in p["tasks"]]
         assert (task["id"], task["goal"], task["stage"]) == ("hello-v9", goal, "clarify")
-        spec_item = next(item for item in task["evidence"]["plan"] if item["name"] == "spec.md")
+        assert "evidence" not in task
+        params = urlencode({"project": "work/project", "task": task["id"]})
+        with urlopen(base + "/api/task/evidence?" + params, timeout=5) as response:
+            evidence = json.load(response)["evidence"]
+        spec_item = next(item for item in evidence["plan"] if item["name"] == "spec.md")
         params = urlencode({"project": "work/project", "task": task["id"], "id": spec_item["id"]})
         with urlopen(base + "/api/evidence?" + params, timeout=5) as response:
             assert json.load(response)["text"] == spec
-        preview_item, = task["evidence"]["prototype"]
+        preview_item, = evidence["prototype"]
         params = urlencode({"project": "work/project", "task": task["id"], "id": preview_item["id"], "view": "preview"})
         with urlopen(base + "/api/evidence?" + params, timeout=5) as response:
             assert response.read() == preview

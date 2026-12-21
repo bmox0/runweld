@@ -516,6 +516,8 @@ with tempfile.TemporaryDirectory() as td:
     base = f"http://127.0.0.1:{port}"
     t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
     t.start()
+    reuse = _patch("runweld.ui.server.SNAPSHOT_REUSE_SECONDS", 0)
+    reuse.start()
     try:
         # GET / serves dashboard with NO CSRF meta tag and NO /api/events
         st, _h, body = http_request(f"{base}/", method="GET")
@@ -928,6 +930,7 @@ with tempfile.TemporaryDirectory() as td:
             _inbox_stub.shutdown()
             _inbox_stub.server_close()
     finally:
+        reuse.stop()
         server.shutdown()
         server.server_close()
 

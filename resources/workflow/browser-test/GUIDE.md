@@ -11,6 +11,7 @@ Runweld bundles a Chromium driver using Playwright and CDP (`workflow/browser-te
 
 - Use Node.js with global WebSocket support, Playwright and a Chromium browser. Set `TAB_BROWSER` to override browser discovery. The driver also finds Playwright in the npm cache after `npx playwright@latest --version`.
 - The driver stores state in `TAB_OUT` and screenshots in its `shots/` subdirectory. It defaults to the task’s `artifacts/browser-test/` when available, otherwise the machine-local browser-test directory.
+- Keep `TAB_PROFILE`, temporary project copies and their dependencies outside the task's artifacts directory. Put captures and other evidence you want to publish under artifacts and record the capture path for the corresponding verification step.
 
 ## Core commands
 

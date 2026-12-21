@@ -389,10 +389,13 @@ with tempfile.TemporaryDirectory() as td:
         assert "sections" not in meta_a and "recorded_facts" not in meta_a
 
         # Generic evidence previews must never expose final-report.json
-        for stage_files in tasks_by_id["report-a"]["evidence"].values():
+        catalog_status, _, catalog_body = http_req(f"{base_url}/api/task/evidence?project=work%2Fproject&task=report-a")
+        assert catalog_status == 200
+        evidence = json.loads(catalog_body)["evidence"]
+        for stage_files in evidence.values():
             assert all(f["name"] != FINAL_REPORT_FILENAME for f in stage_files)
         # report.md IS still exposed in finish evidence for Retro
-        assert any(f["name"] == "report.md" for f in tasks_by_id["report-a"]["evidence"]["finish"])
+        assert any(f["name"] == "report.md" for f in evidence["finish"])
 
         meta_f = tasks_by_id["report-failed"]["final_report"]
         assert meta_f["status"] == "failed" and "timed out" in (meta_f["error"] or "")

@@ -32,7 +32,7 @@ from runweld.core.schema import (
     resolve_role_executor,
 )
 from runweld.engine.next_router import _route_task
-from runweld.engine.status import _redact, classify_task_status
+from runweld.engine.status import _redact, classify_task_status, phase_display_status, resource_counts
 from runweld.engine.terminal_ui import sanitize_line
 from runweld.errors import RunweldError
 from runweld.factory.config import (
@@ -43,11 +43,13 @@ from runweld.factory.config import (
 )
 from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state import db
+from runweld.state.repos.resource_slots import slot_snapshot
 from runweld.state.store import effective_task_run, executor_selection, task_worktree_path
 from runweld.ui.evidence import (
     DOCUMENTS,
     EVIDENCE_STAGES,
-    index_evidence,
+    capture_id,
+    recorded_capture_paths,
     is_direct_path,
     list_landed_commits,
     load_ui_task,
@@ -631,7 +633,9 @@ def _build_live_workers(task_ref: TaskRef, attempts: list[dict[str, Any]]) -> li
     return workers
 
 
-def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+def _summarize_task(
+    task_ref: TaskRef, *, slots: dict[str, Any], final_report_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     task_dir = task_ref.task_dir
     st = load_ui_task(task_ref)
     tree = task_worktree_path(task_ref, st)
@@ -640,7 +644,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     try:
         if not all(is_direct_path(task_dir / name) for name in ("run.toml", "spec.md", "plan.md")):
             raise RunweldError("unavailable-document", "A task document is unavailable.")
-        routed = _route_task(task_ref, st, direct=True)
+        routed = _route_task(task_ref, st, direct=True, slots=slots)
         next_actions = routed.get("actions") or []
         review_head = routed.get("review_head")
         selection = routed.get("executor_selection")
@@ -686,16 +690,13 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         else:
             run_source = "draft" if run_src == str(run_path) else "recorded"
 
-    evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
-    entries, capture_ids = index_evidence(task_ref, st)
-    for item in entries.values():
-        stage_bucket = "plan" if item.descriptor["stage"] == "spec" else item.descriptor["stage"]
-        if stage_bucket in evidence:
-            evidence[stage_bucket].append(item.descriptor)
+    raw_cycles = (st.get("review") or {}).get("cycles") or []
+    capture_paths = recorded_capture_paths(task_dir, raw_cycles)
 
     def with_capture_id(record: dict[str, Any]) -> dict[str, Any]:
         capture = record.get("capture")
-        return {**record, "capture_id": capture_ids.get(capture) if isinstance(capture, str) else None}
+        path = capture_paths.get(capture) if isinstance(capture, str) else None
+        return {**record, "capture_id": capture_id(task_dir, path) if path else None}
 
     cycles = [
         {
@@ -708,7 +709,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
                 for result in (cycle.get("results") or [])
             ],
         }
-        for cycle in ((st.get("review") or {}).get("cycles") or [])
+        for cycle in raw_cycles
     ]
 
     history = list(reversed(st.get("history") or []))
@@ -731,6 +732,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         routed={"actions": next_actions},
         live_process=live_proc if live_proc is not None else False,
         attempts=attempts,
+        slots=slots,
         direct=True,
     )
     needs_human = bool(display["needs_human"])
@@ -755,6 +757,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     enriched_phases = [
         {
             **phase,
+            "display_status": phase_display_status(phase, display["queue"]),
             "description": phase_descriptions.get(phase.get("n"), str(phase.get("description") or ""))
             if isinstance(phase.get("n"), int)
             else str(phase.get("description") or ""),
@@ -884,18 +887,17 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "history": history,
         "stage_history": stage_history,
         "artifacts": artifacts,
-        "evidence": evidence,
     }
 
 
 def _task_sort_key(t: dict[str, Any]) -> tuple[int, str, str]:
-    order = {"waiting": 0, "blocked": 1, "running": 2, "idle": 3, "completed": 4, "cancelled": 5}
-    bucket = order.get(str(t.get("state") or ""), 6)
+    order = {"waiting": 0, "blocked": 1, "running": 2, "queued": 3, "idle": 4, "completed": 5, "cancelled": 6}
+    bucket = order.get(str(t.get("state") or ""), 7)
     return (bucket, t.get("project_key", ""), t.get("id", ""))
 
 
 def _etag_for_snapshot(payload: dict[str, Any]) -> str:
-    """Compute a deterministic ETag that does not churn on wall-clock ticking of running attempts."""
+    """Compute a deterministic ETag without elapsed wait and attempt times."""
     projects = payload.get("projects")
     if not isinstance(projects, list):
         return sha256_json(payload)[:16]
@@ -909,9 +911,12 @@ def _etag_for_snapshot(payload: dict[str, Any]) -> str:
         for task in tasks:
             if task.get("live_workers") and isinstance(task.get("totals"), dict):
                 stable_totals = {k: v for k, v in task["totals"].items() if k != "agent_seconds"}
-                stable_tasks.append({**task, "totals": stable_totals})
-            else:
-                stable_tasks.append(task)
+                task = {**task, "totals": stable_totals}
+            display = task.get("display_status") or {}
+            if display.get("queue"):
+                stable_queue = [{k: v for k, v in entry.items() if k != "wait_seconds"} for entry in display["queue"]]
+                task = {**task, "display_status": {**display, "queue": stable_queue}}
+            stable_tasks.append(task)
         stable_projects.append({**proj, "tasks": stable_tasks})
     return sha256_json({**payload, "projects": stable_projects})[:16]
 
@@ -965,12 +970,13 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
     projects_payload: list[dict[str, Any]] = []
     needs_human_payload: list[dict[str, Any]] = []
     final_report_meta_by_pk = db.list_final_report_meta()
+    slots = slot_snapshot()
 
     for pref in linked_projects_all:
         tasks: list[dict[str, Any]] = []
         for tref, _st in db.list_tasks(project_id=pref.id):
             try:
-                summary = _summarize_task(tref, final_report_meta=final_report_meta_by_pk.get(tref.pk))
+                summary = _summarize_task(tref, slots=slots, final_report_meta=final_report_meta_by_pk.get(tref.pk))
             except (RunweldError, UnicodeError):
                 continue
             tasks.append(summary)
@@ -1019,6 +1025,7 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
                 "active_count": sum(1 for t in tasks if t["status"] == "active"),
                 "needs_human_count": sum(1 for t in tasks if t["needs_human"]),
                 "running_count": sum(1 for t in tasks if t.get("state") == "running"),
+                "queued_count": sum(1 for t in tasks if t.get("state") == "queued"),
                 "blocked_count": sum(1 for t in tasks if t.get("state") == "blocked"),
                 "idle_count": sum(1 for t in tasks if t.get("state") == "idle"),
                 "completed_count": sum(1 for t in tasks if t.get("state") == "completed"),
@@ -1039,8 +1046,9 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
         "factories": factories_payload,
         "projects": projects_payload,
         "needs_human": needs_human_payload,
-        "running_tasks": db.list_live_running_task_uids(),
+        "running_tasks": [t["uid"] for p in projects_payload for t in p["tasks"] if t["state"] == "running"],
         "active_sessions": db.list_live_session_task_uids(),
+        "resources": resource_counts(slots),
     }
     etag = _etag_for_snapshot(payload)
     return payload, etag

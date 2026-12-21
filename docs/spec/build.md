@@ -153,3 +153,13 @@ Why: A passing final step cannot erase an earlier failure.
 Done: Compare two same-stack tasks → requirements determine dependencies, input, data, interactions, mocks, expected effect and cleanup. Reject an incomplete scenario. A launch alone cannot prove success.
 Done: Break an obligatory interaction → record failure even with later success or a returned FAILED value, continue independent steps and retain evidence. Unavailable stays not reached. Missing, contradictory or stale evidence cannot pass. A repaired rerun identifies the original failure.
 Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
+
+## fifo-admission
+
+Queue ready agents and engine checks independently in durable arrival order. Exclude queue time from timeouts, preserve ownership across restarts and release only confirmed idle resources.
+Why: Parallel tasks must avoid oversubscription, duplicate work and starvation.
+Done: Start five tasks across two projects → at most two agents and one check run concurrently by default. Each queue advances independently in arrival order.
+Done: Request three independent phases → two work, the third queues. Seven checks run one by one. Waiting consumes no execution timeout.
+Done: Enter Needs You → slots and expendable owned processes are released. Preserve approved previews and workspace for resume.
+Done: Restart the daemon during work → retain order and running workers without duplicates. Unknown workers hold capacity. Retry a confirmed lost check once without blindly repeating agent work.
+Done: Stop a mixed task → withdraw queued work, release slots after confirmed exit and resume at the tail.

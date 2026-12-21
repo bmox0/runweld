@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from datetime import UTC, datetime
+from hashlib import sha256
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -11,6 +14,7 @@ import re
 import signal
 import socketserver
 import threading
+from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 import webbrowser
@@ -34,6 +38,7 @@ from runweld.ui.api import (
 )
 from runweld.ui.daemon import clear_daemon_meta, daemon_status, start_daemon, stop_daemon, write_daemon_meta
 from runweld.ui.evidence import (
+    EvidenceIndex,
     IMAGE_TYPES,
     index_evidence,
     load_ui_task,
@@ -54,6 +59,9 @@ INBOX_POST_PATHS = frozenset({
     "/api/inbox/sync",
 })
 INBOX_POST_MAX_BYTES = 16 * 1024
+SNAPSHOT_REUSE_SECONDS = 2
+UI_HANDLER_LIMIT = 8
+UI_OVERFLOW_LIMIT = 4
 PREVIEW_POLICY = (
     "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "img-src data: blob:; font-src data:; media-src data: blob:; frame-src about: data: blob:; "
@@ -112,10 +120,65 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             "pass a port between 0 and 65535 or omit `--port` for default",
         )
     bind_port = DEFAULT_UI_PORT if port is None else port
+    snapshot_lock = threading.Lock()
+    snapshot: tuple[bytes, str, str] | None = None
+    snapshot_stale = False
+    refresh_after = 0.0
+    evidence_lock = threading.Lock()
+    evidence_cache: OrderedDict[int, tuple[TaskRef, dict[str, Any], EvidenceIndex]] = OrderedDict()
+
+    def task_evidence(task_ref: TaskRef, *, item_id: str | None = None) -> EvidenceIndex:
+        with evidence_lock:
+            state = load_ui_task(task_ref)
+            cached = evidence_cache.get(task_ref.pk)
+            if cached and cached[0] == task_ref and cached[1] == state:
+                index = cached[2]
+                if item_id in index.entries or index.unchanged():
+                    evidence_cache.move_to_end(task_ref.pk)
+                    return index
+            index = index_evidence(task_ref, state)
+            evidence_cache[task_ref.pk] = task_ref, state, index
+            evidence_cache.move_to_end(task_ref.pk)
+            if len(evidence_cache) > 16:
+                evidence_cache.popitem(last=False)
+            return index
 
     class Server(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
+        request_queue_size = 32
+        handlers = threading.BoundedSemaphore(UI_HANDLER_LIMIT)
+        overflow = threading.BoundedSemaphore(UI_OVERFLOW_LIMIT)
+
+        def process_request(self, request, client_address) -> None:
+            if self.handlers.acquire(blocking=False):
+                slots, handler, timeout = self.handlers, Handler, 5
+            elif self.overflow.acquire(blocking=False):
+                # Keep health available while ordinary handlers wait for disk work.
+                slots, handler, timeout = self.overflow, OverflowHandler, 0.25
+            else:
+                self.shutdown_request(request)
+                return
+
+            def serve_request() -> None:
+                try:
+                    handler(request, client_address, self)
+                except ConnectionError:
+                    pass
+                except Exception:
+                    self.handle_error(request, client_address)
+                finally:
+                    try:
+                        self.shutdown_request(request)
+                    finally:
+                        slots.release()
+
+            try:
+                request.settimeout(timeout)
+                threading.Thread(target=serve_request, daemon=True).start()
+            except BaseException:
+                slots.release()
+                raise
 
         def server_bind(self) -> None:
             # Avoid `HTTPServer.server_bind()` calling blocking reverse DNS (`socket.getfqdn`) on 127.0.0.1.
@@ -126,6 +189,16 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def parse_request(self) -> bool:
+            parsed = super().parse_request()
+            self.close_connection = True
+            return parsed
+
+        def end_headers(self) -> None:
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            super().end_headers()
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -138,8 +211,9 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
             extra_headers: dict[str, str] | None = None,
         ) -> None:
             self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
+            if status != HTTPStatus.NOT_MODIFIED:
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
             has_cache_control = bool(
                 extra_headers and any(k.lower() == "cache-control" for k in extra_headers)
             )
@@ -171,8 +245,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 view, = params.get("view", ["text"])
                 project_key = params["project"][0] if "project" in params and len(params["project"]) == 1 else None
                 task_ref = _resolve_api_task(project_key, task_id)
-                entries, _ = index_evidence(task_ref, load_ui_task(task_ref))
-                item = entries[item_id]
+                item = task_evidence(task_ref, item_id=item_id).entries[item_id]
                 kind = item.descriptor["type"]
                 checkout = task_ref.project.checkout
                 if view == "preview" and kind == "html":
@@ -206,6 +279,23 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 )
                 return
             self._send_bytes(HTTPStatus.OK, body, content_type, headers)
+
+        def _send_evidence_catalog(self, query: str) -> None:
+            try:
+                params = parse_qs(query, max_num_fields=2)
+                task_id, = params["task"]
+                project_key, = params.get("project", [None])
+                payload = task_evidence(_resolve_api_task(project_key, task_id)).catalog()
+            except (KeyError, OSError, RunweldError, ValueError):
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "unavailable-evidence"})
+                return
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            etag = sha256(body).hexdigest()[:16]
+            headers = {"ETag": f'"{etag}"', "X-Content-Type-Options": "nosniff"}
+            if _etag_matches(self.headers.get("If-None-Match"), etag):
+                self._send_bytes(HTTPStatus.NOT_MODIFIED, b"", "application/json; charset=utf-8", headers)
+                return
+            self._send_bytes(HTTPStatus.OK, body, "application/json; charset=utf-8", headers)
 
         def _send_commit(self, query: str) -> None:
             try:
@@ -283,15 +373,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 return
 
             if path == "/api/state":
-                payload, etag = build_global_snapshot()
-                quoted = f'"{etag}"'
-                if _etag_matches(self.headers.get("If-None-Match"), etag):
-                    self.send_response(HTTPStatus.NOT_MODIFIED)
-                    self.send_header("ETag", quoted)
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    return
-                self._send_json(HTTPStatus.OK, payload, {"ETag": quoted})
+                self._send_snapshot()
                 return
 
             if path == "/api/tools":
@@ -371,6 +453,10 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 self._send_evidence(url.query)
                 return
 
+            if path == "/api/task/evidence":
+                self._send_evidence_catalog(url.query)
+                return
+
             if path == "/api/commit":
                 self._send_commit(url.query)
                 return
@@ -384,6 +470,35 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not-found"})
+
+        def _send_snapshot(self) -> None:
+            nonlocal snapshot, snapshot_stale, refresh_after
+            with snapshot_lock:
+                if monotonic() >= refresh_after:
+                    try:
+                        payload, etag = build_global_snapshot()
+                        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                        snapshot = body, etag, datetime.now(UTC).isoformat()
+                        snapshot_stale = False
+                    except Exception:
+                        snapshot_stale = True
+                    refresh_after = monotonic() + SNAPSHOT_REUSE_SECONDS
+                current, stale = snapshot, snapshot_stale
+
+            if current is None:
+                self._send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "snapshot-unavailable", "message": "Could not refresh dashboard state."},
+                )
+                return
+            body, etag, timestamp = current
+            headers = {"ETag": f'"{etag}"', "X-Runweld-Snapshot-At": timestamp}
+            if stale:
+                headers["X-Runweld-Snapshot-Stale"] = "true"
+            if _etag_matches(self.headers.get("If-None-Match"), etag):
+                self._send_bytes(HTTPStatus.NOT_MODIFIED, b"", "application/json; charset=utf-8", headers)
+                return
+            self._send_bytes(HTTPStatus.OK, body, "application/json; charset=utf-8", headers)
 
         def _check_inbox_post_security(self) -> dict[str, Any] | None:
             if not self._check_host():
@@ -444,7 +559,6 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                 self._send_json(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": "payload-too-large", "message": "Request body exceeds 16 KiB limit."},
-                    {"Connection": "close"},
                 )
                 return None
 
@@ -476,7 +590,7 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
                     "error": "method-not-allowed",
                     "message": "Runweld UI is read-only. Run commands from your terminal.",
                 },
-                {"Allow": allow, "Connection": "close"},
+                {"Allow": allow},
             )
 
         def do_GET(self) -> None:  # noqa: N802
@@ -526,6 +640,20 @@ def create_ui_server(*, port: int | None = None) -> ThreadingHTTPServer:
         def do_PATCH(self) -> None:  # noqa: N802
             url = urlparse(self.path)
             self._reject_mutation(allow="POST" if url.path in INBOX_POST_PATHS else "GET, HEAD")
+
+    class OverflowHandler(Handler):
+        def parse_request(self) -> bool:
+            if not super().parse_request():
+                return False
+            if urlparse(self.path).path == "/healthz" and self.command in ("GET", "HEAD"):
+                return True
+            if self._check_host():
+                self._send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "server-busy", "message": "The dashboard is busy. Refresh to try again."},
+                    {"Retry-After": "2"},
+                )
+            return False
 
     try:
         server = Server(("127.0.0.1", bind_port), Handler)

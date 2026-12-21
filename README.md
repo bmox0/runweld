@@ -110,6 +110,7 @@ Foreground and detached runs use the same local execution daemon. It starts auto
 
 - Stop one task with `runweld stop report-search`. After a confirmed stop, resume it with `runweld run report-search --detach`.
 - `runweld daemon stop` pauses coordination across tasks and leaves live workers running. `runweld daemon start` recovers eligible runs. Check `runweld daemon status` for pending notifications.
+- All factories in the same state directory share a default limit of two agents and one engine check at a time. Use `runweld resources show` to inspect the limits and `runweld resources set --agents 3` to change the agent limit live. [Resource configuration](docs/cli.md#resources)
 - If the outcome is uncertain, inspect the logs, worktree and any landing backup before [acknowledging the interruption](docs/cli.md#recover-an-interrupted-run).
 
 ### 4. Watch the read-only dashboard

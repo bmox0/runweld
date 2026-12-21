@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -76,6 +77,13 @@ with tempfile.TemporaryDirectory() as tmp:
     step_path.write_text("Interaction evidence\n", encoding="utf-8")
     image = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2NgYGD4DwABBAEAK5NUdwAAAABJRU5ErkJggg==")
     (task / "artifacts" / "capture.png").write_bytes(image)
+    for name in ("scratch", "browser-final", "review-1/profile-001", "phase-4/combined/node_modules"):
+        scratch = task / "artifacts" / name
+        scratch.mkdir(parents=True)
+        (scratch / "unpublished.txt").touch()
+    (task / "artifacts" / "phase-4" / "combined" / "package.json").write_text("{}")
+    explicit_scratch_capture = task / "artifacts" / "browser-final" / "recorded.png"
+    explicit_scratch_capture.write_bytes(image)
     (task / "spec.md").write_bytes("# 原文\r\n\r\nTexte inchangé.\r\n".encode())
     (task / "notes.md").symlink_to(private / "other.html")
     (task / "briefs").mkdir(exist_ok=True)
@@ -113,6 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
                  {"id": "cycle-2-case-1-attempt-2", "retry_of": "cycle-1-case-1-attempt-1",
                   "case": 1, "head": current, "outcome": "passed", "steps": [
                       {"step": "interaction-1", "outcome": "passed", "capture": str(task / "artifacts" / "capture.png")},
+                      {"step": "interaction-2", "outcome": "passed", "capture": str(explicit_scratch_capture)},
                   ]},
              ],
              "findings": [{"id": "D1", "kind": "defect", "where": "src/app.py:1"}]},
@@ -213,11 +222,24 @@ with tempfile.TemporaryDirectory() as tmp:
             proj = next(p for p in json.loads(body)["projects"] if p["key"] == project_key)
             return {t["id"]: t for t in proj["tasks"]}
 
+        def catalog(task_id="evidence", headers=None):
+            status, received, body = request(
+                "/api/task/evidence?" + urlencode({"project": project_key, "task": task_id}), headers=headers,
+            )
+            assert status in (200, 304)
+            return (json.loads(body)["evidence"] if body else None), received
+
         indexed = tasks()
         selected = indexed["evidence"]
-        assert "evidence" in selected
+        assert "evidence" not in selected, "ui#bounded-observation discovers only the selected task's evidence"
         assert set(indexed) == {"evidence", "legacy"}, "task directory aliases must not be published"
-        evidence = selected["evidence"]
+        evidence, evidence_headers = catalog()
+        assert catalog(headers={"If-None-Match": evidence_headers["ETag"]})[0] is None
+        assert not {"unpublished.txt", "package.json"}.intersection(
+            item["name"] for stage in evidence.values() for item in stage
+        )
+        explicit = next(item for item in evidence["review"] if item["name"] == "recorded.png")
+        assert fetch(explicit["id"], view="image")[2] == image
         prototypes = {item["name"]: item for item in evidence["prototype"]}
         assert set(prototypes) == {"primary.html", "one.html", "two.html"}
         original = prototypes["primary.html"]
@@ -226,7 +248,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert selected["artifacts"]["notes_md"] is None
         assert indexed["legacy"]["review"]["cycles"] == []
         assert indexed["legacy"]["judge"]["verdicts"] == []
-        legacy_proto = next(i for i in indexed["legacy"]["evidence"]["prototype"] if i.get("primary"))
+        legacy_proto = next(i for i in catalog("legacy")[0]["prototype"] if i.get("primary"))
         assert legacy_proto["name"] == "legacy.html"
         assert json.loads(fetch(legacy_proto["id"], "legacy")[2])["text"] == "<p>Legacy prototype</p>"
 
@@ -239,6 +261,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any(i["name"] == "capture.txt" for i in evidence["review"])
         assert not any(i["name"] == "other.html" for i in evidence["review"])
         capture = next(i for i in evidence["review"] if i["name"] == "capture.png")
+        (task / "artifacts" / "capture.png").write_bytes(image + b"updated")
+        updated_index, _ = catalog(headers={"If-None-Match": evidence_headers["ETag"]})
+        updated_capture = next(i for i in updated_index["review"] if i["id"] == capture["id"])
+        assert updated_capture["version"] != capture["version"]
+        assert fetch(capture["id"], view="image")[2] == image + b"updated"
+        (task / "artifacts" / "capture.png").write_bytes(image)
         captures = selected["review"]["cycles"][0]["results"]
         capture_ids = [r.get("capture_id") for r in captures]
         text_capture = "review:artifacts/capture.txt"
@@ -373,6 +401,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 }
             ]
 
+        time.sleep(2.05)
         extra_snap = tasks()["pipeline-ev"]
         # Snapshot sanitizes host paths in `plan.imported` and `plan.revisions` and exposes `plan.qa`!
         assert extra_snap["plan"]["qa"] == [{"question": "Cache TTL?", "answer": "60s"}], extra_snap["plan"]
@@ -394,7 +423,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ], extra_snap["plan"]["revisions"]
         assert str(etdir) not in json.dumps(extra_snap["plan"]), extra_snap["plan"]
 
-        plan_ev = {i["id"]: i for i in extra_snap["evidence"]["plan"]}
+        extra_catalog, _ = catalog("pipeline-ev")
+        plan_ev = {i["id"]: i for i in extra_catalog["plan"]}
         assert "plan:imported/plan.md" in plan_ev and "plan:imported/spec.md" in plan_ev and "plan:imported/summary.md" in plan_ev, plan_ev
         assert "plan:imported/escape.md" not in plan_ev
         assert "plan:revisions/rev001a/plan.md" in plan_ev and "plan:revisions/rev001a/summary.md" in plan_ev
@@ -410,7 +440,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert fetch("plan:imported/escape.md", "pipeline-ev")[0] == 404
         assert fetch("plan:revisions/badlink/other.html", "pipeline-ev")[0] == 404
 
-        proto_ev = {i["name"]: i for i in extra_snap["evidence"]["prototype"]}
+        proto_ev = {i["name"]: i for i in extra_catalog["prototype"]}
         assert "state-machine.md" in proto_ev and proto_ev["state-machine.md"]["primary"] is True and proto_ev["state-machine.md"]["type"] == "markdown", proto_ev
         assert json.loads(fetch(proto_ev["state-machine.md"]["id"], "pipeline-ev")[2])["text"] == "# Logic Prototype\n\nStates: A -> B\n"
         assert fetch(proto_ev["state-machine.md"]["id"], "pipeline-ev", view="preview")[0] == 404
@@ -432,6 +462,7 @@ with tempfile.TemporaryDirectory() as tmp:
             base_sha_ev = est["base"]
             est["judge"]["land"]["verified"] = {"head": landed_c2}
 
+        time.sleep(2.05)
         landed_snap = tasks()["pipeline-ev"]
         assert landed_snap["landed_commits"] == [
             {"sha": landed_c1, "short_sha": landed_c1[:12], "subject": "feat: first landed stack commit"},
@@ -458,3 +489,54 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("ok")
 PY
+
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const dashboard = readFileSync('src/runweld/ui/dashboard.html', 'utf8');
+const loadSource = dashboard.slice(dashboard.indexOf('        function loadSelectedEvidence()'),
+  dashboard.indexOf('        watch([() => rawTask.value?.uid, activePage]'));
+const ref = value => ({ value });
+const activePage = ref('workspace');
+const rawTask = ref({ uid: 'a', id: 'a', project_key: 'p' });
+const selectedEvidence = ref(null);
+const evidenceFailure = ref('');
+const stageArtifactList = ref(null);
+const evidenceModalItem = ref(null);
+const briefModalData = ref(null);
+const document = { hidden: false };
+const restoreArtifactFocus = () => {};
+let evidenceRequest;
+let reply;
+const fetch = async () => reply;
+const load = eval('(' + loadSource.trim() + ')');
+const evidence = { review: [{ id: 'capture' }] };
+reply = new Response(JSON.stringify({ evidence }), { headers: { ETag: '"capture"' } });
+await load();
+const good = selectedEvidence.value;
+assert.deepEqual(good.evidence, evidence);
+
+reply = new Response('', { status: 503 });
+await load();
+assert.equal(evidenceFailure.value, 'a', 'ui#bounded-observation flags stale evidence after a failed refresh');
+assert.ok(good.at, 'the evidence refresh records its own successful time');
+assert.equal(selectedEvidence.value.at, good.at);
+assert.deepEqual(selectedEvidence.value.evidence, evidence);
+
+rawTask.value = { uid: 'b', id: 'b', project_key: 'p' };
+await load();
+assert.equal(evidenceFailure.value, 'b', 'a failure belongs to the newly selected task');
+assert.equal(selectedEvidence.value.uid, 'a', 'the previous catalog stays bound to its own task');
+reply = new Response(JSON.stringify({ evidence: {} }));
+await load();
+assert.equal(selectedEvidence.value.uid, 'b');
+assert.equal(evidenceFailure.value, '');
+
+reply = new Response('', { status: 503 });
+await load();
+assert.equal(evidenceFailure.value, 'b');
+reply = new Response(null, { status: 304 });
+await load();
+assert.equal(evidenceFailure.value, '', 'a successful revalidation clears the warning');
+JS

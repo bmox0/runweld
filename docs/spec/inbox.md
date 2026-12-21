@@ -51,3 +51,9 @@ Why: Full snapshots let readers follow concurrent phases by ID across gaps in Se
 Done: Send successive Sessions for 1 → {2, 3} → 4 -> higher Session seq values show both branches running and finishing independently, with matching counts and only [2, 3] on phase 4.
 Done: Disable progress and send both payloads -> the Session omits progress and the ready report retains every recorded dependency for the same letter.
 Done: Inspect the offline Inbox schema and send a plan with sensitive titles -> the schema describes the optional v1 fields and the Session exposes no local paths, credentials or internal phase data.
+
+## queued-progress
+
+Convey automatic resource waits in existing allowed v1 text without prompting the operator.
+Why: A waiting worker needs capacity rather than a human decision.
+Done: Inspect CLI, dashboard and Inbox → show Queued, reason, position, occupancy and time without alert. A partially running task stays Running with waiting phases identified. Compare all seven state filters and Archive, then inspect history and run files.

@@ -168,6 +168,10 @@
     .status-pill-btn.danger { background: color-mix(in srgb, var(--del) 12%, var(--b1)); border-color: color-mix(in srgb, var(--del) 38%, var(--line)); color: var(--del); }
     .status-pill-btn.danger:hover { background: color-mix(in srgb, var(--del) 20%, var(--b1)); }
     .status-pill-short { display: none; }
+    .snapshot-warning {
+      flex: none; padding: 6px 16px; background: color-mix(in srgb, var(--ac) 12%, var(--b1));
+      color: var(--ac); border-bottom: 1px solid var(--line); font-size: 12px;
+    }
 
     .util-cluster {
       display: inline-flex; align-items: center; gap: 2px; padding: 2px;
@@ -672,6 +676,7 @@
     .dag-node[data-status="in progress"] { border-color: var(--bl); background: color-mix(in srgb, var(--bl) 12%, var(--b1)); }
     .dag-node[data-status="in progress"]:hover { background: color-mix(in srgb, var(--bl) 20%, var(--b1)); }
     .dag-node[data-status="waiting"] { border-style: dashed; border-color: var(--faint); }
+    .dag-node[data-status="queued"] { border-color: var(--lit); }
     .dag-node[data-kind="round"] { border-color: color-mix(in srgb, var(--lit) 75%, var(--line)); background: color-mix(in srgb, var(--lit) 10%, var(--b1)); }
     .dag-node[data-kind="round"]:hover { background: color-mix(in srgb, var(--lit) 18%, var(--b1)); }
     .dag-node-top { display: flex; align-items: center; justify-content: space-between; font: 11px/1.15 var(--mono); font-weight: 700; }
@@ -2036,7 +2041,7 @@
 
           <div class="util-cluster" role="group" aria-label="Observatory controls">
             <button type="button" class="icon-btn" :class="{ live: autoRefresh }"
-              :title="autoRefresh ? 'Auto-refresh live (1.8s) — click to pause' : 'Auto-refresh paused — click to resume'"
+              :title="autoRefresh ? 'Auto-refresh every 5 seconds while visible — click to pause' : 'Auto-refresh paused — click to resume'"
               :aria-label="autoRefresh ? 'Pause auto-refresh' : 'Resume auto-refresh'"
               :aria-pressed="autoRefresh" @click="toggleRefresh">
               <span v-if="autoRefresh" class="live-pip" aria-hidden="true"></span>
@@ -2082,6 +2087,16 @@
           </div>
         </div>
       </header>
+
+      <div v-if="snapshotWarning" class="snapshot-warning" role="status">
+        {{ snapshotWarning }}
+        <template v-if="snapshotAt"> Showing data from <time :datetime="snapshotAt">{{ formatTime(snapshotAt) }}</time>.</template>
+      </div>
+
+      <div v-if="activePage === 'workspace' && evidenceFailure && evidenceFailure === task?.uid" class="snapshot-warning" role="status">
+        Could not refresh task evidence.
+        <template v-if="selectedEvidence?.uid === task.uid && selectedEvidence.at"> Showing evidence from <time :datetime="selectedEvidence.at">{{ formatTime(selectedEvidence.at) }}</time>.</template>
+      </div>
 
       <!-- ============================================================
            Route: General Settings (Strictly Read-Only Inspector)
@@ -2136,7 +2151,7 @@
                 <div class="settings-row">
                   <div>
                     <div class="settings-row-label">Auto-refresh</div>
-                    <div class="settings-row-desc">Single-flight polling every 1.8 seconds with ETag caching.</div>
+                    <div class="settings-row-desc">Refresh every 5 seconds while this tab is visible.</div>
                   </div>
                   <div style="display:flex;align-items:center;gap:10px;">
                     <button type="button" class="switch" :class="{ on: autoRefresh }" role="switch" :aria-checked="autoRefresh"
@@ -3216,7 +3231,15 @@
               </div>
             </section>
 
-            <!-- Project View Task Filter Bar (All 6 Canonical Statuses) -->
+            <div v-if="state?.resources" class="tasks-toolbar" aria-label="Host slots">
+              <div class="filter-chips">
+                <span v-for="(slots, kind) in state.resources" :key="kind" class="tag tag-muted">
+                  {{ statusLabel(kind) }} · {{ slots.running }}/{{ slots.limit ?? '?' }} slots occupied · {{ slots.queued }} queued
+                </span>
+              </div>
+            </div>
+
+            <!-- Project View Task Filter Bar -->
             <div v-if="selectedProjectKey && tasks.length > 0" class="tasks-toolbar">
               <div class="filter-chips" role="group" aria-label="Filter tasks by status">
                 <button type="button" class="filter-chip" :class="{ active: statusFilter === 'all' }" @click="statusFilter = 'all'">
@@ -3227,6 +3250,9 @@
                 </button>
                 <button type="button" class="filter-chip" :class="{ active: statusFilter === 'running' }" @click="statusFilter = 'running'">
                   <span class="status-dot dot-bl"></span><span>Running</span><span class="filter-count">{{ runningTasks.length }}</span>
+                </button>
+                <button type="button" class="filter-chip" :class="{ active: statusFilter === 'queued' }" @click="statusFilter = 'queued'">
+                  <span class="status-dot dot-lit"></span><span>Queued</span><span class="filter-count">{{ queuedTasks.length }}</span>
                 </button>
                 <button type="button" class="filter-chip" :class="{ active: statusFilter === 'blocked' }" @click="statusFilter = 'blocked'">
                   <span class="status-dot dot-del"></span><span>Blocked</span><span class="filter-count">{{ blockedTasks.length }}</span>
@@ -3267,6 +3293,9 @@
                 </button>
                 <button type="button" class="filter-chip" :class="{ active: projectFilter === 'running' }" @click="projectFilter = 'running'">
                   <span class="status-dot dot-bl"></span><span>Running</span><span class="filter-count">{{ runningProjectsCount }}</span>
+                </button>
+                <button type="button" class="filter-chip" :class="{ active: projectFilter === 'queued' }" @click="projectFilter = 'queued'">
+                  <span class="status-dot dot-lit"></span><span>Queued</span><span class="filter-count">{{ queuedProjectsCount }}</span>
                 </button>
                 <button type="button" class="filter-chip" :class="{ active: projectFilter === 'blocked' }" @click="projectFilter = 'blocked'">
                   <span class="status-dot dot-del"></span><span>Blocked</span><span class="filter-count">{{ blockedProjectsCount }}</span>
@@ -3456,6 +3485,9 @@
                         <span v-if="projectTaskStats(p).running > 0" class="tag tag-bl">
                           <span class="status-dot dot-bl pulse"></span>{{ projectTaskStats(p).running }} running
                         </span>
+                        <span v-if="projectTaskStats(p).queued > 0" class="tag tag-lit">
+                          {{ projectTaskStats(p).queued }} queued
+                        </span>
                         <span v-if="projectTaskStats(p).blocked > 0" class="tag tag-del">
                           <span class="status-dot dot-del"></span>{{ projectTaskStats(p).blocked }} blocked
                         </span>
@@ -3481,6 +3513,7 @@
                           <th style="width:12%">Branch</th>
                           <th style="width:10%">Waiting</th>
                           <th style="width:10%">Running</th>
+                          <th style="width:10%">Queued</th>
                           <th style="width:10%">Blocked</th>
                           <th style="width:9%">Idle</th>
                           <th style="width:15%">Archive</th>
@@ -3508,6 +3541,10 @@
                           </td>
                           <td>
                             <span v-if="projectTaskStats(p).running" class="tag tag-bl"><span class="status-dot dot-bl pulse"></span>{{ projectTaskStats(p).running }}</span>
+                            <span v-else class="ink-faint">—</span>
+                          </td>
+                          <td>
+                            <span v-if="projectTaskStats(p).queued" class="tag tag-lit">{{ projectTaskStats(p).queued }}</span>
                             <span v-else class="ink-faint">—</span>
                           </td>
                           <td>
@@ -3684,7 +3721,7 @@
                               @click="copyCommand(herdrAttachCommand(t.herdr_terminal), 'Herdr focus')">
                               Herdr
                             </button>
-                            <button v-if="grp.key === 'running'" type="button" class="btn btn-xs"
+                            <button v-if="grp.key === 'running' || grp.key === 'queued'" type="button" class="btn btn-xs"
                               @click="copyCommand('runweld stop ' + t.id, 'Stop command')">
                               Copy stop
                             </button>
@@ -3725,10 +3762,10 @@
                       <span v-if="grp.key === 'running' && activeAttemptSummary(t)" class="tag tag-mono">{{ activeAttemptSummary(t) }}</span>
                     </div>
                     <div class="waiting-card-cmd" @click.prevent.stop>
-                      <template v-if="grp.key === 'running'">
-                        <code class="truncate">{{ t.herdr_terminal ? herdrAttachCommand(t.herdr_terminal) : ('runweld stop ' + t.id) }}</code>
+                      <template v-if="grp.key === 'running' || grp.key === 'queued'">
+                        <code class="truncate">{{ grp.key === 'running' && t.herdr_terminal ? herdrAttachCommand(t.herdr_terminal) : ('runweld stop ' + t.id) }}</code>
                         <div style="display:flex;gap:4px;flex:none;">
-                          <button v-if="t.herdr_terminal" type="button" class="btn btn-xs btn-bl"
+                          <button v-if="grp.key === 'running' && t.herdr_terminal" type="button" class="btn btn-xs btn-bl"
                             @click="copyCommand(herdrAttachCommand(t.herdr_terminal), 'Herdr focus')">Focus</button>
                           <button type="button" class="btn btn-xs" @click="copyCommand('runweld stop ' + t.id, 'Stop command')">Stop cmd</button>
                         </div>
@@ -3924,7 +3961,7 @@
           </header>
 
           <!-- 2. Contextual Status & Revision-Bound Terminal Command Bar -->
-          <section v-if="['waiting', 'blocked', 'running', 'idle'].includes(taskState(task))" class="status-strip" :class="'state-' + taskState(task)" @click="onMarkdownClick">
+          <section v-if="['waiting', 'blocked', 'running', 'queued', 'idle'].includes(taskState(task))" class="status-strip" :class="'state-' + taskState(task)" @click="onMarkdownClick">
             <div class="status-strip-main">
               <template v-if="taskState(task) === 'waiting'">
                 <span class="tag tag-ac">{{ checkpointLabel(task) }}</span>
@@ -3940,6 +3977,9 @@
                 <span v-if="activeAttemptSummary(task)" class="tag tag-mono">{{ activeAttemptSummary(task) }}</span>
                 <span v-if="task.state_reason" class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason)"></span>
               </template>
+              <template v-else-if="taskState(task) === 'queued'">
+                <span class="tag tag-lit">Queued · {{ stageLabel(activeDisplayStage(task)) }}</span>
+              </template>
               <template v-else>
                 <span class="tag tag-muted">Idle · {{ stageLabel(activeDisplayStage(task)) }}</span>
                 <span class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason || 'No active worker running.')"></span>
@@ -3947,8 +3987,8 @@
             </div>
 
             <div class="status-strip-actions">
-              <template v-if="taskState(task) === 'running'">
-                <span v-if="task.herdr_terminal" class="cmd-pill">
+              <template v-if="taskState(task) === 'running' || taskState(task) === 'queued'">
+                <span v-if="taskState(task) === 'running' && task.herdr_terminal" class="cmd-pill">
                   <code>{{ herdrAttachCommand(task.herdr_terminal) }}</code>
                   <button type="button" class="btn btn-xs btn-bl" @click="copyCommand(herdrAttachCommand(task.herdr_terminal), 'Herdr focus')">
                     {{ copyLabel(herdrAttachCommand(task.herdr_terminal)) }}
@@ -3978,6 +4018,13 @@
                   </button>
                 </span>
               </template>
+            </div>
+          </section>
+          <section v-if="task.display_status?.queue?.length" class="status-strip" aria-label="Queued assignments">
+            <div class="rw-col">
+              <div v-for="item in task.display_status.queue" :key="item.kind + ':' + item.position" class="status-strip-text">
+                {{ queueStatusText(item) }}
+              </div>
             </div>
           </section>
             </div>
@@ -4152,7 +4199,7 @@
                       </div>
                       <div class="rw-row">
                         <a class="btn btn-sm"
-                          :href="evidenceUrl(task.project_key, task.id, activeHtmlPrototype.id, 'preview', evidenceRefresh)"
+                          :href="evidenceUrl(task.project_key, task.id, activeHtmlPrototype.id, 'preview', evidenceRefresh, activeHtmlPrototype.version)"
                           target="_blank" rel="noopener noreferrer" title="Open prototype in a new browser tab">
                           Open in new tab ↗
                         </a>
@@ -4160,7 +4207,7 @@
                     </div>
                     <div class="proto-stage-viewport">
                       <iframe :key="(task.uid || task.id) + ':' + activeHtmlPrototype.id" class="proto-iframe"
-                        :src="evidenceUrl(task.project_key, task.id, activeHtmlPrototype.id, 'preview', evidenceRefresh)"
+                        :src="evidenceUrl(task.project_key, task.id, activeHtmlPrototype.id, 'preview', evidenceRefresh, activeHtmlPrototype.version)"
                         :title="activeHtmlPrototype.name" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
                     </div>
                   </section>
@@ -4505,6 +4552,7 @@
                           <span v-if="p.status === 'done'" class="check-badge-done">
                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                           </span>
+                          <span v-else-if="p.display_status === 'queued'" class="status-dot dot-lit" style="margin:0 4px;"></span>
                           <span v-else-if="p.status === 'in progress' || liveWorkerForPhase(p.n)" class="status-dot dot-bl" :class="{ pulse: Boolean(liveWorkerForPhase(p.n)) || taskState(task) === 'running' }" style="margin:0 4px;"></span>
                           <span v-else class="status-dot" style="background:var(--faint);margin:0 4px;"></span>
                           <span class="tag tag-mono">P{{ p.n }}</span>
@@ -4516,7 +4564,7 @@
                             @click.stop="inspectCommit(p.report.commits[p.report.commits.length - 1])">
                             {{ shortSha(p.report.commits[p.report.commits.length - 1]) }} ↗
                           </button>
-                          <span v-else class="ink-faint mono" style="font-size:11px;">{{ liveWorkerForPhase(p.n) ? 'running' : (p.status || 'waiting') }}</span>
+                          <span v-else class="ink-faint mono" style="font-size:11px;">{{ statusLabel(p.display_status || p.status || 'waiting') }}</span>
                         </span>
                       </div>
                     </div>
@@ -4529,13 +4577,14 @@
                     </div>
                     <div class="rw-col" style="gap:12px;">
                       <div v-for="p in task.plan.phases" :key="'bpcard-' + p.n" class="build-phase-card"
-                        :class="{ running: p.status === 'in progress' || Boolean(liveWorkerForPhase(p.n)), selected: activePhaseObj?.n === p.n }"
+                        :class="{ running: p.display_status !== 'queued' && (p.status === 'in progress' || Boolean(liveWorkerForPhase(p.n))), selected: activePhaseObj?.n === p.n }"
                         @click="selectedPhase = p.n">
                         <div class="rw-between">
                           <div class="rw-row" style="gap:8px;min-width:0;flex:1;">
                             <span v-if="p.status === 'done'" class="check-badge-done">
                               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                             </span>
+                            <span v-else-if="p.display_status === 'queued'" class="tag tag-lit">Queued</span>
                             <span v-else-if="p.status === 'in progress' || liveWorkerForPhase(p.n)" class="status-dot dot-bl" :class="{ pulse: Boolean(liveWorkerForPhase(p.n)) || taskState(task) === 'running' }" style="margin:0 4px;"></span>
                             <span v-else class="status-dot" style="background:var(--faint);margin:0 4px;"></span>
                             <span class="tag tag-mono">P{{ p.n }}</span>
@@ -7061,13 +7110,14 @@
   <script>
     const { createApp, ref, computed, watch, nextTick, onMounted, onUnmounted, provide, inject } = Vue;
 
-    const POLL_INTERVAL_MS = 1800;
-    const VALID_TASK_STATES = new Set(['waiting', 'running', 'blocked', 'idle', 'completed', 'cancelled']);
-    const ACTIVE_TASK_STATES = new Set(['waiting', 'running', 'blocked', 'idle']);
+    const POLL_INTERVAL_MS = 5000;
+    const VALID_TASK_STATES = new Set(['waiting', 'running', 'queued', 'blocked', 'idle', 'completed', 'cancelled']);
+    const ACTIVE_TASK_STATES = new Set(['waiting', 'running', 'queued', 'blocked', 'idle']);
     const ARCHIVE_TASK_STATES = new Set(['completed', 'cancelled']);
     const TASK_STATE_LABELS = {
       waiting: 'Waiting on you',
       running: 'Running',
+      queued: 'Queued',
       blocked: 'Blocked',
       idle: 'Idle',
       completed: 'Completed',
@@ -7442,13 +7492,13 @@
     };
     const checkStatus = (check) => check.outcome || (check.exit_code === 0 ? 'passed' : Number.isInteger(check.exit_code) ? 'failed' : null);
     const safeWebUrl = (url) => typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url);
-    const evidenceUrl = (project, task, id, view, refresh) => {
+    const evidenceUrl = (project, task, id, view, refresh, version) => {
       const params = new URLSearchParams();
       if (project) params.set('project', project);
       params.set('task', task);
       params.set('id', id);
       params.set('view', view || 'text');
-      if (view && refresh !== undefined) params.set('refresh', String(refresh));
+      if (view && (refresh !== undefined || version)) params.set('refresh', [refresh, version].join('-'));
       return '/api/evidence?' + params;
     };
     const htmlEscape = (value) => String(value).replace(/[&<>"']/g, c =>
@@ -7601,11 +7651,11 @@
           item: match,
           id: match.id,
           rel,
-          href: evidenceUrl(projectKey, taskId, match.id, 'preview', refresh),
+          href: evidenceUrl(projectKey, taskId, match.id, 'preview', refresh, match.version),
         };
       }
       if (match.type === 'image') {
-        const src = evidenceUrl(projectKey, taskId, match.id, 'image', refresh);
+        const src = evidenceUrl(projectKey, taskId, match.id, 'image', refresh, match.version);
         return {
           kind: 'evidence-image',
           item: match,
@@ -8144,7 +8194,7 @@
         const taskCtx = typeof inject === 'function' ? inject('rwTaskContext', null) : null;
         const resolvedTask = computed(() => props.task || taskCtx?.task?.value || null);
         const cacheKeyFor = (project, task, id, revision, version) => `${project || ''}:${task || ''}:${id || ''}:${revision ?? ''}:${version ?? ''}`;
-        const initialKey = cacheKeyFor(props.projectKey, props.taskId, props.item?.id, props.item?.revision, props.version);
+        const initialKey = cacheKeyFor(props.projectKey, props.taskId, props.item?.id, props.item?.revision, props.item?.version || props.version);
         const content = ref(evidenceTextCache.has(initialKey) ? evidenceTextCache.get(initialKey) : null);
         const mode = ref('rendered');
         const error = ref('');
@@ -8154,8 +8204,8 @@
         const isToml = computed(() => props.item?.id === 'plan:run.toml');
         const isDiff = computed(() => props.item?.type !== 'source' && hasDiffExtension(props.item?.name));
         const showingPreview = computed(() => isHtml.value && mode.value === 'rendered');
-        const previewUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'preview', props.refresh));
-        const imageUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'image', props.refresh));
+        const previewUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'preview', props.refresh, props.item?.version));
+        const imageUrl = computed(() => evidenceUrl(props.projectKey, props.taskId, props.item?.id, 'image', props.refresh, props.item?.version));
         const rendered = computed(() => {
           const t = resolvedTask.value;
           if (!t) return markdown(content.value || '');
@@ -8170,7 +8220,7 @@
         const unavailable = computed(() => !props.item || props.item.available === false);
         const hasModes = computed(() => isHtml.value || isMarkdown.value);
         const copyLabel = computed(() => props.copyResult?.text === content.value ? props.copyResult.label : 'Copy');
-        watch(() => [props.projectKey, props.taskId, props.item?.id, props.item?.available, props.item?.revision, props.version, props.refresh, showingPreview.value],
+        watch(() => [props.projectKey, props.taskId, props.item?.id, props.item?.available, props.item?.revision, props.item?.version || props.version, props.refresh, showingPreview.value],
           async ([project, task, id, available, revision, version], previous, onCleanup) => {
             const key = cacheKeyFor(project, task, id, revision, version);
             if (previous && (project !== previous[0] || task !== previous[1] || id !== previous[2])) {
@@ -8323,7 +8373,7 @@
           const execStr = formatNodeExecutor(att);
           const node = {
             key: 'P' + phase.n, kind: 'phase', n: phase.n, code: 'P' + phase.n,
-            title: phase.title || ('Phase ' + phase.n), status: phase.status || 'waiting',
+            title: phase.title || ('Phase ' + phase.n), status: phase.display_status || phase.status || 'waiting',
             x, y, startedAt, endedAt, duration: dur.full, shortDur: dur.short, executor: execStr,
             commits: phase.report?.commits || [], territory: phase.territory || [],
             waits: phase.waits || [], raw: phase,
@@ -8496,6 +8546,10 @@
         const state = ref(null);
         const loading = ref(true);
         const connected = ref(true);
+        const snapshotAt = ref('');
+        const snapshotWarning = ref('');
+        const selectedEvidence = ref(null);
+        const evidenceFailure = ref('');
         const factories = ref([]);
         const projects = ref([]);
         const stateDir = ref('');
@@ -8702,6 +8756,7 @@
         let pollTimer = null;
         let pendingManualRefresh = false;
         let mountedActive = false;
+        let evidenceRequest = null;
         let copyTimer = null;
         let toastTimer = null;
         let popoverTimer = null;
@@ -8732,10 +8787,19 @@
           const st = taskState(t);
           if (st === 'waiting') return 'tag-ac';
           if (st === 'running') return 'tag-bl';
+          if (st === 'queued') return 'tag-lit';
           if (st === 'blocked') return 'tag-del';
           if (st === 'completed') return 'tag-ok';
           if (st === 'cancelled') return 'tag-del';
           return 'tag-muted';
+        }
+        function queueStatusText(item) {
+          const elapsed = (Date.parse(snapshotAt.value) - Date.parse(item.queued_at)) / 1000;
+          const wait = formatElapsed(Math.max(0, Number.isFinite(elapsed) ? elapsed : item.wait_seconds)).full;
+          const assignment = item.kind === 'checks' ? 'check' : (item.subkey || item.role);
+          const slots = state.value?.resources?.[item.kind];
+          const occupancy = slots ? ` · ${slots.running}/${slots.limit ?? '?'} ${item.kind.slice(0, -1)} slots occupied` : '';
+          return `Queued ${item.stage}/${assignment} · ${item.reason} · Position ${item.position} · Waited ${wait}${occupancy}`;
         }
         function herdrAttachCommand(term) {
           if (!term) return '';
@@ -8800,17 +8864,19 @@
         }
         function projectTaskStats(p) {
           const list = Array.isArray(p?.tasks) ? p.tasks : [];
-          let waiting = 0, running = 0, blocked = 0, idle = 0, completed = 0, cancelled = 0;
+          let waiting = 0, running = 0, queued = 0, blocked = 0, idle = 0, completed = 0, cancelled = 0;
           for (const t of list) {
             const st = taskState(t);
             if (st === 'waiting') waiting++;
             else if (st === 'running') running++;
+            else if (st === 'queued') queued++;
             else if (st === 'blocked') blocked++;
             else if (st === 'idle') idle++;
             else if (st === 'completed') completed++;
             else if (st === 'cancelled') cancelled++;
           }
-          return { waiting, running, blocked, idle, completed, cancelled, active: waiting + running + blocked + idle, total: list.length };
+          return { waiting, running, queued, blocked, idle, completed, cancelled,
+            active: waiting + running + queued + blocked + idle, total: list.length };
         }
 
         const factoryGroups = computed(() => {
@@ -8847,6 +8913,7 @@
         });
         const waitingProjectsCount = computed(() => projects.value.filter(p => projectTaskStats(p).waiting > 0).length);
         const runningProjectsCount = computed(() => projects.value.filter(p => projectTaskStats(p).running > 0).length);
+        const queuedProjectsCount = computed(() => projects.value.filter(p => projectTaskStats(p).queued > 0).length);
         const blockedProjectsCount = computed(() => projects.value.filter(p => projectTaskStats(p).blocked > 0).length);
         const idleProjectsCount = computed(() => projects.value.filter(p => projectTaskStats(p).idle > 0).length);
         const filteredFactoryGroups = computed(() => {
@@ -8857,6 +8924,7 @@
                 const st = projectTaskStats(p);
                 if (projectFilter.value === 'waiting' && st.waiting === 0) return false;
                 if (projectFilter.value === 'running' && st.running === 0) return false;
+                if (projectFilter.value === 'queued' && st.queued === 0) return false;
                 if (projectFilter.value === 'blocked' && st.blocked === 0) return false;
                 if (projectFilter.value === 'idle' && st.idle === 0) return false;
                 if (q) {
@@ -8927,6 +8995,7 @@
         );
         const waitingTasks = computed(() => tasks.value.filter(t => taskState(t) === 'waiting'));
         const runningTasks = computed(() => tasks.value.filter(t => taskState(t) === 'running'));
+        const queuedTasks = computed(() => tasks.value.filter(t => taskState(t) === 'queued'));
         const blockedTasks = computed(() => tasks.value.filter(t => taskState(t) === 'blocked'));
         const idleTasks = computed(() => tasks.value.filter(t => taskState(t) === 'idle'));
         const activeTasks = computed(() => tasks.value.filter(t => ACTIVE_TASK_STATES.has(taskState(t))));
@@ -8963,6 +9032,10 @@
             const items = runningTasks.value.filter(matchesSearch);
             if (items.length) sections.push({ key: 'running', title: 'Running', dotClass: 'dot-bl', items });
           }
+          if (f === 'all' || f === 'queued') {
+            const items = queuedTasks.value.filter(matchesSearch);
+            if (items.length) sections.push({ key: 'queued', title: 'Queued', dotClass: 'dot-lit', items });
+          }
           if (f === 'all' || f === 'blocked') {
             const items = blockedTasks.value.filter(matchesSearch);
             if (items.length) sections.push({ key: 'blocked', title: 'Blocked', dotClass: 'dot-del', items });
@@ -8993,7 +9066,7 @@
         const matchingTasksById = computed(() =>
           selectedTaskId.value ? allTasks.value.filter(t => t.id === selectedTaskId.value) : []
         );
-        const task = computed(() => {
+        const rawTask = computed(() => {
           if (!selectedTaskId.value) return null;
           if (selectedTaskUid.value) {
             const byUid = taskByUid.value.get(selectedTaskUid.value);
@@ -9005,6 +9078,11 @@
             ) || null;
           }
           return matchingTasksById.value.length === 1 ? matchingTasksById.value[0] : null;
+        });
+        const task = computed(() => {
+          const selected = rawTask.value;
+          const catalog = selectedEvidence.value;
+          return selected && catalog?.uid === selected.uid ? { ...selected, evidence: catalog.evidence } : selected;
         });
         const ambiguousTaskMatches = computed(() =>
           selectedTaskId.value && !selectedProjectKey.value && matchingTasksById.value.length > 1
@@ -9535,7 +9613,7 @@
             out.push({ cmd, status, note: phaseCheckLabel(res) });
           }
           if (phase.status !== 'done') {
-            const isRunning = phase.status === 'in progress' || Boolean(liveWorkerForPhase(phase.n));
+            const isRunning = phase.display_status !== 'queued' && (phase.status === 'in progress' || Boolean(liveWorkerForPhase(phase.n)));
             for (const cmd of phaseCmds) {
               if (!cmd || seen.has(cmd)) continue;
               seen.add(cmd);
@@ -9943,7 +10021,7 @@
             const caseId = res.case != null ? String(res.case) : '';
             out.push({
               id: file.id,
-              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value),
+              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value, file.version),
               caseId,
               source_case: caseId || null,
               caption: String(res.detail || ('Verification capture for Case #' + (caseId || (i + 1)))).trim(),
@@ -9969,7 +10047,7 @@
             const caseId = m ? m[1] : '';
             out.push({
               id: file.id,
-              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value),
+              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value, file.version),
               caseId,
               source_case: caseId || null,
               caption: caseId ? ('Verification screenshot for Case #' + caseId) : 'Verification screenshot',
@@ -10134,7 +10212,7 @@
             const caseId = res.case != null ? String(res.case) : '';
             out.push({
               id: file.id,
-              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value),
+              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value, file.version),
               caseId,
               source_case: caseId || null,
               caption: String(res.detail || ('Verification capture for Case #' + (caseId || (i + 1)))).trim(),
@@ -10148,7 +10226,7 @@
             const caseId = m ? m[1] : '';
             out.push({
               id: file.id,
-              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value),
+              src: evidenceUrl(t.project_key, t.id, file.id, 'image', evidenceRefresh.value, file.version),
               caseId,
               source_case: caseId || null,
               caption: caseId ? ('Verification screenshot for Case #' + caseId) : 'Verification screenshot',
@@ -10631,13 +10709,83 @@
         }
         function scheduleNextPoll() {
           clearPollTimer();
-          if (mountedActive && autoRefresh.value && typeof setTimeout === 'function') {
+          if (mountedActive && autoRefresh.value && !document.hidden && typeof setTimeout === 'function') {
             pollTimer = setTimeout(() => {
               pollTimer = null;
-              if (mountedActive && autoRefresh.value) return pollState(false);
+              if (mountedActive && autoRefresh.value && !document.hidden) return pollState(false);
             }, POLL_INTERVAL_MS);
           }
         }
+        function onVisibilityChange() {
+          if (document.hidden) {
+            clearPollTimer();
+            evidenceRequest?.controller.abort();
+            evidenceRequest = null;
+          } else if (autoRefresh.value && !inFlightPoll) {
+            void pollState();
+          }
+        }
+        function restoreArtifactFocus(list, focusedGroup) {
+          if (focusedGroup && !showArtifactGroups.value) {
+            nextTick(() => {
+              if (list === stageArtifactList.value && document.activeElement === document.body) {
+                list.querySelector('[id^="stage-artifacts-"] .artifact-choice')?.focus();
+              }
+            });
+          }
+        }
+        function loadSelectedEvidence() {
+          const selected = activePage.value === 'workspace' ? rawTask.value : null;
+          if (!selected || selected.evidence || document.hidden) {
+            evidenceRequest?.controller.abort();
+            evidenceRequest = null;
+            return;
+          }
+          const { uid, id, project_key } = selected;
+          if (evidenceRequest?.uid === uid) return evidenceRequest.promise;
+          evidenceRequest?.controller.abort();
+          if (evidenceFailure.value !== uid) evidenceFailure.value = '';
+          const controller = new AbortController();
+          const params = new URLSearchParams({ project: project_key, task: id });
+          const etag = selectedEvidence.value?.uid === uid ? selectedEvidence.value.etag : '';
+          const promise = (async () => {
+            try {
+              const headers = etag ? { 'If-None-Match': etag } : {};
+              const res = await fetch('/api/task/evidence?' + params, { headers, signal: controller.signal, cache: 'no-store' });
+              if (controller.signal.aborted || rawTask.value?.uid !== uid) return;
+              if (res.status === 304 && selectedEvidence.value?.uid === uid) {
+                selectedEvidence.value = { ...selectedEvidence.value, at: new Date().toISOString() };
+                evidenceFailure.value = '';
+                return;
+              }
+              if (!res.ok) throw new Error('Could not load task evidence');
+              const data = await res.json();
+              if (controller.signal.aborted || rawTask.value?.uid !== uid) return;
+              if (!data.evidence) throw new Error('Task evidence is unavailable');
+              const list = stageArtifactList.value;
+              const focusedGroup = list?.querySelector('.artifact-group-toggle:focus');
+              selectedEvidence.value = { uid, etag: res.headers.get('ETag') || '', evidence: data.evidence, at: new Date().toISOString() };
+              evidenceFailure.value = '';
+              const byId = new Map(Object.values(data.evidence).flat().map(file => [file.id, file]));
+              if (evidenceModalItem.value) {
+                const file = evidenceModalItem.value;
+                evidenceModalItem.value = byId.get(file.id) || { ...file, available: false };
+              }
+              if (briefModalData.value?.file) {
+                const file = briefModalData.value.file;
+                briefModalData.value = { ...briefModalData.value, file: byId.get(file.id) || { ...file, available: false } };
+              }
+              restoreArtifactFocus(list, focusedGroup);
+            } catch (_err) {
+              if (!controller.signal.aborted && rawTask.value?.uid === uid) evidenceFailure.value = uid;
+            } finally {
+              if (evidenceRequest?.controller === controller) evidenceRequest = null;
+            }
+          })();
+          evidenceRequest = { uid, controller, promise };
+          return promise;
+        }
+        watch([() => rawTask.value?.uid, activePage], () => void loadSelectedEvidence());
         function emitStateDiffNotifications(prevTaskStates, nextTasks) {
           for (const t of nextTasks) {
             const nextSt = taskState(t);
@@ -10668,6 +10816,7 @@
         }
 
         async function pollState(manual = false) {
+          if (!manual && document.hidden) return false;
           if (manual) pendingManualRefresh = true;
           if (inFlightPoll) {
             if (!manual) {
@@ -10676,14 +10825,12 @@
               }
               return false;
             }
-            await inFlightPoll;
-            if (!pendingManualRefresh) return true;
+            return inFlightPoll;
           }
           clearPollTimer();
-          const isManual = Boolean(manual || pendingManualRefresh);
           const run = (async () => {
             try {
-              const headers = (!isManual && lastEtag) ? { 'If-None-Match': lastEtag } : {};
+              const headers = lastEtag ? { 'If-None-Match': lastEtag } : {};
               const res = await fetch('/api/state', { headers, cache: 'no-store' });
               if (res.status !== 304) {
                 if (!res.ok) throw new Error('Could not load tasks');
@@ -10724,23 +10871,23 @@
                   selectedStage.value ??= defaultStageForTask(task.value);
                 }
                 rememberSelection();
-                if (focusedGroup && !showArtifactGroups.value) {
-                  nextTick(() => {
-                    if (list === stageArtifactList.value && document.activeElement === document.body) {
-                      list.querySelector('[id^="stage-artifacts-"] .artifact-choice')?.focus();
-                    }
-                  });
-                }
+                restoreArtifactFocus(list, focusedGroup);
               }
+              snapshotAt.value = res.headers.get('X-Runweld-Snapshot-At') || snapshotAt.value;
+              snapshotWarning.value = res.headers.get('X-Runweld-Snapshot-Stale') === 'true'
+                ? 'Dashboard refresh failed.' : '';
               connected.value = true;
               loading.value = false;
+              const evidence = loadSelectedEvidence();
+              if (pendingManualRefresh) await evidence;
               return true;
             } catch (_err) {
               connected.value = false;
               loading.value = false;
+              snapshotWarning.value = 'Could not refresh dashboard state.';
               return false;
             } finally {
-              if (isManual) {
+              if (pendingManualRefresh) {
                 pendingManualRefresh = false;
                 evidenceRefresh.value++;
               }
@@ -10928,12 +11075,14 @@
           if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
             document.addEventListener('click', onGlobalClick);
             document.addEventListener('keydown', onGlobalKeydown);
+            document.addEventListener('visibilitychange', onVisibilityChange);
           }
           nextTick(syncWorkHeight);
         });
         onUnmounted(() => {
           mountedActive = false;
           clearPollTimer();
+          evidenceRequest?.controller.abort();
           if (typeof clearTimeout === 'function') {
             clearTimeout(copyTimer);
             clearTimeout(toastTimer);
@@ -10946,6 +11095,7 @@
           if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
             document.removeEventListener('click', onGlobalClick);
             document.removeEventListener('keydown', onGlobalKeydown);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
           }
         });
 
@@ -11892,10 +12042,10 @@
         });
 
         return {
-          state, loading, connected, factories, projects, stateDir, factoriesRoot, factoriesRootSource,
+          state, loading, connected, snapshotAt, snapshotWarning, evidenceFailure, selectedEvidence, factories, projects, stateDir, factoriesRoot, factoriesRootSource,
           factoryRootHintCmd: FACTORY_ROOT_HINT_CMD,
           factoryGroups, filteredFactoryGroups, workspaceRootPath,
-          waitingProjectsCount, runningProjectsCount, blockedProjectsCount, idleProjectsCount,
+          waitingProjectsCount, runningProjectsCount, queuedProjectsCount, blockedProjectsCount, idleProjectsCount,
           allTasks, globalWaitingTasks, globalRunningTasks, globalBlockedTasks,
           globalWaitingCount, globalRunningCount, globalBlockedCount,
           projectOf, projectTileStyle, projectInitials, projectTaskStats,
@@ -11906,10 +12056,10 @@
           isFactoryCollapsed, toggleFactoryCollapse, filteredWaitingTasks, filteredCompletedTasks, filteredCancelledTasks, filteredArchiveTasks,
           visibleActiveSections, isSectionOpen, toggleSection, jumpStatusFilter,
           selectedProjectKey, selectedTaskId, selectedTaskUid, selectedProject, activeProject, ambiguousTaskMatches,
-          tasks, waitingTasks, runningTasks, blockedTasks, idleTasks, activeTasks, completedTasks, cancelledTasks, archiveTasks, showArchive, toggleArchive,
+          tasks, waitingTasks, runningTasks, queuedTasks, blockedTasks, idleTasks, activeTasks, completedTasks, cancelledTasks, archiveTasks, showArchive, toggleArchive,
           task, sidebarMini, theme, setTheme, toggleTheme, autoRefresh, toggleRefresh,
           projectHref, taskHref, selectProject, selectTask, followProject, followTask,
-          taskState, taskBadge, taskStatusLabel, herdrAttachCommand, herdrObserveCommand, taskApprovalCommand, taskBlockedCommand, taskPhaseProgress, activeAttemptSummary,
+          taskState, taskBadge, taskStatusLabel, queueStatusText, herdrAttachCommand, herdrObserveCommand, taskApprovalCommand, taskBlockedCommand, taskPhaseProgress, activeAttemptSummary,
           worktreeShortLabel, shellQuote,
           taskStages, viewedStage, currentViewState, panel, historyDrawerTab, taskDialog, togglePanel, closePanel, closeOnBackdrop,
           workScroll, workScrolled, onWorkScroll, syncWorkHeight, stageBtnClasses,

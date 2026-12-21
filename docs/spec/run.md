@@ -92,3 +92,10 @@ Done: Onboard a new project then inspect an existing one → capabilities, defau
 Done: Select the unambiguous preset for the calling provider → actual Planner and Scouts match preview. Missing selection waits. Override finish target locally → other settings stay inherited and project remains unchanged.
 Done: Prepare a task needing only selected services → setup, data, migrations or simulator instructions appear where selected. Unrelated dependencies stay optional. Invalid dependencies or missing phase/case settings prevent approval on both native and imported plans.
 Done: Review the summary and resolved draft → phases, checks, E2E, environment, executors and finish are visible together. Reject stale approval, changes to fixed workspace choices and removal of mandatory project checks. Preserve approved settings across resume.
+
+## host-slots
+
+Configure local agent and check limits live using CLI or host TOML. Defaults are two and one respectively.
+Why: All factories using one execution daemon share the computer.
+Done: Start five tasks across two projects → at most two agents and one check run concurrently by default. Each queue advances independently in arrival order.
+Done: Change limits via CLI and TOML → increases admit work, decreases drain naturally, invalid values cannot corrupt configuration.

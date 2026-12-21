@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -55,6 +56,10 @@ EVIDENCE_STAGES = (*STAGES, "rounds")
 OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
 REVISION_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 LANDED_COMMITS_LIMIT = 100
+SCRATCH_DIRS = frozenset({
+    ".cache", ".git", ".venv", "__pycache__", "node_modules", "scratch", "tmp",
+    "browser-final", "browser-profile", ".browser-profile", "tab-browser-profile", "playwright-profile",
+})
 
 
 def _git_read(project: Path, *args: str) -> bytes:
@@ -283,16 +288,31 @@ def _is_safe_revision_name(raw: Any) -> bool:
     return isinstance(raw, str) and raw not in (".", "..") and bool(REVISION_NAME_RE.fullmatch(raw))
 
 
-def _recorded_file(task_dir: Path, raw: Any, *, external: bool = False, task_root_fallback: bool = True) -> Path | None:
+def _recorded_file(
+    task_dir: Path,
+    raw: Any,
+    *,
+    external: bool = False,
+    task_root_fallback: bool = True,
+    watch: Callable[[Path], None] | None = None,
+) -> Path | None:
     if not isinstance(raw, str) or not raw or "\0" in raw:
         return None
     path = Path(raw)
     if not path.name or ".." in path.parts:
         return None
     if path.is_absolute():
-        return path if (external or path.is_relative_to(task_dir)) and is_direct_path(path) else None
+        if not external and not path.is_relative_to(task_dir):
+            return None
+        if watch:
+            watch(path)
+        return path if is_direct_path(path) else None
     base = task_dir if path.parts[:1] in (("artifacts",), ("briefs",)) else task_dir / "artifacts"
     candidate = base / path
+    if watch:
+        watch(candidate)
+        if task_root_fallback:
+            watch(task_dir / path)
     if task_root_fallback and not _available(candidate) and _available(task_dir / path):
         candidate = task_dir / path
     return candidate if is_direct_path(candidate) else None
@@ -353,11 +373,81 @@ def _finding_source(task_ref: TaskRef, state: dict[str, Any], cycle: dict[str, A
     )
 
 
-def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, Evidence], dict[str, str]]:
+def recorded_capture_paths(
+    task_dir: Path, cycles: list[dict[str, Any]], *, watch: Callable[[Path], None] | None = None,
+) -> dict[str, Path]:
+    artifacts = task_dir / "artifacts"
+    return {
+        raw: path
+        for cycle in cycles
+        for result in (cycle.get("results") or [])
+        for record in (result, *(result.get("steps") or []))
+        if (path := _recorded_file(task_dir, raw := record.get("capture"), task_root_fallback=False, watch=watch)) is not None
+        and path.is_relative_to(artifacts)
+    }
+
+
+def capture_id(task_dir: Path, path: Path) -> str:
+    return f"review:{path.relative_to(task_dir).as_posix()}"
+
+
+def _file_stamp(path: Path) -> tuple[int, int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+
+
+def _scratch_dir(path: Path) -> bool:
+    name = path.name.lower()
+    try:
+        return (
+            name in SCRATCH_DIRS
+            or (path.parent.name.startswith("review") and name.startswith("profile"))
+            or (path / "Local State").is_file()
+            or (path / ".git").exists()
+            or ((path / "node_modules").is_dir() and (path / "package.json").is_file())
+        )
+    except OSError:
+        return True
+
+
+@dataclass(frozen=True)
+class EvidenceIndex:
+    entries: dict[str, Evidence]
+    capture_ids: dict[str, str]
+    watched: dict[Path, tuple[int, int, int, int, int] | None]
+
+    def unchanged(self) -> bool:
+        return all(_file_stamp(path) == stamp for path, stamp in self.watched.items())
+
+    def catalog(self) -> dict[str, Any]:
+        evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
+        for item in self.entries.values():
+            evidence[item.descriptor["stage"]].append(item.descriptor)
+        return {"evidence": evidence, "capture_ids": self.capture_ids}
+
+
+def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> EvidenceIndex:
     task_dir = task_ref.task_dir
     entries: dict[str, Evidence] = {}
+    watched: dict[Path, tuple[int, int, int, int, int] | None] = {}
+
+    def watch(path: Path) -> tuple[int, int, int, int, int] | None:
+        if path not in watched:
+            watched[path] = _file_stamp(path)
+        return watched[path]
+
+    def watch_record(path: Path) -> None:
+        watch(path)
+        for parent in path.parents:
+            watch(parent)
+            if parent == task_dir:
+                break
 
     def add(stage: str, path: Path, *, primary: bool = False) -> str:
+        stamp = watch(path)
         relative = path.relative_to(task_dir).as_posix() if path.is_relative_to(task_dir) else None
         key = relative or "external-" + sha256(str(path).encode()).hexdigest()
         item_id = f"{stage}:{key}"
@@ -381,6 +471,8 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
         }
         if primary:
             descriptor["primary"] = True
+        if descriptor["available"] and stamp is not None:
+            descriptor["version"] = sha256(repr(stamp).encode()).hexdigest()[:16]
         entries[item_id] = Evidence(descriptor, path)
         return item_id
 
@@ -388,17 +480,21 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
         add(stage, task_dir / filename)
     for filename, stage in OPTIONAL_DOCUMENTS.items():
         opt_path = task_dir / filename
+        watch(opt_path)
         if _available(opt_path):
             add(stage, opt_path)
 
     imported_dir = task_dir / "imported"
+    watch(imported_dir)
     if _available_dir(imported_dir):
         for filename in IMPORTED_PLAN_DOCUMENTS:
             imp_path = imported_dir / filename
+            watch(imp_path)
             if _available(imp_path):
                 add("plan", imp_path)
 
     revisions_dir = task_dir / "revisions"
+    watch(revisions_dir)
     if _available_dir(revisions_dir):
         revision_names: list[str] = []
         seen_revs: set[str] = set()
@@ -423,39 +519,45 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
                 revision_names.append(rev)
         for rev in revision_names:
             rev_dir = revisions_dir / rev
+            watch(rev_dir)
             if rev_dir.parent != revisions_dir or not _available_dir(rev_dir):
                 continue
             for filename in REVISION_SNAPSHOT_FILES:
                 snap_path = rev_dir / filename
+                watch(snap_path)
                 if _available(snap_path):
                     add("plan", snap_path)
 
     discovery = state.get("discovery") or {}
-    prototype = _recorded_file(task_dir, (discovery.get("prototype") or {}).get("artifact"), external=True)
-    bug = _recorded_file(task_dir, (discovery.get("bug") or {}).get("artifact"))
+    prototype = _recorded_file(task_dir, (discovery.get("prototype") or {}).get("artifact"), external=True, watch=watch_record)
+    bug = _recorded_file(task_dir, (discovery.get("bug") or {}).get("artifact"), watch=watch_record)
     cycles = (state.get("review") or {}).get("cycles") or []
     artifacts = task_dir / "artifacts"
-    captures = {
-        raw: path
-        for cycle in cycles
-        for result in (cycle.get("results") or [])
-        for record in (result, *(result.get("steps") or []))
-        if (path := _recorded_file(task_dir, raw := record.get("capture"), task_root_fallback=False)) is not None
-        and path.is_relative_to(artifacts)
-    }
+    captures = recorded_capture_paths(task_dir, cycles, watch=watch_record)
     capture_paths = set(captures.values())
     briefs = task_dir / "briefs"
     for directory in (artifacts, briefs):
+        watch(directory)
         if not is_direct_path(directory):
             continue
-        for path in sorted(directory.rglob("*")):
-            if path.name == FINAL_REPORT_FILENAME or path in capture_paths or path in (prototype, bug) or not _available(path):
+        paths = []
+        for root, folders, files in os.walk(directory):
+            parent = Path(root)
+            for name in folders:
+                watch(parent / name)
+            folders[:] = [
+                name for name in folders
+                if not (parent / name).is_symlink() and not _scratch_dir(parent / name)
+            ]
+            paths.extend(parent / name for name in files if name != FINAL_REPORT_FILENAME)
+        for path in sorted(paths):
+            if path in capture_paths or path in (prototype, bug) or not _available(path):
                 continue
             if directory == briefs:
                 stage = BRIEF_STAGES.get(path.name.split("-", 1)[0], "build")
             else:
-                folders = path.relative_to(artifacts).parts[:-1]
-                stage = folders[0] if folders and folders[0] in EVIDENCE_STAGES else "prototype"
+                parts = path.relative_to(artifacts).parts[:-1]
+                stage = parts[0] if parts and parts[0] in EVIDENCE_STAGES else "prototype"
             add(stage, path)
 
     for stage, path in (("prototype", prototype), ("clarify", bug)):
@@ -487,4 +589,4 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> tuple[dict[str, 
             if source is not None:
                 entries[source.descriptor["id"]] = source
 
-    return entries, {raw: capture_ids[path] for raw, path in captures.items()}
+    return EvidenceIndex(entries, {raw: capture_ids[path] for raw, path in captures.items()}, watched)
