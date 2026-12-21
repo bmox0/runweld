@@ -445,6 +445,8 @@ assert.equal(ui.taskStages.value.some(stage => stage.id === 'rounds'), false);
 ui.onStageClick('plan');
 assert.equal(ui.viewedStage.value, 'plan');
 assert.equal(ui.task.value.stage, 'build', 'ui#stage-workspace: browsing does not advance the task');
+assert.equal(ui.planExecutionSettings.value.find(s => s.label === 'Workspace')?.value, 'worktree');
+assert.equal(ui.planExecutionSettings.value.find(s => s.label === 'Integration')?.value, 'ff-only → main');
 assert.equal(ui.stageState(ui.task.value, 'prototype'), 'skipped');
 assert.equal(ui.stageState(ui.task.value, 'finish'), 'upcoming');
 ui.toggleRefresh();
@@ -1456,10 +1458,10 @@ const roundFixture = {
     { attempt_id: 201, stage: 'build', subkey: 'round-1', role: 'implementer', provider: 'codex', model: 'gpt-5.4', effort: 'high', started_at: '2026-12-18T10:00:00Z', terminal: 'rw-r1-impl', msg: 'Implementing Round 1' },
   ],
   roles: redesignFixture.roles,
-  executors: redesignFixture.executors,
   run_source: 'approved',
   run_drifted: true,
   assignments: [
+    ...redesignFixture.assignments.filter(row => !['implementer', 'reviewer'].includes(row.role)),
     { role: 'implementer', tier: 'secondary', model: 'gpt-6.2-sol', provider: 'codex' },
     { role: 'reviewer', scope: 'full', tier: 'primary', model: 'gpt-6.2-sol', effort: 'high', provider: 'codex', override: true },
     { role: 'reviewer', scope: 'delta', tier: 'secondary', model: 'gpt-6.2-sol', provider: 'codex', override: true },
@@ -1518,7 +1520,7 @@ try {
     );
     const reviewer = ui.stageExecutorRows.value.find(r => r.role === 'reviewer');
     assert.deepEqual(Array.from(reviewer.assignments, a => a.text), [
-      'Reviewer Full [Primary] — gpt-6.2-sol (High) · override',
+      'Reviewer Full [Primary] — gpt-6.2-sol (high) · override',
       'Reviewer Delta [Secondary] — gpt-6.2-sol · override',
     ]);
     assert.equal(reviewer.assignments[0].provider, 'codex');
@@ -1763,7 +1765,9 @@ assert.deepEqual(failures, []);
         manifest_bytes = manifest.read_bytes()
         manifest.write_bytes(b"\xff")
         review_task, _ = review_snapshot()
-        assert review_task["next_actions"][0]["summary"] == "The task's workflow records are incomplete."
+        assert review_task["run_source"] == "approved" and review_task["run_drifted"] is True
+        assert review_task["executor_selection"]["state"] == "selected"
+        assert review_task["next_actions"][0]["command"] == "runweld run feat-build --detach"
         manifest.write_bytes(manifest_bytes)
 
         for stage in ("clarify", "prototype"):

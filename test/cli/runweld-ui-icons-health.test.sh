@@ -103,16 +103,15 @@ with tempfile.TemporaryDirectory() as td:
 
     # 5. Snapshot includes icon_source, icon_url, and factory cleanup
     factory_dir = tmp / "factory"
+    run_cli(["factory", "init", "personal", str(factory_dir)], cwd=tmp, state_dir=sdir, check=True)
     run_cli(
-        [
-            "factory", "init", "personal", str(factory_dir),
-            "--provider", "codex", "--model", "gpt-5.4-mini",
-            "--planner-model", "gpt-5.4", "--judge-model", "gpt-5.4",
-        ],
+        ["profile", "add", "fixture", "--factory", "personal",
+         "--primary", "gpt-5.4", "--primary-provider", "codex",
+         "--secondary", "gpt-5.4-mini", "--secondary-provider", "codex"],
         cwd=tmp, state_dir=sdir, check=True,
     )
     for r in (web_repo, ios_repo, be_repo):
-        run_cli(["project", "onboard", "--factory", "personal"], cwd=r, state_dir=sdir, check=True)
+        run_cli(["project", "onboard", "--factory", "personal", "--profile", "fixture"], cwd=r, state_dir=sdir, check=True)
 
     snap, etag = build_global_snapshot()
     assert etag and len(snap["factories"]) == 1

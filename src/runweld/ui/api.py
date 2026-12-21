@@ -6,6 +6,7 @@ import asyncio
 import shutil
 from typing import Any
 
+from runweld.core.schema import task_tier_assignments
 from runweld.engine.herdr import hc_status
 from runweld.engine.inbox import (
     connect_inbox_host,
@@ -87,6 +88,7 @@ def api_get_project_config(project_key: str) -> dict[str, Any]:
         "config_path": str(pref.config_path),
         "raw": raw,
         "effective": effective,
+        "assignments": task_tier_assignments(effective),
     }
 
 

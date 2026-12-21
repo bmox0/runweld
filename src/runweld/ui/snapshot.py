@@ -27,12 +27,9 @@ from runweld.core.machine import (
 )
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import (
-    DEFAULT_EXECUTOR_KEY,
     NAMED_AGENT_ROLES,
     STAGES,
     resolve_role_executor,
-    task_tier_assignments,
-    validate_executors,
 )
 from runweld.engine.next_router import _route_task
 from runweld.engine.status import _redact, classify_task_status
@@ -43,11 +40,10 @@ from runweld.factory.config import (
     read_factory_config,
     read_local_secrets,
     read_project_file,
-    resolve_profile_executors,
 )
 from runweld.git_ops.verify import current_branch, head_sha
 from runweld.state import db
-from runweld.state.store import effective_task_run, task_worktree_path
+from runweld.state.store import effective_task_run, executor_selection, task_worktree_path
 from runweld.ui.evidence import (
     DOCUMENTS,
     EVIDENCE_STAGES,
@@ -309,15 +305,6 @@ def _skipped_stages(st: dict[str, Any]) -> list[str]:
     if (disc.get("prototype") or {}).get("status") == "skipped":
         skipped.append("prototype")
     return skipped
-
-
-def _format_executor(ec: dict[str, Any] | None) -> str:
-    if not isinstance(ec, dict):
-        return "—"
-    parts = [str(ec.get("model") or ec.get("provider") or "—")]
-    if ec.get("effort"):
-        parts.append(str(ec["effort"]))
-    return " · ".join(parts)
 
 
 def _parse_iso(ts: str | None) -> float | None:
@@ -649,12 +636,14 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     st = load_ui_task(task_ref)
     tree = task_worktree_path(task_ref, st)
     review_head = None
+    selection = None
     try:
         if not all(is_direct_path(task_dir / name) for name in ("run.toml", "spec.md", "plan.md")):
             raise RunweldError("unavailable-document", "A task document is unavailable.")
         routed = _route_task(task_ref, st, direct=True)
         next_actions = routed.get("actions") or []
         review_head = routed.get("review_head")
+        selection = routed.get("executor_selection")
     except (RunweldError, OSError) as exc:
         code = exc.code if isinstance(exc, RunweldError) else "io-error"
         msg = exc.message if isinstance(exc, RunweldError) else str(exc)
@@ -677,25 +666,25 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
     raw_verdicts = (st.get("judge") or {}).get("verdicts") or []
     verdicts = [_normalize_snapshot_verdict(v) for v in raw_verdicts if isinstance(v, dict)]
     latest_verdict = verdicts[-1] if verdicts else None
-    run = st.get("run") or {}
+    run = {}
     run_path = task_dir / "run.toml"
     run_src = None
     run_drifted = False
+    approved_run = (st.get("plan") or {}).get("approved")
     try:
-        if is_direct_path(run_path):
+        if approved_run or is_direct_path(run_path):
             run, run_src, run_drifted = effective_task_run(task_dir, st, direct=True)
-    except (RunweldError, UnicodeError):
+    except (RunweldError, OSError, UnicodeError):
         pass
-    executors = run.get("executors") or {}
     checks = run.get("checks") or {}
-    default_exec = executors.get(DEFAULT_EXECUTOR_KEY)
-    resolved_roles = {role: resolve_role_executor(run, role) for role in NAMED_AGENT_ROLES}
-    tier_assignments = task_tier_assignments(run)
-    run_source = "recorded"
-    if (st.get("plan") or {}).get("approved"):
-        run_source = "approved"
-    elif run_src == str(run_path):
-        run_source = "draft"
+    if run and selection is None:
+        selection = executor_selection(st, run)
+    run_source = None
+    if run:
+        if approved_run:
+            run_source = "approved"
+        else:
+            run_source = "draft" if run_src == str(run_path) else "recorded"
 
     evidence: dict[str, list[dict[str, Any]]] = {stage: [] for stage in EVIDENCE_STAGES}
     entries, capture_ids = index_evidence(task_ref, st)
@@ -769,6 +758,7 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         if isinstance(phase, dict)
     ]
     configured_checks = {
+        **({"build": checks["build"]} if checks.get("build") else {}),
         "phase": _normalize_string_list(checks.get("phase")),
         "full": _normalize_string_list(checks.get("full")),
         "required": _normalize_string_list(checks.get("required")),
@@ -814,18 +804,15 @@ def _summarize_task(task_ref: TaskRef, *, final_report_meta: dict[str, Any] | No
         "task_dir": str(task_dir),
         "port": (st.get("alloc") or {}).get("port"),
         "profile": run.get("profile"),
-        "executors": {
-            DEFAULT_EXECUTOR_KEY: _format_executor(default_exec) if isinstance(default_exec, dict) else "—",
-            **{role: _format_executor(resolved_roles[role]) for role in NAMED_AGENT_ROLES},
-        },
-        "executors_raw": executors,
-        "roles": resolved_roles,
-        **({
-            "assignments": tier_assignments,
-            "run_source": run_source,
-            "run_drifted": run_drifted,
-        } if tier_assignments else {}),
+        "tiers": run.get("tiers"),
+        "roles": {role: resolve_role_executor(run, role) for role in NAMED_AGENT_ROLES},
+        "assignments": selection["assignments"] if selection else [],
+        "executor_selection": selection,
+        "run_source": run_source,
+        "run_drifted": run_drifted,
         "checks": configured_checks,
+        "runtime": run.get("runtime"),
+        "finish_settings": run.get("finish"),
         "scouts": scouts,
         "live_workers": live_workers,
         "attempts": attempts,
@@ -952,22 +939,13 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
         raw_profiles = fcfg.get("profiles")
         raw_pipeline = fcfg.get("pipeline")
         raw_cleanup = fcfg.get("cleanup")
-        eff_execs: dict[str, Any] = dict(fcfg.get("executors") or {}) if isinstance(fcfg.get("executors"), dict) else {}
-        if fcfg.get("default_profile"):
-            try:
-                _dp, prof_execs = resolve_profile_executors(fcfg, str(fcfg["default_profile"]))
-                eff_execs = {**eff_execs, **prof_execs}
-            except RunweldError:
-                pass
         factories_payload.append(
             {
                 "name": f.name,
                 "path": str(f.root),
                 "exists": f.root.is_dir(),
-                "executors": eff_execs,
-                "executors_configured": len(validate_executors(eff_execs)) == 0,
+                "executors_configured": bool(raw_profiles),
                 "profiles": dict(raw_profiles) if isinstance(raw_profiles, dict) else {},
-                "default_profile": fcfg.get("default_profile"),
                 "pipeline": dict(raw_pipeline) if isinstance(raw_pipeline, dict) else {},
                 "cleanup": dict(raw_cleanup) if isinstance(raw_cleanup, dict) else {},
                 "defined_projects": defined_list,

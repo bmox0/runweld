@@ -1677,29 +1677,17 @@
     .exec-row {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       padding: 4px 7px; border-radius: 7px; border: 1px solid transparent;
-      opacity: .46; transition: opacity .12s;
+      opacity: .85;
     }
-    .exec-row:hover { opacity: .82; }
     .exec-row.active-role {
       opacity: 1;
       background: color-mix(in oklch, var(--bl) 9%, var(--b2));
       border-color: color-mix(in oklch, var(--bl) 30%, var(--line));
     }
-    .exec-row-role {
-      display: inline-flex; align-items: center; gap: 6px;
-      font-family: var(--mono); font-size: 11.5px; font-weight: 550; color: var(--muted);
-    }
-    .exec-row.active-role .exec-row-role { color: var(--c); font-weight: 650; }
     .exec-row-spec {
-      font-family: var(--mono); font-size: 10.8px; color: var(--faint);
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px;
+      font-family: var(--mono); font-size: 10.8px; color: var(--c); overflow-wrap: anywhere;
     }
     .exec-row.active-role .exec-row-spec { color: var(--bl); }
-    .exec-row-assignments {
-      max-width: none; white-space: normal; overflow-wrap: anywhere;
-      color: var(--c);
-    }
-    .exec-list:has(.exec-row-assignments) .exec-row:not(.active-role) { opacity: .85; }
     .exec-source { font-size: 11.5px; color: var(--muted); }
 
     .ac-list { display: flex; flex-direction: column; gap: 8px; }
@@ -2503,66 +2491,6 @@
                       {{ copyLabel(factoryData.path + '/factory.toml') }}
                     </button>
                   </div>
-                  <div class="settings-row">
-                    <div>
-                      <div class="settings-row-label">Default profile</div>
-                      <div class="settings-row-desc">Inherited by projects in {{ settingsFactoryName }} unless overridden.</div>
-                    </div>
-                    <span class="tag" :class="factoryData.default_profile ? 'tag-ac tag-mono' : 'tag-muted'">
-                      {{ factoryData.default_profile || 'None (direct executors)' }}
-                    </span>
-                  </div>
-                  <div class="settings-row">
-                    <div>
-                      <div class="settings-row-label">Default executor</div>
-                      <div class="settings-row-desc">Fallback executor for all roles without an explicit override.</div>
-                    </div>
-                    <span class="tag tag-mono">{{ formatProfileExecutor(factoryData.executors?.default) }}</span>
-                  </div>
-                  <div class="settings-row">
-                    <div>
-                      <div class="settings-row-label">Role overrides</div>
-                      <div class="settings-row-desc">Explicit per-role tables in <code>factory.toml</code>.</div>
-                    </div>
-                    <span class="tag tag-mono">{{ formatProfileOverrides(factoryData.executors) }}</span>
-                  </div>
-                </div>
-              </section>
-
-              <section class="settings-section">
-                <div class="settings-sec-head">
-                  <h2 class="settings-sec-title">Profiles</h2>
-                  <span class="settings-sec-meta">{{ factoryProfileNames.length }} configured</span>
-                </div>
-                <div class="settings-card">
-                  <table class="settings-table">
-                    <thead>
-                      <tr>
-                        <th style="width:22%">Profile</th>
-                        <th style="width:28%">Default</th>
-                        <th style="width:28%">Role overrides</th>
-                        <th style="width:22%;text-align:right;">Terminal command</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="pname in factoryProfileNames" :key="pname">
-                        <td>
-                          <span class="mono" style="font-weight:650;">{{ pname }}</span>
-                          <span v-if="factoryData.default_profile === pname" class="tag tag-ac" style="margin-left:7px;">Default</span>
-                        </td>
-                        <td class="mono" style="font-size:12px;">{{ formatProfileExecutor(factoryData.profiles[pname]?.default) }}</td>
-                        <td class="mono" style="font-size:12px;">{{ formatProfileOverrides(factoryData.profiles[pname]) }}</td>
-                        <td style="text-align:right;">
-                          <button type="button" class="btn btn-xs" @click="copyCommand('runweld profile use ' + pname + ' --factory ' + settingsFactoryName, 'Command')">
-                            Copy use command
-                          </button>
-                        </td>
-                      </tr>
-                      <tr v-if="!factoryProfileNames.length">
-                        <td colspan="4" class="ink-muted" style="text-align:center;padding:18px;">No named profiles configured in this factory.</td>
-                      </tr>
-                    </tbody>
-                  </table>
                 </div>
               </section>
 
@@ -2590,32 +2518,26 @@
             <template v-else-if="factoryTab === 'agents'">
               <section class="settings-section">
                 <div class="settings-sec-head">
-                  <div>
-                    <h2 class="settings-sec-title">Role assignments &amp; overrides</h2>
-                    <div class="settings-sec-meta">Default + {{ executorRoles.length - 1 }} workflow roles resolved from {{ settingsFactoryName }}/factory.toml</div>
-                  </div>
+                  <h2 class="settings-sec-title">Executor presets</h2>
+                  <span class="settings-sec-meta">{{ factoryProfileNames.length }} configured</span>
                 </div>
                 <div class="settings-card">
                   <table class="settings-table">
                     <thead>
                       <tr>
-                        <th style="width:24%">Role</th>
-                        <th style="width:18%">Source</th>
-                        <th style="width:16%">Provider</th>
-                        <th style="width:28%">Model</th>
-                        <th style="width:14%">Effort</th>
+                        <th style="width:22%">Preset</th>
+                        <th style="width:39%">Primary</th>
+                        <th style="width:39%">Secondary</th>
                       </tr>
                     </thead>
                     <tbody>
-                      <tr v-for="r in executorRoles" :key="r.key">
-                        <td>
-                          <span style="font-weight:650;">{{ r.label }}</span>
-                          <div style="font-size:11px;color:var(--muted);">{{ r.hint }}</div>
-                        </td>
-                        <td><span class="tag" :class="factoryRoleSource(r) === 'Factory override' ? 'tag-ac' : ''">{{ factoryRoleSource(r) }}</span></td>
-                        <td>{{ effectiveFactoryRole(r).provider || '—' }}</td>
-                        <td class="mono" style="font-size:12px;">{{ effectiveFactoryRole(r).model || '—' }}</td>
-                        <td><span class="tag tag-mono">{{ effectiveFactoryRole(r).effort || 'default' }}</span></td>
+                      <tr v-for="pname in factoryProfileNames" :key="pname">
+                        <td class="mono" style="font-weight:650;">{{ pname }}</td>
+                        <td class="mono" style="font-size:12px;">{{ formatProfileExecutor(factoryData.profiles[pname].primary) }}</td>
+                        <td class="mono" style="font-size:12px;">{{ formatProfileExecutor(factoryData.profiles[pname].secondary) }}</td>
+                      </tr>
+                      <tr v-if="!factoryProfileNames.length">
+                        <td colspan="3" class="ink-muted" style="text-align:center;padding:18px;">No executor presets configured in this factory.</td>
                       </tr>
                     </tbody>
                   </table>
@@ -2754,7 +2676,7 @@
                       <div class="settings-row-label">Workspace mode</div>
                       <div class="settings-row-desc">Task isolation mode (<code>runtime.workspace</code>).</div>
                     </div>
-                    <span class="tag tag-mono">{{ projectInspector.runtime.workspace || 'worktree' }}</span>
+                    <span class="tag tag-mono">{{ projectInspector.runtime.workspace }}</span>
                   </div>
                 </div>
               </section>
@@ -2835,11 +2757,11 @@
                 <div class="settings-card">
                   <div class="settings-row">
                     <div><div class="settings-row-label"><code>finish.how</code></div><div class="settings-row-desc">Integration mode when landing accepted tasks.</div></div>
-                    <span class="tag tag-mono">{{ projectInspector.finish.how || 'ff-only' }}</span>
+                    <span class="tag tag-mono">{{ projectInspector.finish.how }}</span>
                   </div>
                   <div class="settings-row">
                     <div><div class="settings-row-label"><code>finish.target</code></div><div class="settings-row-desc">Default target branch.</div></div>
-                    <span class="tag tag-mono">{{ projectInspector.finish.target || 'main' }}</span>
+                    <span class="tag tag-mono">{{ projectInspector.finish.target }}</span>
                   </div>
                   <div class="settings-row">
                     <div><div class="settings-row-label"><code>finish.delete_backups</code></div></div>
@@ -2910,60 +2832,59 @@
             <!-- Tab: Executors -->
             <template v-else-if="settingsTab === 'executors'">
               <section class="settings-section">
-                <h2 class="settings-sec-title">Effective profile &amp; base executors</h2>
+                <div class="settings-sec-head">
+                  <h2 class="settings-sec-title">Executor preset</h2>
+                  <button type="button" class="btn btn-xs" @click="openFactorySettings(settingsFactoryName, 'agents')">Inspect factory presets →</button>
+                </div>
                 <div class="settings-card">
                   <div class="settings-row">
-                    <div>
-                      <div class="settings-row-label">Profile</div>
-                      <div class="settings-row-desc">Inherited from factory {{ settingsFactoryName }} unless overridden in <code>project.toml</code>.</div>
-                    </div>
+                    <div class="settings-row-label">Project selection</div>
                     <span class="tag tag-mono" :class="projectInspector.profile ? 'tag-ac' : ''">
-                      {{ projectInspector.profile || (settingsFactoryObj?.default_profile ? 'Inherited (' + settingsFactoryObj.default_profile + ')' : 'Factory default') }}
+                      {{ projectInspector.profile || 'Task selection required' }}
                     </span>
                   </div>
-                  <div class="settings-row">
-                    <div><div class="settings-row-label">Default</div></div>
-                    <span class="tag tag-mono">{{ formatProfileExecutor(projectEffectiveExecutors.default) }}</span>
+                  <div v-for="(executor, tier) in projectInspector.tiers" :key="tier" class="settings-row">
+                    <div class="settings-row-label">{{ capitalize(tier) }}</div>
+                    <span class="tag tag-mono">{{ formatProfileExecutor(executor) }}</span>
                   </div>
                 </div>
               </section>
 
-              <section class="settings-section">
-                <div class="settings-sec-head">
-                  <div>
-                    <h2 class="settings-sec-title">Resolved workflow roles</h2>
-                    <div class="settings-sec-meta">{{ projectOverridesSummary }}</div>
-                  </div>
-                  <button type="button" class="btn btn-xs" @click="openFactorySettings(settingsFactoryName)">Inspect factory defaults →</button>
-                </div>
+              <section v-if="projectInspector.assignments.length" class="settings-section">
+                <h2 class="settings-sec-title">Resolved workflow roles</h2>
                 <div class="settings-card">
                   <table class="settings-table">
                     <thead>
                       <tr>
                         <th style="width:22%">Role</th>
-                        <th style="width:20%">Source</th>
+                        <th style="width:20%">Tier</th>
                         <th style="width:16%">Provider</th>
                         <th style="width:28%">Model</th>
                         <th style="width:14%">Effort</th>
                       </tr>
                     </thead>
                     <tbody>
-                      <tr v-for="r in executorRoles" :key="r.key">
+                      <tr v-for="r in projectInspector.assignments" :key="r.role + (r.scope || '')">
                         <td>
-                          <span style="font-weight:650;">{{ r.label }}</span>
-                          <div style="font-size:11px;color:var(--muted);">{{ r.hint }}</div>
+                          <span style="font-weight:650;">{{ capitalize(r.role) }}{{ r.scope ? ' ' + capitalize(r.scope) : '' }}</span>
+                          <div class="settings-sec-meta">{{ executorRoles.find(role => role.key === r.role)?.hint }}</div>
                         </td>
-                        <td>
-                          <span class="tag" :class="isProjectRoleOverridden(r.key) ? 'tag-ac' : ''">
-                            {{ isProjectRoleOverridden(r.key) ? 'Project override' : (r.isDefault ? 'Default' : 'Inherited') }}
-                          </span>
-                        </td>
-                        <td>{{ effectiveProjectRole(r).provider || '—' }}</td>
-                        <td class="mono" style="font-size:12px;">{{ effectiveProjectRole(r).model || '—' }}</td>
-                        <td><span class="tag tag-mono">{{ effectiveProjectRole(r).effort || 'default' }}</span></td>
+                        <td><span class="tag" :class="r.override ? 'tag-ac' : ''">{{ capitalize(r.tier) }}{{ r.override ? ' · override' : '' }}</span></td>
+                        <td>{{ r.provider }}</td>
+                        <td class="mono" style="font-size:12px;">{{ r.model }}</td>
+                        <td class="mono" style="font-size:12px;">{{ r.effort || '—' }}</td>
                       </tr>
                     </tbody>
                   </table>
+                </div>
+              </section>
+              <section v-else-if="Object.keys(projectInspector.exceptions).length" class="settings-section">
+                <h2 class="settings-sec-title">Project role exceptions</h2>
+                <div class="settings-card">
+                  <div v-for="(exception, role) in projectInspector.exceptions" :key="role" class="settings-row">
+                    <div class="settings-row-label">{{ capitalize(role) }}</div>
+                    <code>{{ formatExecutorChange(exception) }}</code>
+                  </div>
                 </div>
               </section>
             </template>
@@ -4083,6 +4004,37 @@
 
               <!-- Center Stream (Single outer scrollbar via .work-scroll) -->
               <div ref="stageContent" class="report-stream" :class="{ 'full-bleed': isProtoFullBleed }" tabindex="-1" @click="onMarkdownClick">
+                <section v-if="executorChoiceAction && activeDisplayStage(task) === viewedStage" class="fr-card">
+                  <div class="fr-sec-head">
+                    <span class="fr-sec-tag">{{ task.executor_selection.state === 'changed' ? 'Executor changes' : 'Choose an executor preset' }}</span>
+                    <button v-if="executorChoiceAction.command" type="button" class="btn btn-xs" @click="copyCommand(executorChoiceAction.command, 'Command')">
+                      {{ task.executor_selection.state === 'changed' ? 'Copy selection approval command' : 'Copy next command' }}
+                    </button>
+                  </div>
+                  <div v-for="change in task.executor_selection.changes" :key="change.field" class="fr-check-row">
+                    <div class="fr-check-main">
+                      <span class="ink-faint">{{ change.field }}</span>
+                      <code>{{ formatExecutorChange(change.before) }} → {{ formatExecutorChange(change.after) }}</code>
+                    </div>
+                  </div>
+                  <div v-for="option in task.executor_selection.options" :key="option.profile" class="fr-card-soft rw-col" style="gap:6px;">
+                    <div class="rw-between">
+                      <strong>{{ option.profile }}</strong>
+                      <button v-if="option.command" type="button" class="btn btn-xs" @click="copyCommand(option.command, 'Preset command')">Copy select command</button>
+                    </div>
+                    <div v-for="(executor, tier) in option.tiers" :key="tier" class="mono" style="overflow-wrap:anywhere;">
+                      {{ capitalize(tier) }} · {{ formatProfileExecutor(executor) }}
+                    </div>
+                    <p v-for="problem in option.problems" :key="problem" class="ink-muted">{{ problem }}</p>
+                    <details v-if="option.assignments.length">
+                      <summary>Role assignments</summary>
+                      <div v-for="row in option.assignments" :key="row.role + (row.scope || '')" class="mono" style="overflow-wrap:anywhere;">
+                        {{ formatAssignment(row) }} · {{ row.provider }}
+                      </div>
+                    </details>
+                  </div>
+                  <p v-if="!task.executor_selection.changes.length && !task.executor_selection.options?.length" class="ink-muted">{{ executorChoiceAction.summary }}</p>
+                </section>
                 <!-- Skipped or Upcoming Stage -->
                 <section v-if="(currentViewState === 'upcoming' && !(viewedStage === 'human-gate' && task.notes.length)) || currentViewState === 'skipped'" class="empty-stage-card">
                   <span class="tag tag-muted">{{ currentViewState === 'skipped' ? 'Skipped' : 'Upcoming stage' }}</span>
@@ -4281,6 +4233,8 @@
                         <span v-else class="tag" :class="planReadinessInfo.cls">{{ planReadinessInfo.label }}</span>
                       </div>
                       <div class="rw-row">
+                        <button v-if="executorChoiceAction && planApprovalCommand(task)" type="button" class="btn btn-sm"
+                          @click="copyCommand(planApprovalCommand(task), 'Plan approval command')">Copy plan approval command</button>
                         <button v-if="planRevisions.length" type="button" class="btn btn-sm" @click="openRevisionsModal()">Revisions ({{ planRevisions.length }})</button>
                       </div>
                     </div>
@@ -4360,6 +4314,21 @@
                     <div v-if="task.artifacts?.summary_md" class="md-doc" v-html="renderMarkdown(task.artifacts.summary_md)"></div>
                     <div v-else-if="task.artifacts?.plan_md" class="md-doc" v-html="renderMarkdown(task.artifacts.plan_md)"></div>
                     <p v-else class="ink-muted" style="font-size:12.8px;">No compiled plan summary available yet.</p>
+                  </section>
+
+                  <section v-if="planExecutionSettings.length" class="fr-card">
+                    <div class="fr-sec-head">
+                      <span class="fr-sec-tag">Runtime &amp; finish</span>
+                      <span v-if="executorSourceLabel" class="exec-source">{{ executorSourceLabel }}</span>
+                    </div>
+                    <div class="rw-col" style="gap:6px;">
+                      <div v-for="setting in planExecutionSettings" :key="setting.label" class="fr-check-row">
+                        <div class="fr-check-main">
+                          <span class="ink-faint">{{ setting.label }}</span>
+                          <code>{{ setting.value }}</code>
+                        </div>
+                      </div>
+                    </div>
                   </section>
 
                   <!-- 4. Acceptance Criteria -->
@@ -6506,22 +6475,20 @@
                     <span v-if="executorSourceLabel" class="exec-source">{{ executorSourceLabel }}</span>
                   </div>
                   <p v-if="task.run_drifted" class="exec-source" role="status">run.toml changed since approval.</p>
+                  <div v-if="task.tiers" class="fr-card-soft rw-col" style="gap:4px;margin-bottom:8px;overflow-wrap:anywhere;">
+                    <strong>{{ task.profile || 'One-off executor pair' }}</strong>
+                    <span v-for="(executor, tier) in task.tiers" :key="tier" class="mono" style="font-size:10.8px;">{{ capitalize(tier) }} · {{ formatProfileExecutor(executor) }}</span>
+                  </div>
                   <div class="exec-list">
                     <div v-for="e in stageExecutorRows" :key="e.role" class="exec-row" :class="{ 'active-role': e.active }">
-                      <div v-if="e.assignments.length" class="exec-row-spec exec-row-assignments">
+                      <div class="exec-row-spec">
                         <div v-for="a in e.assignments" :key="a.scope">
                           {{ a.text }} · {{ a.provider }}
                         </div>
                       </div>
-                      <template v-else>
-                        <span class="exec-row-role">
-                          <span v-if="e.active" class="status-dot dot-bl" style="width:5.5px;height:5.5px;"></span>
-                          {{ e.role }}
-                        </span>
-                        <span class="exec-row-spec" :title="e.spec">{{ e.spec }}</span>
-                      </template>
                     </div>
                   </div>
+                  <p v-if="!stageExecutorRows.length" class="exec-source">{{ task.executor_selection ? 'Executor selection pending.' : 'Executor settings unavailable.' }}</p>
                 </section>
 
                 <!-- Prototype Right Rail: Questions -->
@@ -6561,9 +6528,15 @@
                 <!-- Plan Right Rail: Configured Checks -->
                 <section v-if="effectiveRightStage === 'plan'" class="fr-card">
                   <div class="fr-sec-head" style="margin-bottom:9px;">
-                    <span class="fr-sec-tag">Checks <span class="fr-sec-count">{{ configuredChecksList.length }}</span></span>
+                    <span class="fr-sec-tag">Checks <span class="fr-sec-count">{{ configuredChecksList.length + (task.checks?.build ? 1 : 0) }}</span></span>
                   </div>
-                  <div v-if="configuredChecksList.length" class="rw-col" style="gap:6px;">
+                  <div v-if="configuredChecksList.length || task.checks?.build" class="rw-col" style="gap:6px;">
+                    <div v-if="task.checks?.build" class="fr-check-row">
+                      <div class="fr-check-main">
+                        <code style="font-size:11.8px;">{{ task.checks.build }}</code>
+                        <span class="ink-faint" style="font-size:10.8px;">build</span>
+                      </div>
+                    </div>
                     <div v-for="c in configuredChecksList" :key="c.cmd" class="fr-check-row">
                       <div class="rw-col" style="gap:2px;">
                         <code style="font-size:11.8px;">{{ c.cmd }}</code>
@@ -6623,7 +6596,7 @@
                       <div class="ink-muted md-inline" style="font-size:11.8px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;" v-html="renderInlineMarkdown(latestVerdict.report)"></div>
                     </div>
 
-                    <div style="margin-top:4px;padding-top:8px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:11.8px;">
+                    <div v-if="humanGateMergePlan" style="margin-top:4px;padding-top:8px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:11.8px;">
                       <div class="rw-between">
                         <span class="ink-faint">On approve</span>
                         <span class="tag tag-mono">{{ humanGateMergePlan.how }} → {{ humanGateMergePlan.target }}</span>
@@ -7192,6 +7165,7 @@
     };
     const stageSymbol = { done: '✓', prior: '↺', human: '●', current: '◉', upcoming: '○', skipped: '–', closed: '○' };
     const checkpointLabels = {
+      'executor-selection': 'Executor selection',
       'clarify-bug': 'Bug questions',
       'clarify-bug-confirm': 'Confirm reproduction',
       'clarify-questions': 'Discovery questions',
@@ -8196,14 +8170,11 @@
     const phaseIds = (ids) => ids.map(n => 'P' + n).join(', ');
     const phaseCode = /^P(\d+)(?:\b|:)/;
 
-    function layoutCompactDag(phases, rounds, history, attempts, defaultExecutor, defaultRole, taskObj = null) {
+    function layoutCompactDag(phases, rounds, history, attempts, implementer, taskObj = null) {
       if (!phases.length) return { nodes: [], edges: [], width: 0, height: 106, doneCount: 0 };
-      const formatNodeExecutor = (att) => {
-        const provider = att?.provider || defaultRole?.provider || '';
-        const model = att?.model || defaultRole?.model || '';
-        const effort = att?.effort || defaultRole?.effort || '';
-        const parts = [provider, model, effort].filter(Boolean);
-        return parts.length ? parts.join(' · ') : (defaultExecutor || '');
+      const formatNodeExecutor = (attempt) => {
+        const executor = attempt?.model ? attempt : implementer;
+        return [executor?.provider, executor?.model, executor?.effort].filter(Boolean).join(' · ');
       };
       const W = 148, H = 42, COL_GAP = 42, ROW_GAP = 10, PAD_X = 16, PAD_Y = 10;
       const byNumber = new Map(phases.map(p => [p.n, p]));
@@ -8341,16 +8312,15 @@
     }
 
     const EXECUTOR_ROLES = [
-      { key: 'default', label: 'Default', hint: 'Fallback for roles without an explicit override', isDefault: true },
-      { key: 'scout', label: 'Scout', hint: 'Focused codebase and test reconnaissance', isDefault: false },
-      { key: 'planner', label: 'Planner', hint: 'Clarify, spec, and plan drafting', isDefault: false },
-      { key: 'prototyper', label: 'Prototyper', hint: 'Throwaway UI and logic prototypes', isDefault: false },
-      { key: 'implementer', label: 'Implementer', hint: 'Build phases, rounds, and fix cycles', isDefault: false },
-      { key: 'reviewer', label: 'Reviewer', hint: 'Fresh code review (tracked files immutable)', isDefault: false },
-      { key: 'verifier', label: 'Verifier', hint: 'Done-case E2E verification', isDefault: false },
-      { key: 'judge', label: 'Judge', hint: 'Fresh verdict and plan-mapped audit', isDefault: false },
-      { key: 'lander', label: 'Lander', hint: 'Branch integration & review guide', isDefault: false },
-      { key: 'reporter', label: 'Reporter', hint: 'Read-only final report narrative', isDefault: false },
+      { key: 'scout', hint: 'Focused codebase and test reconnaissance' },
+      { key: 'planner', hint: 'Clarify, spec, and plan drafting' },
+      { key: 'prototyper', hint: 'Throwaway UI and logic prototypes' },
+      { key: 'implementer', hint: 'Build phases, rounds, and fix cycles' },
+      { key: 'reviewer', hint: 'Fresh code review (tracked files immutable)' },
+      { key: 'verifier', hint: 'Done-case E2E verification' },
+      { key: 'judge', hint: 'Fresh verdict and plan-mapped audit' },
+      { key: 'lander', hint: 'Branch integration & review guide' },
+      { key: 'reporter', hint: 'Read-only final report narrative' },
     ];
     const FACTORY_ROOT_HINT_CMD = 'runweld factory root <path>';
     const SETTINGS_TABS = [
@@ -8561,15 +8531,13 @@
         const settingsLoading = ref(false);
         const inspectorError = ref('');
         const knowledgeRenderMode = ref('rendered');
-        const projectEffectiveExecutors = ref({});
-        const projectRawExecutors = ref({});
         const projectInspector = ref({
           path: '',
           project_toml_path: '',
-          profile: '',
+          profile: '', tiers: {}, assignments: [], exceptions: {},
           checks: { build: '', phase: [], full: [], required: [] },
-          runtime: { workspace: 'worktree', setup: '', dev: '', url: '', e2e: '', port: false, data_dir: false, env_files: [] },
-          finish: { how: 'ff-only', target: 'main', delete_backups: true, delete_branch: true },
+          runtime: { env_files: [] },
+          finish: {},
         });
         const envMetadata = ref({ path: '', exists: false, env_entries: [], account_keys: [], note_keys: [] });
         const knowledgeData = ref({
@@ -8579,8 +8547,8 @@
           shared_lessons_path: '', shared_lessons_md: '',
         });
         const factoryData = ref({
-          name: '', path: '', default_profile: '', profiles: {},
-          max_auto_rounds: 2, retention_days: 30, executors: {},
+          name: '', path: '', profiles: {},
+          max_auto_rounds: null, retention_days: null,
         });
 
         const artifactSelections = ref({});
@@ -8647,10 +8615,9 @@
           if (!term) return '';
           return /^w\d+:p[A-Za-z0-9_-]+$/.test(String(term)) ? `herdr pane focus ${term}` : `hc attach --observe ${term}`;
         }
-        function taskApprovalCommand(t) {
-          if (!t) return '';
+        function planApprovalCommand(t) {
           if (
-            normalizeStageId(t.stage) === 'plan'
+            normalizeStageId(t?.stage) === 'plan'
             && t.plan?.review_revision
             && t.plan?.ready_for_approval !== false
             && !(Array.isArray(t.plan?.questions) && t.plan.questions.length > 0)
@@ -8658,6 +8625,13 @@
           ) {
             return `runweld approve ${t.id} --revision ${t.plan.review_revision} --by <your-name> --words "approved"`;
           }
+          return '';
+        }
+        function taskApprovalCommand(t) {
+          if (!t) return '';
+          if (t.checkpoint === 'executor-selection') return t.next_command;
+          const planApproval = planApprovalCommand(t);
+          if (planApproval) return planApproval;
           if (t.stage === 'human-gate' && t.human_gate?.page?.revision) {
             return `runweld approve ${t.id} --revision ${t.human_gate.page.revision} --by <your-name> --words "accepted"`;
           }
@@ -9062,6 +9036,11 @@
         const waitingStripText = computed(() => {
           const t = task.value;
           if (!t) return '';
+          if (t.checkpoint === 'executor-selection') {
+            return t.executor_selection?.options?.some(option => option.command)
+              ? 'Choose a preset before dispatch.'
+              : t.human_prompt;
+          }
           const openClarifyQs = Array.isArray(clarify.value?.questions) ? clarify.value.questions : [];
           if (
             viewedStage.value === 'clarify'
@@ -9215,8 +9194,7 @@
           task.value?.rounds || [],
           task.value?.history || [],
           task.value?.attempts || [],
-          task.value?.executors?.implementer || task.value?.executors?.default || '',
-          task.value?.roles?.implementer || task.value?.executors_raw?.default || null,
+          task.value?.roles?.implementer,
           task.value
         ));
         const activePhaseDagNode = computed(() => compactDag.value.nodes.find(n => n.kind === 'phase' && n.n === activePhaseObj.value?.n) || null);
@@ -9260,6 +9238,7 @@
         );
         const isProtoFullBleed = computed(() =>
           viewedStage.value === 'prototype'
+          && !executorChoiceAction.value
           && currentViewState.value !== 'skipped'
           && currentViewState.value !== 'upcoming'
           && (prototypeHtmlFiles.value.length > 0 || prototypeFiles.value.length > 0)
@@ -9282,39 +9261,21 @@
           draft: 'Draft run.toml',
           recorded: 'Recorded configuration',
         })[task.value?.run_source] || '');
+        const executorChoiceAction = computed(() => task.value?.next_actions?.find(action => action.checkpoint === 'executor-selection'));
         const stageExecutorRows = computed(() => {
-          const t = task.value;
-          if (!t) return [];
           const activeRoles = parseRoundStageId(effectiveRightStage.value) !== null
             ? ROUND_ACTIVE_ROLES
             : (STAGE_ACTIVE_ROLES[effectiveRightStage.value] || []);
-          const activeSet = new Set(activeRoles);
-          const namedRoles = EXECUTOR_ROLES.filter(r => !r.isDefault);
-          const capitalize = value => value.charAt(0).toUpperCase() + value.slice(1);
-          return namedRoles.map(r => {
-            const assignments = (t.assignments || []).filter(a => a.role === r.key).map(a => {
-              const mode = a.scope ? ` ${capitalize(a.scope)}` : '';
-              const effort = a.effort ? ` (${capitalize(a.effort)})` : '';
-              const override = a.override ? ' · override' : '';
-              return {
-                scope: a.scope,
-                provider: a.provider,
-                text: `${r.label}${mode} [${capitalize(a.tier)}] — ${a.model}${effort}${override}`,
-              };
-            });
-            const roleObj = t.roles?.[r.key];
-            let spec = '';
-            if (roleObj && typeof roleObj === 'object') {
-              spec = [roleObj.provider, roleObj.model, roleObj.effort].filter(Boolean).join(' / ');
-            }
-            if (!spec && typeof t.executors?.[r.key] === 'string') {
-              spec = t.executors[r.key];
-            }
-            if (!spec && typeof t.executors?.default === 'string') {
-              spec = t.executors.default;
-            }
-            return { role: r.key, assignments, spec: spec || '—', active: activeSet.has(r.key) };
-          });
+          const assignments = task.value?.assignments || [];
+          return EXECUTOR_ROLES.map(r => ({
+            role: r.key,
+            active: activeRoles.includes(r.key),
+            assignments: assignments.filter(a => a.role === r.key).map(a => ({
+              scope: a.scope,
+              provider: a.provider,
+              text: formatAssignment(a),
+            })),
+          })).filter(row => row.assignments.length);
         });
 
         const scoutsList = computed(() => (Array.isArray(task.value?.scouts) ? task.value.scouts : []));
@@ -9347,7 +9308,7 @@
           return true;
         });
         const planDisplayRev = computed(() => {
-          const raw = task.value?.plan?.review_revision || task.value?.plan?.revision || '';
+          const raw = task.value?.plan?.approved?.revision || task.value?.plan?.review_revision || task.value?.plan?.revision || '';
           return raw ? String(raw).slice(0, 8) : '';
         });
         const planDoneCases = computed(() => {
@@ -9384,6 +9345,24 @@
             ordered.push({ cmd, scope: scopes.join(' · ') || 'configured' });
           }
           return ordered;
+        });
+        const planExecutionSettings = computed(() => {
+          const r = task.value?.runtime;
+          const f = task.value?.finish_settings;
+          if (!r || !f) return [];
+          return [
+            { label: 'Workspace', value: r.workspace },
+            { label: 'Setup command', value: r.setup || 'None configured' },
+            { label: 'Dev command', value: r.dev || 'None configured' },
+            { label: 'Dev URL', value: r.url || 'None configured' },
+            { label: 'E2E command', value: r.e2e || 'None configured' },
+            { label: 'Environment files', value: r.env_files.join(', ') || 'None configured' },
+            { label: 'Isolated port', value: r.port ? 'Enabled' : 'Disabled' },
+            { label: 'Isolated data directory', value: r.data_dir ? 'Enabled' : 'Disabled' },
+            { label: 'Integration', value: f.how + ' → ' + f.target },
+            { label: 'Delete backup refs', value: f.delete_backups ? 'Enabled' : 'Disabled' },
+            { label: 'Delete merged branch', value: f.delete_branch ? 'Enabled' : 'Disabled' },
+          ];
         });
 
         const buildLiveWorkers = computed(() =>
@@ -10272,10 +10251,14 @@
           return out;
         });
         const humanGateMergePlan = computed(() => {
-          const t = task.value || {};
-          const how = t.finish?.how || t.landed_commit?.how || 'ff-only';
-          const target = t.finish?.target || t.landed_commit?.target || 'main';
-          return { how, target, cleanup: 'Delete branch & worktree' };
+          const f = task.value?.finish_settings;
+          if (!f) return null;
+          const cleanup = [
+            task.value.workspace === 'worktree' ? 'Remove worktree' : '',
+            f.delete_branch ? 'Delete merged branch' : 'Keep branch',
+            f.delete_backups ? 'Delete backup refs' : 'Keep backup refs',
+          ].filter(Boolean).join(' · ');
+          return { how: f.how, target: f.target, cleanup };
         });
         const roundNotes = (round) => (task.value?.notes || []).filter(note => round.notes?.includes(note.n) || note.round === round.n);
         const roundBrief = (round) => (task.value?.evidence?.rounds || []).find(file => file.id === 'rounds:briefs/round-' + round.n + '.md');
@@ -10414,68 +10397,19 @@
           if (!ex || typeof ex !== 'object') return '—';
           return [ex.provider, ex.model, ex.effort].filter(Boolean).join(' · ') || '—';
         }
-        function resolveRoleExec(execMap, roleObj) {
-          const map = (execMap && typeof execMap === 'object') ? execMap : {};
-          const legacyTier = (roleObj?.key === 'planner' || roleObj?.key === 'judge')
-            ? (map.primary || map.secondary)
-            : (map.secondary || map.primary);
-          const rawDefault = map.default || legacyTier || {};
-          if (roleObj?.isDefault) {
-            const def = map.default || map.secondary || map.primary || {};
-            return {
-              provider: def.provider || '',
-              model: def.model || '',
-              effort: def.effort || '',
-            };
+        const capitalize = value => value.charAt(0).toUpperCase() + value.slice(1);
+        function formatAssignment(row) {
+          const scope = row.scope ? ' ' + capitalize(row.scope) : '';
+          const effort = row.effort ? ' (' + row.effort + ')' : '';
+          const override = row.override ? ' · override' : '';
+          return `${capitalize(row.role)}${scope} [${capitalize(row.tier)}] — ${row.model}${effort}${override}`;
+        }
+        function formatExecutorChange(value) {
+          if (value && typeof value === 'object') {
+            return Object.entries(value).map(([key, val]) => `${key}=${val}`).join(', ');
           }
-          const base = {
-            provider: rawDefault.provider || '',
-            model: rawDefault.model || '',
-            effort: rawDefault.effort || '',
-          };
-          const ov = map[roleObj?.key];
-          if (ov && typeof ov === 'object' && (ov.provider || ov.model || ov.effort)) {
-            if (ov.provider && ov.provider !== base.provider) {
-              base.provider = ov.provider;
-              base.model = '';
-              base.effort = '';
-            }
-            if (ov.model) base.model = ov.model;
-            if (ov.effort) base.effort = ov.effort;
-          }
-          return base;
+          return value ?? 'Unset';
         }
-        function formatProfileOverrides(execMap) {
-          if (!execMap || typeof execMap !== 'object') return 'None';
-          const roleKeys = EXECUTOR_ROLES.filter(r => !r.isDefault).map(r => r.key);
-          const overridden = roleKeys.filter(k => {
-            const v = execMap[k];
-            return Boolean(v && typeof v === 'object' && (v.provider || v.model || v.effort));
-          });
-          if (!overridden.length) return 'None';
-          if (overridden.length === roleKeys.length && !execMap.default) return 'All ' + roleKeys.length + ' roles';
-          return overridden.join(', ');
-        }
-        function factoryRoleSource(r) {
-          if (r.isDefault) return 'Default';
-          const cur = factoryData.value.executors?.[r.key];
-          if (cur && (cur.provider || cur.model || cur.effort)) return 'Factory override';
-          return 'Inherited (default)';
-        }
-        function effectiveFactoryRole(r) {
-          return resolveRoleExec(factoryData.value.executors, r);
-        }
-        function effectiveProjectRole(r) {
-          return resolveRoleExec(projectEffectiveExecutors.value, r);
-        }
-        function isProjectRoleOverridden(roleKey) {
-          const v = projectRawExecutors.value?.[roleKey];
-          return Boolean(v && (v.provider || v.model || v.effort));
-        }
-        const projectOverridesSummary = computed(() => {
-          const names = EXECUTOR_ROLES.filter(r => isProjectRoleOverridden(r.key)).map(r => r.label);
-          return names.length ? 'Overridden in project.toml: ' + names.join(', ') : 'All roles inherit executors from the factory.';
-        });
 
         function rememberSelection() {
           selectedPhase.value ??= activePhaseObj.value?.n;
@@ -11167,11 +11101,11 @@
           activePage.value = 'general-settings';
           await Promise.all([loadTools(), loadInboxStatus()]);
         }
-        async function openFactorySettings(factoryName) {
+        async function openFactorySettings(factoryName, tab = 'general') {
           if (!factoryName) return;
           hidePhasePopover(true);
           settingsFactoryName.value = factoryName;
-          factoryTab.value = 'general';
+          factoryTab.value = tab;
           inspectorError.value = '';
           settingsLoading.value = true;
           activePage.value = 'factory-settings';
@@ -11181,11 +11115,9 @@
             factoryData.value = {
               name: factoryName,
               path: res.path || '',
-              default_profile: cfg.default_profile || '',
               profiles: cfg.profiles || {},
-              max_auto_rounds: Number.isInteger(cfg.pipeline?.max_auto_rounds) ? cfg.pipeline.max_auto_rounds : 2,
-              retention_days: Number.isInteger(cfg.cleanup?.retention_days) ? cfg.cleanup.retention_days : 30,
-              executors: cfg.executors || {},
+              max_auto_rounds: cfg.pipeline?.max_auto_rounds,
+              retention_days: cfg.cleanup?.retention_days,
             };
           } catch (err) {
             inspectorError.value = err.message || 'Could not load factory configuration.';
@@ -11212,34 +11144,21 @@
             const eff = cfg.effective || {};
             const facPath = settingsFactoryObj.value?.path || '';
             const slug = settingsProjectObj.value?.slug || projectKey.split('/')[1] || '';
-            projectRawExecutors.value = cfg.raw?.executors || {};
-            projectEffectiveExecutors.value = eff.executors || {};
             projectInspector.value = {
               path: cfg.path || settingsProjectObj.value?.path || '',
               project_toml_path: cfg.config_path || cfg.project_toml_path || (facPath && slug ? `${facPath}/projects/${slug}/project.toml` : 'project.toml'),
-              profile: cfg.raw?.profile || '',
+              profile: eff.profile,
+              tiers: eff.tiers || {},
+              assignments: cfg.assignments || [],
+              exceptions: eff.executors || {},
               checks: {
                 build: eff.checks?.build || '',
                 phase: Array.isArray(eff.checks?.phase) ? eff.checks.phase : [],
                 full: Array.isArray(eff.checks?.full) ? eff.checks.full : [],
                 required: Array.isArray(eff.checks?.required) ? eff.checks.required : [],
               },
-              runtime: {
-                workspace: eff.runtime?.workspace || 'worktree',
-                setup: eff.runtime?.setup || '',
-                dev: eff.runtime?.dev || '',
-                url: eff.runtime?.url || '',
-                e2e: eff.runtime?.e2e || '',
-                port: Boolean(eff.runtime?.port),
-                data_dir: Boolean(eff.runtime?.data_dir),
-                env_files: Array.isArray(eff.runtime?.env_files) ? eff.runtime.env_files : [],
-              },
-              finish: {
-                how: eff.finish?.how || 'ff-only',
-                target: eff.finish?.target || 'main',
-                delete_backups: eff.finish?.delete_backups !== false,
-                delete_branch: eff.finish?.delete_branch !== false,
-              },
+              runtime: eff.runtime || { env_files: [] },
+              finish: eff.finish || {},
             };
             // Strictly metadata-only: never store or render secret values
             const normalizedEntries = Array.isArray(env.env_entries)
@@ -11853,7 +11772,7 @@
           isProtoFullBleed, showRightRail, effectiveRightStage, showExecutorsInRightRail, stageExecutorRows, executorSourceLabel,
           clarifyOpenQuestions, clarifyAnsweredItems, clarifyOptionEntries,
           prototypeHtmlFiles, activeHtmlPrototype, prototypeOpenQuestions, prototypeAnsweredItems,
-          specHasChanges, planDisplayRev, planDoneCases, planDoneCounts, configuredChecksList,
+          specHasChanges, planDisplayRev, planDoneCases, planDoneCounts, configuredChecksList, planExecutionSettings,
           scoutsList, scoutsSummary, findScoutReportFile,
           buildLiveWorkers, liveWorkerForPhase, unmatchedBuildWorkers, phaseChecksList, phaseChecksPassedCount, phaseDurationLabel, buildDecisions, buildProgressSummary, runStats,
           activeModal, closeModal, briefModalData, openBriefModal, openRoundBrief, openStageBrief,
@@ -11861,10 +11780,9 @@
           projectCrumbMenuOpen, switchProjectFromCrumb,
           openProjectSettings, settingsProjectKey, settingsProjectObj, settingsFactoryName, settingsFactoryObj,
           settingsTabs: SETTINGS_TABS, settingsTab, settingsLoading, inspectorError, executorRoles: EXECUTOR_ROLES,
-          projectInspector, projectEffectiveExecutors, envMetadata, knowledgeData, knowledgeRenderMode,
-          isProjectRoleOverridden, projectOverridesSummary, effectiveProjectRole,
+          projectInspector, envMetadata, knowledgeData, knowledgeRenderMode,
           openFactorySettings, factoryData, factoryTab, factoryProjectsList, factoryDefinedRows, factoryProfileNames,
-          formatProfileExecutor, formatProfileOverrides, factoryRoleSource, effectiveFactoryRole,
+          capitalize, formatProfileExecutor, formatExecutorChange, formatAssignment, executorChoiceAction, planApprovalCommand,
           openToolsDrawer, loadTools, toolsList, toolsHealth, toolsLoading, herdrInfo, herdrServerRunning, herdrCoreName,
           inboxStatus, inboxLoading, inboxBusyAction, inboxFeedback, inboxForm,
           inboxHost, inboxConnected, inboxFactories, inboxOutbox, inboxRecentErrors,

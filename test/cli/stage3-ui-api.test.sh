@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import tempfile
 import threading
@@ -101,18 +102,16 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "AGENTS.md"], cwd=repo)
     git_run(["commit", "-m", "docs: add AGENTS.md"], cwd=repo)
 
+    run_cli(["factory", "init", "work", str(factory_dir)], cwd=tmp, state_dir=sdir, check=True)
     run_cli(
-        [
-            "factory", "init", "work", str(factory_dir),
-            "--provider", "opencode", "--model", "deepseek/v3",
-            "--planner-provider", "agy", "--planner-model", "gemini-3.8-pro", "--planner-effort", "high",
-            "--judge-provider", "agy", "--judge-model", "gemini-3.8-pro", "--judge-effort", "high",
-        ],
+        ["profile", "add", "fixture", "--factory", "work",
+         "--primary", "gemini-3.8-pro", "--primary-provider", "agy", "--primary-effort", "high",
+         "--secondary", "deepseek/v3", "--secondary-provider", "opencode"],
         cwd=tmp, state_dir=sdir, check=True,
     )
     run_cli(
         [
-            "project", "onboard", "--factory", "work",
+            "project", "onboard", "--factory", "work", "--profile", "fixture",
             "--phase-check", "scripts/check",
             "--full-check", "scripts/check",
             "--required-check", "scripts/check",
@@ -149,16 +148,22 @@ with tempfile.TemporaryDirectory() as td:
     # 3. Read-only factory & project config APIs (including checks.build)
     f0 = api_get_factory_config("work")
     assert f0["name"] == "work" and f0["path"]
-    assert f0["config"]["executors"]["default"]["provider"] == "opencode"
-    assert f0["config"]["executors"]["planner"]["provider"] == "agy"
+    assert f0["config"]["profiles"]["fixture"]["secondary"]["provider"] == "opencode"
+    assert f0["config"]["profiles"]["fixture"]["primary"]["provider"] == "agy"
 
     p0 = api_get_project_config("work/app")
     assert p0["project"] == "work/app" and p0["path"] and p0["config_path"]
+    assert p0["raw"]["profile"] == "fixture"
+    assert p0["effective"]["tiers"] == f0["config"]["profiles"]["fixture"]
     assert p0["raw"]["checks"]["build"] == "npm run build"
     assert p0["effective"]["checks"]["build"] == "npm run build"
     assert p0["effective"]["runtime"]["env_files"] == [".env"]
     assert p0["effective"]["executors"]["implementer"]["provider"] == "codex"
     assert p0["raw"]["executors"]["implementer"]["model"] == "gpt-5.4"
+    project_rows = {(row["role"], row["scope"]): row for row in p0.get("assignments", [])}
+    assert project_rows.get(("reviewer", "full"), {}).get("provider") == "agy", "project preview must show Reviewer Full"
+    assert project_rows[("reviewer", "delta")]["provider"] == "opencode"
+    assert project_rows[("implementer", None)]["override"] is True
 
     # 4. Read-only project env API MUST strictly redact secret values
     env_read = api_get_project_env("work/app")
@@ -234,6 +239,7 @@ with tempfile.TemporaryDirectory() as td:
     assert not _hc_calls, f"build_global_snapshot must never spawn hc, saw: {_hc_calls}"
     fb_task = next(t for p in snap_fallback["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
     assert fb_task["checks"] == {
+        "build": "npm run build",
         "phase": ["scripts/check"],
         "full": ["scripts/check"],
         "required": ["scripts/check"],
@@ -310,21 +316,20 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(
         [
             "project", "onboard", "--factory", "bare",
-            "--provider", "codex", "--model", "gpt-5.4-mini", "--effort", "medium",
             "--planner-provider", "codex", "--planner-model", "gpt-5.4", "--planner-effort", "high",
         ],
         cwd=repo2, state_dir=sdir, check=True,
     )
     p2_cfg = api_get_project_config("bare/app2")
-    assert p2_cfg["raw"]["executors"]["default"]["model"] == "gpt-5.4-mini"
+    assert "tiers" not in p2_cfg["effective"]
     assert p2_cfg["raw"]["executors"]["planner"]["model"] == "gpt-5.4"
 
     snap, _etag = build_global_snapshot()
     assert snap.get("read_only") is True
     work_fac = next(f for f in snap["factories"] if f["name"] == "work")
     assert work_fac["executors_configured"] is True
-    assert work_fac["executors"]["default"]["provider"] == "opencode"
-    assert work_fac["executors"]["planner"]["provider"] == "agy"
+    assert work_fac["profiles"]["fixture"]["secondary"]["provider"] == "opencode"
+    assert work_fac["profiles"]["fixture"]["primary"]["provider"] == "agy"
     bare_fac = next(f for f in snap["factories"] if f["name"] == "bare")
     assert bare_fac["executors_configured"] is False
     ui_task = next(t for p in snap["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
@@ -335,6 +340,36 @@ with tempfile.TemporaryDirectory() as td:
     assert ui_task["active_round"] is None, ui_task["active_round"]
     assert ui_task["display_stages"] == base_stages, ui_task["display_stages"]
     assert ui_task["plan"]["review_revision"], f"expected snapshot plan.review_revision, got {ui_task['plan']}"
+    pending = json.loads(run_cli(
+        ["task", "start", "pending", "--goal", "Select executors", "--json"],
+        cwd=repo2, state_dir=sdir, check=True,
+    ).stdout)
+    write_project_file(pref, {key: val for key, val in raw_pcfg.items() if key != "profile"})
+    try:
+        offered = json.loads(run_cli(
+            ["task", "start", "offered", "--goal", "Choose from the factory catalog", "--json"],
+            cwd=repo, state_dir=sdir, check=True,
+        ).stdout)
+    finally:
+        write_project_file(pref, raw_pcfg)
+    pending_snap, _ = build_global_snapshot()
+    pending_tasks = {t["id"]: t for p in pending_snap["projects"] for t in p["tasks"]}
+    pending_task = pending_tasks[pending["id"]]
+    assert pending_task.get("executor_selection", {}).get("state") == "pending", "unselected task should surface the selection hold"
+    assert pending_task["executor_selection"]["options"] == []
+    assert pending_task["checkpoint"] == "executor-selection"
+    assert pending_task["plan"]["review_revision"] is None
+    offered_task = pending_tasks[offered["id"]]
+    option, = offered_task["executor_selection"]["options"]
+    assert option["profile"] == "fixture" and option["provider"] is None
+    assert option["tiers"] == f0["config"]["profiles"]["fixture"]
+    assert option["assignments"] == p0["assignments"]
+    command = shlex.split(option["command"])
+    assert command[:-1] == ["runweld", "profile", "use", "fixture", "offered", "-p", "work/app", "--revision"], command
+    assert re.fullmatch(r"[0-9a-f]{64}", command[-1]), command
+    applied = json.loads(run_cli([*command[1:], "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+    assert applied["scope"] == "task" and applied["project"] == "work/app" and applied["task_id"] == offered["id"]
+    assert applied["executor_selection"]["state"] == "selected" and applied["assignments"] == option["assignments"]
     assert ui_task["scouts"] == [
         {
             "name": "architecture",
@@ -492,8 +527,9 @@ with tempfile.TemporaryDirectory() as td:
         tiered = json.loads(run_cli(
             [
                 "task", "start", "ui-tiers", "--goal", "Inspect model choices",
-                "--primary", "gpt-6.3-astra", "--secondary", "gpt-6.2-sol",
-                "--provider", "codex", "--effort", "high", "--reviewer-model", "gpt-6.2-sol", "--json",
+                "--primary", "gpt-6.3-astra", "--primary-provider", "codex", "--primary-effort", "high",
+                "--secondary", "gpt-6.2-sol", "--secondary-provider", "codex", "--secondary-effort", "high",
+                "--reviewer-model", "gpt-6.2-sol", "--json",
             ],
             cwd=repo, state_dir=sdir, check=True,
         ).stdout)
@@ -524,25 +560,58 @@ with tempfile.TemporaryDirectory() as td:
         assert routed["executors"]["implementer"] == "codex / gpt-5.4 / medium"
         ask = next(action for action in routed["actions"] if action.get("checkpoint") == "plan-approval")
         assert draft["checkpoint"] == "plan-approval" and draft["human_prompt"] == ask["summary"]
-        assert "default=" not in draft["human_prompt"] and "gpt-5.4" not in draft["human_prompt"], draft["human_prompt"]
+        output = run_cli(["next"], cwd=tier_tree, state_dir=sdir, check=True).stdout
+        assert "default=" not in output and "Implementer [Secondary] — gpt-5.4 (medium) · override · codex" in output
         assert draft["run_source"] == "draft" and draft["run_drifted"] is False
         assert draft["assignments"] == preview["assignments"] == tier_cli("task", "executors")["assignments"]
+        assert draft.get("executor_selection") == preview["executor_selection"] == routed["executor_selection"]
+        for section in ("checks", "runtime"):
+            assert draft[section] == preview[section]
+        assert draft["finish_settings"] == preview["finish"]
+        assert "SUPER_SECRET_VALUE_999" not in json.dumps(draft)
         assert len(draft["roles"]) == 9
         assert len(draft["assignments"]) == 10
         assert [
             (row["scope"], row["tier"], row["model"], row["override"])
             for row in draft["assignments"] if row["role"] == "reviewer"
         ] == [("full", "primary", "gpt-6.2-sol", True), ("delta", "secondary", "gpt-6.2-sol", True)]
-        assert "assignments" not in http_task
+        assert len(http_task["assignments"]) == 10
+        assert http_task["roles"]["planner"]["model"] == "gemini-3.8-pro"
 
         tier_run = tier_dir / "run.toml"
+        original = tier_run.read_text()
+        tier_run.write_text(original.replace(
+            '[executors.reviewer]\nmodel = "gpt-6.2-sol"',
+            '[executors.reviewer]\nmodel = "candidate-reviewer"',
+        ))
+        changed = tier_snapshot()
+        assert changed["checkpoint"] == "executor-selection"
+        assert changed["executor_selection"]["state"] == "changed"
+        assert changed["executor_selection"]["changes"] == [{
+            "field": "executors.reviewer",
+            "before": {"model": "gpt-6.2-sol"},
+            "after": {"model": "candidate-reviewer"},
+        }]
+        assert changed["next_command"] == (
+            "runweld task config select ui-tiers -p work/app --revision " + changed["executor_selection"]["revision"]
+        )
         tier_run.write_text(tier_run.read_text().replace(
-            'primary = "gpt-6.3-astra"', 'primary = "new-primary"',
-        ).replace('secondary = "gpt-6.2-sol"', 'secondary = "new-secondary"'))
+            'model = "gpt-6.3-astra"', 'model = "new-primary"',
+        ).replace('model = "gpt-6.2-sol"', 'model = "new-secondary"', 1).replace(
+            '[runtime]\n', '[runtime]\ndev = "npm run dev"\ne2e = "npm run test:e2e"\n',
+        ).replace('target = "main"', 'target = "integration"'))
         tier_cli("task", "config", "reset", "--role", "reviewer")
         preview = tier_cli("plan", "review")
         reset = tier_snapshot()
         assert reset["assignments"] == preview["assignments"]
+        assert reset["executor_selection"] == preview["executor_selection"]
+        assert reset["executor_selection"]["state"] == "changed"
+        assert [change["field"] for change in reset["executor_selection"]["changes"]] == [
+            "tiers.primary", "tiers.secondary",
+        ]
+        assert reset["runtime"]["e2e"] == "npm run test:e2e"
+        assert reset["runtime"]["env_files"] == [".env"]
+        assert reset["finish_settings"]["target"] == "integration"
         assert [
             (row["model"], row["override"]) for row in preview["assignments"] if row["role"] == "reviewer"
         ] == [("new-primary", False), ("new-secondary", False)]
@@ -552,12 +621,14 @@ with tempfile.TemporaryDirectory() as td:
         approved = tier_snapshot()
         assert approved["run_source"] == "approved" and approved["run_drifted"] is False
         assert approved["assignments"] == preview["assignments"]
+        assert approved["executor_selection"]["state"] == "selected"
 
         tier_run.write_text(tier_run.read_text().replace("new-secondary", "candidate-secondary"))
         assert tier_cli("plan", "review")["assignments"] != approved["assignments"]
         drifted = tier_snapshot()
         assert drifted["run_source"] == "approved" and drifted["run_drifted"] is True
         assert drifted["assignments"] == approved["assignments"] == tier_cli("task", "executors")["assignments"]
+        assert drifted["runtime"] == approved["runtime"] and drifted["finish_settings"] == approved["finish_settings"]
 
         # HEAD /api/state -> 200 with empty body
         st_head, hdrs_head, body_head = http_request(f"{base}/api/state", method="HEAD")
