@@ -32,7 +32,7 @@ The paths a phase may change, including any additional paths explicitly granted 
 
 **Executor**
 
-The provider, model and optional effort selected for a role on a task. On tiered tasks the Reviewer has a Full and a Delta assignment.
+The provider, model and optional effort selected for a role on a task. The Reviewer has a Full and a Delta assignment.
 
 **Task model tiers**
 

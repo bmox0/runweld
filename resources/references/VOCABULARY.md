@@ -10,7 +10,7 @@
 
 - **Task.** One tracked unit of work with an ID, branch (`runweld/<id>`), external worktree (or `--workspace branch`), SQLite state, and task folder under `$RUNWELD_STATE_DIR/tasks/<factory>/<slug>/<date>-<id>/`.
 - **Run file.** `<task>/run.toml`, initialized from factory and project settings on `runweld task start`. Holds executors, checks, runtime setup, and finish mode. Editable until `runweld plan approve` freezes it into task state.
-- **Executor profile.** A named preset of `[executors.default]` and optional per-role models defined in `factory.toml` and managed via `runweld profile list|add|use`.
+- **Executor profile.** A named Primary and Secondary pair defined in `factory.toml` and managed via `runweld profile list|add|use`. A project or task can select the preset.
 - **Runner.** A pluggable CLI adapter (`agy`, `codex`, `opencode`) invoked by the Runweld engine to run agent turns.
 
 ## Supervised execution

@@ -74,5 +74,5 @@ def build_default_registry() -> RunnerRegistry:
 ## 3. Configure and Verify
 
 1. Run `runweld tools check` to confirm the binary and version are discovered.
-2. Assign the provider in `factory.toml`, `project.toml`, or `<task>/run.toml` (either under `[executors.default]` or an explicit role override like `[executors.reviewer]`).
+2. Assign the provider to a tier in a factory preset or task run file, or to a role exception like `[executors.reviewer]` in `project.toml` or `<task>/run.toml`. Provide a model for that provider.
 3. Add offline tests alongside `test/cli/stage2-runners.test.sh` for fresh, resumed and read-only requests, cancellation and event delivery. To make a live read-only request, use `runweld tools test mycli --model <model>`. This probes the runner directly. Autonomous tasks also require `hc`.

@@ -15,14 +15,13 @@ runweld tools test codex --model gpt-5.4
 
 ## Configuring Codex
 
-Assign Codex as a factory default or named profile:
+Create a factory preset with Codex for both tiers and select it for the current project.
 
 ```sh
-runweld profile add codex \
-  --provider codex --model gpt-5.4-mini --effort medium \
-  --planner-model gpt-5.4 --planner-effort high \
-  --judge-model gpt-5.4 --judge-effort high \
-  --default
+runweld profile add gpt \
+  --primary gpt-6.3-astra --primary-provider codex --primary-effort high \
+  --secondary gpt-6.2-sol --secondary-provider codex --secondary-effort high
+runweld profile use gpt --project
 ```
 
 Choose a model and effort supported by your installation. Check `runweld tools models codex` for available options.

@@ -69,20 +69,21 @@ Your agent checks the available tools and helps you choose a factory. If the fac
 <details>
 <summary>Direct CLI factory and project setup</summary>
 
-For a new factory and project, choose an installed provider from `runweld tools check` and a model ID from `runweld tools models <provider>`. Set `[executors.default]` with `--provider` and `--model`, plus optional per-role overrides such as `--planner-model` or `--judge-model`. This example uses Codex.
+For a new factory, choose installed providers with `runweld tools check` and model IDs with `runweld tools models <provider>`. Create a preset with Primary and Secondary assignments, each with its own provider, model and optional effort. This example uses Codex for both.
 
 ```sh
 runweld tools models codex
-runweld factory init personal \
-  --provider codex --model gpt-5.4-mini \
-  --planner-model gpt-5.4 --judge-model gpt-5.4
-runweld project onboard --factory personal --check --json
+runweld factory init personal
+runweld profile add gpt --factory personal \
+  --primary gpt-6.3-astra --primary-provider codex --primary-effort high \
+  --secondary gpt-6.2-sol --secondary-provider codex --secondary-effort high
+runweld project onboard --factory personal --profile gpt --check --json
 ```
 
 Review the detected checks and run them locally. By default, onboarding selects detected local `.env*` files for copying into new task worktrees. Add `--no-env-files` to the onboarding command to disable copying, or repeat `--env-file PATH` to select specific files.
 
 ```sh
-runweld project onboard --factory personal
+runweld project onboard --factory personal --profile gpt
 runweld project validate --json
 ```
 
@@ -97,6 +98,8 @@ Describe the goal in your AI terminal. The examples below use `report-search` as
 ```text
 /runweld Let users search reports by title, owner, or tag.
 ```
+
+Your agent shows the resolved assignments before starting workers. A task can choose a preset explicitly or inherit the project's choice. When neither selects one, the agent uses the sole reliable match for its provider or asks you once to choose.
 
 1. **Clarify the scope.** Your agent records questions, answers and decisions. Resume in a fresh terminal with `/runweld resume report-search`.
 2. **Decide whether to prototype.** Approving a variant or skipping Prototype starts plan drafting by default. For a bug (`--bug`), confirm the reproduction command and failing test patch. That approval goes straight to Plan.
@@ -225,7 +228,7 @@ The default mode (`ff-only`) merges locally without pushing. For pull requests, 
 <details>
 <summary>Agent roles and handoffs</summary>
 
-By default, the nine agent roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter`) inherit `[executors.default]` unless explicitly overridden. Start a task with `--primary MODEL --secondary MODEL` to give Planner, Judge and Reviewer Full the Primary model and the other assignments the Secondary model. Inspect both review modes with `runweld task executors <id>` or in the dashboard. [Task model choices and overrides](docs/cli.md#choose-two-models-for-a-task)
+Primary covers Planner, Judge and Reviewer Full. Secondary covers Scout, Prototyper, Implementer, Verifier, Lander, Reporter and Reviewer Delta. Project and task role exceptions can override either tier, and a Reviewer exception covers both modes. Inspect all assignments with `runweld task executors <id>` or in the dashboard. [Task model choices and overrides](docs/cli.md#choose-two-models-for-a-task)
 
 ![How the planner, implementers, reviewers and other agents share work across stages.](assets/diagrams/stages/roles-and-handoffs.png)
 

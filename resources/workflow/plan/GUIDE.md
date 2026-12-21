@@ -35,6 +35,10 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
 - Inspect the task's editable `<task>/run.toml` (`runweld task config show` and
   `runweld task config check`; see `runweld help guide run-file`) so checks,
   executors, profiles, and finish settings are ready before approval freezes them.
+  Complete the existing draft with applicable phase and full checks and any
+  further required checks. Refine setup, dev and E2E requirements and finish
+  settings in the task's existing workspace. Keep local secret values out of
+  the draft and artifacts.
 - Write `<task>/spec.md` and `<task>/plan.md` in the project's document language from
   [environment-contract.md](references/environment-contract.md). Use the original
   conversation language for human messages and the gate guide, per
@@ -124,6 +128,12 @@ brief answer under each. Link the plan, spec and `run.toml` at the top. Review
 includes the recorded prototype or bug cause, red command and evidence. Attach
 available screenshots. On reapproval, explain the diff. Under Your approval,
 give the finish method, target and executors and ask for one decision.
+
+Under Checks, include the phase, full and required commands, the runtime setup
+and E2E requirements. Under Your approval, give the provider, exact model and
+effort for each assignment, including Reviewer Full and Delta and any role
+exceptions. Group roles with identical assignments. Show any changes to the
+settings being approved.
 
 Present the saved summary from `runweld plan review` in chat, link the task
 files and attach the evidence. Record the human's unchanged words:

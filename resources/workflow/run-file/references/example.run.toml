@@ -2,13 +2,18 @@
 # Editable until `runweld plan approve` freezes it into task state.
 
 schema_version = 9
-release = "9.2.0"
-# profile = "codex"
+release = "11.4.0"
+# profile = "gpt"
 
-[executors.default]
+[tiers.primary]
 provider = "codex"
-model = "gpt-5.4-mini"
-effort = "medium"
+model = "gpt-6.3-astra"
+effort = "high"
+
+[tiers.secondary]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
 
 # Optional per-role overrides (scout, planner, prototyper, implementer, reviewer, verifier, judge, lander, reporter):
 # [executors.planner]
@@ -33,9 +38,10 @@ workspace = "worktree"
 env_files = []
 port = false
 data_dir = false
+e2e = "Verify the Settings shortcuts Done cases in the running app at 1280 and 1920 px."
 
 [finish]
-how = "ff-only"
+how = "merge-request"
 target = "main"
 delete_backups = true
 delete_branch = true

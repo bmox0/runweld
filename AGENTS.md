@@ -27,17 +27,17 @@ for `planner` verification and summarization before Iron Gate #1.
 
 ## Executors
 
-Configure `[executors.default]` in `factory.toml` (or via named profiles with
-`runweld profile add|use`) and optional project or per-role overrides
-(`[executors.<role>]`) in `project.toml` or `<task>/run.toml`. The 9 named
-agent roles are `scout`, `planner`, `prototyper`, `implementer`, `reviewer`,
-`verifier`, `judge`, `lander`, and `reporter`. On untiered tasks, every role inherits
-`[executors.default]` unless overridden explicitly (or all 9 roles are defined
-explicitly). A task started with `--primary` and `--secondary` inherits its base
-from those tiers. Provider and model names are opaque identifiers and effort is
-optional. Read resolved executors from `runweld task executors [TASK_ID]`.
-Apply the selected settings explicitly to each dispatch, using the assigned
-range to select Reviewer Full or Delta on tiered tasks.
+Define named Primary and Secondary presets in `factory.toml` via `runweld
+profile add`. A task can select a preset or a one-off pair before dispatch.
+Project settings can reference a preset. Set role exceptions
+(`[executors.<role>]`) in `project.toml` or the task's draft `run.toml`.
+Primary supplies Planner, Judge and Reviewer Full. Secondary supplies Scout,
+Prototyper, Implementer, Verifier, Lander, Reporter and Reviewer Delta.
+Provider and model names are opaque identifiers and each assignment can set
+effort. Inspect and show resolved assignments from `runweld task executors
+[TASK_ID]` before dispatch. Apply the selected provider, model and effort
+explicitly to each dispatch, using the assigned range to select Reviewer Full or
+Delta.
 [SESSIONS.md](resources/references/SESSIONS.md) holds the shared handoff and
 acceptance rules.
 

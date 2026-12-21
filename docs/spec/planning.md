@@ -22,3 +22,9 @@ Why: Iron Gate #1 confirms shared understanding of what to build under one revis
 Done: Compile a plan (verifying untouched template is rejected), inspect the revision hash from `runweld plan review`, edit `spec.md`, `plan.md`, `summary.md`, or `run.toml` afterward, and verify approval without `--revision` or with a stale revision is refused until the updated revision is reviewed and approved, and verify `<task>/revisions/<rev>/` preserves each approved revision across later edits and `runweld prune`.
 Done: Stage both a Runweld-formatted plan and a free-form Markdown plan via `runweld plan import`, verify existing `<task>/spec.md` is preserved when `--spec` is omitted, verify `plan review`/`plan approve` refuse until Planner processes the import via `run --prep`, verify invalid `--spec`/`--summary`/missing `--plan` fail without mutating task state, and verify `--bug` tasks without reproduction evidence are refused.
 Done: Copy the plan approval command from Runweld UI and verify its `--revision` matches the displayed plan (and is omitted whenever open questions or an unprocessed import hold back readiness). Execute it in the terminal and verify the CLI rejects a plan changed after copying.
+
+## progressive-run-settings
+
+Planning completes the existing task draft with applicable execution requirements. Plan review exposes actual assignments and execution settings together and freezes them on approval.
+Why: The first agent needs an executor before the owner knows the final checks and environment.
+Done: Refine checks, environment, E2E and finish during planning → summary and review show changes without repeating executor selection. Reject stale approval. Freeze the reviewed revision and retry on the same assignments.

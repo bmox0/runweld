@@ -35,6 +35,9 @@ silently removing another action's shortcut.
   lone modifier during recording.
 - Manual: open Shortcuts and judge whether it reads like the rest of Settings
   — **you check**.
+- Run `scripts/check` for each phase. Full and required checks are `scripts/check`
+  and `scripts/test`. Verify the Done cases in the running app from an isolated
+  worktree.
 
 ## Scope and limits
 
@@ -42,6 +45,10 @@ App shortcuts only. System-wide shortcuts, binding import/export and two-step
 chords are outside this plan. Existing settings must remain intact.
 
 ## Your approval
+
+Primary (Codex `gpt-6.3-astra`, high) runs Planner, Judge and Reviewer Full.
+Secondary (Codex `gpt-6.2-sol`, high) runs Scout, Prototyper, Implementer,
+Verifier, Lander, Reporter and Reviewer Delta.
 
 After acceptance, open a merge request targeting `main`. Do you approve this
 plan and run configuration as summarized here, or would you like a change?

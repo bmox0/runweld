@@ -9,24 +9,27 @@ Read shared `AGENTS.md` and [SESSIONS.md](../../references/SESSIONS.md).
 
 `task start` creates `<task>/run.toml` from [factory and project settings](references/project-config.md). See [task paths](../../references/WORKFLOW-PATHS.md) and [example.run.toml](references/example.run.toml).
 
-1. **Inspect** with `runweld task config show [TASK_ID]` and `runweld task executors [TASK_ID]`.
-2. **Configure** `[checks]`, `[runtime]`, and `[finish]` using `runweld project schema --json`. List all mandatory checks in `[checks].required`.
-3. **Store credentials locally** with `runweld project secrets --init` (`0600` under `$RUNWELD_STATE_DIR/local/`).
-4. **Validate** with `runweld task config check [TASK_ID]`.
+## Select executors before dispatch
 
-Select a named preset with `task start --profile NAME` or `runweld profile use NAME [TASK_ID]` on a draft.
+Use a factory preset through `task start --profile NAME` or `runweld profile use NAME [TASK_ID]`. A project can reference a factory preset. If neither scope makes a choice, inspect `executor_selection` in `runweld next [TASK_ID] --json`. The calling chat can choose the sole valid option with its known provider. Ask once when there is no reliable match, and keep the chat's current model.
 
 ## Two models for one task
 
 ```sh
-runweld task start rich-push --goal 'Push rich content' --primary gpt-6.3-astra --secondary gpt-6.2-sol
+runweld task start rich-push --goal 'Push rich content' \
+  --primary gpt-6.3-astra --primary-provider codex --primary-effort high \
+  --secondary gpt-6.2-sol --secondary-provider codex --secondary-effort high
 runweld task executors rich-push
 ```
 
-Provide both models together. They share a provider and optional effort from the effective default or `--provider` and `--effort`. The pair replaces factory or preset assignments and conflicts with an explicit `--profile` or `--model`. Project overrides apply next, then task overrides.
+Both providers and models are required. Show all resolved assignments before dispatch, including both Reviewer modes. Task role exceptions override project exceptions. Restore inheritance with `runweld task config reset rich-push --role reviewer`.
 
-Primary covers Planner, Judge and Reviewer Full. Secondary covers the remaining assignments, including Reviewer Delta. See the [review range rules](../review/GUIDE.md).
+## Review changes
 
-Edit the draft `[tiers]` table to change its base. A Reviewer override covers both modes. `runweld task config reset rich-push --role reviewer` restores tier inheritance for Reviewer alone.
+Show manual executor changes with `runweld task config show`. Select the reviewed revision with `runweld task config select [TASK_ID] --revision REV` or approve the reviewed plan revision.
 
-`plan review` previews and binds the candidate settings to its revision. `plan approve` freezes them and opens Build. `task executors` and the dashboard show the effective assignments and flag drift. Profile switches and resets require a draft.
+- **Configure** `[checks]`, `[runtime]`, and `[finish]` using `runweld project schema --json`. List all mandatory checks in `[checks].required`.
+- **Store credentials locally** with `runweld project secrets --init` (`0600` under `$RUNWELD_STATE_DIR/local/`).
+- **Validate** with `runweld task config check [TASK_ID]`.
+
+`plan review` binds the candidate settings to its revision. `plan approve` freezes them and opens Build.

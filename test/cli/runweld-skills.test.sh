@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -86,6 +87,14 @@ assert len(checked_cmds) >= 35, f"Expected broad CLI command coverage in SKILL.m
 agents_help = run_cli(["help", "agents"], cwd=REPO_ROOT, check=True).stdout
 for needle in ("$runweld", "last_activity_at", "active_workers", "dashboard_url", "needs_inspection"):
     assert needle in agents_help, f"Missing {needle!r} in `runweld help agents`"
+
+# Setup examples must use live command flags [run#executor-profiles-and-roles].
+help_examples = parser.format_help().split("Examples:\n", 1)[1]
+for line in help_examples.splitlines():
+    command = shlex.split(line.strip())
+    if command[1:3] in (["factory", "init"], ["profile", "add"], ["project", "onboard"]):
+        _, unknown = parser.parse_known_args(command[1:])
+        assert not unknown, f"unsupported options in {line.strip()}: {unknown}"
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td).resolve()
