@@ -13,7 +13,7 @@ import tempfile
 sys.path.insert(0, str(Path("test/cli").resolve()))
 sys.path.insert(0, str(Path("src").resolve()))
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.core.structured import (
     StructuredValidationError,
     dedupe_judge_changes,
@@ -65,7 +65,7 @@ def setup_approved_task(repo: Path, sdir: Path, task_id: str, goal: str) -> tupl
     )
     tree = Path(task["worktree"])
     tdir = Path(task["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "straight to plan"], cwd=tree, state_dir=sdir, check=True)
+    complete_clarify(result=goal, cwd=tree, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "no proto"], cwd=tree, state_dir=sdir, check=True)
     (tdir / "plan.md").write_text(
         f"# Plan — {task_id}\n\n"
@@ -78,6 +78,7 @@ def setup_approved_task(repo: Path, sdir: Path, task_id: str, goal: str) -> tupl
         encoding="utf-8",
     )
     (tdir / "summary.md").write_text("One phase updating src/app.py.\n", encoding="utf-8")
+    write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
     run_cli(
@@ -552,7 +553,7 @@ if "# Implementer Brief" in prompt:
     subprocess.run(["git", "add", "src/app.py"], cwd=cwd, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "feat: greet + extra"], cwd=cwd, check=True)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
-    payload = {"status": "done", "became": "Updated greet() and added EXTRA", "commits": [sha], "checks": {"scripts/check": "passed"}}
+    payload = {"status": "done", "became": "Updated greet() and added EXTRA", "commits": [sha], "checks": {"test -f src/app.py": "passed"}}
 elif "# Round " in prompt:
     assert "Unplanned behavior change outside plan/spec: Added unplanned EXTRA constant" in prompt, prompt
     (cwd / "src" / "app.py").write_text("def greet():\\n    return 'hello'\\n", encoding="utf-8")
@@ -662,7 +663,7 @@ if "# Implementer Brief" in prompt:
     subprocess.run(["git", "add", "src/app.py"], cwd=cwd, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "feat: greet hello"], cwd=cwd, check=True)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
-    payload = {"status": "done", "became": "Updated greet()", "commits": [sha], "checks": {"scripts/check": "passed"}}
+    payload = {"status": "done", "became": "Updated greet()", "commits": [sha], "checks": {"test -f src/app.py": "passed"}}
 elif "# Reviewer Brief" in prompt:
     payload = {"summary": "Clean review", "findings": []}
 elif "# Judge Brief" in prompt:
@@ -753,7 +754,7 @@ if "# Implementer Brief" in prompt:
     subprocess.run(["git", "add", "src/app.py"], cwd=cwd, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "feat: greet + debug"], cwd=cwd, check=True)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
-    payload = {"status": "done", "became": "Updated greet() + debug flag", "commits": [sha], "checks": {"scripts/check": "passed"}}
+    payload = {"status": "done", "became": "Updated greet() + debug flag", "commits": [sha], "checks": {"test -f src/app.py": "passed"}}
 elif "# Reviewer Brief" in prompt:
     payload = {"summary": "Clean review", "findings": []}
 elif "# Judge Brief" in prompt:

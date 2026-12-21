@@ -29,7 +29,7 @@ from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.build import judge_round_count
 from runweld.workflow.judge import _current_land_backup, _require_judge_passed, validate_judge_plan_refs
-from runweld.workflow.review import open_defects_and_failures
+from runweld.workflow.review import judge_verify_lines, open_defects_and_failures
 
 
 class JudgeStageMixin:
@@ -105,7 +105,10 @@ class JudgeStageMixin:
                 knowledge_block=kn_block,
                 question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
                 note_block="",
-                items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+                items_block="\n".join([
+                    *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+                    *judge_verify_lines(st, cycle, cur_head, tdir / "artifacts"),
+                ]),
                 output_instructions=format_output_schema("judge", is_first=is_first, open_item_ids=open_item_ids),
                 role_guide=load_role_guide("judge").strip(),
             )
@@ -241,7 +244,7 @@ class JudgeStageMixin:
             return "continue"
 
         # pass or stopped -> land backup -> lander (shape commits + write human review guide) -> land verify -> human-gate
-        _require_judge_passed(st)
+        _require_judge_passed(st, tdir / "artifacts")
         backup = _current_land_backup(st, last)
         if backup is None:
             await self._run_cli(["judge", "land", "backup", tid], cwd=tree, env_extra=env)

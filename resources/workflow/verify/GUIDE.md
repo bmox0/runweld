@@ -1,31 +1,26 @@
 ---
 name: verify
-description: Execute Done scenarios end-to-end against the running application (browser, HTTP, simulator, or CLI) and record evidence-backed results.
+description: Exercise each approved Done scenario on the running system and record ordered step evidence.
 ---
 
 # End-to-End Verification
 
-Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), and [WORKFLOW-PATHS.md](../../references/WORKFLOW-PATHS.md).
+Read [SESSIONS.md](../../references/SESSIONS.md) and the approved task run file. The Verifier works in Stage 5 after checks and code review, on the exact clean HEAD. Use `runweld review verify brief [TASK_ID]` for assigned automated cases. Human-only cases go to Human Gate.
 
-Verification runs on the task's resolved `verifier` executor during Stage 5 (`review`), testing every automated (non-manual) Done case against the real running system at the exact reviewed HEAD (and skipping cleanly when all Done cases are manual).
+## Run the scenario
 
-## Setup and runtime
+- Use the approved `[runtime]` and each case's `needs` from `[requirements]`. Use machine-local credentials via `runweld project secrets`. Keep values out of captures and detail.
+- Run `setup`, `action`, every `interaction-1` onward, `expected` and `cleanup` in order. Check observable effects, including required interactions after launch. Exercise the required widths and devices. Continue independent steps and cleanup after failures. Record blocked dependent steps in order.
+- Use a fresh file under task artifacts for each step and each retry. Record actual UI screenshots at the required widths, or command logs for CLI, API and setup evidence. See the [browser guide](../browser-test/GUIDE.md).
 
-- Inspect `[runtime]` (`setup`, `dev`, `url`, `port`, `data_dir`) and `[checks]` via `runweld task config show [TASK_ID]`.
-- Machine-local test credentials and environment variables come from `runweld project secrets` (`$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml`) and are injected into the runner environment automatically.
-- For browser flows, drive a real browser via `runweld review verify browser <cmd>` (see `runweld help guide browser-test`).
-- Save screenshots, logs, or command captures under `<task_dir>/artifacts/` (find the path with `runweld task path captures`).
+## Record step evidence
 
-## Recording outcomes
+Each step has `step` and `outcome`. Use `passed` with `capture`, `failed` with `capture` and `detail`, or `not-reached` with `detail` explaining the unavailable environment or prerequisite. Add `mock` only for an approved substitution used on that step. A capture path is relative to task artifacts or an absolute path inside them.
 
-For each assigned Done case at the exact HEAD:
+For example, a setup entry is `{"step":"setup","outcome":"passed","capture":"case-1/run-2/seed.log"}`. Include all approved steps in the same array. The case outcome comes from the entire receipt. A failed step or captured failure remains failed even if later steps pass. Any remaining unavailable step leaves the case not reached. A retry retains the prior result.
 
-- **`passed`**: the real behavior matched expectations; attach the capture file or command evidence path.
-- **`failed`**: the behavior diverged or errored; include exact detail and capture path.
-- **`not-reached`**: the environment genuinely prevented executing the scenario; explain why clearly so the judge and human can see it.
+Autonomous Verifiers return the `results` array in the brief. In guided mode, save the full ordered step array as `steps.json` and record it:
 
-- **Autonomous engine (`runweld run`):** return the structured JSON `results` array specified in your brief; the engine records every outcome and verifies every capture file exists.
-- **Manual CLI mode:**
-  ```sh
-  runweld review verify result [TASK_ID] --cycle <N> --head <sha> --case <N> --outcome passed|failed|not-reached [--capture <path>] [--detail "..."] [--width <px>]
-  ```
+```sh
+runweld review verify result [TASK_ID] --cycle <N> --head <sha> --case <N> --steps-json "$(cat steps.json)"
+```

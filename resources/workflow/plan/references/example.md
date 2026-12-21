@@ -60,6 +60,8 @@ Waits: 1
 - After all phases: the same commands on the whole project; a review; e2e in the running Electron app through browser-test
   at 1280 and 1920 px.
 
+The [companion run file](../../run-file/references/example.run.toml) binds scoped test, lint and typecheck commands to each phase and specifies the five automated scenarios. The full commands run during integrated Review.
+
 ## Done
 
 1. Settings → Shortcuts → "New task" → Record → ⌘⇧N → the row shows ⌘⇧N, and ⌘⇧N opens a new task.

@@ -47,6 +47,10 @@ runweld review verify browser down
 - Use `pages` when multiple windows or devtools targets exist, then `down` to detach cleanly without leaving stray sessions.
 - Run `runweld review verify browser help` for all subcommands and flags.
 
+## Scenario receipts
+
+`runweld review verify browser run <file.mjs>` loads a default async function receiving `{page, step, expect, net, errors, shot, size}`. A thrown assertion or a returned `FAILED` result fails the step and makes the command exit nonzero. Unavailable steps and diagnostic `--only` runs yield not-reached when no failure was found. Declare steps that can run without a blocked prerequisite, including cleanup, with `step(name, fn, {independent: true})`. Save each observation and capture and submit the ordered receipt as described in the [verification guide](../verify/GUIDE.md).
+
 ## Verification rules
 
 - Wait for real UI/DOM conditions (`wait <selector>`), never arbitrary sleeps.

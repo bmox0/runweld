@@ -12,7 +12,7 @@ For standalone `runweld`, project checks live in `<factory>/projects/<slug>/proj
 **Typecheck.** `<command>` — or: none
 **Lint.** `<command>` — or: none
 **Tests.** `<command that runs the suite>` — or: none, this project has no test framework
-**Phase checks.** `<command to run for each phase>`
+**Phase checks.** `<candidates that can be narrowed to phase territory>`
 **Full checks.** `<command to run at the full gate>`
 **Required checks.** `<mandatory command>`
 **CI workflow.** `<path to designated GitHub Actions workflow>`

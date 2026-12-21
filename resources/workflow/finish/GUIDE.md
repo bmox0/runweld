@@ -36,7 +36,7 @@ runweld finish cleanup [TASK_ID]
 
 ## Final report
 
-Confirmed closure writes `<task>/report.md` and initializes `<task>/final-report.json`. Confirmed merges and `task complete` queue asynchronous `reporter` generation without blocking closure; `task cancel` publishes a deterministic ready report. Inspect or retry reports offline and independently of cleanup:
+Closure writes `report.md` and `final-report.json`. Confirmed integration queues Reporter. Cancelling an active task records its stage and reason in a deterministic report. Inspect either report offline. Request or retry Reporter for an integrated task independently of cleanup.
 
 ```sh
 runweld finish report schema --json

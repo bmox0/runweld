@@ -25,7 +25,7 @@ from runweld.factory.config import (
     write_factory_config,
     write_project_file,
 )
-from runweld.factory.detect import detect_repo_facts, ensure_agents_symlink
+from runweld.factory.detect import audit_project_checks, check_audit_lines, detect_repo_facts, ensure_agents_symlink
 from runweld.factory.models import FactoryRef, ProjectRef, validate_slug
 from runweld.git_ops.verify import git_remote_url, project_root, require_project_root
 from runweld.state import db
@@ -56,15 +56,6 @@ def _fmt_executor_lines(cfg: dict[str, Any], *, prefix: str = "  ") -> list[str]
     if not assignments:
         return [f"{prefix}Executor profile selection pending"]
     return [f"{prefix}{format_tier_assignment(row)}" for row in assignments]
-
-
-def _discover_checks(checkout: Path) -> dict[str, list[str]]:
-    facts = detect_repo_facts(checkout)
-    return {
-        "phase": list(facts["phase"]),
-        "full": list(facts["full"]),
-        "required": list(facts["required"]),
-    }
 
 
 def _default_slug_for_checkout(checkout: Path) -> str:
@@ -438,38 +429,12 @@ def cmd_project_onboard(args: Any) -> int:
     apply_role_executor_flags(executor_cfg, args)
     problems = validate_run_executors(executor_cfg, allow_pending=True)
 
-    if args.check:
-        pending: list[str] = []
-        if existing_link is None:
-            pending.append("local checkout link")
-        if not temp_ref.config_path.is_file():
-            pending.append(f"projects/{slug}/project.toml")
-        if not profile:
-            pending.append("executor profile selection")
-        pending.extend(problems)
-        payload = {
-            "factory": fref.name,
-            "slug": slug,
-            "key": f"{fref.name}/{slug}",
-            "checkout": str(checkout),
-            "remote": remote,
-            "onboarded": len(pending) == 0,
-            "pending": pending,
-            "config_path": str(temp_ref.config_path),
-            "discovered_checks": discovered,
-        }
-        lines = [
-            f"Project:  {fref.name}/{slug}",
-            f"Checkout: {checkout}",
-            f"Config:   {temp_ref.config_path}",
-            f"Status:   {'onboarded' if not pending else 'needs onboarding'}",
-        ]
-        if pending:
-            lines.append("Pending:  " + ", ".join(pending))
-        return _emit(payload, as_json=args.json, lines=lines)
-
-    if problems:
-        raise RunweldError("incomplete-executors", "; ".join(problems), "check role exceptions and the selected --profile")
+    capabilities = dict(existing_pcfg.get("capabilities", {}))
+    for item in args.capability or []:
+        name, _, instructions = item.partition("=")
+        if not name.strip() or not instructions.strip():
+            raise RunweldError("bad-project-config", "--capability expects NAME=INSTRUCTIONS with a non-empty name and instructions")
+        capabilities[name.strip()] = instructions
 
     prev_checks = existing_pcfg.get("checks") or {}
     phase_checks = args.phase_check if args.phase_check is not None else prev_checks.get("phase", discovered["phase"])
@@ -479,7 +444,7 @@ def cmd_project_onboard(args: Any) -> int:
     elif args.required_check is not None:
         req_checks = list(args.required_check)
     else:
-        req_checks = prev_checks.get("required", list(full_checks))
+        req_checks = prev_checks.get("required", [])
 
     prev_rt = existing_pcfg.get("runtime") or {}
     if getattr(args, "no_env_files", False):
@@ -526,6 +491,7 @@ def cmd_project_onboard(args: Any) -> int:
         "remote": remote or existing_pcfg.get("remote", ""),
         **({"profile": profile} if profile else {}),
         "executors": executor_cfg["executors"],
+        "capabilities": capabilities,
         "checks": {
             "phase": list(phase_checks),
             "full": list(full_checks),
@@ -536,6 +502,52 @@ def cmd_project_onboard(args: Any) -> int:
         "finish": finish,
         **({"inbox": existing_pcfg["inbox"]} if existing_pcfg.get("inbox") else {}),
     }
+
+    factory_config._validate_project_checks(pcfg)
+    audit = audit_project_checks(checkout, pcfg["checks"], baseline=facts)
+    discovered["required"] = [item["command"] for item in audit if item["declared_required"]]
+    if not existing_pcfg and args.required_check is None and not args.no_required_checks:
+        pcfg["checks"]["required"] = discovered["required"]
+        for item in audit:
+            if item["declared_required"]:
+                item["selected"].append("required")
+
+    if args.check:
+        pending: list[str] = []
+        if existing_link is None:
+            pending.append("local checkout link")
+        if not temp_ref.config_path.is_file():
+            pending.append(f"projects/{slug}/project.toml")
+        if not profile:
+            pending.append("executor profile selection")
+        pending.extend(problems)
+        payload = {
+            "factory": fref.name,
+            "slug": slug,
+            "key": f"{fref.name}/{slug}",
+            "checkout": str(checkout),
+            "remote": remote,
+            "onboarded": len(pending) == 0,
+            "pending": pending,
+            "config_path": str(temp_ref.config_path),
+            "discovered_checks": discovered,
+            "settings": {**pcfg, **executor_cfg},
+            "check_audit": audit,
+        }
+        lines = [
+            f"Project:  {fref.name}/{slug}",
+            f"Checkout: {checkout}",
+            f"Config:   {temp_ref.config_path}",
+            f"Status:   {'onboarded' if not pending else 'needs onboarding'}",
+        ]
+        if pending:
+            lines.append("Pending:  " + ", ".join(pending))
+        lines.extend(_capability_lines(capabilities))
+        lines.extend(check_audit_lines(audit))
+        return _emit(payload, as_json=args.json, lines=lines)
+
+    if problems:
+        raise RunweldError("incomplete-executors", "; ".join(problems), "check role exceptions and the selected --profile")
 
     pref = db.register_project(fref.name, slug, checkout, remote_url=pcfg["remote"])
     cfg_path = write_project_file(pref, pcfg)
@@ -551,6 +563,8 @@ def cmd_project_onboard(args: Any) -> int:
         "config": str(cfg_path),
         "target_repo_modified": False,
         "settings": effective,
+        "discovered_checks": discovered,
+        "check_audit": audit,
     }
     return _emit(
         payload,
@@ -560,6 +574,8 @@ def cmd_project_onboard(args: Any) -> int:
             f"  checkout:  {checkout}",
             f"  config:    {cfg_path}",
             *_fmt_executor_lines(effective, prefix="  "),
+            *_capability_lines(capabilities),
+            *check_audit_lines(audit),
         ],
     )
 
@@ -646,11 +662,16 @@ def cmd_project_list(args: Any) -> int:
     return _emit(rows, as_json=args.json, lines=lines)
 
 
+def _capability_lines(capabilities: dict[str, str]) -> list[str]:
+    return ["Available project capabilities", *(f"  {name} = {instructions}" for name, instructions in capabilities.items())] if capabilities else []
+
+
 def cmd_project_show(args: Any) -> int:
     pref = resolve_project_ref(factory_name=args.factory, project_slug=args.slug, required=True)
     assert pref is not None
     effective = load_effective_project_config(pref, required=False)
     knowledge = load_project_knowledge(pref)
+    audit = audit_project_checks(pref.checkout, (effective or {}).get("checks", {}))
     payload = {
         "key": pref.key,
         "factory": pref.factory.name,
@@ -659,6 +680,7 @@ def cmd_project_show(args: Any) -> int:
         "remote": pref.remote_url,
         "config_path": str(pref.config_path),
         "settings": effective,
+        "check_audit": audit,
         "knowledge": {
             "agents_path": knowledge["agents_path"],
             "lessons_path": knowledge["lessons_path"],
@@ -681,6 +703,8 @@ def cmd_project_show(args: Any) -> int:
             lines.append(f"Profile:  {effective['profile']}")
         problems = validate_run_executors(effective, allow_pending=True)
         lines.extend(problems or _fmt_executor_lines(effective, prefix=""))
+        lines.extend(_capability_lines(effective["capabilities"]))
+    lines.extend(check_audit_lines(audit))
     return _emit(payload, as_json=args.json, lines=lines)
 
 
@@ -760,7 +784,7 @@ def cmd_project_schema(args: Any) -> int:
         "runweld_version": __version__,
         "inheritance": [
             "1. <factory>/factory.toml: [profiles.<name>.primary], [profiles.<name>.secondary], [pipeline], [cleanup]",
-            "2. <factory>/projects/<slug>/project.toml: project overrides for [executors.*], profile, [checks], [runtime], [finish]",
+            "2. <factory>/projects/<slug>/project.toml: project overrides for [executors.*], profile, [capabilities], [checks], [runtime], [finish]",
             "3. <task>/run.toml: per-task copy generated by `runweld task start` (editable until `runweld plan approve` freezes it into SQLite)",
         ],
         "files": {
@@ -775,6 +799,23 @@ def cmd_project_schema(args: Any) -> int:
                     "cleanup.retention_days": "integer >= 0 (default 30); ephemeral artifact retention",
                 },
             },
+            "run.toml": {
+                "location": "<task>/run.toml",
+                "fields": {
+                    "requirements": "name to non-empty instructions for dependencies selected or added for this task",
+                    "checks.phases": "phase ID to list of phase-local check commands",
+                    "checks.rationale": "phase ID to explanation for custom local checks and touched dependencies",
+                    'verification."<case-id>"': {
+                        "setup": "non-empty setup instructions including test data",
+                        "action": "non-empty action instructions",
+                        "expected": "non-empty description of the expected effect",
+                        "cleanup": "non-empty cleanup instructions",
+                        "interactions": "ordered list of interaction instructions",
+                        "needs": "list of task requirement names",
+                        "mocks": "list of permitted mocks",
+                    },
+                },
+            },
             "project.toml": {
                 "location": "<factories_root>/<factory>/projects/<slug>/project.toml",
                 "cli_command": "runweld project onboard",
@@ -783,11 +824,16 @@ def cmd_project_schema(args: Any) -> int:
                     "executors.<role>": f"optional explicit role exceptions ({', '.join(NAMED_AGENT_ROLES)})",
                 },
                 "sections": {
+                    "capabilities": {
+                        "type": "table of non-empty name to non-empty instruction strings",
+                        "flag": "--capability NAME=INSTRUCTIONS (repeatable)",
+                        "semantics": "Optional project recipes. A draft selects what it needs under [requirements].",
+                    },
                     "checks": {
                         "phase": {
                             "type": "list[str]",
                             "flag": "--phase-check CMD (repeatable)",
-                            "semantics": "Fast lint/typecheck commands run by implementers during each build phase.",
+                            "semantics": "Candidate commands from which to select scoped checks for individual build phases.",
                         },
                         "full": {
                             "type": "list[str]",
@@ -909,8 +955,11 @@ def cmd_project_schema(args: Any) -> int:
         "",
         "Inheritance: factory.toml -> project.toml -> <task>/run.toml (frozen on `plan approve`)",
         "",
+        "[capabilities]",
+        "  NAME      (--capability NAME=INSTRUCTIONS) optional recipes selected in task [requirements]",
+        "",
         "[checks]",
-        "  phase     (--phase-check)     per-phase lint/typecheck commands",
+        "  phase     (--phase-check)     candidate checks for individual build phases",
         "  full      (--full-check)      full review commands run automatically by Engine",
         "  required  (--required-check)  mandatory exit-0 gates before judge pass",
         "  build     (--build)           informational build command (add to full/required to gate review)",
@@ -930,6 +979,12 @@ def cmd_project_schema(args: Any) -> int:
         "  target         (--finish-target)    target branch (default: main)",
         "  delete_backups (--delete-backups)   delete backup branches after merge",
         "  delete_branch  (--delete-branch)    delete merged task branch after cleanup",
+        "",
+        "Task draft tables",
+        "  [requirements]        selected dependency names and instructions",
+        '  [checks.phases]       phase IDs such as "1" mapped to command lists',
+        '  [checks.rationale]    phase IDs mapped to scope and dependency explanations',
+        '  [verification."N"]   setup, action, expected, cleanup, interactions, needs, mocks for Done case N',
         "",
         "Injected env vars: RUNWELD_PORT, RUNWELD_DATA_DIR, RUNWELD_TASK_PATH, RUNWELD_WORKTREE,",
         "                   RUNWELD_PROJECT_KEY, RUNWELD_TASK_ID, RUNWELD_SOURCE_CHECKOUT, RUNWELD_FACTORY_PATH",
@@ -1004,6 +1059,7 @@ def cmd_project_validate(args: Any) -> int:
         if not str(fin.get("target") or "").strip():
             errors.append("missing [finish].target branch")
 
+    audit = audit_project_checks(pref.checkout, (effective or {}).get("checks", {}))
     ok = len(errors) == 0
     payload = {
         "ok": ok,
@@ -1013,6 +1069,7 @@ def cmd_project_validate(args: Any) -> int:
         "errors": errors,
         "warnings": warnings,
         "effective": effective,
+        "check_audit": audit,
     }
     lines = [
         f"Validation {'PASSED' if ok else 'FAILED'} for {pref.key} ({pref.config_path})",
@@ -1021,5 +1078,7 @@ def cmd_project_validate(args: Any) -> int:
     ]
     if ok and not warnings:
         lines.append("  All checks, runtime settings, env_files, and knowledge links look clean.")
+    lines.extend(_capability_lines((effective or {}).get("capabilities", {})))
+    lines.extend(check_audit_lines(audit))
     _emit(payload, as_json=args.json, lines=lines)
     return 0 if ok else 1

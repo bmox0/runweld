@@ -18,7 +18,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.engine import supervisor
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import queue_run_notice, read_run_status_record, record_run_waiting, write_run_status
@@ -63,8 +63,8 @@ class RecoveryTests(unittest.TestCase):
 
     def start_draft(self, stage="plan", *, skip_discovery=True):
         if skip_discovery:
-            for step in ("clarify", "prototype"):
-                self.cli(step, "skip", "recover", "--by", "Tester", "--words", "Proceed")
+            complete_clarify("recover", result="Write the fixture file.", cwd=self.repo, state_dir=self.state)
+            self.cli("prototype", "skip", "recover", "--by", "Tester", "--words", "Proceed")
         runner = self.root / "planner"
         runner.write_text(f"#!{sys.executable}\n" + r'''import json, os, pathlib, sys, time
 prompt = sys.stdin.read()
@@ -86,6 +86,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
             "# Test\n\n## Phases\n\n### Phase 1: Write\nTerritory: src/1.txt\nWaits: none\n"
             "\n## Done\n\n1. Check files — you check\n")
         (self.task.task_dir / "summary.md").write_text("Write the file.\n")
+        write_run_contract(self.task.task_dir, phase_checks={1: ["test -f src/1.txt"]})
         self.cli("plan", "compile", "recover")
         return result["request_id"]
 
@@ -169,10 +170,8 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
                 self.assertEqual("inputs changed" in args[2], not applied)
 
     def prepare_build(self):
-        for args in (
-            ("clarify", "skip"), ("prototype", "skip"),
-        ):
-            self.cli(*args, "recover", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("recover", result="Write three files in order.", cwd=self.repo, state_dir=self.state)
+        self.cli("prototype", "skip", "recover", "--by", "Tester", "--words", "Proceed")
         self.cli("plan", "start", "recover")
         plan = "# Three phases\n\n## Phases\n"
         for n in (1, 2, 3):
@@ -180,6 +179,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
         (self.task.task_dir / "plan.md").write_text(plan + "\n## Done\n\n1. Check files — you check\n")
         (self.task.task_dir / "summary.md").write_text("Write the files in order.\n")
         self.cli("plan", "compile", "recover")
+        write_run_contract(self.task.task_dir, phase_checks={1: ["test -f src/1.txt"], 2: ["test -f src/2.txt"], 3: ["test -f src/3.txt"]})
         rev = json.loads(self.cli("plan", "review", "recover", "--json").stdout)["revision"]
         self.cli("plan", "approve", "recover", "--revision", rev, "--by", "Tester", "--words", "Proceed")
         self.runner = self.root / "fake-codex"
@@ -202,8 +202,8 @@ def git(*args):
                                     "-c", "core.hooksPath=/dev/null", *args], text=True).strip()
 git("add", str(path))
 git("commit", "-m", f"Write file {n}")
-subprocess.run(["scripts/check"], check=True)
-result = {"status": "done", "became": f"Wrote {path}", "commits": [git("rev-parse", "HEAD")], "checks": {"scripts/check": "passed"}}
+subprocess.run(["test", "-f", str(path)], check=True)
+result = {"status": "done", "became": f"Wrote {path}", "commits": [git("rev-parse", "HEAD")], "checks": {f"test -f {path}": "passed"}}
 out = next((sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg in ("-o", "--output-last-message")), None)
 if out:
     pathlib.Path(out).write_text(json.dumps(result))
@@ -761,7 +761,7 @@ supervisor._main()
         self.assertFalse(self.calls(2))
 
     def test_waiting_notice_rebuilt_after_crash_before_enqueue_build_run_failure(self):
-        self.cli("clarify", "skip", "recover", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("recover", result="Exercise recovery notices.", cwd=self.repo, state_dir=self.state)
         with patch.dict(os.environ, {"RUNWELD_SUPERVISOR_REQUEST": "1234567890abcdef1234567890abcdef"}):
             write_run_status(self.task, {"outcome": "waiting_human", "stage": "prototype"})
         for _ in range(2):
@@ -773,7 +773,7 @@ supervisor._main()
             self.cli("daemon", "stop")
 
     def test_waiting_notice_is_superseded_by_a_later_checkpoint_change_build_run_failure(self):
-        self.cli("clarify", "skip", "recover", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("recover", result="Exercise recovery notices.", cwd=self.repo, state_dir=self.state)
         with patch("runweld.engine.status.recover_waiting_notice", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 record_run_waiting(self.task, "prototype")

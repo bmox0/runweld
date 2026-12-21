@@ -1202,13 +1202,13 @@ def request_final_report_generation(
     *,
     db_file: Path | None = None,
 ) -> dict[str, Any]:
-    """Durably enqueue or coalesce a final report generation request for a closed task."""
+    """Durably enqueue or coalesce a final report generation request for an integrated task."""
     tid = task_ref.task_id
-    if state.get("status") not in ("merged", "completed", "cancelled"):
+    if state.get("status") != "merged":
         raise RunweldError(
-            "task-not-closed",
-            f"task `{tid}` is `{state.get('status')}`, not closed",
-            "merge, complete, or cancel the task before requesting a final report",
+            "task-not-merged",
+            f"task `{tid}` is `{state.get('status')}`",
+            "confirm integration through Finish before requesting a generated report",
         )
     forbidden_roots = task_forbidden_roots(task_ref, state)
     report_path = task_ref.task_dir / FINAL_REPORT_FILENAME
@@ -1362,7 +1362,7 @@ def finalize_closed_task(
     pre_cleanup_snapshot: dict[str, Any] | None = None,
     db_file: Path | None = None,
 ) -> dict[str, Any]:
-    """Unified closure workflow for confirmed merges (`finish apply`, `finish confirm`) and early closure (`task complete`, `task cancel`).
+    """Unified closure workflow for confirmed merges (`finish apply`, `finish confirm`) and cancellation (`task cancel`).
 
     1. Writes deterministic technical `<task>/report.md` synchronously.
     2. Isolates final-report evidence capture, fact freezing, DB persistence, and atomic `<task>/final-report.json` publication.
@@ -1388,7 +1388,7 @@ def finalize_closed_task(
         recorded_facts = build_recorded_facts(task_ref, final_state, snapshot=snap)
         now = utc_now()
 
-        if final_state.get("status") == "cancelled":
+        if final_state.get("status") != "merged":
             narrative = build_deterministic_cancellation_narrative(recorded_facts, candidates)
             _doc, meta = publish_final_report_document(
                 task_ref,

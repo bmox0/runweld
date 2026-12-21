@@ -43,7 +43,7 @@ from runweld.prompts import render_prompt
 from runweld.runners import RunResult
 from runweld.state import db
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
+from v9_helpers import complete_clarify, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
 
 def write_exec(path: Path, body: str) -> Path:
@@ -296,12 +296,15 @@ runweld human-gate note add my-task --text "Fix spacing" --cause feel-ui; runwel
         assert st_fv["stage"] == "clarify"
         assert (st_fv.get("planner_session") or {}).get("stage") != "prototype", st_fv.get("planner_session")
 
-        # Skip clarify when NO handoff.md exists -> must NOT create handoff.md
-        cli("clarify", "save", "fail-val", "--clear-questions", "--answer", "Not needed", cwd=t_fail_val.worktree)
-        cli("skip", "fail-val", "--reason", "Skip clarify", "--no-auto", cwd=t_fail_val.worktree)
-        assert not (t_fail_val.task_dir / "handoff.md").exists(), "skip must not create handoff.md when absent"
+        # Rejected skip at Clarify cannot create a handoff or advance the task.
+        cli("clarify", "save", "fail-val", "--clear-questions", "--answer", "Use the existing UI", cwd=t_fail_val.worktree)
+        skip_clarify = cli("skip", "fail-val", "--reason", "Skip clarify", "--no-auto", cwd=t_fail_val.worktree, check=False)
+        assert skip_clarify.returncode != 0, skip_clarify.stdout
+        assert load_state(t_fail_val)["stage"] == "clarify"
+        assert not (t_fail_val.task_dir / "handoff.md").exists()
 
         # Failed prototype approval (missing artifact) must NOT write handoff.md or mutate planner_session.stage
+        cli("clarify", "done", "fail-val", "--result", "Use the existing UI", "--by", "Oleg", "--words", "ok", cwd=t_fail_val.worktree)
         cli("prototype", "start", "fail-val", cwd=t_fail_val.worktree)
         bad_proto = cli("approve", "fail-val", "--by", "Oleg", "--words", "ok", "--no-auto", cwd=t_fail_val.worktree, check=False)
         assert bad_proto.returncode != 0, bad_proto.stdout
@@ -546,7 +549,7 @@ runweld human-gate note add my-task --text "Fix spacing" --cause feel-ui; runwel
 
         # Non-zero worker failure: does NOT claim (0 workers started)
         t_one = start_task("one-fail")
-        cli("clarify", "skip", "one-fail", "--by", "Oleg", "--words", "skip", cwd=t_one.worktree)
+        complete_clarify("one-fail", result="Fixture intent for plan drafting", cwd=t_one.worktree, state_dir=sdir)
         cli("prototype", "skip", "one-fail", "--by", "Oleg", "--words", "skip", cwd=t_one.worktree)
 
         async def failing_worker(_ref, _attempt, _req, _on_event):

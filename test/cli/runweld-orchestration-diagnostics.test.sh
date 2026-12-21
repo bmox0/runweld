@@ -19,7 +19,7 @@ from runweld.engine.supervisor import run_supervised
 from runweld.engine.worker import _worker_dir, worker_name
 from runweld.state import db
 from runweld.state.store import load_state, resolve_task_ref
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify
 
 
 def make_fake_worker_hc_terminal(
@@ -324,7 +324,7 @@ with ExitStack() as cleanup:
 
     t_det = json.loads(cli("task", "start", "detach-ui", "--goal", "Test detach output", "--json").stdout)
     ref_det = resolve_task_ref(task_id="detach-ui", cwd=Path(t_det["worktree"]))
-    cli("clarify", "skip", "detach-ui", "--by", "Oleg", "--words", "skip clarify")
+    complete_clarify("detach-ui", result="Exercise detached Planner progress.", cwd=repo, state_dir=sdir)
 
     # Skip prototype with --detach while UI is STOPPED -> dashboard_url must be null
     skip_det = json.loads(
@@ -374,7 +374,7 @@ with ExitStack() as cleanup:
     # Test `run --detach` on a clean task while UI is running -> includes live dashboard_url + confirmed active_workers[]
     cli("stop", "detach-ui", "--json")
     t_det2 = json.loads(cli("task", "start", "detach-ui-live", "--goal", "Test run detach with live UI", "--json").stdout)
-    cli("clarify", "skip", "detach-ui-live", "--by", "Oleg", "--words", "skip clarify")
+    complete_clarify("detach-ui-live", result="Exercise detached Planner progress.", cwd=repo, state_dir=sdir)
     cli("prototype", "skip", "detach-ui-live", "--by", "Oleg", "--words", "skip prototype")
     run_det = json.loads(
         cli(

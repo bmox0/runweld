@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.supervisor import _check_input_stamp, _check_inputs_unchanged
 from runweld.errors import RunweldError
@@ -372,11 +372,12 @@ class ShellWork(unittest.TestCase):
         def cli(*args):
             return run_cli(list(args), cwd=ref.worktree, state_dir=sdir, check=True).stdout
 
-        cli("clarify", "skip", "--by", "Fixture", "--words", "skip")
+        complete_clarify(result="Exercise task setup.", cwd=ref.worktree, state_dir=sdir)
         cli("prototype", "skip", "--by", "Fixture", "--words", "skip")
         (ref.task_dir / "plan.md").write_text("# Setup\n\n## Phases\n\n### Phase 1: Work\n"
                                              "Territory: src/\nWaits: none\n\n## Done\n\n1. Works — you check\n")
         (ref.task_dir / "summary.md").write_text("Exercise setup changes before approval.\n")
+        write_run_contract(ref.task_dir, phase_checks={1: ["test -f src/app.py"]})
         cli("plan", "compile")
         return cli
 

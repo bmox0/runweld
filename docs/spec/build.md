@@ -4,9 +4,10 @@ About: Autonomous and guided execution of an approved plan through phases, revie
 
 ## state-through-commands
 
-Every stage transition (`clarify` → `prototype` → `plan` → `build` → `review` → `judge` → `human-gate` → `finish`) is enforced by the CLI state machine in SQLite. Commands validate required files, approvals, commit ranges, check records, verdicts, and revision hashes before advancing state and refuse shortcuts or stale prerequisites without mutating state.
-Why: Deterministic engine rules guarantee no prompt drift or status shortcut can skip human approval, code review, mandatory checks, or landing verification.
-Done: Attempt out-of-order transitions (`review start` before phases done without `--note`, `judge verdict pass` with missing checks or unreviewed range, `finish apply` before `human-gate accept`) and verify each is refused cleanly with a recovery hint.
+Validate all stage transitions against stored state and evidence. A note cannot complete pending implementation, skip dependencies or excuse missing required verification. A task may be cancelled at any active stage.
+Why: Every successful task must complete the accepted workflow.
+Done: Run two independent phases → distinct local commands catch their own regressions, avoid unrelated failures, and never run the global suite. Reject wrong or missing reports. Integration respects waits and Review detects a cross-phase defect with all mandatory checks.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
 
 ## parallel-phase-execution
 
@@ -16,9 +17,9 @@ Done: Compile a plan with two independent non-overlapping phases and one depende
 
 ## phase-done-checked
 
-Before `runweld build phase done <N>` closes a phase, the CLI verifies against Git that every reported commit lies on the task branch after `base`, touches only paths in the phase's `Territory:` or explicit `build grant` entries, leaves all owned paths clean (nothing unstaged or staged), and reports an outcome for every configured `[checks].phase` command.
-Why: Verifying phase reports against Git prevents silent scope creep, uncommitted leftovers, or skipped checks from unlocking downstream phases.
-Done: Commit one file inside a phase's territory and one outside, leave a file staged, and run `build phase done`; verify it fails naming both violations, and closes cleanly once the outside path is granted, the staged file committed, and the report updated.
+Require Git evidence, clean owned paths, Territory and grants, satisfied Waits and the assigned local outcomes before closing a phase. Reserve global checks for integrated Review.
+Why: Concurrent work must be independently testable.
+Done: Run two independent phases → distinct local commands catch their own regressions, avoid unrelated failures, and never run the global suite. Reject wrong or missing reports. Integration respects waits and Review detects a cross-phase defect with all mandatory checks.
 
 ## autonomous-ioc-engine
 
@@ -144,3 +145,11 @@ The brief, worker and recorded evidence agree on the assignment, range and execu
 Why: Workload depends on the changes under review. A repeated full review needs the same coverage as the first one.
 Done: Review a new task, verify a fix, then review a later cycle from a valid previous review -> Full, Delta, Delta. Rewrite away the baseline -> Full. Repeat with a pinned model -> same ranges, one model throughout.
 Done: Retry a Delta and replay its saved result -> one completion for the original range. Change the baseline while keeping HEAD and assignment ID -> stale evidence cannot complete a Full review.
+
+## step-evidence
+
+Derive automated case outcomes from complete step evidence on the checked revision. A required failure remains failed and an unreachable requirement remains unverified. Retain the identity of retried failures.
+Why: A passing final step cannot erase an earlier failure.
+Done: Compare two same-stack tasks → requirements determine dependencies, input, data, interactions, mocks, expected effect and cleanup. Reject an incomplete scenario. A launch alone cannot prove success.
+Done: Break an obligatory interaction → record failure even with later success or a returned FAILED value, continue independent steps and retain evidence. Unavailable stays not reached. Missing, contradictory or stale evidence cannot pass. A repaired rerun identifies the original failure.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.

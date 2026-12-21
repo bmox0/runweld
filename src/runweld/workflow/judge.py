@@ -36,6 +36,7 @@ from runweld.git_ops.verify import (
     require_clean_tree,
     require_on_branch,
     resolve_commit,
+    tracked_dirty_paths,
 )
 from runweld.guides.loader import load_role_guide, load_stage_guide
 from runweld.prompts import render_prompt
@@ -47,8 +48,10 @@ from runweld.workflow.guards import record_history, require_registered, require_
 from runweld.workflow.human_gate import _write_notes_md
 from runweld.workflow.review import (
     checks_satisfied,
+    judge_verify_lines,
     open_defects_and_failures,
     require_cycle_evidence_ready,
+    require_passing_verification,
 )
 
 MAX_CONSECUTIVE_JUDGE_ROUNDS = 3
@@ -223,15 +226,6 @@ def _project_knowledge_summary(knowledge: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _require_evidence_ready(
-    st: dict[str, Any],
-    tree: Path,
-    *,
-    allow_e2e_exception: bool = False,
-) -> tuple[dict[str, Any], str]:
-    return require_cycle_evidence_ready(st, tree, allow_e2e_exception=allow_e2e_exception)
-
-
 def judge_guide(_args: Any) -> WorkflowResult:
     text = load_stage_guide("judge")
     return WorkflowResult(data={"stage": "judge", "guide": text}, raw_text=text.removesuffix("\n"))
@@ -248,7 +242,7 @@ def judge_brief(args: Any) -> WorkflowResult:
     tree = task_worktree_path(task_ref, st)
     require_on_branch(tree, st["branch"])
     note = getattr(args, "note", None)
-    cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(note))
+    cycle, cur_head = require_cycle_evidence_ready(st, tree, tdir / "artifacts", allow_e2e_exception=bool(note))
 
     pq = st["judge"].get("pending_question")
     if pq and not pq.get("answer"):
@@ -277,7 +271,10 @@ def judge_brief(args: Any) -> WorkflowResult:
         knowledge_block="\n".join(knowledge_lines),
         question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
         note_block=(f"- **Evidence note:** {note}" if note else ""),
-        items_block="\n".join([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+        items_block="\n".join([
+            *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+            *judge_verify_lines(st, cycle, cur_head, tdir / "artifacts"),
+        ]),
         output_instructions=(
             "## Verdict commands\n\n"
             f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round --changes-json \'[...]\'`\n'
@@ -388,6 +385,10 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
         if kind == "evidence-owed":
             if _open_fix(cycle):
                 raise RunweldError("fix-open", "cannot request evidence-owed while a fix is open")
+            auto_cases = {c["n"] for c in st["plan"]["done_cases"] if not c["manual"]}
+            invalid_cases = set(args.case or []) - auto_cases
+            if invalid_cases:
+                raise RunweldError("unknown-case", f"no automated Done case(s) {sorted(invalid_cases)}")
             verdict = {
                 "cycle": cycle["id"],
                 "head": cur_head,
@@ -404,7 +405,14 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
             return WorkflowResult(data=verdict, lines=[f"Recorded `evidence-owed` ({args.owed}) for `{tid}`."])
 
         # Substantive verdicts (pass / round / question) require full current evidence
-        cycle, cur_head = _require_evidence_ready(st, tree, allow_e2e_exception=bool(getattr(args, "evidence_note", None)))
+        cycle, cur_head = require_cycle_evidence_ready(
+            st, tree, tdir / "artifacts",
+            allow_e2e_exception=kind != "pass" and bool(getattr(args, "evidence_note", None)),
+        )
+        if kind == "pass":
+            if tracked_dirty_paths(tree):
+                raise RunweldError("dirty-tree", "restore tracked files before passing verification")
+            require_passing_verification(st, cycle, cur_head, tdir / "artifacts")
         _all_chk, _missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
 
         # Cannot pass while an unanswered pending_question still exists!
@@ -499,6 +507,7 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 raise RunweldError("missing-note", "verdict `round` requires at least one `--note TEXT CAUSE`")
             st["judge"]["judge_rounds_streak"] += 1
             if st["judge"]["judge_rounds_streak"] > MAX_CONSECUTIVE_JUDGE_ROUNDS:
+                require_passing_verification(st, cycle, cur_head, tdir / "artifacts")
                 stopped = True
                 stop_reason = f"exceeded cap of {MAX_CONSECUTIVE_JUDGE_ROUNDS} consecutive judge rounds"
             else:
@@ -582,7 +591,7 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
 # ---------------------------------------------------------------------------
 
 
-def _require_judge_passed(st: dict[str, Any]) -> dict[str, Any]:
+def _require_judge_passed(st: dict[str, Any], artifacts: Path) -> dict[str, Any]:
     verdicts = st["judge"].get("verdicts", [])
     if not verdicts:
         raise RunweldError("no-verdict", "judge has not issued a verdict yet")
@@ -595,6 +604,7 @@ def _require_judge_passed(st: dict[str, Any]) -> dict[str, Any]:
     cycle = _current_cycle(st)
     if last["cycle"] != cycle["id"]:
         raise RunweldError("verdict-cycle-mismatch", "the verdict applies to a different review cycle")
+    require_passing_verification(st, cycle, last["head"], artifacts)
     _, missing, failed = checks_satisfied(st, cycle, last["head"])
     required = set((st["run"].get("checks") or {}).get("required") or [])
     unpassed = failed + [cmd for cmd in missing if cmd in required]
@@ -623,7 +633,7 @@ def judge_land_backup(args: Any) -> WorkflowResult:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
-        last = _require_judge_passed(st)
+        last = _require_judge_passed(st, task_ref.task_dir / "artifacts")
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         cur_head = head_sha(tree)
@@ -655,7 +665,7 @@ def judge_land_record(args: Any) -> WorkflowResult:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
-        verdict = _require_judge_passed(st)
+        verdict = _require_judge_passed(st, task_ref.task_dir / "artifacts")
         backup = _current_land_backup(st, verdict)
         if not backup:
             raise RunweldError("no-backup", "create a backup for the current verdict first", f"run `runweld judge land backup {tid}`")
@@ -713,7 +723,7 @@ def judge_land_verify(args: Any) -> WorkflowResult:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
-        last = _require_judge_passed(st)
+        last = _require_judge_passed(st, task_ref.task_dir / "artifacts")
         backup = _current_land_backup(st, last)
         if not backup:
             raise RunweldError(
@@ -748,7 +758,7 @@ def judge_land_accept_diff(args: Any) -> WorkflowResult:
     note = require_nonempty(args.note, "--note")
     with mutate_state(task_ref) as st:
         require_stage(st, "judge")
-        last = _require_judge_passed(st)
+        last = _require_judge_passed(st, task_ref.task_dir / "artifacts")
         backup = _current_land_backup(st, last)
         if not backup:
             raise RunweldError(

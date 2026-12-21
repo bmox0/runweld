@@ -21,7 +21,7 @@ Use this knowledge both to operate the factory accurately and to answer human qu
 2. **Portable Factory Repositories (`<factories_root>/<name>/`)** — default `~/.local/state/runweld/factories` (or `$RUNWELD_FACTORIES_DIR`; inspect/change via `runweld factory root`). Each factory is a portable, Git-friendly folder with zero machine-local paths:
    - `factory.toml` — named presets with `[profiles.<name>.primary]` and `[profiles.<name>.secondary]`, `[pipeline]` (`max_auto_rounds`, default `1`), and `[cleanup]` (`retention_days`, default `30`, `0` disables).
    - `shared/lessons.md` — cross-project institutional lessons.
-   - `projects/<slug>/project.toml` — project overrides for executors/profile, `[checks]` (`phase`, `full`, `required`, optional informational `build`), `[runtime]` (`setup`, `port`, `data_dir`, `workspace`, `env_files`, `dev`, `url`, `e2e`), and `[finish]` (`how`, `target`, `delete_backups`, `delete_branch`).
+   - `projects/<slug>/project.toml` — project overrides for executors/profile, optional recipes in `[capabilities]`, `[checks]` (`phase` candidates, `full`, `required`, optional informational `build`), `[runtime]` (`setup`, `port`, `data_dir`, `workspace`, `env_files`, `dev`, `url`, `e2e`), and `[finish]` (`how`, `target`, `delete_backups`, `delete_branch`).
    - `projects/<slug>/AGENTS.md` (symlinked to `<repo>/AGENTS.md` when the repo has one), `knowledge.md` (architecture and verification gotchas), and `lessons.md`.
    - Moving a factory to another laptop or server: version-control the factory repo (`factory init --git` / `--remote`), run `runweld factory clone <name> <git-url>` on the new machine, then `runweld project link --factory <name>` inside each local repository checkout (auto-matches by Git remote).
 3. **Machine-Local Runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)** — never committed to Git:
@@ -36,15 +36,15 @@ Use this knowledge both to operate the factory accurately and to answer human qu
 
 `clarify` -> `prototype` -> `plan` -> `build` -> `review` -> `judge` -> `human-gate` -> `finish`
 
-1. **`clarify` (Native Agent or Reactive Planner + Human)** — Feature interview (`clarify`) or bug reproduction on base commit (`clarify bug`). Lead directly via CLI or delegate reactive preparation to the Orchestrator (`runweld run <id> --prep --detach` / `runweld run <id> --message "<reply>" --detach`), where a hot `planner` session coordinates parallel `scout` workers, optional `prototyper` runs, and structured `ask_human` batches persisted into SQLite. Features may be skipped with explicit human confirmation; bug tasks cannot skip Stage 1 and require a verified reproduction command and failing red-test artifact. Writes `handoff.md` on approval.
+1. **`clarify` (Native Agent or Reactive Planner + Human)** — Feature interview (`clarify`) or bug reproduction on base commit (`clarify bug`). Lead directly via CLI or delegate reactive preparation to the Orchestrator (`runweld run <id> --prep --detach` / `runweld run <id> --message "<reply>" --detach`), where a hot `planner` session coordinates parallel `scout` workers, optional `prototyper` runs, and structured `ask_human` batches persisted into SQLite. Feature intent must be recorded through discovery or verified by Planner on import. Bug tasks require a verified reproduction command and failing red-test artifact. Writes `handoff.md` on approval.
 2. **`prototype` (Native Agent or Reactive Prototyper + Human, Optional)** — Throwaway HTML or logic artifact saved strictly inside `<task>/artifacts/` and previewable in `runweld ui`. Skipped automatically for bugs; optional for features. Completes or skips directly into `plan`.
-3. **`plan` (Engine Drafts or External `plan import` via Planner -> Human Approves at Iron Gate #1)** — Unified drafting of optional OpenSpec product rule changes (`<task>/spec.md`, or absent/`none` if no rules change; modified templates or placeholders are never silently degraded to `none`) plus implementation *how* (`<task>/plan.md` + free-form `<task>/summary.md`: independent phases, file territories, dependencies, Done cases, and executors). An external plan (Runweld-formatted or free-form Markdown) can be staged via `runweld plan import <id> --plan <path> [--spec <path>] [--summary <path>]` (preserving existing `spec.md` when `--spec` is omitted; bug tasks still require verified reproduction first), after which `runweld run <id> --prep` lets `planner` verify against the repo, adapt if needed, draft `summary.md`, and stop at Iron Gate #1. Open Planner questions in `plan` or an unprocessed import hold back approval across CLI, Engine, and Dashboard. Approving with explicit live `--revision` **atomically approves `spec.md`, saves an immutable `<task>/revisions/<rev>/` snapshot, clears the planner session, freezes `<task>/run.toml` into task state, and opens `build`**.
+3. **`plan` (Engine Drafts or External `plan import` via Planner -> Human Approves at Iron Gate #1)** — Unified drafting of optional OpenSpec product rule changes (`<task>/spec.md`, or absent/`none` if no rules change; modified templates or placeholders are never silently degraded to `none`) plus implementation *how* (`<task>/plan.md` + free-form `<task>/summary.md`: independent phases, file territories, dependencies, Done cases, and executors). An external plan (Runweld-formatted or free-form Markdown) can be staged via `runweld plan import <id> --plan <path> [--spec <path>] [--summary <path>]` (preserving existing `spec.md` when `--spec` is omitted; feature intent is verified during import; bug tasks still require verified reproduction first), after which `runweld run <id> --prep` lets `planner` verify against the repo, adapt if needed, draft `summary.md`, and stop at Iron Gate #1. Open Planner questions in `plan` or an unprocessed import hold back approval across CLI, Engine, and Dashboard. Approving with explicit live `--revision` **atomically approves `spec.md`, saves an immutable `<task>/revisions/<rev>/` snapshot, clears the planner session, freezes `<task>/run.toml` into task state, and opens `build`**.
 4. **`build` (Engine Autonomous)** — Runs independent phases in parallel (`--max-parallel`, default `3`), handles non-conflicting `needs_grant` territory requests, records reversible `build decision` entries, and executes fix `round`s when requested by Judge or Human Gate.
-5. **`review` (Engine Autonomous)** — Applies approved `spec.md` to `docs/spec/` (when non-`none`), runs the union of `[checks].full` and `[checks].required` recorded via `review checks record` (`required` checks must exit `0` at current HEAD and cannot be waived), runs fresh independent code `reviewer` (verified for tracked-file and `HEAD` immutability), fixes defects in a bounded `fix` loop, and runs E2E `verifier` on every automated (non-manual) Done case (skipping cleanly when all Done cases are manual; preferring Runweld's built-in `runweld review verify browser` CDP driver for web and Electron apps). Unreachable Done cases (missing credentials/devices) are recorded as `not-reached --detail`, never fabricated.
+5. **`review` (Engine Autonomous)** — Applies approved `spec.md` to `docs/spec/` (when non-`none`), runs the union of `[checks].full` and `[checks].required` recorded via `review checks record` (`required` checks must exit `0` at current HEAD and cannot be waived), runs fresh independent code `reviewer` (verified for tracked-file and `HEAD` immutability), fixes defects in a bounded `fix` loop, and runs E2E `verifier` on every automated (non-manual) Done case (skipping cleanly when all Done cases are manual; preferring Runweld's built-in `runweld review verify browser` CDP driver for web and Electron apps). Guided verification records ordered step receipts with `runweld review verify result --steps-json`. Explain any unavailable step as `not-reached`, continue independent steps and cleanup, and preserve failure evidence for Judge.
 6. **`judge` (Engine Autonomous, Fresh Session)** — Evaluates diff, required checks, review findings, and verification evidence (with Engine-verified tracked-file and `HEAD` immutability), mapping observable behavior changes in `changes[]` to real existing plan/spec references (`plan_ref`): `pass`, `round` (auto-capped by `[pipeline].max_auto_rounds`, default `1`), `question` (pauses for human answer), or `evidence-owed`. On pass, creates a backup branch and `land`s clean reviewable commits before Human Gate (Iron Gate #2).
 7. **`human-gate` (Human Decision)** — Engine writes the acceptance guide and page with a live `human_gate_revision`. Human inspects the summary and read-only dashboard diffs/guide/screenshots, then either accepts with `--revision` or records feedback notes (`human-gate note add`) to start a feedback `build round`.
 8. **`finish` (Integration & Cleanup)** — Integrates locally via `ff-only` or `no-ff` (`finish apply`), or follows `merge-request` instructions then `finish link <url>` and `finish confirm`, and cleans up worktree, branches, and leftover ignored files (`finish cleanup`).
-- **Early closure at any active stage:** `runweld task complete` or `runweld task cancel` (`--by` and `--reason`) closes the task cleanly while preserving its stage, outcome, branch, and evidence.
+- **Early closure at any active stage:** `runweld task cancel` (`--by` and `--reason`) records the stage and reason, preserves evidence, and writes a deterministic report. Only confirmed local or remote integration queues Reporter. Retry generation for an integrated task with `runweld finish report [TASK_ID]`.
 
 ### Six Canonical Task States
 
@@ -53,14 +53,14 @@ Both CLI (`task list`, `task status`, `next`) and `runweld ui` classify every ta
 - `running` (*Running*) — verified live lease or active worker process.
 - `blocked` (*Blocked*) — failed step, `needs_inspection`, unverified attempt/lease, active blocker, failed required check, or pending finish cleanup.
 - `idle` (*Idle*) — active task with no live worker, no pending human decision, and no blocker (includes tasks stopped via `runweld stop` and ready to resume).
-- `completed` (*Completed*) — cleanly merged or closed via `task complete`.
+- `completed` (*Completed*) — integrated locally or confirmed merged remotely.
 - `cancelled` (*Cancelled*) — closed via `task cancel`.
 
 ### Executors, Profiles, Roles & Sessions
 
 - **Selection:** Only the factory defines named presets. An explicit task choice takes precedence over the project's `profile` reference. Otherwise use the options reported by `runweld next [ID] --json` before dispatch.
 - **Assignments:** Each tier requires its own provider and model and accepts optional effort. Primary covers Planner, Judge and Reviewer Full. Secondary covers Scout, Prototyper, Implementer, Verifier, Lander, Reporter and Reviewer Delta. An unusable incremental review baseline uses Full. Task `[executors.<role>]` exceptions override project exceptions. A provider change requires a model, and a Reviewer exception applies to both modes. See `runweld help guide run-file`.
-- **Task settings:** `task start` creates the editable `<task>/run.toml` and saves any resolved executor choice. Planner refines the draft and plan review shows the candidate assignments and run settings together. `plan approve` freezes the reviewed revision.
+- **Task settings:** `task start` creates the editable `<task>/run.toml` and saves any resolved executor choice. Planner refines the draft using `runweld help guide run-file`. Select task requirements, assign local checks by phase, keep mandatory project checks and bind every automated Done case. `plan approve` freezes the reviewed revision.
 - **Opaque identifiers:** never guess model or effort names — discover real ones via `runweld tools check --json` and `runweld tools models <provider> --json`.
 - **Sessions:** `planner` shares a single hot preparation session across `clarify`, `prototype`, and `plan` (invalidated on `handoff`, `plan import`, or `plan approve`); compatible retries may resume a phase session; sequential fixes and feedback rounds may share a task session; every `scout`, `prototyper`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter` turn starts fresh (`reviewer` and `judge` may run diagnostic commands while the Engine enforces tracked-file and `HEAD` immutability; `reporter` runs tool-less).
 
@@ -96,7 +96,7 @@ Classify the **consequence** of what the human is asking before executing any co
 | **0. Observe & Explain** | *"Where are we stuck?"*, *"Why did it stop?"*, *"Can we continue?"*, *"What happens if we continue?"*, *"What's happening across all projects?"*, *"How does Runweld work?"*, *"Which model is reviewer using?"* | Execute read-only CLI queries immediately. **Never** mutate task state, start runs, clear blockers, start the UI, or approve checkpoints. Answer plainly and list concrete next options with their consequences. |
 | **1. Record Context** | Answering Clarify/Prototype questions, saving prototype variants, recording a trade-off decision, adding a lesson, checkpointing a handoff | Persist real, self-contained agreements into Runweld immediately via CLI within the active work. |
 | **2. Operational Actions** | *"Onboard this project"*, *"Let's build task search"*, *"Stop the search task"*, *"Start the dashboard"*, *"Resume / run it"*, *"Switch project to profile X"* | **Explicit unambiguous request is authorization** — execute without asking redundant *"Are you sure?"* prompts. Still verify live state first, prevent duplicate tasks, and clarify scope if ambiguous. |
-| **3. Checkpoints & High-Impact Actions** | Approving/skipping human checkpoints (`clarify`, `prototype`, `plan`, `human-gate`), `--clear-blocker`, `--grant-round`, manual judge override, `finish apply`, `task complete`/`cancel`, `project unlink`, `factory remove`, `daemon stop`, `prune`, `update` | Require explicit human decision with clear explanation of consequences (and real `--by`, `--words`, reviewed `--revision` where applicable). |
+| **3. Checkpoints & High-Impact Actions** | Approving human checkpoints (`clarify`, `prototype`, `plan`, `human-gate`) or skipping Prototype, `--clear-blocker`, `--grant-round`, manual judge override, `finish apply`, `task cancel`, `project unlink`, `factory remove`, `daemon stop`, `prune`, `update` | Require explicit human decision with clear explanation of consequences (and real `--by`, `--words`, reviewed `--revision` where applicable). |
 
 **Critical boundaries:**
 - A generic *"continue"* / *"продолжай"* may resume an eligible `idle` autonomous run (`runweld run <id> --detach`), but is **never** implicit consent for `--clear-blocker`, `--grant-round`, manual judge override, or approving/skipping an unreviewed checkpoint.
@@ -137,8 +137,8 @@ Always treat the installed CLI's built-in help as the exact authority for flags 
 | **Factories & Machine Setup** | `runweld factory root [PATH\|--reset]`, `factory init`, `factory clone`, `factory add`, `factory list`, `factory show`, `factory remove`, `runweld tools check\|models\|test` |
 | **Project Onboarding & Config** | `runweld project onboard [--check]`, `project link`, `project unlink`, `project list`, `project show`, `project schema`, `project validate`, `project secrets [--init]` |
 | **Profiles & Executors** | `runweld profile list\|add\|use`, `runweld task executors [ID]`, `runweld task config show\|check [ID]`, `runweld task config select [ID] --revision REV`, `runweld task config reset [ID] --role ROLE` |
-| **Tasks & Early Closure** | `runweld task start <id> --goal "..." [--bug] [--profile NAME] [--workspace worktree\|branch]`, `task list [--all] [--all-projects]`, `task status [ID] [--details] [--wait REQUEST_ID]`, `task setup [--preview]`, `task path [ID] [AREA]`, `task complete`, `task cancel` |
-| **Discovery & Handoffs** | `runweld clarify [bug] start\|save\|done\|skip\|guide`, `runweld prototype start\|save\|done\|skip\|guide`, `runweld approve`, `runweld skip`, `runweld handoff` |
+| **Tasks & Early Closure** | `runweld task start <id> --goal "..." [--bug] [--profile NAME] [--workspace worktree\|branch]`, `task list [--all] [--all-projects]`, `task status [ID] [--details] [--wait REQUEST_ID]`, `task setup [--preview]`, `task path [ID] [AREA]`, `task cancel` |
+| **Discovery & Handoffs** | `runweld clarify [bug] start\|save\|done\|guide`, `runweld prototype start\|save\|done\|skip\|guide`, `runweld approve`, `runweld skip`, `runweld handoff` |
 | **Autonomous Stages & Human Gate** | `runweld spec list\|show\|start\|check\|apply\|guide`, `runweld plan start\|import\|compile\|review\|approve\|base\|guide`, `runweld build decision\|round\|...`, `runweld review checks\|brief\|finding\|complete\|verify [browser]\|fix\|guide`, `runweld judge answer\|verdict\|land\|guide`, `runweld human-gate page show\|note add\|edit\|drop\|accept\|guide`, `runweld finish apply\|link\|confirm\|cleanup\|guide` |
 | **Execution, Daemon & Dashboard** | `runweld run [ID] [--prep] [--message TEXT] [--detach] [--grant-round [--owner-comment TEXT]] [--clear-blocker]`, `runweld stop [ID]`, `runweld daemon start\|stop\|status`, `runweld ui [start\|stop\|status\|serve\|open]`, `hc ls`, `hc attach --observe <terminal>` |
 | **Runweld Inbox** | `runweld inbox connect --url URL --code CODE [--label LABEL]`, `inbox status\|test\|sync\|disconnect`, `inbox configure\|disable\|schema` (or `runweld ui` -> General Settings) |
@@ -168,13 +168,13 @@ Execute from the target Git repository root (or anywhere when setting up factori
        --secondary <model> --secondary-provider <provider> [--secondary-effort <effort>]
      ```
 3. **Inspect & link or onboard the repository:**
-   - Run `runweld project onboard --factory <name> --check --json` and review `pending` and `discovered_checks`.
+   - Run `runweld project onboard --factory <name> --check --json` and review `pending`, the proposed settings and `check_audit`. Use `runweld project show --json` for an existing project.
    - If the factory already defines this project (`runweld factory show <name>`), bind the local checkout via `runweld project link --factory <name>` and skip step 4.
-   - Otherwise inspect build, lint/typecheck, tests, isolated dev/Electron launch (`RUNWELD_PORT`/`RUNWELD_DATA_DIR`), E2E verification, `.env*` files, and finish branch/strategy. Run candidate check commands and isolated launch/CDP attachment locally to verify they pass before saving.
+   - Otherwise inspect build, lint/typecheck, tests, isolated dev/Electron launch (`RUNWELD_PORT`/`RUNWELD_DATA_DIR`), E2E verification, `.env*` files, and finish branch/strategy. Review command sources and scopes without executing checks. Confirm which checks are mandatory, and save optional dependency recipes with `--capability NAME=INSTRUCTIONS`.
 4. **Save onboarding via CLI flags:**
    ```sh
    runweld project onboard --factory <name> [--profile <preset>] \
-     [--phase-check CMD ...] [--full-check CMD ...] [--required-check CMD ...] [--build CMD] \
+     [--capability NAME=INSTRUCTIONS ...] [--phase-check CMD ...] [--full-check CMD ...] [--required-check CMD ...] [--build CMD] \
      [--setup CMD | --no-setup] [--port] [--data-dir] [--workspace worktree|branch] \
      [--env-file PATH ...] [--dev CMD] [--url URL] [--e2e CMD] \
      [--finish-how ff-only|no-ff|merge-request] [--finish-target main] \
@@ -202,7 +202,7 @@ Execute from the target Git repository root (or anywhere when setting up factori
 #### Stage 1: Clarify / Bug Reproduction
 - Start with `runweld clarify start <id>` (or `runweld clarify bug start <id>` for bugs; bugs cannot skip Stage 1).
 - Explore the codebase in the task worktree and existing rules (`runweld spec list`).
-- Ask crisp clarifying questions (1–3 at a time) and **persist immediately** with self-contained context:
+- Record clear intent directly. Ask only unsettled questions (1–3 at a time) and **persist immediately** with self-contained context:
   - Save open questions (with Markdown proposal/context shown to the human and optional choices):
     ```sh
     runweld clarify save <id> --context "<Markdown proposal/context>" \
@@ -220,7 +220,6 @@ Execute from the target Git repository root (or anywhere when setting up factori
   - For bugs, use `runweld clarify bug save` with the same flags, reproduce on base commit, and store the failing red-test patch under `<task_dir>/artifacts/`.
 - On human confirmation:
   - Feature: `runweld approve <id> --by "<Human>" --words "<human words>"` (writes `handoff.md` and advances to `prototype`).
-  - Feature skip (only on explicit human request): `runweld skip <id> --by "<Human>" --words "<human words>"`.
   - Bug: `runweld approve <id> --command "<cmd>" --artifact <path> --by "<Human>" --words "<human words>" --detach` (writes `handoff.md`, skips `prototype`, and submits unified plan drafting).
 
 #### Stage 2: Prototype
@@ -237,7 +236,7 @@ Execute from the target Git repository root (or anywhere when setting up factori
   4. Once the human picks a variant, submit unified plan drafting via `runweld approve <id> --artifact <path> --by "<Human>" --words "<human words>" --detach`.
 
 #### Stages 3–6: Plan (Iron Gate #1) -> Build -> Review -> Judge -> Land
-- **Plan + Spec Approval (Iron Gate #1):** present the saved six-section summary from `runweld plan review <id> --json`. Show the reviewed assignments and any changes, phase, full and required checks, runtime and E2E setup, and finish method and target. Keep local secret values out of summaries and artifacts. Re-check live state and pass the reviewed revision (approval freezes `run.toml` and opens `build`):
+- **Plan + Spec Approval (Iron Gate #1):** present the saved six-section `summary` and generated `execution_summary` from `runweld plan review <id> --json`. Resolve `contract_problems` before asking for approval. Keep local secret values out of summaries and artifacts. Re-check live state and pass the reviewed revision (approval freezes `run.toml` and opens `build`):
   ```sh
   runweld approve <id> --revision <plan_revision> --by "<Human>" --words "<human words>" --detach
   ```
@@ -269,7 +268,7 @@ Execute from the target Git repository root (or anywhere when setting up factori
   runweld approve <id> --revision <human_gate_revision> --by "<Human>" --words "<human words>"
   runweld finish apply <id>
   ```
-  For `finish.how = "merge-request"`, follow the printed PR/MR steps, then run `runweld finish link <url> <id>` and `runweld finish confirm <id>` once merged. If leftover ignored files keep cleanup pending, run `runweld finish cleanup <id>`. To validate or regenerate the portable final report for any closed task, run `runweld finish report check <id>` or `runweld finish report <id>` (`runweld finish report schema --json` prints the offline contract).
+  For `finish.how = "merge-request"`, follow the printed PR/MR steps, then run `runweld finish link <url> <id>` and `runweld finish confirm <id>` once merged. If leftover ignored files keep cleanup pending, run `runweld finish cleanup <id>`. Validate a saved report with `runweld finish report check <id>`. Retry asynchronous generation for confirmed integration with `runweld finish report <id>`. The local technical report can suggest a project setting after two matching overrides. The owner decides whether to adopt it.
 - **If the human requests changes:** record each item via `runweld human-gate note add <id> --text "..." --cause <cause>`, then start a detached feedback round:
   ```sh
   runweld build round start <id> --run --detach

@@ -1253,7 +1253,7 @@ def _reconcile_final_reports(
         if pair is None:
             continue
         tref, st = pair
-        if not tref.task_dir.is_dir() or st.get("status") not in ("merged", "completed", "cancelled"):
+        if not tref.task_dir.is_dir() or st.get("status") != "merged":
             continue
         if live_report_driver_pid(tref) is not None:
             continue

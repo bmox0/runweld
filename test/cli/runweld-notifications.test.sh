@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify
 from runweld.core.machine import record_history
 from runweld.engine import herdr, supervisor
 from runweld.engine.status import (
@@ -169,7 +169,7 @@ class NotificationLifecycleTests(unittest.TestCase):
 
         # Stage advance dismisses operator notice (stage_advanced) and keeps coordinator receipt.
         queue_run_notice(self.task, "blocked", "Clarify error", "runweld run demo")
-        self.cli("clarify", "skip", "demo", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("demo", result="Exercise run notifications.", cwd=self.repo, state_dir=self.state)
         notes = self.read_notices()
         blocked = [n for n in notes.values() if n.get("outcome") == "blocked"][0]
         self.assertTrue(blocked["delivered"])
@@ -198,7 +198,7 @@ class NotificationLifecycleTests(unittest.TestCase):
         self.assertEqual(len(self.read_notices()), 1)
 
         # Advance stage -> original tombstone marked delivered.
-        self.cli("clarify", "skip", "demo", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("demo", result="Exercise run notifications.", cwd=self.repo, state_dir=self.state)
         first = list(self.read_notices().values())[0]
         self.assertTrue(first["delivered"])
 
@@ -249,7 +249,7 @@ class NotificationLifecycleTests(unittest.TestCase):
         self.assertFalse(is_notice_stale(self.task, st, legacy_wait, intent={"id": "1" * 32, "phase": "done"}))
 
     def test_recover_waiting_notice_rejects_stale_runtime_even_with_embedded_notice(self):
-        self.cli("clarify", "skip", "demo", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("demo", result="Exercise run notifications.", cwd=self.repo, state_dir=self.state)
         st_proto = load_state(self.task)
         runtime = {
             "outcome": "waiting_human",
@@ -593,7 +593,7 @@ class NotificationLifecycleTests(unittest.TestCase):
 
     def test_submit_and_stop_dismissal_and_concurrent_dismiss_race(self):
         # Record a waiting status + operator & coordinator notices from an earlier request.
-        self.cli("clarify", "skip", "demo", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("demo", result="Exercise run notifications.", cwd=self.repo, state_dir=self.state)
         old_req = "a" * 32
         new_req = "b" * 32
         with patch.dict(os.environ, {"RUNWELD_SUPERVISOR_REQUEST": old_req}):

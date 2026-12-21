@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import subprocess
 from typing import Any
 
 from runweld.core.io import atomic_write_text
+from runweld.core.models import TaskRef
 from runweld.core.schema import (
     FINDING_KINDS,
-    VERIFY_OUTCOMES,
     require_nonempty,
     resolve_role_executor,
     utc_now,
 )
+from runweld.core.verification import case_outcome, normalize_steps, scenario_steps, verification_problems
 from runweld.errors import RunweldError
-from runweld.factory.config import load_project_knowledge
+from runweld.factory.config import env_value_is_secret, load_project_knowledge, read_local_secrets
 from runweld.git_ops.verify import (
     git,
     head_sha,
@@ -23,6 +26,7 @@ from runweld.git_ops.verify import (
     require_clean_tree,
     require_on_branch,
     resolve_commit,
+    tracked_dirty_paths,
 )
 from runweld.guides.loader import browser_tab_script, load_role_guide, load_stage_guide
 from runweld.prompts import render_prompt
@@ -34,6 +38,7 @@ from runweld.workflow.build import (
     _open_round,
     project_knowledge_lines,
     project_knowledge_summary,
+    require_approved_phase_plan,
 )
 from runweld.workflow.common import WorkflowResult, fmt_exec, resolve_task
 from runweld.workflow.guards import (
@@ -144,13 +149,156 @@ def checks_satisfied(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tu
     return len(missing) == 0, missing, failed_req
 
 
+def verify_secret_values(task_ref: TaskRef) -> tuple[str, ...]:
+    local = read_local_secrets(task_ref.project)
+    env = local.get("env") or {}
+    values = {
+        value for key, value in {**os.environ, **env}.items()
+        if isinstance(value, str) and env_value_is_secret(key, value, local=key in env)
+    }
+    values.update(value for value in (local.get("accounts") or {}).values() if isinstance(value, str) and value)
+    return tuple(values)
+
+
+def verify_brief_lines(st: dict[str, Any], cases: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    run = st["run"]
+    problems = verification_problems(run, st["plan"]["done_cases"])
+    if problems:
+        raise RunweldError("bad-verification", "\n".join(problems))
+    runtime = run.get("runtime") or {}
+    context = [
+        f"- **{label}:** {runtime[key]}"
+        for key, label in (("dev", "Dev command"), ("url", "App URL"), ("e2e", "E2E verification"))
+        if runtime.get(key)
+    ]
+    lines = []
+    for case in cases:
+        scenario = run["verification"][str(case["n"])]
+        lines.append(f"### Done #{case['n']} — {case['text']}")
+        lines.extend(f"- `{step}` — {instruction}" for step, instruction in scenario_steps(scenario).items())
+        lines.extend(f"- **Required {need}** — {run['requirements'][need]}" for need in scenario["needs"])
+        lines.append("- **Permitted mocks** — " + (", ".join(scenario["mocks"]) or "none"))
+    return context, lines or ["- No automated Done cases."]
+
+
+def verification_history(st: dict[str, Any], case: int) -> list[dict[str, Any]]:
+    return [
+        result for cycle in st["review"]["cycles"] for result in cycle["results"]
+        if result["case"] == case
+    ]
+
+
+def earlier_capture_paths(history: list[dict[str, Any]]) -> frozenset[str]:
+    return frozenset(
+        step["capture"] for result in history for step in result.get("steps", [])
+        if step.get("capture")
+    )
+
+
+def current_verify_results(
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    head: str,
+    artifacts: Path,
+    *,
+    records: list[dict[str, Any]] | None = None,
+) -> dict[int, dict[str, Any]]:
+    """Select the latest result for each case with intact evidence on the requested revision."""
+    if records is None:
+        records = cycle["results"]
+    latest = {
+        r["case"]: r for r in records
+        if r.get("head") == head and r.get("cycle") == cycle["id"]
+    }
+    if verification_problems(st["run"], st["plan"]["done_cases"]):
+        return {}
+    scenarios = st["run"].get("verification") or {}
+    valid = {}
+    for case, record in latest.items():
+        scenario = scenarios.get(str(case))
+        if not scenario or not record.get("id"):
+            continue
+        try:
+            steps = normalize_steps(record.get("steps"), scenario, artifacts)
+        except RunweldError:
+            continue
+        if steps == record["steps"] and case_outcome(steps) == record.get("outcome"):
+            valid[case] = record
+    return valid
+
+
+def review_evidence_records(
+    st: dict[str, Any], cycle: dict[str, Any], head: str, kind: str,
+) -> list[dict[str, Any]]:
+    key = "reviews" if kind == "reviewer" else "results"
+    records = cycle[key]
+    last = next(iter(reversed(st["judge"]["verdicts"])), {})
+    if last.get("kind") == "evidence-owed" and last.get("cycle") == cycle["id"] and last.get("head") == head and last.get("owed") == kind:
+        prior = last.get(f"prior_{key}")
+        if isinstance(prior, int):
+            return records[prior:]
+        return [r for r in records if str(r.get("at") or "") > last["at"]]
+    return records
+
+
+def missing_verify_cases(
+    st: dict[str, Any], cycle: dict[str, Any], head: str, artifacts: Path,
+    results: dict[int, dict[str, Any]],
+) -> set[int]:
+    auto_cases = {c["n"] for c in st["plan"]["done_cases"] if not c["manual"]}
+    missing = auto_cases - results.keys()
+    requested = review_evidence_records(st, cycle, head, "verify")
+    if requested is not cycle["results"]:
+        last = st["judge"]["verdicts"][-1]
+        fresh = current_verify_results(st, cycle, head, artifacts, records=requested)
+        missing.update(set(last.get("cases") or auto_cases) - fresh.keys())
+    return missing
+
+
+def require_passing_verification(
+    st: dict[str, Any], cycle: dict[str, Any], head: str, artifacts: Path,
+) -> None:
+    results = current_verify_results(st, cycle, head, artifacts)
+    incomplete = [
+        str(case["n"]) for case in st["plan"]["done_cases"]
+        if not case["manual"] and results.get(case["n"], {}).get("outcome") != "passed"
+    ]
+    if incomplete:
+        raise RunweldError(
+            "verify-incomplete", f"Done case(s) {', '.join(incomplete)} lack passing step evidence at HEAD {head[:12]}",
+            "rerun the complete scenario and record fresh evidence for each case",
+        )
+
+
+def judge_verify_lines(st: dict[str, Any], cycle: dict[str, Any], head: str, artifacts: Path) -> list[str]:
+    results = current_verify_results(st, cycle, head, artifacts)
+    lines = []
+    for case in st["plan"]["done_cases"]:
+        if case["manual"]:
+            continue
+        result = results.get(case["n"])
+        if result is None:
+            lines.append(f"- Done #{case['n']} — missing current step evidence")
+            continue
+        retry = f" (retry of `{result['retry_of']}`)" if result.get("retry_of") else ""
+        lines.append(f"- Done #{case['n']} — {result['outcome']} (`{result['id']}`){retry}")
+        for step in result["steps"]:
+            detail = f" — {step['detail']}" if step["detail"] else ""
+            capture = f" — `{step['capture']}`" if step["capture"] else ""
+            mock = f" — mock: {step['mock']}" if step["mock"] else ""
+            lines.append(f"  - `{step['step']}` — {step['outcome']}{detail}{capture}{mock}")
+    return ["", "## Verification steps", "", *lines] if lines else []
+
+
 def require_cycle_evidence_ready(
     st: dict[str, Any],
     tree: Path,
+    artifacts: Path,
     *,
     allow_e2e_exception: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Require checks, review, and (for automated Done cases) verify evidence to be complete on current HEAD."""
+    require_approved_phase_plan(st)
     cycle = _current_cycle(st)
     if _open_fix(cycle):
         raise RunweldError(
@@ -167,7 +315,8 @@ def require_cycle_evidence_ready(
             "run each check and record it with `runweld review checks record`",
         )
     exp_assign, exp_range, _ = _review_assignment(st, cycle, cur_head, tree=tree)
-    reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
+    reviews = review_evidence_records(st, cycle, cur_head, "reviewer")
+    reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in reviews)
     if not reviewed:
         raise RunweldError(
             "review-missing",
@@ -175,16 +324,23 @@ def require_cycle_evidence_ready(
             f"run `runweld review complete {st['id']} --assignment {exp_assign} --range {exp_range}`",
         )
     if not allow_e2e_exception:
-        auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
-        recorded_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
-        missing_cases = [n for n in auto_cases if n not in recorded_cases]
+        recorded = current_verify_results(st, cycle, cur_head, artifacts)
+        missing_cases = missing_verify_cases(st, cycle, cur_head, artifacts, recorded)
         if missing_cases:
             raise RunweldError(
                 "verify-missing",
-                f"missing verify result(s) for Done case(s) {missing_cases} at HEAD {cur_head[:12]}",
-                f"record them via `runweld review verify result {st['id']} ...` or pass `--evidence-note` if justified",
+                f"missing verify result(s) for Done case(s) {sorted(missing_cases)} at HEAD {cur_head[:12]}",
+                f"record them via `runweld review verify result {st['id']} ...` before requesting a verdict",
             )
     return cycle, cur_head
+
+
+def require_verifier_ready(st: dict[str, Any], tree: Path, artifacts: Path) -> tuple[dict[str, Any], str]:
+    cycle, head = require_cycle_evidence_ready(st, tree, artifacts, allow_e2e_exception=True)
+    _, _, failed = checks_satisfied(st, cycle, head)
+    if failed:
+        raise RunweldError("mandatory-check-failed", f"rerun failed mandatory check(s): {', '.join(failed)}")
+    return cycle, head
 
 
 def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
@@ -232,14 +388,15 @@ def review_start(args: Any) -> WorkflowResult:
     tdir = task_ref.task_dir
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_approved_phase_plan(st)
         if _open_round(st):
             raise RunweldError("round-open", "close the open round via `runweld build round done` before starting review")
-        if not _all_phases_done(st) and not args.note:
+        if not _all_phases_done(st):
             undone = [p["n"] for p in st["plan"]["phases"] if p["status"] != "done"]
             raise RunweldError(
                 "phases-open",
                 f"phase(s) {undone} are not done yet",
-                "complete all phases or pass `--note \"...\"` if intentionally starting review early",
+                "complete all phases before starting Review",
             )
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
@@ -456,7 +613,7 @@ def review_verify_brief(args: Any) -> WorkflowResult:
     require_stage(st, "review")
     cycle = _current_cycle(st)
     tree = task_worktree_path(task_ref, st)
-    cur_head = head_sha(tree)
+    _, cur_head = require_verifier_ready(st, tree, tdir / "artifacts")
     ec = resolve_role_executor(st["run"], "verifier")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
@@ -466,15 +623,19 @@ def review_verify_brief(args: Any) -> WorkflowResult:
 
     auto_cases = [c for c in st["plan"]["done_cases"] if not c["manual"]]
     if args.cases:
-        wanted = {int(x) for x in args.cases.split(",") if x.strip()}
-        valid_ids = {c["n"] for c in st["plan"]["done_cases"]}
+        try:
+            wanted = {int(x) for x in args.cases.split(",") if x.strip()}
+        except ValueError:
+            raise RunweldError("unknown-case", "--cases must contain comma-separated Done numbers") from None
+        valid_ids = {c["n"] for c in auto_cases}
         unknown = wanted - valid_ids
         if unknown:
             raise RunweldError("unknown-case", f"unknown Done case(s): {sorted(unknown)}")
-        auto_cases = [c for c in st["plan"]["done_cases"] if c["n"] in wanted]
+        auto_cases = [c for c in auto_cases if c["n"] in wanted]
 
     brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
-    case_lines = [f"- Case #{c['n']}: {c['text']}" for c in auto_cases] or ["- (no automated Done cases; all marked manual)"]
+    context, case_lines = verify_brief_lines(st, auto_cases)
+    knowledge_lines.extend(context)
     content = render_prompt(
         "verifier",
         task_id=tid,
@@ -486,7 +647,10 @@ def review_verify_brief(args: Any) -> WorkflowResult:
         knowledge_block="\n".join(knowledge_lines),
         output_instructions=(
             f"- **Record result:** `runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} "
-            f"--case N --outcome passed|failed|not-reached --capture PATH`\n"
+            f"--case N --steps-json '[{{\"step\":\"setup\",\"outcome\":\"passed\",\"capture\":\"seed.log\"}}, ...]'`\n"
+            "- Report all required steps in order. Save fresh captures under task artifacts for passed and failed steps. "
+            "Include detail for failed and not-reached steps, and name the approved mock if used. "
+            "Use a fresh capture path for each step and each retry. Continue independent steps and cleanup.\n"
             f"- **Standalone final images:** save any additional final-version PNG/JPEG/WebP screenshots (<= 3 MiB, no symlinks) "
             f"under `{tdir / 'artifacts' / 'final' / cur_head}/` (repo-relative convention: `artifacts/final/{cur_head}/`)."
         ),
@@ -508,62 +672,67 @@ def review_verify_brief(args: Any) -> WorkflowResult:
 
 
 def review_verify_result(args: Any) -> WorkflowResult:
-    """Record a verify case outcome bound to cycle, HEAD, and existing capture."""
+    """Record the complete scenario with captures bound to the current cycle and HEAD."""
     task_ref = resolve_task(args)
     require_registered(task_ref)
     tdir = task_ref.task_dir
-    project = task_ref.project.checkout
-    if args.outcome not in VERIFY_OUTCOMES:
-        raise RunweldError("bad-outcome", f"invalid outcome {args.outcome!r}")
-    if args.outcome in ("passed", "failed") and not args.capture:
-        raise RunweldError("missing-capture", f"outcome `{args.outcome}` requires `--capture PATH`")
-    if args.outcome != "passed" and not args.detail:
-        raise RunweldError("missing-detail", f"outcome `{args.outcome}` requires `--detail TEXT`")
-
-    capture_path: str | None = None
-    if args.capture:
-        p = Path(args.capture)
-        if not p.is_absolute():
-            for base in (tdir / "artifacts", tdir, Path.cwd(), task_ref.worktree, project):
-                cand = (base / p).resolve()
-                if cand.is_file():
-                    p = cand
-                    break
-        if not p.is_file():
-            raise RunweldError("missing-capture-file", f"capture file {args.capture!r} does not exist", "save the screenshot/log file before recording the result")
-        capture_path = str(p)
+    try:
+        raw_steps = json.loads(args.steps_json)
+    except json.JSONDecodeError as exc:
+        raise RunweldError("bad-steps", f"--steps-json must be valid JSON: {exc.msg}") from exc
 
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
-        cycle = _current_cycle(st)
-        if _open_fix(cycle):
-            raise RunweldError("fix-open", "cannot record verify results while a fix is open")
-        valid_cases = {c["n"] for c in st["plan"]["done_cases"]}
-        if args.case not in valid_cases:
-            raise RunweldError("unknown-case", f"Done case #{args.case} does not exist")
+        artifacts = tdir / "artifacts"
         tree = task_worktree_path(task_ref, st)
-        cur_head = head_sha(tree)
-        if args.cycle != cycle["id"] or resolve_commit(tree, args.head) != cur_head:
+        require_on_branch(tree, st["branch"])
+        if tracked_dirty_paths(tree):
+            raise RunweldError("dirty-tree", "restore tracked files before recording verification evidence")
+        cycle, cur_head = require_verifier_ready(st, tree, artifacts)
+        if args.cycle != cycle["id"] or args.head != cur_head:
             raise RunweldError(
                 "verify-target-mismatch",
                 f"got (cycle={args.cycle}, head={args.head[:12]}), expected (cycle={cycle['id']}, head={cur_head[:12]})",
-                "record results against the current cycle and HEAD",
+                "record results against the current cycle and exact HEAD",
             )
+        cases = st["plan"]["done_cases"]
+        if args.case not in {c["n"] for c in cases if not c["manual"]}:
+            raise RunweldError("unknown-case", f"Done #{args.case} is not an automated case")
+        problems = verification_problems(st["run"], cases)
+        if problems:
+            raise RunweldError("bad-verification", "\n".join(problems))
+        prior = verification_history(st, args.case)
+        steps = normalize_steps(
+            raw_steps, st["run"]["verification"][str(args.case)], artifacts,
+            secrets=verify_secret_values(task_ref), prior_captures=earlier_capture_paths(prior),
+        )
+        outcome = case_outcome(steps)
+        if args.outcome is not None and args.outcome != outcome:
+            raise RunweldError("bad-steps", "reported case outcome contradicts its step evidence")
+        if args.width is not None and args.width <= 0:
+            raise RunweldError("bad-steps", "width must be a positive integer")
+
+        target = next((s for s in steps if s["outcome"] == outcome and outcome != "passed"), None)
+        if target is None:
+            target = next(s for s in steps if s["step"] == "expected")
         rec = {
+            "id": f"cycle-{cycle['id']}-case-{args.case}-attempt-{len(prior) + 1}",
+            "retry_of": prior[-1].get("id") if prior else None,
             "case": args.case,
-            "outcome": args.outcome,
-            "capture": capture_path,
-            "detail": args.detail,
+            "outcome": outcome,
+            "capture": target["capture"],
+            "detail": target["detail"],
             "width": args.width,
             "cycle": cycle["id"],
             "head": cur_head,
+            "steps": steps,
             "at": utc_now(),
         }
         cycle["results"].append(rec)
-        record_history(st, "review.verify.result", f"case #{args.case} -> {args.outcome}")
+        record_history(st, "review.verify.result", f"case #{args.case} -> {outcome}")
     return WorkflowResult(
         data=rec,
-        lines=[f"Recorded verify result for Done #{args.case}: {args.outcome}."],
+        lines=[f"Recorded verify result for Done #{args.case}: {outcome}."],
     )
 
 
@@ -590,7 +759,7 @@ def review_fix_start(args: Any) -> WorkflowResult:
         require_on_branch(tree, st["branch"])
         # Allow starting a code/check fix before running expensive E2E verification;
         # judge still strictly requires complete verify evidence before verdict.
-        cycle, cur_head = require_cycle_evidence_ready(st, tree, allow_e2e_exception=True)
+        cycle, cur_head = require_cycle_evidence_ready(st, tree, task_ref.task_dir / "artifacts", allow_e2e_exception=True)
         if len(cycle["fixes"]) >= MAX_FIXES_PER_CYCLE:
             raise RunweldError(
                 "fixes-spent",

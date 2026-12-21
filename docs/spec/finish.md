@@ -25,3 +25,10 @@ Done: Complete a `merge-request` task through `finish apply`, `finish link <url>
 After integration completes, cleanup removes the task worktree (in `worktree` mode), managed symlinks (such as factory `AGENTS.md`), disposable caches (such as `__pycache__`), any allocated data directory, backup branches when `[finish].delete_backups` is `true` (default `true`), and the merged task branch when `[finish].delete_branch` is `true` (default `true`). If the worktree contains unknown ignored files, cleanup preserves the worktree and reports them so the operator can inspect or remove them and rerun `runweld finish cleanup` without re-integrating. Task history and artifacts in `$RUNWELD_STATE_DIR/tasks/` survive cleanup.
 Why: Cleanup should reclaim worktrees, backups, and branches according to approved settings without destroying untracked local files or task evidence.
 Done: Finish a task whose worktree contains a managed `AGENTS.md` symlink, `__pycache__`, and an unknown ignored file; verify the merge succeeds, cleanup preserves the worktree naming only the unknown ignored file, and rerunning `runweld finish cleanup` after removing that file completes cleanup and deletes the task branch and backups per `[finish]` settings.
+
+## verified-completion
+
+Successful integration follows the required execution and acceptance stages. Cancelling preserves the actual outcome. Recurring task exceptions may inform future settings only with an owner decision.
+Why: Closing a task must not manufacture a successful run or change project defaults.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
+Done: Repeat the same explicit override → retro can suggest a project change without editing defaults. Switching presets alone creates no recommendation.

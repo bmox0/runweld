@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import complete_clarify, git_run, init_state_env, make_repo, onboard_repo, run_cli, verification_steps, write_run_contract
 os.environ.pop("RUNWELD_DISABLE_FINAL_REPORT_WAKE", None)
 from runweld.factory.config import write_local_secrets
 from runweld.state import db, store
@@ -24,6 +24,17 @@ from runweld.state import db, store
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
 )
+
+SCENARIO = {
+    "setup": "Start with the fixture repository and seeded example data",
+    "action": "Open the implemented fixture",
+    "interactions": ["Read the generated content"],
+    "expected": "The generated file contains the expected value",
+    "cleanup": "Remove temporary test data",
+    "needs": [],
+    "mocks": [],
+}
+
 
 FAKE_REPORTER_CODEX = f"#!{sys.executable}\n" + r'''
 import json, os, pathlib, sys, time
@@ -250,11 +261,8 @@ class FinalReportEngineTests(unittest.TestCase):
     def _advance_to_finish(self, task_id: str, *, finish_how: str = "ff-only", add_screenshot: bool = False):
         self.cli("task", "start", task_id, "--goal", f"Ship {task_id}", "--finish-how", finish_how)
         tref, st = db.get_task(self.pref.id, task_id)
-        for cmd in (
-            ("clarify", "skip"),
-            ("prototype", "skip"),
-        ):
-            self.cli(*cmd, task_id, "--by", "Tester", "--words", "Proceed")
+        complete_clarify(task_id, result="Agreed fixture outcome", cwd=self.repo, state_dir=self.state)
+        self.cli("prototype", "skip", task_id, "--by", "Tester", "--words", "Proceed")
         self.cli("plan", "start", task_id)
         (tref.task_dir / "plan.md").write_text(
             f"# Plan {task_id}\n\n## Phases\n\n"
@@ -263,6 +271,7 @@ class FinalReportEngineTests(unittest.TestCase):
             encoding="utf-8",
         )
         (tref.task_dir / "summary.md").write_text(f"Summary for {task_id}\n", encoding="utf-8")
+        write_run_contract(tref.task_dir, phase_checks={1: [f"test -s src/{task_id}.txt"]}, verification={1: SCENARIO})
         self.cli("plan", "compile", task_id)
         rev = json.loads(self.cli("plan", "review", task_id, "--json").stdout)["revision"]
         self.cli("plan", "approve", task_id, "--revision", rev, "--by", "Tester", "--words", "Proceed")
@@ -275,7 +284,7 @@ class FinalReportEngineTests(unittest.TestCase):
         git_run(["add", f"src/{task_id}.txt"], cwd=wt)
         git_run(["commit", "-m", f"feat: add {task_id}"], cwd=wt)
         sha = git_run(["rev-parse", "HEAD"], cwd=wt).strip()
-        self.cli("build", "phase", "report", "1", task_id, "--became", "Added file", "--commit", sha, "--check", "scripts/check", "passed")
+        self.cli("build", "phase", "report", "1", task_id, "--became", "Added file", "--commit", sha, "--check", f"test -s src/{task_id}.txt", "passed")
         self.cli("build", "phase", "done", "1", task_id)
 
         self.cli("review", "start", task_id)
@@ -291,7 +300,8 @@ class FinalReportEngineTests(unittest.TestCase):
             cap_path = tref.task_dir / "artifacts" / "case-1.log"
             cap_path.parent.mkdir(parents=True, exist_ok=True)
             cap_path.write_text("ok\n", encoding="utf-8")
-        self.cli("review", "verify", "result", task_id, "--cycle", "1", "--head", sha, "--case", "1", "--outcome", "passed", "--capture", str(cap_path))
+        steps = verification_steps(tref.task_dir, 1, run=store.load_state(tref)["run"], capture=cap_path)
+        self.cli("review", "verify", "result", task_id, "--cycle", "1", "--head", sha, "--case", "1", "--steps-json", json.dumps(steps))
         self.cli(
             "judge", "verdict", "pass", task_id, "--report", "All green", "--predicted", "pass", "--engine", "test",
             "--changes-json", json.dumps([{"behavior": "Implemented feature", "plan_ref": "Phase 1"}]),
@@ -455,25 +465,22 @@ class FinalReportEngineTests(unittest.TestCase):
         self.assertIn("finish report", meta_fail["error"] or "")
         self.assertEqual(len(self._read_calls()), 2)
 
-    def test_4_active_rejected_and_cancelled_explicit_generation(self):
+    def test_4_generation_rejected_for_active_and_cancelled_tasks(self):
         self.cli("task", "start", "t-act", "--goal", "Active task")
         proc = self.cli("finish", "report", "t-act", "--json", check=False)
         self.assertNotEqual(proc.returncode, 0)
 
         # Cancel at prototype (deterministic ready)
-        self.cli("clarify", "skip", "t-act", "--by", "Tester", "--words", "Skip")
+        complete_clarify("t-act", result="Agreed fixture outcome", cwd=self.repo, state_dir=self.state)
         self.cli("task", "cancel", "t-act", "--by", "Tester", "--reason", "No longer needed")
         tref, _ = db.get_task(self.pref.id, "t-act")
         self.assertEqual(db.get_final_report_meta(tref.pk)["mode"], "deterministic")
 
-        # Request explicit agent generation on cancelled task -> preserves cancelled outcome
-        (self.ctrl_dir / "mode").write_text("ok", encoding="utf-8")
-        self.cli("finish", "report", "t-act", "--json")
-        meta = self.wait_for(
-            lambda: m if (m := db.get_final_report_meta(tref.pk)) and m["status"] == "ready" and m["mode"] == "agent" else None,
-            "expected explicit finish report on cancelled task to become agent ready",
-            tref=tref,
-        )
+        before = db.get_final_report_meta(tref.pk)
+        proc = self.cli("finish", "report", "t-act", "--json", check=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(db.get_final_report_meta(tref.pk), before)
+        self.assertEqual(self._read_calls(), [])
         doc = json.loads((tref.task_dir / "final-report.json").read_text(encoding="utf-8"))
         integ = doc["sections"][7]
         self.assertEqual(integ["outcome"], "cancelled")
@@ -491,11 +498,8 @@ class FinalReportEngineTests(unittest.TestCase):
             + '\n[executors.reporter]\nprovider = "codex"\nmodel = "frozen-reporter-model"\n',
             encoding="utf-8",
         )
-        for cmd in (
-            ("clarify", "skip"),
-            ("prototype", "skip"),
-        ):
-            self.cli(*cmd, "t-mr", "--by", "Tester", "--words", "Proceed")
+        complete_clarify("t-mr", result="Agreed fixture outcome", cwd=self.repo, state_dir=self.state)
+        self.cli("prototype", "skip", "t-mr", "--by", "Tester", "--words", "Proceed")
         self.cli("plan", "start", "t-mr")
         (tref.task_dir / "plan.md").write_text(
             "# Plan t-mr\n\n## Phases\n\n"
@@ -504,6 +508,7 @@ class FinalReportEngineTests(unittest.TestCase):
             encoding="utf-8",
         )
         (tref.task_dir / "summary.md").write_text("Summary for t-mr\n", encoding="utf-8")
+        write_run_contract(tref.task_dir, phase_checks={1: ["test -s src/mr.txt"]}, verification={1: SCENARIO})
         self.cli("plan", "compile", "t-mr")
         rev = json.loads(self.cli("plan", "review", "t-mr", "--json").stdout)["revision"]
         self.cli("plan", "approve", "t-mr", "--revision", rev, "--by", "Tester", "--words", "Proceed")
@@ -523,7 +528,7 @@ class FinalReportEngineTests(unittest.TestCase):
         git_run(["add", "src/mr.txt"], cwd=wt)
         git_run(["commit", "-m", "feat: add mr"], cwd=wt)
         sha = git_run(["rev-parse", "HEAD"], cwd=wt).strip()
-        self.cli("build", "phase", "report", "1", "t-mr", "--became", "Added mr", "--commit", sha, "--check", "scripts/check", "passed")
+        self.cli("build", "phase", "report", "1", "t-mr", "--became", "Added mr", "--commit", sha, "--check", "test -s src/mr.txt", "passed")
         self.cli("build", "phase", "done", "1", "t-mr")
         self.cli("review", "start", "t-mr")
         self.cli("review", "checks", "record", "t-mr", "--cmd", "scripts/check", "--exit", "0", "--head", sha)
@@ -532,7 +537,8 @@ class FinalReportEngineTests(unittest.TestCase):
         cap_mr = tref.task_dir / "artifacts" / "mr-case-1.log"
         cap_mr.parent.mkdir(parents=True, exist_ok=True)
         cap_mr.write_text("ok\n", encoding="utf-8")
-        self.cli("review", "verify", "result", "t-mr", "--cycle", "1", "--head", sha, "--case", "1", "--outcome", "passed", "--capture", str(cap_mr))
+        steps = verification_steps(tref.task_dir, 1, run=store.load_state(tref)["run"], capture=cap_mr)
+        self.cli("review", "verify", "result", "t-mr", "--cycle", "1", "--head", sha, "--case", "1", "--steps-json", json.dumps(steps))
         self.cli(
             "judge", "verdict", "pass", "t-mr", "--report", "All green", "--predicted", "pass", "--engine", "test",
             "--changes-json", json.dumps([{"behavior": "Added mr file", "plan_ref": "Phase 1"}]),

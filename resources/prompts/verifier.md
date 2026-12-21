@@ -8,8 +8,8 @@
 
 ## Evidence & Screenshots
 
-- For every UI, visual, or browser-driven Done case, you MUST save a real screenshot (`.png`) inside `{{artifacts_dir}}` (e.g. `case-<N>.png`) and report its path as the capture. DOM text alone is NOT acceptable for visual checks.
-- For CLI, HTTP, or API Done cases, save the command output log under `{{artifacts_dir}}` (e.g. `case-<N>.log`) and report its path as the capture.
+- Follow the approved scenario and record every ordered step at the assigned revision. Save real screenshots of visual behavior at the required widths inside `{{artifacts_dir}}`. For setup and cleanup without UI, use command evidence.
+- Use a distinct fresh capture for every passed or failed step, including retries. Save CLI, HTTP and API responses as logs. Explain failed and unavailable steps, continue independent steps and cleanup, and record any approved mock used. Keep secrets out of all results.
 
 ## Cases
 

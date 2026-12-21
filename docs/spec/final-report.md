@@ -4,22 +4,15 @@ About: The durable account of a merged, completed or cancelled task, its evidenc
 
 ## confirmed-outcomes
 
-On closure Runweld synchronously writes the deterministic technical `<task>/report.md` for Retro and initializes `<task>/final-report.json` with recorded facts. It captures eligible screenshot bytes before cleanup can remove them.
-A confirmed local merge (`finish apply` in `ff-only` or `no-ff`), a confirmed remote merge (`finish confirm`) or `task complete` creates a `pending` report and requests asynchronous generation through the execution daemon and local `hc`. The command returns without waiting for the reporter. Entering Finish, a failed merge, merge-request instructions and `finish link` do not trigger reporting.
-`task cancel` produces a deterministic `ready` report without an agent. Early closure preserves the actual stage and reason.
-Why: An operator needs an accurate account of the outcome even when work ends before Build or a merge request stays open.
-Done: Apply and link a merge request. Verify no report job or merged outcome appears. Confirm it and verify one request. Repeat with each successful local mode and verify a conflicting merge creates none.
-Done: Hold the reporter open after a merge or early completion. The command succeeds, the technical report and initial facts are readable, and cleanup proceeds independently.
-Done: Cancel at Prototype with no model available. Verify a valid ready report records the actor, time, reason and stage without claiming implementation, checks or a merge.
+Keep the deterministic technical report, frozen facts and screenshots on closure. Only a confirmed local merge or confirmed remote integration requests asynchronous Reporter generation. The command returns without waiting. Entering Finish, linking a request and failed merges cannot trigger generation. Cancellation records the actual stage and reason without a worker.
+Why: An unfinished task must not claim successful delivery.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
 
 ## independent-retry
 
-Report status is independent of task status and cleanup. A pending request becomes `running` on confirmed dispatch, then `ready` after validation or `failed` with an actionable cause. Preparation, dispatch, provider and validation failures affect only reporting. Preserve the confirmed outcome, available facts, technical report and normal cleanup safeguards.
-`runweld finish report <id>` requests generation for a closed task, including a cancelled one. It can retry after cleanup and pruning without the branch, checkout, worktree, briefs or logs. It never reopens the task, reruns checks, merges or performs cleanup. Duplicate requests and daemon recovery must not launch competing reporters or apply a result twice.
-Why: A missing provider or interrupted generation must be recoverable without repeating a consequential operation.
-Done: Make `hc` unavailable at merge. Verify the task stays merged, the report fails visibly and Retro remains available. Restore the host and retry after worktree and branch deletion. Verify one ready report and no second integration.
-Done: Repeat the request during generation and restart the daemon while the worker is live. Verify a single generation completes and the task stays closed. Reject a request for an active task.
-Done: Request a report explicitly after cancellation. Verify the reporter can run without changing the cancellation. Retrying pending cleanup updates the recorded cleanup outcome without scheduling another reporter.
+An integrated task can retry report generation after cleanup without reapplying integration. Preserve deduplication across retries and daemon recovery, pending, running, ready and failed states, actionable errors, technical report and independent cleanup. Recovery never reopens a task, reruns checks or repeats integration. A cancelled task retains its deterministic report and never launches a Reporter.
+Why: Reporting must not reopen a task or bypass required work.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
 
 ## read-only-reporter
 

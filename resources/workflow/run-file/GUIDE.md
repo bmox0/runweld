@@ -28,7 +28,7 @@ Both providers and models are required. Show all resolved assignments before dis
 
 Show manual executor changes with `runweld task config show`. Select the reviewed revision with `runweld task config select [TASK_ID] --revision REV` or approve the reviewed plan revision.
 
-- **Configure** `[checks]`, `[runtime]`, and `[finish]` using `runweld project schema --json`. List all mandatory checks in `[checks].required`.
+- **Configure** `[checks]`, `[runtime]`, and `[finish]` using `runweld project schema --json`. Bind local checks, requirements and automated Done scenarios using the [run contract](references/run-contract.md).
 - **Store credentials locally** with `runweld project secrets --init` (`0600` under `$RUNWELD_STATE_DIR/local/`).
 - **Validate** with `runweld task config check [TASK_ID]`.
 

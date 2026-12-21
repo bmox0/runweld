@@ -5,7 +5,7 @@ description: Review a finished task's report, notes, and findings to capture las
 
 # Retro
 
-Run a short retrospective after a task finishes (`merged` or `completed`) so recurring issues improve future tasks automatically.
+Review the local technical report after confirmed integration. When two or more tasks in the same project made the same explicit override, the report can suggest a project default change. Preset switches alone do not qualify. An owner chooses whether to update defaults.
 
 ## What to read
 

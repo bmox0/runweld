@@ -38,7 +38,6 @@ from runweld.workflow.final_report import (
 )
 from runweld.workflow.finish import _check_doc_against_task_state
 
-_CLOSED_STATUSES = frozenset({"merged", "completed", "cancelled"})
 _MAX_CONTEXT_FILE_CHARS = 4000
 _MAX_REPAIR_TURNS = 1
 
@@ -366,7 +365,7 @@ async def _drive_final_report_async(
     outcome_state: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     st = load_state(task_ref)
-    if st.get("status") not in _CLOSED_STATUSES:
+    if st.get("status") != "merged":
         return None
     rec = db.get_final_report_record(task_ref.pk)
     if rec is None or rec["status"] not in ("pending", "running") or rec["generation_id"] != generation_id:

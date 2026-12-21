@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path("src").resolve()))
 sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from runweld.state.schema import NOTE_CAUSES, STAGES
-from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
+from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify, write_run_contract
 
 # 1. Exact 27-branch tree (18 base + OpenSpec `spec` helpers + 8 stages) and zero removed/legacy commands
 parser = build_parser()
@@ -157,6 +157,14 @@ with tempfile.TemporaryDirectory() as td:
         encoding="utf-8",
     )
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
+    write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"], 2: ["test -f src/extra.py"]}, verification={1: {
+        "setup": "Use app.py and extra.py from the task worktree",
+        "action": "Import both modules",
+        "interactions": ["Call greet from src.app"],
+        "expected": "greet returns the fixture greeting and both modules load",
+        "cleanup": "Remove the Python import cache",
+        "needs": [], "mocks": [],
+    }})
     (tdir / "summary.md").write_text("Two sequential phases.\n", encoding="utf-8")
     rev1 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
     # Editing run.toml after plan review MUST invalidate revision hash
@@ -195,7 +203,7 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "README.md"], cwd=tree)
     git_run(["commit", "-m", "touch outside"], cwd=tree)
     sha = git_run(["rev-parse", "HEAD"], cwd=tree)
-    run_cli(["build", "phase", "report", "1", "--became", "Edited README", "--commit", sha, "--check", "scripts/check", "passed"], cwd=tree, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Edited README", "--commit", sha, "--check", "test -f src/app.py", "passed"], cwd=tree, state_dir=sdir, check=True)
     res = run_cli(["build", "phase", "done", "1"], cwd=tree, state_dir=sdir)
     assert res.returncode != 0 and "outside-territory" in res.stderr
     run_cli(["build", "grant", "1", "README.md"], cwd=tree, state_dir=sdir, check=True)
@@ -217,7 +225,7 @@ with tempfile.TemporaryDirectory() as td:
     # Spec drift detection & recovery (unified plan Iron Gate #1 + post-approval spec drift)
     beta = json.loads(run_cli(["task", "start", "beta", "--goal", "Spec drift tests", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree_b, tdir_b = Path(beta["worktree"]), Path(beta["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "Testing spec drift"], cwd=tree_b, state_dir=sdir, check=True)
+    complete_clarify(result="Testing spec drift", cwd=tree_b, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "Backend only"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree_b, state_dir=sdir, check=True)
     spec_v1 = (
@@ -233,6 +241,7 @@ with tempfile.TemporaryDirectory() as td:
     )
     (tdir_b / "summary.md").write_text("Single phase.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree_b, state_dir=sdir, check=True)
+    write_run_contract(tdir_b, phase_checks={1: ["test -f src/app.py"]})
     rev_b1 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)["revision"]
 
     # Editing spec.md after plan review invalidates the reviewed revision hash
@@ -253,7 +262,7 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "src/app.py"], cwd=tree_b)
     git_run(["commit", "-m", "feat: return hello"], cwd=tree_b)
     head_b = git_run(["rev-parse", "HEAD"], cwd=tree_b)
-    run_cli(["build", "phase", "report", "1", "--became", "Updated greet", "--commit", head_b, "--check", "scripts/check", "passed"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Updated greet", "--commit", head_b, "--check", "test -f src/app.py", "passed"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree_b, state_dir=sdir, check=True)
 
     (tdir_b / "spec.md").write_text(spec_v2 + "\n<!-- drifted -->\n", encoding="utf-8")
@@ -281,9 +290,9 @@ with tempfile.TemporaryDirectory() as td:
     tree_bug, tdir_bug = Path(bug_t["worktree"]), Path(bug_t["task_dir"])
     assert bug_t["stage"] == "clarify"
     res = run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_bug, state_dir=sdir)
-    assert res.returncode != 0 and "cannot-skip-bug" in res.stderr, res.stderr
+    assert res.returncode != 0 and "invalid choice" in res.stderr, res.stderr
     res = run_cli(["skip", "--by", "Oleg", "--words", "skip"], cwd=tree_bug, state_dir=sdir)
-    assert res.returncode != 0 and "cannot-skip-bug" in res.stderr, res.stderr
+    assert res.returncode != 0 and "not-skippable" in res.stderr, res.stderr
     run_cli(["clarify", "bug", "start"], cwd=tree_bug, state_dir=sdir, check=True)
     run_cli(
         [

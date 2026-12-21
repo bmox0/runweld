@@ -24,6 +24,7 @@ def write_exec(path: Path, code: str) -> Path:
 
 # Pure IoC fake Agy runner (handles Engine spec/plan drafting + auto-repair + RO judge — ZERO `runweld` CLI calls!)
 FAKE_AGY = r'''
+from v9_helpers import write_run_contract
 import json, os, re, sys
 from pathlib import Path
 
@@ -103,6 +104,7 @@ for raw in sys.stdin:
                 "## Done\n\n1. `greet('World')` returns `'Hello, World!'` — you check\n",
                 encoding="utf-8",
             )
+            write_run_contract(tdir, phase_checks={1: ["test -f src/greet.py"]})
             (tdir / "summary.md").write_text("One phase creating src/greet.py.\n", encoding="utf-8")
             payload = {
                 "reply": "Fixed spec.md and DAG cycle in plan.md and wrote summary.md.",
@@ -190,7 +192,7 @@ if "Implementer Brief" in prompt:
         "status": "done",
         "became": "Added src/greet.py with default Hello greeting",
         "commits": [sha],
-        "checks": {"scripts/check": "passed"},
+        "checks": {"test -f src/greet.py": "passed"},
         "interfaces": "greet(name)",
         "decisions": [],
     }
@@ -226,7 +228,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, ExitStack() 
 
     bins = tmp / "bins"
     bins.mkdir()
-    agy_bin = write_exec(bins / "agy", FAKE_AGY)
+    agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {str(Path('test/cli').resolve())!r})\n" + FAKE_AGY)
     codex_bin = write_exec(bins / "codex", FAKE_CODEX)
     oc_bin = write_exec(bins / "opencode", FAKE_OPENCODE)
     rbins = [

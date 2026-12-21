@@ -11,7 +11,6 @@ import tempfile
 from unittest.mock import patch
 
 from v9_helpers import init_factory, init_state_env, make_repo, run_cli
-from runweld.engine.final_report import drive_final_report
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.supervisor import run_supervised, stop_daemon
 from runweld.errors import RunweldError
@@ -96,15 +95,13 @@ def pending_selection_keeps_messages_without_starting_a_worker_host():  # run#ex
             assert db.list_attempts(imported.pk) == []
 
             close = run_cli(
-                ["task", "complete", "direct", "--by", "Owner", "--reason", "Completed manually", "--json"],
+                ["task", "cancel", "direct", "--by", "Owner", "--reason", "No longer needed", "--json"],
                 cwd=repo, state_dir=state_dir, check=True,
             )
             report = json.loads(close.stdout)["final_report"]
             ref = resolve_task_ref(task_id="direct", project_slug="work/project")
-            with patch("runweld.engine.final_report.ensure_hc_running", side_effect=AssertionError("worker host was started")):
-                result = drive_final_report(ref, report["generation_id"])
-            assert result["status"] == "failed" and "executor selection" in result["error"], result
-            assert load_state(ref)["status"] == "completed"
+            assert report["status"] == "ready" and not report["generation_id"], report
+            assert load_state(ref)["status"] == "cancelled"
             assert db.list_attempts(ref.pk) == []
         finally:
             stop_daemon()

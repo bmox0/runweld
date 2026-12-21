@@ -85,8 +85,12 @@ assert len(checked_cmds) >= 35, f"Expected broad CLI command coverage in SKILL.m
 
 # 1c. `runweld help agents` reflects orchestration & diagnostic updates
 agents_help = run_cli(["help", "agents"], cwd=REPO_ROOT, check=True).stdout
-for needle in ("$runweld", "last_activity_at", "active_workers", "dashboard_url", "needs_inspection"):
+for needle in ("$runweld", "last_activity_at", "active_workers", "dashboard_url", "needs_inspection", "execution_summary", "contract_problems", "--steps-json"):
     assert needle in agents_help, f"Missing {needle!r} in `runweld help agents`"
+
+run_guide = run_cli(["help", "guide", "run-file"], cwd=REPO_ROOT, check=True).stdout
+for section in ("[checks.phases]", "[requirements]", '[verification."N"]', "contract_problems"):
+    assert section in run_guide, f"Missing {section!r} in the bundled run file guide"
 
 # Setup examples must use live command flags [run#executor-profiles-and-roles].
 help_examples = parser.format_help().split("Examples:\n", 1)[1]

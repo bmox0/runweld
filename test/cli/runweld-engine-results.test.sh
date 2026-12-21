@@ -578,12 +578,13 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
         with mutate_state(self.task) as state:
             state["stage"] = "build"
             state["alloc"]["setup_done"] = True
-            state["run"]["checks"]["phase"] = ["true"]
+            state["run"]["checks"]["phases"] = {"1": ["test -f a.txt"]}
             state["plan"]["phases"] = [
                 {"n": 1, "title": "Phase A", "status": "in progress", "territory": ["a.txt"], "waits": [],
                  "grants": [outside_file] if granted else []},
             ]
             if sibling:
+                state["run"]["checks"]["phases"]["2"] = [f"test -f {outside_file}"]
                 state["plan"]["phases"].append(
                     {"n": 2, "title": "Phase B", "status": "in progress", "territory": [outside_file], "waits": []},
                 )
@@ -600,7 +601,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
             worker_path.write_text(json.dumps({"output_head": commits[0] if late else commits[-1]}))
             return RunResult(ok=True, text=json.dumps({
                 "status": "done", "became": "Phase A changes", "commits": commits[:1] if explicit else [],
-                "checks": {"true": "passed"},
+                "checks": {"test -f a.txt": "passed"},
             }))
 
         registry = RunnerRegistry()
@@ -655,7 +656,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
         with mutate_state(self.task) as state:
             state["stage"] = "build"
             state["alloc"]["setup_done"] = True
-            state["run"]["checks"]["phase"] = []
+            state["run"]["checks"]["phases"] = {"1": ["test -f a.txt"]}
             state["plan"]["phases"] = [
                 {"n": 1, "title": "Phase A", "status": "waiting", "territory": ["a.txt"], "waits": [], "grants": []},
             ]
@@ -669,7 +670,8 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
             git_run(["add", filename], cwd=self.tree)
             git_run(["commit", "-m", f"Add {filename}"], cwd=self.tree)
         owned = git_run(["rev-parse", "HEAD^"], cwd=self.tree)
-        cli("phase", "report", "1", "--became", "Add a.txt", "--commit", owned)
+        cli("phase", "report", "1", "--became", "Add a.txt", "--commit", owned,
+            "--check", "test -f a.txt", "passed")
         rejected = cli("phase", "done", "1", check=False)
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("unowned.txt", rejected.stderr)
@@ -683,7 +685,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
                 {"n": 1, "title": "Phase A", "status": "in progress", "territory": ["a.txt"], "waits": []},
                 {"n": 2, "title": "Phase B", "status": "in progress", "territory": ["b.txt"], "waits": []},
             ]
-            state["run"]["checks"]["phase"] = []
+            state["run"]["checks"]["phases"] = {"1": ["test -f a.txt"], "2": ["test -f b.txt"]}
         state = load_state(self.task)
         commits = {}
         for path in ("a.txt", "b.txt"):
@@ -703,12 +705,14 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
             )
             return db.finish_attempt(
                 attempt["id"], status="done", result_head=head,
-                result_json={"status": "done", "commits": [commit], "became": "Phase A result"},
+                result_json={"status": "done", "commits": [commit], "became": "Phase A result",
+                             "checks": {"test -f a.txt": "passed"}},
             )
 
         def apply_phase(attempt, commit):
             return apply_result(self.task, attempt, [
-                ["build", "phase", "report", "1", self.task.task_id, "--became", "Phase A result", "--commit", commit],
+                ["build", "phase", "report", "1", self.task.task_id, "--became", "Phase A result", "--commit", commit,
+                 "--check", "test -f a.txt", "passed"],
                 ["build", "phase", "done", "1", self.task.task_id],
             ])
 

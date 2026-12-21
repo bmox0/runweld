@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as td:
     t1 = json.loads(run_cli(["task", "start", "add-auth", "--goal", "Add auth", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree1, tdir1 = Path(t1["worktree"]), Path(t1["task_dir"])
     assert t1["stage"] == "clarify"
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip clarify"], cwd=tree1, state_dir=sdir, check=True)
+    complete_clarify(result="Check passwords before granting access.", cwd=tree1, state_dir=sdir)
     p_skip = json.loads(run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip prototype", "--json"], cwd=tree1, state_dir=sdir, check=True).stdout)
     assert p_skip["stage"] == "plan", f"prototype skip must transition directly to plan: {p_skip}"
 
@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["spec", "start"], cwd=tree1, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree1, state_dir=sdir, check=True)
     # Plan compiles WITHOUT any Gate: line
+    write_run_contract(tdir1, phase_checks={1: ["test -f src/auth.py"]})
     (tdir1 / "plan.md").write_text("# Auth\n\n## Phases\n\n### Phase 1: Auth\nTerritory: src/auth.py\nWaits: none\n\n## Done\n\n1. Password checked — you check\n", encoding="utf-8")
     (tdir1 / "summary.md").write_text("Add src/auth.py.\n", encoding="utf-8")
 
@@ -71,7 +72,7 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "src/auth.py"], cwd=tree1)
     git_run(["commit", "-m", "feat: auth"], cwd=tree1)
     sha = git_run(["rev-parse", "HEAD"], cwd=tree1)
-    run_cli(["build", "phase", "report", "1", "--became", "Added auth", "--commit", sha, "--check", "scripts/check", "passed"], cwd=tree1, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Added auth", "--commit", sha, "--check", "test -f src/auth.py", "passed"], cwd=tree1, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree1, state_dir=sdir, check=True)
     run_cli(["review", "start"], cwd=tree1, state_dir=sdir, check=True)
 
@@ -84,10 +85,11 @@ with tempfile.TemporaryDirectory() as td:
     # Task 2: missing spec.md + legacy `Gate: small` line ignored gracefully -> compiles, approves, and reviews cleanly!
     t2 = json.loads(run_cli(["task", "start", "no-spec", "--goal", "Refactor helper", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree2, tdir2 = Path(t2["worktree"]), Path(t2["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree2, state_dir=sdir, check=True)
+    complete_clarify(result="Refactor greet.", cwd=tree2, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree2, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree2, state_dir=sdir, check=True)
     assert not (tdir2 / "spec.md").exists()
+    write_run_contract(tdir2, phase_checks={1: ["test -f src/app.py"]})
     (tdir2 / "plan.md").write_text("# Refactor\n\nGate: small\n\n## Phases\n\n### Phase 1: Helper\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greeting works — you check\n", encoding="utf-8")
     (tdir2 / "summary.md").write_text("Refactor src/app.py.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree2, state_dir=sdir, check=True)
@@ -99,7 +101,7 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "src/app.py"], cwd=tree2)
     git_run(["commit", "-m", "refactor: greet"], cwd=tree2)
     sha2 = git_run(["rev-parse", "HEAD"], cwd=tree2)
-    run_cli(["build", "phase", "report", "1", "--became", "Refactored", "--commit", sha2, "--check", "scripts/check", "passed"], cwd=tree2, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Refactored", "--commit", sha2, "--check", "test -f src/app.py", "passed"], cwd=tree2, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree2, state_dir=sdir, check=True)
     rev_st2 = json.loads(run_cli(["review", "start", "--json"], cwd=tree2, state_dir=sdir, check=True).stdout)
     assert rev_st2["id"] == 1 and "gate_level" not in rev_st2, rev_st2
@@ -107,9 +109,10 @@ with tempfile.TemporaryDirectory() as td:
     # Task 3: explicit `## Spec\nnone` spec.md works cleanly
     t3 = json.loads(run_cli(["task", "start", "none-spec", "--goal", "Docs tweak", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree3, tdir3 = Path(t3["worktree"]), Path(t3["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree3, state_dir=sdir, check=True)
+    complete_clarify(result="Clarify the README.", cwd=tree3, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree3, state_dir=sdir, check=True)
     (tdir3 / "spec.md").write_text("# Docs tweak\n\n## Why\nNo rule changes.\n\n## Spec\nnone\n", encoding="utf-8")
+    write_run_contract(tdir3, phase_checks={1: ["test -f README.md"]})
     (tdir3 / "plan.md").write_text("# Docs tweak\n\n## Phases\n\n### Phase 1: Docs\nTerritory: README.md\nWaits: none\n\n## Done\n\n1. README updated — you check\n", encoding="utf-8")
     (tdir3 / "summary.md").write_text("Update README.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree3, state_dir=sdir, check=True)
@@ -120,11 +123,12 @@ with tempfile.TemporaryDirectory() as td:
     # Task 4: untouched SPEC_DRAFT_TEMPLATE placeholder flows cleanly through spec check, plan compile/review/approve, and review start
     t4 = json.loads(run_cli(["task", "start", "tpl-spec", "--goal", "Template placeholder", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree4, tdir4 = Path(t4["worktree"]), Path(t4["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree4, state_dir=sdir, check=True)
+    complete_clarify(result="Update the sample app.", cwd=tree4, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree4, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree4, state_dir=sdir, check=True)
     sc4 = json.loads(run_cli(["spec", "check", "--json"], cwd=tree4, state_dir=sdir, check=True).stdout)
     assert sc4["none"] is True and sc4["entry_count"] == 0, sc4
+    write_run_contract(tdir4, phase_checks={1: ["test -f src/app.py"]})
     (tdir4 / "plan.md").write_text("# Template\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Ok — you check\n", encoding="utf-8")
     (tdir4 / "summary.md").write_text("Template summary.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree4, state_dir=sdir, check=True)
@@ -136,18 +140,19 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "src/app.py"], cwd=tree4)
     git_run(["commit", "-m", "feat: tpl"], cwd=tree4)
     sha4 = git_run(["rev-parse", "HEAD"], cwd=tree4)
-    run_cli(["build", "phase", "report", "1", "--became", "Updated", "--commit", sha4, "--check", "scripts/check", "passed"], cwd=tree4, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Updated", "--commit", sha4, "--check", "test -f src/app.py", "passed"], cwd=tree4, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree4, state_dir=sdir, check=True)
     run_cli(["review", "start"], cwd=tree4, state_dir=sdir, check=True)
 
     # Task 5: bare `none` spec.md flows cleanly through spec check, plan compile/review/approve, and review start
     t5 = json.loads(run_cli(["task", "start", "bare-none", "--goal", "Bare none spec", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree5, tdir5 = Path(t5["worktree"]), Path(t5["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree5, state_dir=sdir, check=True)
+    complete_clarify(result="Update the sample app.", cwd=tree5, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree5, state_dir=sdir, check=True)
     (tdir5 / "spec.md").write_text("none\n", encoding="utf-8")
     sc5 = json.loads(run_cli(["spec", "check", "--json"], cwd=tree5, state_dir=sdir, check=True).stdout)
     assert sc5["none"] is True and sc5["entry_count"] == 0, sc5
+    write_run_contract(tdir5, phase_checks={1: ["test -f src/app.py"]})
     (tdir5 / "plan.md").write_text("# Bare None\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Ok — you check\n", encoding="utf-8")
     (tdir5 / "summary.md").write_text("Bare none summary.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree5, state_dir=sdir, check=True)
@@ -159,7 +164,7 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["add", "src/app.py"], cwd=tree5)
     git_run(["commit", "-m", "feat: bare"], cwd=tree5)
     sha5 = git_run(["rev-parse", "HEAD"], cwd=tree5)
-    run_cli(["build", "phase", "report", "1", "--became", "Updated", "--commit", sha5, "--check", "scripts/check", "passed"], cwd=tree5, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Updated", "--commit", sha5, "--check", "test -f src/app.py", "passed"], cwd=tree5, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree5, state_dir=sdir, check=True)
     run_cli(["review", "start"], cwd=tree5, state_dir=sdir, check=True)
 
@@ -184,9 +189,10 @@ with tempfile.TemporaryDirectory() as td:
     # Regression (Decision #1): spec.md edited from `spec start` template with real rule appended MUST NEVER silently become none!
     t6 = json.loads(run_cli(["task", "start", "spec-loss-guard", "--goal", "Guard spec loss", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     tree6, tdir6 = Path(t6["worktree"]), Path(t6["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree6, state_dir=sdir, check=True)
+    complete_clarify(result="Guard the spec draft.", cwd=tree6, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree6, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree6, state_dir=sdir, check=True)
+    write_run_contract(tdir6, phase_checks={1: ["test -f src/app.py"]})
     (tdir6 / "plan.md").write_text("# Guard Spec\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Ok — you check\n", encoding="utf-8")
     (tdir6 / "summary.md").write_text("Guard spec summary.\n", encoding="utf-8")
 

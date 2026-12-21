@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
@@ -9,9 +11,12 @@ from typing import Any
 
 from runweld.core.final_report import FINAL_REPORT_FILENAME
 from runweld.core.models import TaskRef
+from runweld.core.structured import StructuredValidationError, extract_json_object, validate_implementer_phase
+from runweld.errors import RunweldError
 from runweld.state import db
 from runweld.core.io import atomic_write_text
 from runweld.state.store import EPHEMERAL_TASK_DIRS
+from runweld.workflow.review import verify_secret_values
 
 DURABLE_TASK_FILES = (
     "run.toml",
@@ -270,6 +275,73 @@ def _render_verdict_lines(verdict: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _project_overrides(state: dict[str, Any]) -> dict[str, Any]:
+    defaults = state.get("project_run_defaults")
+    if not defaults or not (state.get("plan") or {}).get("approved"):
+        return {}
+    run = state["run"]
+    overrides: dict[str, Any] = {}
+    for section, keys in (
+        ("finish", ("how", "target", "delete_backups", "delete_branch")),
+        ("runtime", ("port", "data_dir")),
+    ):
+        for key in keys:
+            value = run[section].get(key)
+            if value is not None and value != defaults[section].get(key):
+                overrides[f"{section}.{key}"] = value
+    for role, executor in (run.get("executors") or {}).items():
+        previous = defaults["executors"].get(role, {})
+        changed = {key: value for key, value in executor.items() if value != previous.get(key)}
+        if changed:
+            overrides[f"executors.{role}"] = changed
+    return overrides
+
+
+def _retro_suggestions(task_ref: TaskRef, state: dict[str, Any]) -> list[str]:
+    if state.get("status") != "merged" or not (overrides := _project_overrides(state)):
+        return []
+    try:
+        secrets = verify_secret_values(task_ref)
+    except RunweldError:
+        return []
+    merged = {
+        ref.task_id: _project_overrides(other)
+        for ref, other in db.list_tasks(project_id=task_ref.project.id)
+        if other["status"] == "merged"
+    }
+    suggestions = []
+    for setting, value in sorted(overrides.items()):
+        tasks = sorted(task_id for task_id, values in merged.items() if values.get(setting) == value)
+        display = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        if len(tasks) >= 2 and not any(secret in display for secret in secrets):
+            task_list = ", ".join(f"`{task_id}`" for task_id in tasks)
+            suggestions.append(f"- Consider `{setting}` = `{display}` in project.toml. Used by {task_list}.")
+    return ["## Project settings to consider", "", *suggestions, ""] if suggestions else []
+
+
+def _rejected_phase_checks(attempts: list[dict[str, Any]], phase_n: int) -> list[str]:
+    lines = []
+    for attempt in attempts:
+        if (attempt.get("role") != "implementer" or attempt.get("status") != "failed"
+                or not attempt.get("result_head")
+                or not re.fullmatch(rf"phase-{phase_n}(?:-repair-[0-9]+)?", str(attempt.get("subkey", "")))):
+            continue
+        try:
+            result = json.loads(attempt.get("result_json") or "{}")
+            raw = result.get("text") if isinstance(result, dict) and result.get("repair_errors") else None
+            if not isinstance(raw, str):
+                continue
+            parsed = validate_implementer_phase(extract_json_object(raw))
+        except (ValueError, StructuredValidationError):
+            continue
+        if not (checks := parsed.get("checks")):
+            continue
+        head = _short_sha(attempt["result_head"])
+        detail = ", ".join(f"`{cmd}`: {outcome}" for cmd, outcome in sorted(checks.items()))
+        lines.append(f"- Rejected agent attempt #{attempt['id']} at `{head}` — {detail}")
+    return lines
+
+
 def render_task_report(
     task_ref: TaskRef,
     state: dict[str, Any],
@@ -390,6 +462,13 @@ def render_task_report(
                     lines.append(f"- **Interfaces:** {report['interfaces']}")
             else:
                 lines.append("- _No phase report recorded._")
+            check_history = ph.get("check_history") or []
+            rejected = _rejected_phase_checks(resolved_attempts, ph_n)
+            if len(check_history) > 1 or rejected:
+                for n, prior in enumerate(check_history, start=1):
+                    detail = ", ".join(f"`{cmd}`: {outcome}" for cmd, outcome in sorted(prior["checks"].items()))
+                    lines.append(f"- Check report #{n} for `{_short_sha(prior['head'])}` at {prior['at']} — {detail}")
+                lines.extend(rejected)
             lines.append("")
 
     # Review Cycles & Judge
@@ -455,7 +534,15 @@ def render_task_report(
                     res_outcome = res.get("outcome") or "-"
                     capture = f" — capture: `{res['capture']}`" if res.get("capture") else ""
                     detail = f" ({res['detail']})" if res.get("detail") else ""
-                    lines.append(f"- Case #{case_n}: `{res_outcome}`{capture}{detail}")
+                    attempt = f" (`{res['id']}` at `{_short_sha(res['head'])}`)" if res.get("id") and res.get("head") else ""
+                    retry = f" — retry of `{res['retry_of']}`" if res.get("retry_of") else ""
+                    lines.append(f"- Case #{case_n}: `{res_outcome}`{attempt}{retry}{capture}{detail}")
+                    for step in res.get("steps") or []:
+                        step_detail = f" — {step['detail']}" if step.get("detail") else ""
+                        step_capture = f" — `{step['capture']}`" if step.get("capture") else ""
+                        digest = f" (SHA-256 `{step['sha256']}`)" if step.get("sha256") else ""
+                        mock = f" — mock: {step['mock']}" if step.get("mock") else ""
+                        lines.append(f"  - `{step['step']}` — {step['outcome']}{step_detail}{step_capture}{digest}{mock}")
             else:
                 lines.append("**Verify Cases:** none")
             lines.append("")
@@ -623,6 +710,8 @@ def render_task_report(
             f"**{total_in:,}** | **{total_cached:,}** | **{total_out:,}** |"
         )
         lines.append("")
+
+    lines.extend(_retro_suggestions(task_ref, state))
 
     # Durable Artifacts
     lines.extend(["## Durable Artifacts", ""])

@@ -4,10 +4,11 @@ About: Discovery, bug reproduction, optional prototyping, and plan approval befo
 
 ## early-progress
 
-Explicit stage entry, saved progress, open questions, and human-confirmed completion or skips (`--by` and `--words`) persist across sessions in SQLite. Feature tasks may skip `clarify` or `prototype` with human confirmation; bug tasks (`task start --bug`) require `clarify bug done` with a reproduction command and red-test artifact and cannot skip `clarify`. Operators can also delegate preparation to the Orchestrator via `runweld run [TASK_ID] --prep` or `--message TEXT`, driving a hot `planner` session that may spawn parallel `scout` workers, run a `prototyper` whose reported artifact stays strictly under `<task>/artifacts/`, persist structured `ask_human` questions into SQLite (in `clarify`, `prototype`, and `plan`), and transition cleanly to `plan` without bypassing bug reproduction or self-approving Iron Gate #1; plain `runweld run` during `clarify` or `prototype` (without `--prep` or `--message`), or during `plan` while open Planner questions remain unanswered, returns `waiting_human` without launching an LLM.
-Why: A human or fresh session must be able to resume discovery or planning at any turn without losing settled decisions or open questions, bypassing bug reproduction, or seeing premature approval prompts.
-Done: Save open questions in `clarify`, clear them with an answer, complete or skip optional stages with `--by` and `--words`, and verify a bug task refuses `clarify skip` and requires `--command` and `--artifact` on `clarify bug done`.
-Done: Run `runweld run <id> --prep` to drive hot `planner` + parallel `scout` workers + structured `ask_human` persistence, reply via `runweld run <id> --message "..."` to resume the hot `planner` session, verify `prototyper` artifacts stay strictly inside `<task>/artifacts/`, verify open Planner questions in `plan` block approval across CLI/Orchestrator/UI until answered, and verify plain `runweld run <id>` in `clarify` returns `waiting_human` with zero attempts.
+Keep explicit discovery stages, recorded questions and answers across sessions. Feature preparation records intent through native or reactive discovery or Planner verification of an imported plan. Keep structured questions, human confirmations and answers in SQLite. Reactive preparation can use Planner with parallel Scouts, an optional Prototyper confined to task artifacts and approval of the exact plan revision by the owner. Bug preparation requires a reproduction command and red evidence. Prototype is optional. Plain run during discovery without a message or prep, unresolved decisions and pending imports cannot authorize work automatically.
+Why: The task must preserve agreed intent without repeating an interview.
+Done: Select the unambiguous preset for the calling provider → actual Planner and Scouts match preview. Missing selection waits. Override finish target locally → other settings stay inherited and project remains unchanged.
+Done: Prepare a task needing only selected services → setup, data, migrations or simulator instructions appear where selected. Unrelated dependencies stay optional. Invalid dependencies or missing phase/case settings prevent approval on both native and imported plans.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
 
 ## prototype-confirmation
 
@@ -28,3 +29,12 @@ Done: Copy the plan approval command from Runweld UI and verify its `--revision`
 Planning completes the existing task draft with applicable execution requirements. Plan review exposes actual assignments and execution settings together and freezes them on approval.
 Why: The first agent needs an executor before the owner knows the final checks and environment.
 Done: Refine checks, environment, E2E and finish during planning → summary and review show changes without repeating executor selection. Reject stale approval. Freeze the reviewed revision and retry on the same assignments.
+
+## complete-run-contract
+
+Before Build the reviewed revision binds a local verification strategy for each phase and a reproducible scenario for each automated Done case. Show concrete requirements and gaps before approval.
+Why: Missing verification cannot be discovered only at the end of an expensive run.
+Done: Prepare a task needing only selected services → setup, data, migrations or simulator instructions appear where selected. Unrelated dependencies stay optional. Invalid dependencies or missing phase/case settings prevent approval on both native and imported plans.
+Done: Review the summary and resolved draft → phases, checks, E2E, environment, executors and finish are visible together. Reject stale approval, changes to fixed workspace choices and removal of mandatory project checks. Preserve approved settings across resume.
+Done: Compare two same-stack tasks → requirements determine dependencies, input, data, interactions, mocks, expected effect and cleanup. Reject an incomplete scenario. A launch alone cannot prove success.
+Done: Follow updated onboarding and built-in instructions from fresh state → draft, review and verify a complete example with unchanged plan and summary sections, no secrets and no additional interview when choices are clear.

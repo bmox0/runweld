@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import tempfile
 import time
+import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BIN_RUNWELD = REPO_ROOT / "bin" / "runweld"
@@ -61,6 +63,59 @@ def run_cli(
             f"CLI failed (exit {proc.returncode}): {binary} {' '.join(args)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
     return proc
+
+
+def complete_clarify(
+    task_id: str | None = None, *, result: str, cwd: Path,
+    state_dir: Path | None = None, binary: Path = BIN_RUNWELD,
+) -> None:
+    selector = [task_id] if task_id else []
+    options = dict(cwd=cwd, state_dir=state_dir, binary=binary, check=True)
+    run_cli(["clarify", "start", *selector], **options)
+    run_cli(["clarify", "done", *selector, "--result", result,
+             "--by", "Fixture", "--words", "Confirmed task intent"], **options)
+
+
+def write_run_contract(task_dir: Path, *, phase_checks: dict, verification: dict | None = None,
+                       rationales: dict | None = None) -> None:
+    path = task_dir / "run.toml"
+    draft = path.read_text()
+    for name, entries in (("checks.phases", phase_checks), ("checks.rationale", rationales or {})):
+        header = f"[{name}]\n"
+        assert draft.count(header) == 1, draft
+        draft = draft.replace(header, header + "".join(
+            f'"{n}" = {json.dumps(value)}\n' for n, value in entries.items()
+        ))
+    for n, scenario in (verification or {}).items():
+        draft += f'\n[verification."{n}"]\n' + "".join(
+            f"{key} = {json.dumps(value)}\n" for key, value in scenario.items()
+        )
+    tomllib.loads(draft)
+    path.write_text(draft)
+
+
+def verification_steps(task_dir: Path, case: int, *, run: dict, outcome: str = "passed",
+                       detail: str | None = None, capture: Path | None = None) -> list[dict]:
+    scenario = run["verification"][str(case)]
+    artifacts = task_dir / "artifacts"
+    captures = Path(tempfile.mkdtemp(prefix=f"done-{case}-", dir=artifacts))
+    descriptions = {"setup": scenario["setup"], "action": scenario["action"], **{
+        f"interaction-{n}": interaction for n, interaction in enumerate(scenario["interactions"], 1)
+    }, "expected": scenario["expected"], "cleanup": scenario["cleanup"]}
+    steps = []
+    for step, description in descriptions.items():
+        result = {"step": step, "outcome": outcome if step == "expected" else "passed"}
+        if result["outcome"] != "not-reached":
+            if step == "expected" and capture is not None:
+                evidence = capture
+            else:
+                evidence = captures / f"{step}.txt"
+                evidence.write_text(f"Done {case}, {step}: {description}\n")
+            result["capture"] = str(evidence)
+        if step == "expected" and detail is not None:
+            result["detail"] = detail
+        steps.append(result)
+    return steps
 
 
 def git_run(args: list[str], *, cwd: Path) -> str:

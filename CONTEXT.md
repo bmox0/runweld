@@ -14,6 +14,14 @@ A collection of projects with shared execution settings and project knowledge.
 
 A repository registered with a factory, together with the rules for working on it.
 
+**Capability**
+
+An optional project recipe describing how to use a service, device or other verification dependency.
+
+**Requirement**
+
+A dependency selected for a task with concrete instructions for setup and use.
+
 **Task**
 
 One requested change in a project, including its decisions, work, evidence and outcome. A task can span many runs.
@@ -24,7 +32,7 @@ One period of autonomous work on a task, ending at a decision, a stop, a failure
 
 **Phase**
 
-A unit of planned implementation with its own dependencies and territory.
+A unit of planned implementation with its own dependencies, territory and assigned local checks.
 
 **Territory**
 
@@ -36,7 +44,7 @@ The provider, model and optional effort selected for a role on a task. The Revie
 
 **Task model tiers**
 
-Two models selected for a task with a shared provider and optional effort. Primary covers Planner, Judge and Reviewer Full. Secondary covers the other assignments, including Reviewer Delta. Explicit role overrides take precedence.
+Primary and Secondary each have their own provider, model and optional effort. Primary covers Planner, Judge and Reviewer Full. Secondary covers the other assignments, including Reviewer Delta. Explicit role overrides take precedence.
 
 **Attempt**
 
@@ -75,6 +83,10 @@ Runweld's two human alignment stops: **Iron Gate #1 (`plan approve`)** confirms 
 **Review cycle**
 
 The assessment of a task branch after the initial build or a feedback round, including checks, findings, fixes, verification and judgment.
+
+**Step evidence**
+
+An ordered receipt for an automated Done case on the checked revision. Each step records its outcome and the evidence or reason it could not be reached.
 
 **Full and Delta reviews**
 

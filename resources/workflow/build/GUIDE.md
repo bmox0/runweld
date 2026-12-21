@@ -27,6 +27,8 @@ Each phase starts a separate session. A compatible grant or result correction ca
 
 Inspect `runweld task status [TASK_ID] --details`, the worktree and the run and attempt logs. Check `runweld daemon status` for pending notifications. A saved result may still await application. For `needs_inspection` or an unverified attempt or lease, plain `run` and daemon restart leave the step blocked. After inspection, the operator can use `runweld run [TASK_ID] --clear-blocker` to resume eligible work. Approvals, live workers and round limits still apply.
 
+Run the assigned local checks for each phase. Before changing behavior, reproduce it with a failing test at the affected seam, then verify green and exercise the neighboring behavior relevant to this change. Run global checks in integrated Review.
+
 ## Stage commands (manual / inspection)
 
 Inspect current status and next due step with `runweld next [TASK_ID] [--details]` or `runweld task status [TASK_ID] --details`.
@@ -42,7 +44,7 @@ Inspect current status and next due step with `runweld next [TASK_ID] [--details
 
 ### Review, Judge, and Human Gate
 
-Once all phases close, open Stage 5 (`review`) with `runweld review start [TASK_ID]` (applies approved `spec.md` to `docs/spec/` when present). Follow [gate.md](references/gate.md), [judge.md](references/judge.md), [rounds.md](references/rounds.md), and [human-guide.md](references/human-guide.md).
+Once all phases close, open Stage 5 (`review`) with `runweld review start [TASK_ID]` (applies approved `spec.md` when present). Use `--note` to record context. Follow [gate.md](references/gate.md), [judge.md](references/judge.md), [rounds.md](references/rounds.md), and [human-guide.md](references/human-guide.md).
 
 - Record feedback notes: `runweld human-gate note add [TASK_ID] --text "..." --cause <cause>`
 - Run a feedback round: `runweld build round start|brief|report|done [TASK_ID]`

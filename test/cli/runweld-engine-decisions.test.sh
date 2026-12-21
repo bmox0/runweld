@@ -281,10 +281,12 @@ class Decisions(unittest.TestCase):
         """build#run-failure, build#recovery-evidence"""
         with mutate_state(self.ref) as state:
             state["stage"] = "build"
+            paths = {1: "a.txt", 2: "b.txt", 3: "c.txt"}
+            state["run"]["checks"]["phases"] = {str(n): [f"test -f {path}"] for n, path in paths.items()}
             state["plan"]["phases"] = [{
                 "n": n, "title": f"Phase {n}", "status": "in progress",
                 "territory": [path], "waits": [], "report": None,
-            } for n, path in enumerate(("a.txt", "b.txt", "c.txt"), start=1)]
+            } for n, path in paths.items()]
 
         async def worker(_task, attempt, _req, _event):
             if attempt["subkey"] == "phase-1":
@@ -294,7 +296,10 @@ class Decisions(unittest.TestCase):
             (self.tree / "c.txt").write_text("Phase 3 work\n")
             self.git("add", "c.txt")
             self.git("commit", "-m", "Complete Phase 3")
-            return self.worker_result(attempt, {"status": "done", "became": "Completed Phase 3", "commits": [self.git("rev-parse", "HEAD")]})
+            return self.worker_result(attempt, {
+                "status": "done", "became": "Completed Phase 3", "commits": [self.git("rev-parse", "HEAD")],
+                "checks": {"test -f c.txt": "passed"},
+            })
 
         with patch("runweld.engine.worker.run_worker", worker):
             result = asyncio.run(self.engine.drive_task(self.ref))

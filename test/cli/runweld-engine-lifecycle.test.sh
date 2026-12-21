@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from v9_helpers import git_run, init_state_env, make_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, run_cli, complete_clarify, write_run_contract
 
 from runweld.cli.commands.build_review import open_defects_and_failures
 from runweld.engine.herdr import herdr_terminal_name
@@ -53,8 +53,10 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     # Fake Codex CLI driving the ENTIRE lifecycle (clarify -> spec -> plan -> build -> review(defect) -> fix -> judge(question -> pass) -> land)
     fake_codex = write_exec(
         tmp / "fake-codex",
-        """#!/usr/bin/env python3
-import json, os, pathlib, re, subprocess, sys, time
+        "#!/usr/bin/env python3\n"
+        f"import sys\nsys.path.insert(0, {str(Path('test/cli').resolve())!r})\n" + """
+from v9_helpers import verification_steps, write_run_contract
+import json, os, pathlib, re, subprocess, sys, time, tomllib
 
 args = sys.argv[1:]
 out_file = None
@@ -97,6 +99,7 @@ elif "**Current stage:** `plan`" in prompt and tdir is not None:
         "## Done\\n\\n1. greet works — you check\\n",
         encoding="utf-8",
     )
+    write_run_contract(tdir, phase_checks={1: ["test -f src/greet.py"]})
     (tdir / "summary.md").write_text("One phase adding src/greet.py.\\n", encoding="utf-8")
     emit({"reply": "Plan compiled: 1 phase.", "stage_action": "ready", "questions": []})
 elif "# Implementer Brief" in prompt:
@@ -105,7 +108,7 @@ elif "# Implementer Brief" in prompt:
         git_run("add", "src/feature.py")
         git_run("commit", "-m", "feat: add cycle2 feature")
         sha = git_run("rev-parse", "HEAD")
-        emit({"status": "done", "became": "Added feature helper", "commits": [sha], "checks": {"true": "passed"}})
+        emit({"status": "done", "became": "Added feature helper", "commits": [sha], "checks": {"test -f src/feature.py": "passed"}})
     elif "- **Territory:** src/greet.py" in prompt and "src/helper.py" not in prompt:
         emit({
             "status": "blocked",
@@ -121,7 +124,9 @@ elif "# Implementer Brief" in prompt:
         git_run("add", "src/greet.py")
         git_run("commit", "-m", "feat: add greet helper")
         sha = git_run("rev-parse", "HEAD")
-        emit({"status": "done", "became": "Added greet helper", "commits": [sha], "checks": {"true": "passed"}})
+        emit({"status": "done", "became": "Added greet helper", "commits": [sha], "checks": {
+            "test -f src/greet.py": "passed"
+        }})
 elif prompt.startswith("# Round ") and "Brief (" in prompt:
     (cwd / "tests").mkdir(exist_ok=True)
     (cwd / "tests" / "test_feature.py").write_text("def test_feature():\\n    assert 42 == 42\\n", encoding="utf-8")
@@ -161,11 +166,13 @@ elif "# Verify Brief" in prompt and tdir is not None:
         fh.write("verify\\n")
     art = tdir / "artifacts"
     art.mkdir(parents=True, exist_ok=True)
-    (art / "case-1.png").write_bytes(b"\\x89PNG\\r\\n\\x1a\\n")
-    emit({
-        "summary": "Verified Done case 1",
-        "results": [{"case": 1, "outcome": "passed", "capture": "artifacts/case-1.png", "detail": "Feature verified"}],
-    })
+    head = git_run("rev-parse", "--short", "HEAD")
+    capture = art / f"case-1-{head}.png"
+    capture.write_bytes(b"\\x89PNG\\r\\n\\x1a\\n")
+    subprocess.run([sys.executable, "-B", "-c", "from src.feature import feature; assert feature() == 42"], check=True)
+    run = tomllib.loads((tdir / "run.toml").read_text())
+    steps = verification_steps(tdir, 1, run=run, capture=capture, detail="feature() returned 42")
+    emit({"summary": "Verified Done case 1", "results": [{"case": 1, "outcome": "passed", "steps": steps}]})
 elif "# Judge Brief" in prompt:
     if "feat-cycle2" in prompt:
         emit({
@@ -484,7 +491,7 @@ else:
         created = json.loads(run_cli(["task", "start", tid, "--goal", f"Goal {tid}", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         tw = Path(created["worktree"])
         td_path = Path(created["task_dir"])
-        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tw, state_dir=sdir, check=True)
+        complete_clarify(result="Add a source module in the task worktree.", cwd=tw, state_dir=sdir)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tw, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=tw, state_dir=sdir, check=True)
         (td_path / "plan.md").write_text(
@@ -492,6 +499,7 @@ else:
             encoding="utf-8",
         )
         (td_path / "summary.md").write_text("One phase.\n", encoding="utf-8")
+        write_run_contract(td_path, phase_checks={1: ["test -f src/conv.py" if tid == "feat-conv" else "test -f src/greet.py"]})
         run_cli(["plan", "compile"], cwd=tw, state_dir=sdir, check=True)
         rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tw, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tw, state_dir=sdir, check=True)
@@ -694,7 +702,7 @@ else:
     git_run(["add", "src/conv.py"], cwd=tree_conv)
     git_run(["commit", "-m", "feat: add conv module"], cwd=tree_conv)
     conv_head = git_run(["rev-parse", "HEAD"], cwd=tree_conv)
-    run_cli(["build", "phase", "report", "1", "feat-conv", "--became", "Added conv.py", "--commit", conv_head, "--check", "true", "passed"], cwd=tree_conv, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "feat-conv", "--became", "Added conv.py", "--commit", conv_head, "--check", "test -f src/conv.py", "passed"], cwd=tree_conv, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1", "feat-conv"], cwd=tree_conv, state_dir=sdir, check=True)
     run_cli(["review", "start", "feat-conv"], cwd=tree_conv, state_dir=sdir, check=True)
     run_cli(["review", "checks", "record", "feat-conv", "--cmd", "true", "--exit", "0", "--head", conv_head], cwd=tree_conv, state_dir=sdir, check=True)
@@ -733,7 +741,7 @@ else:
     run_cli(["task", "cancel", "feat-conv", "--by", "Oleg", "--reason", "cleanup"], cwd=repo, state_dir=sdir, check=True)
 
     # ------------------------------------------------------------------
-    # 8. Item #11: Cycle 2 incremental review (`prev_head..cur_head`) + test-only E2E carry-forward
+    # 8. Item #11: Cycle 2 incremental review (`prev_head..cur_head`) + fresh E2E on the new HEAD
     # ------------------------------------------------------------------
     vlog_path = tmp / "verifier-runs.log"
     if vlog_path.exists():
@@ -744,7 +752,7 @@ else:
     tree_c2 = Path(c2_created["worktree"])
     tdir_c2 = Path(c2_created["task_dir"])
     tref_c2 = resolve_task_ref(task_id="feat-cycle2", cwd=tree_c2)
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_c2, state_dir=sdir, check=True)
+    complete_clarify(result="Add feature() returning 42.", cwd=tree_c2, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_c2, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_c2, state_dir=sdir, check=True)
     (tdir_c2 / "plan.md").write_text(
@@ -754,6 +762,14 @@ else:
         encoding="utf-8",
     )
     (tdir_c2 / "summary.md").write_text("One normal-gate phase for Cycle 2 verification.\n", encoding="utf-8")
+    write_run_contract(tdir_c2, phase_checks={1: ["test -f src/feature.py"]}, verification={1: {
+        "setup": "Use the committed feature module from the reviewed revision",
+        "action": "Import feature from src.feature",
+        "interactions": ["Call feature() without arguments"],
+        "expected": "feature() returns the fixture value 42",
+        "cleanup": "Use Python -B to leave no import cache",
+        "needs": [], "mocks": [],
+    }})
     run_cli(["plan", "compile"], cwd=tree_c2, state_dir=sdir, check=True)
     rev_c2 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_c2, state_dir=sdir, check=True).stdout)["revision"]
     run_cli(["plan", "approve", "--revision", rev_c2, "--by", "Oleg", "--words", "go"], cwd=tree_c2, state_dir=sdir, check=True)
@@ -766,7 +782,7 @@ else:
     base_c2 = st_c1["base"]
     c1_head = st_c1["review"]["cycles"][0]["reviews"][-1]["head"]
 
-    # Request a test-only feedback round -> Cycle 2 must review ONLY prev_head..cur_head AND carry forward Cycle 1 E2E without re-running Verifier!
+    # Request a test-only feedback round -> Cycle 2 must review ONLY prev_head..cur_head and run E2E on the new HEAD.
     run_cli(["human-gate", "note", "add", "feat-cycle2", "--text", "Add unit test for feature", "--cause", "code-taste"], cwd=tree_c2, state_dir=sdir, check=True)
     rnd_c2 = json.loads(
         run_cli(["build", "round", "start", "feat-cycle2", "--run", *rbins, "--json"], cwd=tree_c2, state_dir=sdir, check=True).stdout
@@ -780,7 +796,7 @@ else:
     assert cyc2["reviews"][0]["range"] == f"{c1_head}..{c2_head}", (cyc2["reviews"][0], c1_head, c2_head, base_c2)
     assert cyc2["reviews"][0]["range"] != f"{base_c2}..{c2_head}", cyc2["reviews"][0]
     v_runs_after_c2 = len([ln for ln in vlog_path.read_text(encoding="utf-8").splitlines() if ln.strip()]) if vlog_path.exists() else 0
-    assert v_runs_after_c2 == 1, f"expected Cycle 2 test-only delta to carry forward E2E without re-running Verifier, got {v_runs_after_c2}"
+    assert v_runs_after_c2 == 2, f"expected fresh verification for each revision, got {v_runs_after_c2} runs"
     assert any(r.get("case") == 1 and r.get("outcome") == "passed" and r.get("head") == c2_head for r in cyc2.get("results") or []), cyc2.get("results")
     run_cli(["task", "cancel", "feat-cycle2", "--by", "Oleg", "--reason", "cleanup"], cwd=repo, state_dir=sdir, check=True)
 

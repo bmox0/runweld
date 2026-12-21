@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+import re
 import tomllib
 from typing import Any, Iterator
 
@@ -42,6 +43,8 @@ from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS, dismiss
 
 TASK_RUN_FILENAME = "run.toml"
 EPHEMERAL_TASK_DIRS = ("briefs", "logs")
+_VERIFICATION_TEXT_FIELDS = ("setup", "action", "expected", "cleanup")
+_VERIFICATION_LIST_FIELDS = ("interactions", "needs", "mocks")
 
 
 def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> str:
@@ -75,6 +78,22 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
         lines.append(f"{key} = {_toml_val(list(checks.get(key, [])))}")
     if checks.get("build"):
         lines.append(f"build = {_toml_val(checks['build'])}")
+    lines.append("")
+    for table, entries in (
+        ("requirements", cfg.get("requirements", {})),
+        ("checks.phases", checks.get("phases", {})),
+        ("checks.rationale", checks.get("rationale", {})),
+    ):
+        lines.append(f"[{table}]")
+        for key, value in entries.items():
+            lines.append(f"{_toml_str(key)} = {_toml_val(value)}")
+        lines.append("")
+
+    lines.append("[verification]")
+    for key, case in cfg.get("verification", {}).items():
+        lines.append(f"[verification.{_toml_str(key)}]")
+        for field in (*_VERIFICATION_TEXT_FIELDS, *_VERIFICATION_LIST_FIELDS):
+            lines.append(f"{field} = {_toml_val(case[field])}")
     lines.append("")
 
     runtime = cfg.get("runtime", {})
@@ -112,6 +131,46 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     return "\n".join(lines)
 
 
+def _nonempty(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(map(_nonempty, value))
+
+
+def _positive_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[1-9][0-9]*", value))
+
+
+def _run_requirement_problems(data: dict[str, Any], checks: dict[str, Any]) -> list[str]:
+    problems = []
+    for name, table, check_key, check_value in (
+        ("requirements", data.get("requirements", {}), _nonempty, _nonempty),
+        ("checks.phases", checks.get("phases", {}), _positive_id, _string_list),
+        ("checks.rationale", checks.get("rationale", {}), _positive_id, _nonempty),
+    ):
+        if not isinstance(table, dict) or not all(check_key(key) and check_value(val) for key, val in table.items()):
+            problems.append(f"[{name}] must map valid names or phase IDs to non-empty strings or command lists")
+
+    verification = data.get("verification", {})
+    if not isinstance(verification, dict):
+        return [*problems, "[verification] must be a table"]
+    for case_id, case in verification.items():
+        if not _positive_id(case_id) or not isinstance(case, dict):
+            problems.append("[verification] must map positive case IDs to tables")
+            continue
+        for field, check_value, expected in (
+            *((field, _nonempty, "a non-empty string") for field in _VERIFICATION_TEXT_FIELDS),
+            *((field, _string_list, "a list of non-empty strings") for field in _VERIFICATION_LIST_FIELDS),
+        ):
+            if not check_value(case.get(field)):
+                problems.append(f'[verification."{case_id}"].{field} must be {expected}')
+        if case.keys() - set(_VERIFICATION_TEXT_FIELDS + _VERIFICATION_LIST_FIELDS):
+            problems.append(f'[verification."{case_id}"] contains unknown fields')
+    return problems
+
+
 def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> dict[str, Any]:
     problems = validate_run_executors(data, allow_pending=allow_pending)
     finish = data.get("finish")
@@ -126,8 +185,11 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> 
     else:
         for key in ("phase", "full", "required"):
             val = checks.get(key, [])
-            if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+            if not _string_list(val):
                 problems.append(f"[checks].{key} must be a list of non-empty strings")
+        if "build" in checks and not isinstance(checks["build"], str):
+            problems.append("[checks].build must be a string")
+        problems.extend(_run_requirement_problems(data, checks))
 
     runtime = data.get("runtime", {})
     if not isinstance(runtime, dict):
@@ -152,8 +214,12 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> 
             "phase": list(checks.get("phase", [])),
             "full": list(checks.get("full", [])),
             "required": list(checks.get("required", [])),
+            "phases": checks.get("phases", {}),
+            "rationale": checks.get("rationale", {}),
             **({"build": checks["build"]} if checks.get("build") else {}),
         },
+        "requirements": data.get("requirements", {}),
+        "verification": data.get("verification", {}),
         "runtime": {
             "setup": str(runtime.get("setup", "")),
             "port": bool(runtime.get("port", False)),
@@ -177,11 +243,9 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> 
 
 
 def write_task_run_toml(task_dir: Path, run_cfg: dict[str, Any]) -> Path:
-    problems = validate_run_executors(run_cfg, allow_pending=True)
-    if problems:
-        raise RunweldError("bad-run-config", "; ".join(problems), "fix the task's `run.toml` before proceeding")
+    cfg = _normalize_run_dict({"finish": {}, **run_cfg})
     path = task_dir / TASK_RUN_FILENAME
-    atomic_write_text(path, format_task_run_toml(run_cfg))
+    atomic_write_text(path, format_task_run_toml(cfg))
     return path
 
 

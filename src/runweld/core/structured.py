@@ -10,6 +10,8 @@ import shlex
 from typing import Any
 
 from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
+from runweld.core.verification import case_outcome, normalize_steps
+from runweld.errors import RunweldError
 
 GUIDE_CLI_COMMANDS = frozenset({
     "help",
@@ -560,121 +562,54 @@ def validate_reviewer(data: Any, *, raw_text: str = "") -> dict[str, Any]:
     }
 
 
-def _resolve_capture_path(capture: str, search_roots: list[Path]) -> str | None:
-    p = Path(capture)
-    if p.is_absolute():
-        return str(p.resolve()) if p.is_file() else None
-    for root in search_roots:
-        cand = (Path(root) / p).resolve()
-        if cand.is_file():
-            return str(cand)
-    return None
-
-
 def validate_verifier(
     data: Any,
     *,
     expected_cases: list[int],
-    search_roots: list[Path] | None = None,
+    run_cfg: dict[str, Any],
+    artifacts: Path,
+    secrets: tuple[str, ...] = (),
+    prior_captures: dict[int, frozenset[str]] | None = None,
     raw_text: str = "",
 ) -> dict[str, Any]:
-    """Validate and normalize E2E verifier output, verifying capture files on disk when search_roots is provided."""
-    if not isinstance(data, dict):
-        raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
+    """Validate a complete batch of revision-bound verification steps."""
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise StructuredValidationError(["Expected a JSON object with a results list"], raw_text=raw_text)
 
     errors: list[str] = []
-    raw_summary = data.get("summary")
-    if raw_summary is None:
-        summary = ""
-    elif isinstance(raw_summary, str):
-        summary = raw_summary.strip()
-    else:
-        errors.append("'summary' must be a string")
-        summary = ""
-
-    raw_results = data.get("results")
-    if not isinstance(raw_results, list):
-        errors.append("'results' must be a list of case result objects")
-        raise StructuredValidationError(errors, raw_text=raw_text)
-
-    expected_set = set(expected_cases)
-    seen_cases: set[int] = set()
-    normalized_results: list[dict[str, Any]] = []
-
-    for idx, item in enumerate(raw_results):
-        if not isinstance(item, dict):
-            errors.append(f"results[{idx}] must be an object")
+    summary = _check_optional_str(data.get("summary"), "summary", errors) or ""
+    seen: set[int] = set()
+    results = []
+    for item in data["results"]:
+        case = item.get("case") if isinstance(item, dict) else None
+        if not _is_int(case) or case not in expected_cases or case in seen:
+            errors.append("each result must identify a distinct expected Done case")
             continue
+        seen.add(case)
+        if item.keys() - {"case", "steps", "outcome", "width"}:
+            errors.append(f"Done #{case}: unrecognized result fields")
+            continue
+        width = item.get("width")
+        if width is not None and (not _is_int(width) or width <= 0):
+            errors.append(f"Done #{case}: width must be a positive integer")
+        try:
+            steps = normalize_steps(
+                item.get("steps"), run_cfg["verification"][str(case)], artifacts,
+                secrets=secrets, prior_captures=(prior_captures or {}).get(case, frozenset()),
+            )
+        except RunweldError as exc:
+            errors.append(f"Done #{case}: {exc.message}")
+            continue
+        outcome = case_outcome(steps)
+        if "outcome" in item and item["outcome"] != outcome:
+            errors.append(f"Done #{case}: reported outcome contradicts step evidence ({outcome})")
+        results.append({"case": case, "steps": steps, "outcome": outcome, "width": width})
 
-        case_val = item.get("case")
-        if not _is_int(case_val):
-            errors.append(f"results[{idx}].case must be an integer (got {case_val!r})")
-            case_num: int | None = None
-        else:
-            case_num = int(case_val)
-            if case_num in seen_cases:
-                errors.append(f"duplicate result for case #{case_num}")
-            seen_cases.add(case_num)
-            if expected_cases and case_num not in expected_set:
-                errors.append(f"results[{idx}].case #{case_num} is not in expected cases {expected_cases}")
-
-        outcome = item.get("outcome")
-        if not isinstance(outcome, str) or outcome not in VERIFY_OUTCOMES:
-            errors.append(f"results[{idx}].outcome must be one of {', '.join(VERIFY_OUTCOMES)} (got {outcome!r})")
-            outcome_norm = ""
-        else:
-            outcome_norm = outcome
-
-        capture = _check_optional_str(item.get("capture"), f"results[{idx}].capture", errors)
-        detail = _check_optional_str(item.get("detail"), f"results[{idx}].detail", errors)
-
-        raw_width = item.get("width")
-        width: str | None = None
-        if raw_width is None:
-            width = None
-        elif isinstance(raw_width, str):
-            width = raw_width.strip() or None
-        elif _is_int(raw_width):
-            width = str(raw_width)
-        else:
-            errors.append(f"results[{idx}].width must be a string, integer, or null")
-
-        if outcome_norm in ("passed", "failed"):
-            if not capture:
-                errors.append(f"results[{idx}].capture is required when outcome is '{outcome_norm}'")
-            elif search_roots is not None:
-                resolved = _resolve_capture_path(capture, search_roots)
-                if resolved is None:
-                    errors.append(f"results[{idx}].capture file does not exist: {capture!r}")
-                else:
-                    capture = resolved
-        elif capture and search_roots is not None:
-            resolved = _resolve_capture_path(capture, search_roots)
-            if resolved is not None:
-                capture = resolved
-
-        if outcome_norm and outcome_norm != "passed" and not detail:
-            errors.append(f"results[{idx}].detail is required when outcome is '{outcome_norm}'")
-
-        normalized_results.append(
-            {
-                "case": case_num,
-                "outcome": outcome_norm,
-                "capture": capture,
-                "detail": detail,
-                "width": width,
-            }
-        )
-
-    missing_cases = [c for c in expected_cases if c not in seen_cases]
-    if missing_cases:
-        errors.append(f"results missing expected Done case(s): {', '.join(f'#{c}' for c in missing_cases)}")
-
+    missing = [str(n) for n in expected_cases if n not in seen]
+    if missing:
+        errors.append(f"results missing expected Done case(s): {', '.join(missing)}")
     _raise_if_errors(errors, raw_text)
-    return {
-        "summary": summary,
-        "results": normalized_results,
-    }
+    return {"summary": summary, "results": results}
 
 
 def _has_plan_ref(change: dict[str, Any]) -> bool:
@@ -1716,17 +1651,24 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "results": [\n'
             "    {\n"
             '      "case": 1,\n'
-            f'      "outcome": "{outcomes_str}",\n'
-            '      "capture": "<path to existing capture/screenshot file on disk>",\n'
-            '      "detail": "<required explanation if outcome is failed or not-reached, else null>",\n'
-            '      "width": "<optional viewport width, or null>"\n'
+            '      "steps": [\n'
+            '        {\n'
+            '          "step": "setup",\n'
+            f'          "outcome": "{outcomes_str}",\n'
+            '          "capture": "<file under task artifacts, or null>",\n'
+            '          "detail": "<explanation when failed or not-reached, or null>",\n'
+            '          "mock": "<approved substitution if used, or null>"\n'
+            '        }\n'
+            '      ]\n'
             "    }\n"
             "  ]\n"
             "}\n"
             "```\n"
             f"- {cases_req}\n"
-            "- `capture` is REQUIRED and MUST point to a saved file on disk for `passed` and `failed`.\n"
-            "- `detail` is REQUIRED and non-empty whenever `outcome` is not `passed`."
+            "- List every required step exactly once, in the order shown in the brief. "
+            "The case outcome is derived from the step outcomes.\n"
+            "- Save a fresh capture for every passed or failed step. "
+            "Explain every failed or not-reached step. Continue independent checks and cleanup."
         )
 
     if kind == "judge":

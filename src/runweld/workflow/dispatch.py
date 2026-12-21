@@ -46,7 +46,7 @@ def register_stage_subparsers(
     # Plus OpenSpec helpers (`spec`: list|show|start|check|apply|guide)
     # =========================================================================
 
-    # Stage 1: clarify {start|save|done|skip|bug|guide}
+    # Stage 1: clarify {start|save|done|bug|guide}
     p_cl = top.add_parser("clarify", help="Stage 1: feature interview or bug reproduction (`clarify bug`)")
     s_cl = p_cl.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
@@ -74,14 +74,6 @@ def register_stage_subparsers(
     p_cl_d.add_argument("--words", required=True, help="human's exact words confirming clarify completion")
     _add_json(p_cl_d)
     p_cl_d.set_defaults(handler=_bind("clarify.done", discovery.clarify_done))
-
-    p_cl_sk = s_cl.add_parser("skip", help="skip clarify with explicit human confirmation")
-    _add_opt_id(p_cl_sk)
-    p_cl_sk.add_argument("--by", required=True, help="human confirming the skip")
-    p_cl_sk.add_argument("--words", required=True, help="human's exact words confirming clarify skip")
-    p_cl_sk.add_argument("--reason", default=None, help="optional reason summary (defaults to --words)")
-    _add_json(p_cl_sk)
-    p_cl_sk.set_defaults(handler=_bind("clarify.skip", discovery.clarify_skip))
 
     p_cl_gd = s_cl.add_parser("guide", help="print clarify guide")
     p_cl_gd.set_defaults(handler=_bind("clarify.guide", discovery.clarify_guide))
@@ -353,7 +345,7 @@ def register_stage_subparsers(
 
     p_rv_s = s_rv.add_parser("start", help="apply spec and open review cycle")
     _add_opt_id(p_rv_s)
-    p_rv_s.add_argument("--note", help="optional justification if starting before all phases are done")
+    p_rv_s.add_argument("--note", help="optional review context after all phases are complete")
     _add_json(p_rv_s)
     p_rv_s.set_defaults(handler=_bind("review.start", review.review_start))
 
@@ -402,14 +394,13 @@ def register_stage_subparsers(
     _add_json(p_vv_b)
     p_vv_b.set_defaults(handler=_bind("review.verify.brief", review.review_verify_brief))
 
-    p_vv_r = s_rv_v.add_parser("result", help="record verify outcome for a Done case (requires --cycle and --head)")
+    p_vv_r = s_rv_v.add_parser("result", help="record ordered step evidence for a Done case at the current cycle and HEAD")
     _add_opt_id(p_vv_r)
     p_vv_r.add_argument("--cycle", type=int, required=True)
     p_vv_r.add_argument("--head", required=True)
     p_vv_r.add_argument("--case", type=int, required=True)
-    p_vv_r.add_argument("--outcome", required=True, choices=VERIFY_OUTCOMES)
-    p_vv_r.add_argument("--capture", help="path to capture/screenshot file (verified on disk)")
-    p_vv_r.add_argument("--detail", help="detail (required for failed/not-reached)")
+    p_vv_r.add_argument("--steps-json", required=True, help="ordered JSON list of approved step outcomes and capture paths")
+    p_vv_r.add_argument("--outcome", choices=VERIFY_OUTCOMES, help="optional assertion of the derived case outcome")
     p_vv_r.add_argument("--width", type=int)
     _add_json(p_vv_r)
     p_vv_r.set_defaults(handler=_bind("review.verify.result", review.review_verify_result))
@@ -475,7 +466,7 @@ def register_stage_subparsers(
         vp.add_argument("--engine", help="judge model/engine name (required on first substantive verdict)")
         vp.add_argument("--decide", nargs=3, action="append", metavar=("ID", "ACTION", "REASON"))
         vp.add_argument("--changes-json", help="JSON array of observable behavior changes mapped to plan/spec references")
-        vp.add_argument("--evidence-note", help="optional E2E exception justification")
+        vp.add_argument("--evidence-note", help="explain incomplete E2E evidence for a round or question")
         _add_json(vp)
 
     p_vp = s_jd_v.add_parser("pass", help="pass verification and open land")
@@ -625,7 +616,7 @@ def register_stage_subparsers(
     p_fn_cl.set_defaults(handler=_bind("finish.cleanup", finish.finish_cleanup))
 
     p_fn_rp = s_fn.add_parser("report", help="inspect schema, validate, or generate a portable final report")
-    p_fn_rp.add_argument("action_or_id", nargs="?", metavar="ACTION|TASK_ID", help="`schema`, `check`, or a closed task ID")
+    p_fn_rp.add_argument("action_or_id", nargs="?", metavar="ACTION|TASK_ID", help="`schema`, `check`, or an integrated task ID")
     p_fn_rp.add_argument("target_id", nargs="?", metavar="TASK_ID", help="task ID for `check`")
     p_fn_rp.add_argument("-f", "--factory", default=None, help="factory name")
     p_fn_rp.add_argument("-p", "--project", default=None, help="project slug or factory/slug")

@@ -39,6 +39,8 @@ from runweld.state.store import (
     effective_task_run,
     load_state,
     mutate_state,
+    read_task_run_toml,
+    require_task_workspace,
     task_worktree_path,
 )
 from runweld.workflow.spec_plan import (
@@ -49,6 +51,7 @@ from runweld.workflow.spec_plan import (
     compute_live_plan_revision,
     parse_plan_markdown,
     plan_readiness,
+    run_contract_problems,
 )
 
 AUTO_PLAN_PROMPT = (
@@ -907,6 +910,22 @@ class DraftingStageMixin:
                     except RunweldError:
                         pass
                 stage_guide = "\n\n---\n\n".join(guide_parts)
+                catalog = {
+                    **(st.get("project_requirements") or {}),
+                    "check_candidates": (st["run"].get("checks") or {}).get("phase", []),
+                }
+                project_context = (
+                    f"{knowledge_block}\n\n## Project execution catalog\n\n"
+                    f"```json\n{json.dumps(catalog, indent=2)}\n```\n\n"
+                    "In run.toml select applicable capabilities or write concrete task-specific recipes in [requirements] "
+                    "and keep every mandatory project check in "
+                    "[checks].required. Assign local commands explicitly in [checks.phases] using quoted phase IDs. "
+                    "Use [checks.rationale] to explain custom commands and name any directly related dependency paths. "
+                    "Write a local test when project checks cannot be narrowed. "
+                    "For each automated Done case complete [verification.\"N\"] with setup (including data), action, ordered "
+                    "interactions, expected effect, cleanup, needs (selected requirements), and mocks. "
+                    "Keep the summary's sections and state planned checks, selected requirements and gaps under Checks."
+                )
 
                 prompt = render_prompt(
                     "planner",
@@ -922,7 +941,7 @@ class DraftingStageMixin:
                     plan_file=str(tdir / "plan.md"),
                     summary_file=str(tdir / "summary.md"),
                     run_file=str(tdir / TASK_RUN_FILENAME),
-                    knowledge_block=knowledge_block,
+                    knowledge_block=project_context,
                     handoff_block=handoff_block,
                     stage_guide=stage_guide,
                     conversation_history="",
@@ -1036,6 +1055,14 @@ class DraftingStageMixin:
                                 errors.append(f"plan validation failed: {exc.message}")
                             try:
                                 _validate_summary(tdir / "summary.md")
+                            except RunweldError as exc:
+                                errors.append(exc.message)
+                        if not errors and (cur_stage == "plan" or _has_real_plan_file()):
+                            try:
+                                draft_run, _ = read_task_run_toml(tdir, fallback=st["run"], allow_pending=False)
+                                require_task_workspace(st, draft_run)
+                                draft_plan = parse_plan_markdown((tdir / "plan.md").read_text(encoding="utf-8"))
+                                errors.extend(run_contract_problems(tree, st, draft_run, draft_plan))
                             except RunweldError as exc:
                                 errors.append(exc.message)
                         return errors
@@ -1363,17 +1390,16 @@ class DraftingStageMixin:
                             mst["plan"]["questions"] = []
                             if isinstance(mst["plan"].get("imported"), dict):
                                 mst["plan"]["imported"]["processed"] = True
+                                clarify = mst["discovery"]["clarify"]
+                                if not mst["bug"] and clarify["status"] != "done":
+                                    clarify["status"] = "done"
+                                    clarify["result"] = (parsed.get("settled") or parsed["reply"]).strip()
                             mst["plan"]["ready_for_approval"] = True
 
                     apply_result(task_ref, attempt, draft_commands(parsed), mutate=_mutate_plan_ready)
                     st_after = load_state(task_ref)
-                    ready_for_approval = False
-                    revision = None
-                    if st_after["plan"].get("compiled_digest") and (tdir / "summary.md").is_file():
-                        code, out, _err = await self._run_cli(["plan", "review", tid, "--json"], cwd=cwd, env_extra=env, check=False)
-                        if code == 0 and out.strip():
-                            revision = json.loads(out).get("revision")
-                            ready_for_approval = bool(revision)
+                    revision = compute_live_plan_revision(tdir, st_after)
+                    ready_for_approval = bool(revision)
                     self._emit("task.updated", {"task_uid": uid, "task_id": tid})
                     return {
                         "ok": True,
@@ -1453,8 +1479,7 @@ class DraftingStageMixin:
 
                 if has_ready_plan_on_disk:
                     st_after = load_state(task_ref)
-                    code, out, _err = await self._run_cli(["plan", "review", tid, "--json"], cwd=cwd, env_extra=env, check=False)
-                    revision = json.loads(out).get("revision") if (code == 0 and out.strip()) else compute_live_plan_revision(tdir, st_after)
+                    revision = compute_live_plan_revision(tdir, st_after)
                     self._emit("task.updated", {"task_uid": uid, "task_id": tid})
                     return {
                         "ok": True,
@@ -1700,38 +1725,29 @@ class DraftingStageMixin:
         words: str | None = None,
         auto_run: bool = False,
     ) -> dict[str, Any]:
-        """Skip an optional discovery stage (`clarify` feature or `prototype`) with explicit human attribution."""
+        """Skip the optional prototype stage with explicit human attribution."""
         st = load_state(task_ref)
         if st["status"] != "active":
             raise RunweldError("task-closed", f"task `{task_ref.task_id}` is `{st['status']}`")
         stage = st["stage"]
         tid = task_ref.task_id
+        if stage != "prototype":
+            raise RunweldError(
+                "not-skippable",
+                f"stage `{stage}` cannot be skipped",
+                f"only Prototype can be skipped; run `runweld next {tid}` for the current stage",
+            )
         tree = task_worktree_path(task_ref, st)
         env = self._runner_env(task_ref, st)
         clean_by = (by or "").strip() or "Human"
         clean_words = (words or "").strip() or (reason or "").strip() or "Skipped"
         clean_reason = (reason or "").strip() or clean_words
 
-        if stage == "clarify":
-            if st["bug"]:
-                raise RunweldError("cannot-skip-bug", "bug tasks cannot skip `clarify bug`")
-            _c, out, _e = await self._run_cli(
-                ["clarify", "skip", tid, "--by", clean_by, "--words", clean_words, "--reason", clean_reason, "--json"],
-                cwd=tree,
-                env_extra=env,
-            )
-        elif stage == "prototype":
-            _c, out, _e = await self._run_cli(
-                ["prototype", "skip", tid, "--by", clean_by, "--words", clean_words, "--reason", clean_reason, "--json"],
-                cwd=tree,
-                env_extra=env,
-            )
-        else:
-            raise RunweldError(
-                "not-skippable",
-                f"stage `{stage}` cannot be skipped",
-                "only optional feature `clarify` and `prototype` stages can be skipped",
-            )
+        _c, out, _e = await self._run_cli(
+            ["prototype", "skip", tid, "--by", clean_by, "--words", clean_words, "--reason", clean_reason, "--json"],
+            cwd=tree,
+            env_extra=env,
+        )
 
         cli_res = json.loads(out) if out.strip() else {}
         after_st = load_state(task_ref)

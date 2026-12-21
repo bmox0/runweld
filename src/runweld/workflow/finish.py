@@ -111,7 +111,7 @@ def _verify_finish_prerequisites(
             f"run `runweld finish apply {tid}` for `{how}` integration",
         )
 
-    _require_judge_passed(st)
+    _require_judge_passed(st, task_ref.task_dir / "artifacts")
     land_v = (st.get("judge") or {}).get("land", {}).get("verified")
     if not isinstance(land_v, dict) or not land_v.get("head"):
         raise RunweldError("no-land", "verified land record is required before finish", f"run `runweld judge land verify {tid}`")
@@ -312,20 +312,19 @@ def finish_cleanup(args: Any) -> WorkflowResult:
     )
 
 
-def close_task_early(
+def cancel_task(
     task_ref: TaskRef,
     *,
-    outcome_kind: str,
     by: str,
     reason: str,
 ) -> dict[str, Any]:
-    """Unified early-closure workflow for `task complete` and `task cancel`."""
+    """Record cancellation at the current stage and preserve its evidence."""
     clean_by = require_single_line(by, "--by")
     clean_reason = require_nonempty(reason, "--reason")
     final_state: dict[str, Any] = {}
     newly_closed = False
     with mutate_state(task_ref) as st:
-        if st["status"] == outcome_kind:
+        if st["status"] == "cancelled":
             outcome = st["outcome"]
         elif st["status"] != "active":
             raise RunweldError(
@@ -335,15 +334,15 @@ def close_task_early(
             )
         else:
             outcome = {
-                "kind": outcome_kind,
+                "kind": "cancelled",
                 "stage": st["stage"],
                 "by": clean_by,
                 "reason": clean_reason,
                 "at": utc_now(),
             }
-            st["status"] = outcome_kind
+            st["status"] = "cancelled"
             st["outcome"] = outcome
-            record_history(st, f"task.{outcome_kind}", f"by {clean_by}: {clean_reason}")
+            record_history(st, "task.cancelled", f"by {clean_by}: {clean_reason}")
             newly_closed = True
         final_state = json.loads(json.dumps(st))
 
@@ -365,7 +364,7 @@ def close_task_early(
     return {
         "project": task_ref.project.key,
         "id": task_ref.task_id,
-        "status": outcome_kind,
+        "status": "cancelled",
         "outcome": outcome,
         "report": str(closure["report_path"]),
         "final_report": {
@@ -569,7 +568,7 @@ def finish_report_check(args: Any) -> WorkflowResult:
 
 
 def finish_report_request(args: Any) -> WorkflowResult:
-    """Enqueue or coalesce asynchronous final report generation for a closed task."""
+    """Enqueue or coalesce asynchronous final report generation for an integrated task."""
     if getattr(args, "target_id", None):
         raise RunweldError(
             "bad-args",

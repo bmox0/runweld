@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {spawn, execFileSync} from "node:child_process"
-import {existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from "node:fs"
+import {randomUUID} from "node:crypto"
+import {existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync} from "node:fs"
 import {homedir} from "node:os"
 import path from "node:path"
 import {fileURLToPath, pathToFileURL} from "node:url"
@@ -512,15 +513,15 @@ function controlsIn(scope) {
 const shown = expected =>
   expected instanceof RegExp ? String(expected) : typeof expected === "function" ? "(predicate)" : JSON.stringify(expected)
 
-/**
- * Runs a scenario file against the live tab, one line per step.
- *
- * A step's `expect` that does not hold is FAILED: the app did something else, the run goes on.
- * Anything else that throws — a locator that never appears, a navigation that times out — is
- * NOT REACHED: the run stops there and leaves the tab on that state, so the session can carry on
- * by hand from the exact point instead of starting over.
- */
-async function runScenario(page, file, only) {
+function stepStatus(value) {
+  const status = value?.outcome ?? value?.status ?? value?.result
+  const message = String(value?.message ?? value?.detail ?? value ?? "")
+  if (status === "failed" || /^FAILED\b/.test(String(status)) || /^FAILED\b/.test(message.trim())) return "failed"
+  if (status === "not-reached" || /^NOT REACHED\b/.test(String(status)) || /^NOT REACHED\b/.test(message.trim())) return "not-reached"
+  return null
+}
+
+export async function runScenario(page, file, only) {
   const scenario = (await import(pathToFileURL(file).href + "?t=" + Date.now())).default
   if (typeof scenario !== "function") die("a scenario file exports `default async ({page, step, expect, net, errors, shot, size}) => {…}`")
 
@@ -560,8 +561,10 @@ async function runScenario(page, file, only) {
   }
 
   const lines = []
-  let n = 0
+  const runId = randomUUID()
+  let failed = false
   let stopped = false
+  let n = 0
   const api = {
     page,
     net: () => ofStep("net"),
@@ -592,43 +595,51 @@ async function runScenario(page, file, only) {
       const saw = trail.slice(-4).map(t => (t.length > 160 ? t.slice(0, 160) + "…" : t)).join(" → ")
       throw new Failed(`${what}: expected ${shown(expected)}, saw ${saw}`)
     },
-    async step(name, fn) {
+    async step(name, fn, {independent = false} = {}) {
       n++
       if (only && !only.includes(n)) return
-      if (stopped) return void lines.push(`skipped      ${n}. ${name}`)
+      if (stopped && !independent) return void lines.push(`NOT REACHED  ${n}. ${name} — a prerequisite did not run`)
       cur = n
       try {
         const said = await fn()
+        if (stepStatus(said) || said instanceof Error) throw said
         lines.push(`ok           ${n}. ${name}${said ? " — " + said : ""}`)
       } catch (err) {
-        if (err instanceof Failed) {
-          const f = await shot(`step${n}`).catch(() => null)
-          lines.push(`FAILED       ${n}. ${name} — ${err.message}${f ? ` · shot ${f}` : ""}`)
-          return
-        }
-        const blocked = String(err?.message).replace(/\x1b\[[0-9;]*m/g, "").split("\n").find(l => l.includes("intercepts pointer events"))
-        if (blocked) {
-          const f = await shot(`step${n}`).catch(() => null)
-          lines.push(`FAILED       ${n}. ${name} — a user cannot click it: ${blocked.trim().replace(/^-\s*/, "")}${f ? ` · shot ${f}` : ""}`)
+        const message = reason(err?.message ?? err?.detail ?? err?.outcome ?? err?.status ?? err?.result ?? err)
+        const blocked = String(err?.message ?? "").replace(/\x1b\[[0-9;]*m/g, "").split("\n").find(l => l.includes("intercepts pointer events"))
+        if (err instanceof Failed || stepStatus(err) === "failed" || blocked) {
+          failed = true
+          const detail = blocked ? `a user cannot click it: ${blocked.trim().replace(/^-\s*/, "")}` : message
+          const f = await shot(`${runId}-step${n}`).catch(() => null)
+          lines.push(`FAILED       ${n}. ${name} — ${detail}${f ? ` · shot ${f}` : ""}`)
           return
         }
         stopped = true
-        const f = await shot(`step${n}-stopped`).catch(() => null)
+        const f = await shot(`${runId}-step${n}-stopped`).catch(() => null)
         const recent = k => events.filter(e => e.k === k).slice(-5).map(e => e.s).join(" | ")
-        lines.push(`NOT REACHED  ${n}. ${name} — ${reason(err)}`, `  stopped at ${page.url()}${f ? ` · shot ${f}` : ""}`)
+        lines.push(`NOT REACHED  ${n}. ${name} — ${message}`, `  stopped at ${page.url()}${f ? ` · shot ${f}` : ""}`)
         if (recent("net")) lines.push(`  last requests: ${recent("net")}`)
         if (recent("err")) lines.push(`  console errors: ${recent("err")}`)
-        lines.push("  the tab is left on this state — carry on by hand from here")
       }
     },
   }
 
   try {
-    await scenario(api)
+    const said = await scenario(api)
+    const status = stepStatus(said)
+    if (status === "failed" || said instanceof Error) throw said
+    if (status === "not-reached") {
+      stopped = true
+      lines.push(`NOT REACHED  scenario: ${reason(said?.detail ?? said)}`)
+    }
   } catch (err) {
-    lines.push(`scenario error outside a step: ${reason(err)}`)
+    failed = true
+    lines.push(`FAILED       scenario error outside a step: ${reason(err)}`)
   }
-  return lines.join("\n") || "(no steps ran)"
+  return {
+    output: lines.join("\n") || "NOT REACHED  No steps ran",
+    outcome: failed ? "failed" : stopped || !lines.length || only ? "not-reached" : "passed",
+  }
 }
 
 async function main() {
@@ -671,8 +682,9 @@ async function main() {
 
   run <file.mjs> [--only 2,5] [--slow ms]   a scenario in this tab, one line
                            per step: ok, FAILED (the app did something else,
-                           goes on) or NOT REACHED (stops, leaves the tab
-                           there); 250 ms per action while headed
+                           goes on) or NOT REACHED (subsequent steps need
+                           {independent: true} as the third step argument);
+                           exits 1 on failure, 2 if incomplete
 
 Selectors are Playwright's: css, text=Login, role=button[name="Save"], #id.
 Artifacts: ${OUT}
@@ -881,7 +893,10 @@ Env: TAB_BASE, TAB_PORT, TAB_HEADLESS=1, TAB_TIMEOUT, TAB_BROWSER, TAB_PROFILE, 
       await ctx.addInitScript(HOOK)
       await install(page)
       const list = typeof only === "string" ? only.split(",").map(Number) : null
-      done(await runScenario(page, path.resolve(argv[0]), list))
+      const result = await runScenario(page, path.resolve(argv[0]), list)
+      process.stdout.write(result.output + "\n", () => {
+        process.exit(result.outcome === "failed" ? 1 : result.outcome === "not-reached" ? 2 : 0)
+      })
       break
     }
     case "shot": {
@@ -898,4 +913,4 @@ Env: TAB_BASE, TAB_PORT, TAB_HEADLESS=1, TAB_TIMEOUT, TAB_BROWSER, TAB_PROFILE, 
   }
 }
 
-main().catch(die)
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === HERE) main().catch(die)

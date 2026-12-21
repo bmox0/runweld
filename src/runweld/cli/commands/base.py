@@ -31,6 +31,7 @@ from runweld.factory.config import (
     factory_retention_days,
     load_effective_project_config,
 )
+from runweld.factory.detect import audit_project_checks, check_audit_lines
 from runweld.factory.models import state_dir
 from runweld.git_ops.verify import has_head_commit, resolve_commit
 from runweld.guides.loader import package_repo_root
@@ -63,7 +64,7 @@ from runweld.state.store import (
     task_worktree_path,
     write_task_run_toml,
 )
-from runweld.workflow.spec_plan import executor_selection_lines
+from runweld.workflow.spec_plan import executor_selection_lines, run_contract_problems
 from runweld.workflow.workspace import create_task_workspace, run_task_setup, task_setup_lock
 
 
@@ -145,7 +146,7 @@ def apply_role_executor_flags(run_cfg: dict[str, Any], args: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# task {start|list|status|setup|path|config|executors|complete|cancel}
+# task {start|list|status|setup|path|config|executors|cancel}
 # ---------------------------------------------------------------------------
 
 def cmd_task_start(args: Any) -> int:
@@ -197,7 +198,16 @@ def cmd_task_start(args: Any) -> int:
             f"resume it with `runweld next {task_id}` or pick a new id",
         )
 
+    project_run_defaults = {
+        "executors": cfg.get("executors", {}),
+        "finish": cfg["finish"],
+        "runtime": {key: cfg["runtime"][key] for key in ("port", "data_dir")},
+    }
     run_cfg = json.loads(json.dumps(cfg))
+    project_requirements = {
+        "capabilities": run_cfg.pop("capabilities", {}),
+        "required": list(run_cfg["checks"]["required"]),
+    }
     run_cfg["release"] = __version__
     run_cfg.setdefault("finish", {}).setdefault("delete_backups", True)
     run_cfg["finish"].setdefault("delete_branch", True)
@@ -250,6 +260,8 @@ def cmd_task_start(args: Any) -> int:
         original_branch=original_branch,
     )
     state["alloc"]["managed_files"] = managed_files
+    state["project_requirements"] = project_requirements
+    state["project_run_defaults"] = project_run_defaults
     tref = db.insert_task(pref, task_id=task_id, folder=folder, task_dir=task_dir, worktree=tree, state=state)
     selection = executor_selection(state, run_cfg)
 
@@ -498,7 +510,7 @@ def cmd_task_path(args: Any) -> int:
     return 0
 
 
-def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
+def cmd_task_cancel(args: Any) -> int:
     tref = resolve_task_ref(
         factory_name=getattr(args, "factory", None),
         project_slug=getattr(args, "project", None),
@@ -510,20 +522,15 @@ def cmd_task_close(args: Any, *, outcome_kind: str) -> int:
     if stopped["still_alive"]:
         raise RunweldError("stop-unconfirmed", "could not confirm that the task's execution stopped")
 
-    from runweld.workflow.finish import close_task_early
+    from runweld.workflow.finish import cancel_task
 
-    payload = close_task_early(tref, outcome_kind=outcome_kind, by=by, reason=reason)
-    fr = payload.get("final_report") if isinstance(payload.get("final_report"), dict) else {}
-    if fr.get("status") == "pending" and fr.get("generation_id"):
-        from runweld.engine.supervisor import wake_final_report_daemon
-
-        wake_final_report_daemon(tref, generation_id=str(fr["generation_id"]))
+    payload = cancel_task(tref, by=by, reason=reason)
     outcome = payload["outcome"]
     return _emit(
         payload,
         as_json=args.json,
         lines=[
-            f"Task `{tref.task_id}` marked `{outcome_kind}` at stage `{outcome['stage']}`.",
+            f"Task `{tref.task_id}` cancelled at stage `{outcome['stage']}`.",
             f"Report: {payload['report']}",
         ],
     )
@@ -615,7 +622,9 @@ def cmd_update(args: Any) -> int:
     return 0
 
 
-def _resolve_optional_task_or_project(args: Any, *, check: bool = False) -> tuple[dict[str, Any], str, bool, dict[str, Any] | None]:
+def _resolve_optional_task_or_project(args: Any, *, check: bool = False) -> tuple[
+    dict[str, Any], str, bool, dict[str, Any] | None, Path, dict[str, Any] | None,
+]:
     tref = None
     if args.id:
         tref = resolve_task_ref(
@@ -637,7 +646,7 @@ def _resolve_optional_task_or_project(args: Any, *, check: bool = False) -> tupl
             selection["select_command"] = (
                 f"runweld task config select {tref.task_id} -p {tref.project.key} --revision {selection['revision']}"
             )
-        return cfg, source, drifted, selection
+        return cfg, source, drifted, selection, task_worktree_path(tref, st), st
 
     pref = resolve_project_ref(
         factory_name=getattr(args, "factory", None),
@@ -647,11 +656,13 @@ def _resolve_optional_task_or_project(args: Any, *, check: bool = False) -> tupl
     assert pref is not None
     cfg = require_registered(pref)
     selection = None if validate_run_executors(cfg, allow_pending=True) else executor_selection({"run": cfg}, cfg)
-    return cfg, str(pref.config_path), False, selection
+    return cfg, str(pref.config_path), False, selection, pref.checkout, None
 
 
 def cmd_task_config(args: Any) -> int:
-    cfg, source, drifted, selection = _resolve_optional_task_or_project(args, check=args.action == "check")
+    cfg, source, drifted, selection, checkout, state = _resolve_optional_task_or_project(
+        args, check=args.action == "check",
+    )
     problems = validate_run_executors(cfg, allow_pending=True)
     if (cfg.get("finish") or {}).get("how") not in FINISH_MODES:
         problems.append("invalid finish.how")
@@ -661,11 +672,32 @@ def cmd_task_config(args: Any) -> int:
             "; ".join(problems),
             "fix config via `runweld project onboard` or edit `<task>/run.toml`",
         )
-    payload = {"source": source, "drifted": drifted, "config": cfg}
+    contract_problems = []
+    if state is None:
+        project_requirements = {"capabilities": cfg.get("capabilities", {}), "required": cfg["checks"]["required"]}
+    else:
+        project_requirements = state.get("project_requirements", {})
+        plan = state["plan"]
+        if state["status"] == "active" and not plan.get("approved"):
+            contract_problems = run_contract_problems(checkout, state, cfg, plan if plan.get("compiled_digest") else None)
+    if args.action == "check" and contract_problems:
+        raise RunweldError(
+            "incomplete-run-contract",
+            "resolve the run settings:\n  - " + "\n  - ".join(contract_problems),
+            "update the task's `run.toml`",
+        )
+    audit = audit_project_checks(checkout, cfg["checks"])
+    payload = {"source": source, "drifted": drifted, "config": cfg, "check_audit": audit,
+               "project_requirements": project_requirements, "contract_problems": contract_problems}
     if selection is not None:
         payload["executor_selection"] = selection
         if selection["assignments"]:
             payload["assignments"] = selection["assignments"]
+    requirement_lines = [
+        f"  Project capabilities = {project_requirements.get('capabilities', {})}",
+        f"  Mandatory project checks = {project_requirements.get('required', [])}",
+        f"  Selected requirements = {cfg.get('requirements', {})}",
+    ]
     if args.action == "check":
         msg = f"Run config OK ({source})"
         if drifted:
@@ -673,7 +705,7 @@ def cmd_task_config(args: Any) -> int:
         return _emit(
             {"ok": True, **payload},
             as_json=args.json,
-            lines=[msg],
+            lines=[msg, *requirement_lines, *check_audit_lines(audit)],
         )
     lines = [f"Run config ({source}):"]
     if problems:
@@ -683,12 +715,16 @@ def cmd_task_config(args: Any) -> int:
         if select_command := selection.get("select_command"):
             lines.append(f"  Accept reviewed executors: `{select_command}`")
     lines.extend([
-        f"  checks.phase: {cfg.get('checks', {}).get('phase', [])}",
-        f"  checks.full: {cfg.get('checks', {}).get('full', [])}",
-        f"  checks.required: {cfg.get('checks', {}).get('required', [])}",
+        *requirement_lines,
+        *check_audit_lines(audit),
+        f"  Phase rationale = {cfg['checks'].get('rationale', {})}",
+        f"  Verification = {cfg.get('verification', {})}",
         f"  finish: {cfg.get('finish', {})}",
         f"  runtime: {cfg.get('runtime', {})}",
     ])
+    if contract_problems:
+        lines.append("Run contract problems:")
+        lines.extend(f"  - {problem}" for problem in contract_problems)
     if drifted:
         lines.append("  warning: run.toml modified since plan approval; rerun `runweld plan review` & `plan approve` to apply changes")
     return _emit(
@@ -742,7 +778,7 @@ def cmd_task_config_reset(args: Any) -> int:
 
 
 def cmd_task_executors(args: Any) -> int:
-    cfg, source, drifted, selection = _resolve_optional_task_or_project(args)
+    cfg, source, drifted, selection, _, _ = _resolve_optional_task_or_project(args)
     if selection is None:
         raise RunweldError("bad-run-config", "; ".join(validate_run_executors(cfg, allow_pending=True)))
     executors = cfg["executors"]

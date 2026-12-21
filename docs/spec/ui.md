@@ -79,3 +79,10 @@ On desktop inside the 3-column Task workspace, the center column shows Summary &
 Why: Phone readers need the outcome immediately and a continuous reading order for future Inbox integration; desktop readers keep compact integration and run facts pinned beside the complete narrative without scrolling the right rail.
 Done: At 390 px in light and dark themes verify the Mobile M1 header, section order, 88% edge-bleed swipe and zoom, metric cards only inside Run Statistics, and zero page-wide horizontal scrolling.
 Done: At desktop width in both themes verify the 3-column Finish view with Checks & Done Cases in the center column, scroll-free Integration Outcome and Run Statistics right rail, sharp left edge of limitations, clean badges, and accessible Retro link.
+
+## task-requirements
+
+Expose the selected phase checks, requirements, mandatory checks, approval gaps, case instructions and step evidence including retries. Keep commands copyable and the workflow read-only.
+Why: Owners need to compare the plan with what actually ran.
+Done: Review the summary and resolved draft → phases, checks, E2E, environment, executors and finish are visible together. Reject stale approval, changes to fixed workspace choices and removal of mandatory project checks. Preserve approved settings across resume.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.

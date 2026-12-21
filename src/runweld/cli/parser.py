@@ -167,7 +167,8 @@ Examples:
     _add_json(p_prj_onb)
     p_prj_onb.add_argument("--profile", help="executor profile name from factory.toml")
     _add_role_executor_flags(p_prj_onb)
-    p_prj_onb.add_argument("--phase-check", action="append", help="check command run per phase (repeatable)")
+    p_prj_onb.add_argument("--capability", action="append", metavar="NAME=INSTRUCTIONS", help="optional project recipe (repeatable)")
+    p_prj_onb.add_argument("--phase-check", action="append", help="candidate for a phase-local check (repeatable)")
     p_prj_onb.add_argument("--full-check", action="append", help="full verification check command (repeatable)")
     req_g = p_prj_onb.add_mutually_exclusive_group()
     req_g.add_argument("--required-check", action="append", help="mandatory check command (repeatable)")
@@ -334,14 +335,12 @@ Examples:
     _add_json(p_tex)
     p_tex.set_defaults(handler=base.cmd_task_executors)
 
-    for outcome_cmd in ("complete", "cancel"):
-        p_tc = s_task.add_parser(outcome_cmd, help=f"close a task early as `{outcome_cmd}`")
-        _add_opt_id(p_tc)
-        p_tc.add_argument("--by", required=True, help="person closing the task")
-        p_tc.add_argument("--reason", required=True, help="reason for closure")
-        _add_json(p_tc)
-        kind = "completed" if outcome_cmd == "complete" else "cancelled"
-        p_tc.set_defaults(handler=lambda a, k=kind: base.cmd_task_close(a, outcome_kind=k))
+    p_tc = s_task.add_parser("cancel", help="cancel an active task and preserve its history")
+    _add_opt_id(p_tc)
+    p_tc.add_argument("--by", required=True, help="person cancelling the task")
+    p_tc.add_argument("--reason", required=True, help="reason for cancellation")
+    _add_json(p_tc)
+    p_tc.set_defaults(handler=base.cmd_task_cancel)
 
     # 6. profile {list|add|use}
     p_pr_top = top.add_parser("profile", help="manage named executor profiles in factory.toml")
@@ -647,7 +646,7 @@ Examples:
     p_app.set_defaults(handler=runtime_ops.cmd_approve)
 
     # 12. skip (skip optional discovery stages)
-    p_skip = top.add_parser("skip", help="skip an optional discovery stage (`clarify` feature or `prototype`)")
+    p_skip = top.add_parser("skip", help="skip the optional prototype stage")
     _add_opt_id(p_skip)
     p_skip.add_argument("--by", default="Human", help="human confirming the skip (default: Human)")
     p_skip.add_argument("--words", default=None, help="human's exact confirmation words (defaults to --reason)")

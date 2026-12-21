@@ -47,12 +47,12 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
 ## The file
 
 Initialize `<task>/plan.md` with `runweld plan start` (and `<task>/spec.md` with `runweld spec start` when product rules change).
-A worked example: [example.md](references/example.md).
+A worked example: [example.md](references/example.md). Follow the [run contract](../run-file/references/run-contract.md) to bind each phase and automated Done case.
 
 ```markdown
 # Plan: <what the human gets, in a few words>
 
-Clarify: <done | skipped>
+Clarify: done
 Prototype: <path, the chosen variant> | none
 
 ## Result
@@ -90,8 +90,7 @@ Waits: <phases> | none
 2. <do this> → <see that> — you check
 ```
 
-Record `Clarify: done` after clarify or `Clarify: skipped` when omitted.
-Leave the field out when its history is unavailable.
+Record `Clarify: done` after native or reactive discovery, or after Planner verifies imported feature intent.
 Do not duplicate `## Spec` inside `plan.md` — product rules live in `<task>/spec.md`
 (checked via `runweld spec check`, formatted per [FORMAT.md](../spec/references/FORMAT.md))
 and are applied automatically when Stage 5 (`review`) opens.
@@ -114,10 +113,9 @@ Before showing it:
 - **The spec.** If product rules change, write `<task>/spec.md` and verify it passes
   `runweld spec check`; otherwise write `none` or omit it.
 - **What e2e cannot do.** Every automated (non-manual) Done case is verified by
-  `verifier` in Review. A Done use case e2e cannot reach with what `<task>/run.toml`
-  gives (`[runtime]`, `[checks]`), or one judged by its look alone, is marked
+  `verifier` in Review. A case judged by its look alone is marked
   `— you check`: the human checks it at the human gate. What e2e needs goes into
-  `<task>/run.toml` (`runweld task config check`); what the file lacks is `— you check`.
+  `<task>/run.toml` (`runweld task config check`). Resolve missing automation before approval.
 
 Run `runweld plan compile` until validation passes; compilation validates `<task>/spec.md`
 and updates task state without recording consent.
@@ -135,8 +133,7 @@ effort for each assignment, including Reviewer Full and Delta and any role
 exceptions. Group roles with identical assignments. Show any changes to the
 settings being approved.
 
-Present the saved summary from `runweld plan review` in chat, link the task
-files and attach the evidence. Record the human's unchanged words:
+Present the saved summary with `execution_summary` from `runweld plan review --json` in chat. Link the task files and attach the evidence. Record the human's unchanged words.
 `runweld plan approve [TASK_ID] --revision <revision> --by <name> --words "<unchanged approval>"`.
 The approver is the acceptor unless the human explicitly delegates. Record
 that grant with `--acceptor <name> --authority "<unchanged grant>"`.

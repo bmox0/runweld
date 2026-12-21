@@ -32,7 +32,7 @@ Base commands (17):
   factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `schema`, `validate`, `secrets`, `lesson`)
   next         Route to what is due next (single source of truth; `--details --json` includes durable context)
-  task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `config show|check|select|reset`, `executors`, `complete`, `cancel`)
+  task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `config show|check|select|reset`, `executors`, `cancel`)
   profile      Manage named executor profiles in `factory.toml` (`list`, `add`, `use`)
   ui           Read-only multi-project observatory (`ui [start|stop|status|serve|open]`)
   daemon       Start, stop, or inspect the local execution coordinator (`start|stop|status`)
@@ -41,20 +41,20 @@ Base commands (17):
   tools        Probe, inspect models, and test installed CLI runners (`check`, `models <provider>`, `test <provider>`)
   skills       Install, inspect, or remove the global `/runweld` agent skill (`install`, `status`, `uninstall`)
   approve      Approve the current stage checkpoint (`clarify|prototype|plan|human-gate`) with durable handoff
-  skip         Skip an optional discovery stage (`clarify` feature or `prototype`)
+  skip         Skip the optional prototype
   handoff      Write durable `<task>/handoff.md` from task state (or custom `--text`/`--file`)
   prune        Prune expired ephemeral task files (`briefs/` and `logs/`)
   update       Update the installed Runweld CLI, refresh managed skills, and restart running daemons
 
 Workflow stages (8, strictly ordered by State Machine):
-  clarify      Stage 1: feature interview (`start|save|done --by --words|skip --by --words|guide`) or bug repro (`bug start|save|done --by --words|guide`)
+  clarify      Stage 1: feature interview (`start|save|done --by --words|guide`) or bug repro (`bug start|save|done --by --words|guide`)
   prototype    Stage 2: optional prototype (`start|save|done --by --words|skip --by --words|guide`)
   plan         Stage 3: spec & plan Iron Gate #1 (`start|import|compile|review|approve|base|guide`; plus `spec list|show|start|check|apply|guide`)
   build        Stage 4: phases & rounds (`start|phase|owner|grant|decision|round|guide`)
-  review       Stage 5: checks, code review, E2E verify, and fixes (`start|checks record|brief|finding|complete|verify|fix|guide`)
+  review       Stage 5: integrated checks, code review, step evidence, and fixes (`start|checks record|brief|finding|complete|verify|fix|guide`)
   judge        Stage 6: fresh judge & hybrid land (`brief|answer|verdict|land|guide`)
   human-gate   Stage 7: human review (`page write|show`, `note add|edit|drop`, `accept`, `guide`)
-  finish       Stage 8: merge / PR & cleanup (`apply|link|confirm|cleanup|guide`)
+  finish       Stage 8: merge / PR & cleanup (`apply|link|confirm|cleanup|report|guide`)
 
 Examples:
   runweld skills install
@@ -103,16 +103,16 @@ AGENT_HELP = """# Runweld Agent Guide
         - Register an already-cloned folder outside `factories_root`: `runweld factory add <name> <path>`.
      c. Link or onboard repositories:
         - If the cloned factory already defines projects (`runweld factory show <name>`), run `runweld project link --factory <name>` inside each local repo checkout (auto-matches by `git remote`).
-        - For a brand-new repository, run `runweld project onboard --factory <name> --check --json`. Confirm checks and any optional project profile with the human, then onboard with `runweld project onboard --factory <name> [--profile <preset>]`.
+        - Preview a new checkout with `runweld project onboard --factory <name> --check --json` or audit a linked project with `runweld project show --json`. Read `check_audit` for commands, sources, and scope without executing checks. Confirm mandatory checks and optional capabilities (`--capability NAME=INSTRUCTIONS`) when onboarding.
      d. Install the global `/runweld` skill with `runweld skills install` and start the dashboard via `runweld ui` so the human can monitor tasks visually.
    - Knowledge & secrets: keep project notes in `<factory>/projects/<slug>/knowledge.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
    - Executor profiles & declarative config: manage named presets in `factory.toml` via `runweld profile list|add|use` and start tasks with `runweld task start <id> --goal "..." [--profile <name>]`. Configure per-role overrides (`[executors.<role>]`) in `project.toml` or the task draft. Check `runweld project schema --json` for supported settings and validate with `runweld project validate` or `runweld task config check`. `plan approve` freezes `<task>/run.toml`. Edits afterward report `drifted: true` and require `plan review` and `plan approve`.
 4. Stages are strictly enforced in order:
    {stages}
 5. Separation of concerns:
-   - `clarify` & `prototype` can be led directly in your native AI client via `/runweld` (persisting settled Q&A, artifacts, and handoffs) or driven reactively by the Orchestrator (`runweld run <id> --prep` / `--message "..."`), where a hot `planner` session coordinates parallel `scout` workers and an optional `prototyper`. External plans may also be staged via `runweld plan import <id> --plan <path> [--spec <path>] [--summary <path>]` so `planner` verifies, adapts (if needed), checks `spec.md`/`run.toml`, and drafts `summary.md` before Iron Gate #1 (bug tasks still require reproduction evidence first).
-   - `plan` (Iron Gate #1) confirms shared understanding before Build. Review the optional `spec.md`, `plan.md`, and `summary.md` together with the resolved assignments, checks, runtime (including E2E) and finish settings from `runweld plan review`. `plan approve` (and `runweld approve` on `plan`) requires `--revision`, refuses while Planner has open questions or an unprocessed external import, snapshots the approved materials under `<task>/revisions/<rev>/`, clears the planner session, and immediately opens `build`.
-   - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for every automated (non-manual) Done case.
+   - `clarify` & `prototype` can be led directly in your native AI client via `/runweld` (persisting settled Q&A, artifacts, and handoffs) or driven reactively by the Orchestrator (`runweld run <id> --prep` / `--message "..."`), where a hot `planner` session coordinates parallel `scout` workers and an optional `prototyper`. External plans may also be staged via `runweld plan import <id> --plan <path> [--spec <path>] [--summary <path>]` so `planner` verifies, adapts (if needed), checks `spec.md`/`run.toml`, and drafts `summary.md` before Iron Gate #1 (Planner verifies feature intent on import; bugs require reproduction evidence first).
+   - `plan` (Iron Gate #1) confirms shared understanding before Build. Review the optional `spec.md`, `plan.md`, and `summary.md` together with the resolved assignments, checks, runtime (including E2E) and finish settings in `execution_summary` from `runweld plan review --json`. Keep the saved six-section summary. Resolve all `contract_problems` and consult `runweld help guide run-file` for local checks per phase, selected requirements and automated Done scenarios. `plan approve` (and `runweld approve` on `plan`) requires `--revision`, refuses while Planner has open questions or an unprocessed external import, snapshots the approved materials under `<task>/revisions/<rev>/`, clears the planner session, and immediately opens `build`.
+   - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for every automated Done case. Record all approved steps with `review verify result --steps-json` in guided mode. Judge uses the same check and step evidence as the engine.
 6. Autonomous execution & session-switch resilience:
    - Install hc from https://herdr.dev/core/. Clean autonomous runs start local hc automatically when installed (or run `hc server start` manually); tasks with an unresolved running worker fail closed if hc is stopped. Foreground and detached runs use only local hc. Use `runweld task list --all-projects` to find live runs.
    - Autonomous requests start one execution daemon per `RUNWELD_STATE_DIR` automatically. Use `runweld daemon start|stop|status` to manage it independently of the UI. On start and while running it reconciles authorized tasks, adopts confirmed workers, and applies eligible saved results. `daemon stop` leaves live workers running. `runweld stop <TASK_ID>` stops just that task and records the stop until explicitly resumed.
@@ -122,10 +122,11 @@ AGENT_HELP = """# Runweld Agent Guide
    - At the automatic round limit, await human direction. `runweld run <TASK_ID> --grant-round` allows one more judge round. For manual review, record the human's direction with `runweld judge verdict pass <TASK_ID> --report "..."` and resume landing. Human Gate still requires acceptance.
    - Compatible retries can resume their phase's session. Sequential fixes and rounds can share a separate task session. Reviews and verdicts start fresh with full diagnostic tool access while the orchestrator verifies tracked code and `HEAD` stay unchanged. See `runweld help guide sessions` and `runweld help guide codex`.
    - Landing requires a record for the judged backup and current HEAD. For guided landing, use `runweld judge land record <TASK_ID> --head <sha>` and add `--summary` for multiple commits. Then verify or explicitly accept a tree difference with a recorded reason before Human Gate. Inspect `runweld human-gate page show <TASK_ID> --json` and pass the reviewed revision to `runweld human-gate accept` with `--page-revision` or `runweld approve` with `--revision`.
-7. Human checkpoints: `project onboard`, `clarify` / `clarify bug` (completing via `done`/`approve` or skipping via `skip` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done`/`approve` or `skip` requires `--by` and `--words`), `plan approve` (Iron Gate #1 — atomically approves `spec.md` + `plan.md` + `run.toml`), `judge answer` (if asked), `human-gate accept` (Iron Gate #2).
-8. Ephemeral files (`briefs/`, `logs/`) are retained after finish for UI inspection and retro, then pruned after `[cleanup].retention_days` (default 30) or manually via `runweld prune [--days N] [--dry-run]`.
-9. Available guides (`runweld help guide <topic>`): {guides}
-10. Available roles (`runweld help role <name>`): {roles}
+7. Human checkpoints: `project onboard`, `clarify` / `clarify bug` (completing via `done`/`approve` requires explicit human confirmation via `--by` and `--words`), `prototype` (`done`/`approve` or `skip` requires `--by` and `--words`), `plan approve` (Iron Gate #1 — atomically approves `spec.md` + `plan.md` + `run.toml`), `judge answer` (if asked), `human-gate accept` (Iron Gate #2).
+8. Cancel an active task with `runweld task cancel --by WHO --reason TEXT` to preserve its stage and evidence in a deterministic report. Only confirmed integration queues Reporter or allows `finish report` to retry generation.
+9. Ephemeral files (`briefs/`, `logs/`) are retained after finish for UI inspection and retro, then pruned after `[cleanup].retention_days` (default 30) or manually via `runweld prune [--days N] [--dry-run]`.
+10. Available guides (`runweld help guide <topic>`): {guides}
+11. Available roles (`runweld help role <name>`): {roles}
 """
 
 

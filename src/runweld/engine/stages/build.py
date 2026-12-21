@@ -8,6 +8,7 @@ from typing import Any
 
 from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
+from runweld.core.phase_checks import assigned_phase_checks, phase_report_problems
 from runweld.core.schema import resolve_role_executor
 from runweld.core.structured import (
     format_output_schema,
@@ -32,7 +33,7 @@ from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
 from runweld.runners import RunResult
 from runweld.state.store import load_state, mutate_state, task_worktree_path
-from runweld.workflow.build import _open_round, render_round_brief, unreported_phase_changes
+from runweld.workflow.build import _open_round, render_round_brief, require_approved_phase_plan, unreported_phase_changes
 from runweld.workflow.workspace import run_supervised_task_setup, task_setup_lock
 
 MAX_AUTO_GRANTS_PER_PHASE = 2
@@ -102,6 +103,7 @@ class BuildStageMixin:
 
     async def _drive_build_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
         """Execute one autonomous step in Stage 4 (`build`) using pure IoC structured outputs."""
+        require_approved_phase_plan(st)
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id
@@ -213,7 +215,6 @@ class BuildStageMixin:
             return "failed"
 
         batch = ready_nums[: self.max_parallel_phases]
-        configured_phase_checks = list((st["run"].get("checks") or {}).get("phase") or [])
         ec = resolve_role_executor(st["run"], "implementer")
         role_guide = load_role_guide("implementer").strip()
 
@@ -226,6 +227,7 @@ class BuildStageMixin:
                 await self._run_cli(["build", "phase", "start", str(n), tid], cwd=tree, env_extra=env)
                 cur_st = load_state(task_ref)
                 ph = next(p for p in cur_st["plan"]["phases"] if p["n"] == n)
+            configured_phase_checks = assigned_phase_checks(cur_st["run"], n)
             brief_path = tdir / "briefs" / f"phase-{n}.md"
             prompt = render_prompt(
                 "implementer-phase",
@@ -240,7 +242,7 @@ class BuildStageMixin:
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
                 knowledge_block=kn_block,
-                phase_checks=", ".join(configured_phase_checks) or "none",
+                phase_checks=", ".join(configured_phase_checks),
                 note_block="",
                 output_instructions=format_output_schema("implementer_phase", configured_checks=configured_phase_checks),
                 role_guide=role_guide,
@@ -257,11 +259,12 @@ class BuildStageMixin:
             prompt: str,
         ) -> tuple[int, dict[str, Any], RunResult, dict[str, Any] | None]:
             allowed_roots = list(ph["territory"]) + list(ph.get("grants") or [])
+            configured_phase_checks = assigned_phase_checks(st_now["run"], phase_n)
 
             def _check_phase_post(parsed: dict[str, Any], before_head: str, output_head: str) -> list[str]:
                 if parsed["status"] == "blocked":
                     return []
-                errs: list[str] = []
+                errs = phase_report_problems(phase_n, configured_phase_checks, parsed["checks"])
                 dirty = [p for p in dirty_paths(tree) if path_inside_roots(p, allowed_roots)]
                 if dirty:
                     errs.append(

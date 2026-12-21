@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from pathlib import Path
+from shlex import quote
 from typing import Any
 
 from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
+from runweld.core.phase_checks import assigned_phase_checks, phase_report_problems
 from runweld.core.schema import require_nonempty, resolve_role_executor, utc_now, validate_owner_comment
 from runweld.errors import RunweldError
 from runweld.factory.config import factory_max_auto_rounds, load_project_knowledge
@@ -182,12 +184,33 @@ def build_start(args: Any) -> WorkflowResult:
     )
 
 
+def _require_phase_waits(st: dict[str, Any], phase: dict[str, Any]) -> None:
+    for dep in phase["waits"]:
+        status = _phase_by_n(st, dep)["status"]
+        if status != "done":
+            raise RunweldError(
+                "phase-blocked",
+                f"Phase {phase['n']} waits on Phase {dep} (currently `{status}`)",
+                f"complete Phase {dep} first",
+            )
+
+
+def require_approved_phase_plan(st: dict[str, Any]) -> None:
+    if st["plan"].get("approved") and st["plan"]["status"] == "compiled":
+        raise RunweldError(
+            "plan-revision-unapproved",
+            "the compiled phase plan differs from the approved revision",
+            "run `runweld plan review` and approve the revised plan",
+        )
+
+
 def build_phase_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
     require_registered(task_ref)
     tid = task_ref.task_id
     st_snap = load_state(task_ref)
     require_stage(st_snap, "build")
+    require_approved_phase_plan(st_snap)
     if _open_round(st_snap):
         raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
     tree = task_worktree_path(task_ref, st_snap)
@@ -197,14 +220,8 @@ def build_phase_start(args: Any) -> WorkflowResult:
         raise RunweldError("already-started", f"Phase {args.n} is already in progress")
     if ph_check["status"] == "done" and not args.note:
         raise RunweldError("phase-done", f"Phase {args.n} is already done", "pass `--note \"...\"` only if intentionally reopening it")
-    for dep in ph_check["waits"]:
-        dph = _phase_by_n(st_snap, dep)
-        if dph["status"] != "done" and not args.note:
-            raise RunweldError(
-                "phase-blocked",
-                f"Phase {args.n} waits on Phase {dep} (currently `{dph['status']}`)",
-                f"complete Phase {dep} first",
-            )
+    _require_phase_waits(st_snap, ph_check)
+    assigned_phase_checks(st_snap["run"], args.n)
     needs_setup = not st_snap["alloc"].get("setup_done")
     with task_setup_lock(task_ref) if needs_setup else nullcontext():
         setup_alloc: dict[str, Any] | None = None
@@ -216,6 +233,7 @@ def build_phase_start(args: Any) -> WorkflowResult:
 
         with mutate_state(task_ref) as st:
             require_stage(st, "build")
+            require_approved_phase_plan(st)
             if _open_round(st):
                 raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
             tree = task_worktree_path(task_ref, st)
@@ -225,20 +243,15 @@ def build_phase_start(args: Any) -> WorkflowResult:
                 raise RunweldError("already-started", f"Phase {args.n} is already in progress")
             if ph["status"] == "done" and not args.note:
                 raise RunweldError("phase-done", f"Phase {args.n} is already done", "pass `--note \"...\"` only if intentionally reopening it")
-            for dep in ph["waits"]:
-                dph = _phase_by_n(st, dep)
-                if dph["status"] != "done" and not args.note:
-                    raise RunweldError(
-                        "phase-blocked",
-                        f"Phase {args.n} waits on Phase {dep} (currently `{dph['status']}`)",
-                        f"complete Phase {dep} first",
-                    )
+            _require_phase_waits(st, ph)
+            assigned_phase_checks(st["run"], args.n)
             if not st["alloc"].get("setup_done"):
                 if setup_alloc is None:
                     raise RunweldError("setup-raced", "Plan approval changed setup while starting the phase", "retry phase start")
                 st["alloc"] = setup_alloc
             ph["status"] = "in progress"
             ph["before_head"] = head_sha(tree)
+            ph["report"] = None
             record_history(st, "build.phase.start", f"P{args.n}" + (f" ({args.note})" if args.note else ""))
             imp = fmt_exec(resolve_role_executor(st["run"], "implementer"))
     return WorkflowResult(
@@ -257,6 +270,7 @@ def build_phase_brief(args: Any) -> WorkflowResult:
     tdir = task_ref.task_dir
     st = load_state(task_ref)
     require_stage(st, "build")
+    require_approved_phase_plan(st)
     ph = _phase_by_n(st, args.n)
     if ph["status"] != "in progress":
         raise RunweldError(
@@ -269,6 +283,8 @@ def build_phase_brief(args: Any) -> WorkflowResult:
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
     brief_path = tdir / "briefs" / f"phase-{args.n}.md"
+    assigned = assigned_phase_checks(st["run"], args.n)
+    report_args = " ".join(f"--check {quote(cmd)} passed" for cmd in assigned)
     content = render_prompt(
         "implementer-phase",
         task_id=tid,
@@ -282,8 +298,8 @@ def build_phase_brief(args: Any) -> WorkflowResult:
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
-        phase_checks=", ".join((st["run"].get("checks") or {}).get("phase") or []) or "none",
-        output_instructions=f'- **Report command:** `runweld build phase report {args.n} {tid} --became "..." --commit <sha>`',
+        phase_checks=", ".join(assigned),
+        output_instructions=f'- **Report command:** `runweld build phase report {args.n} {tid} --became "..." --commit <sha> {report_args}`',
         note_block=f"Note: {args.note}" if args.note else "",
         role_guide=load_role_guide("implementer").strip(),
     )
@@ -310,21 +326,25 @@ def build_phase_report(args: Any) -> WorkflowResult:
 
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_approved_phase_plan(st)
         ph = _phase_by_n(st, args.n)
         if ph["status"] != "in progress":
             raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`", f"start Phase {args.n} first")
 
-        configured_phase_checks = list((st["run"].get("checks") or {}).get("phase") or [])
+        configured_phase_checks = assigned_phase_checks(st["run"], args.n)
         reported_checks: dict[str, str] = {}
         for cmd, outcome in args.check or []:
-            if configured_phase_checks and cmd not in configured_phase_checks:
-                raise RunweldError("unknown-phase-check", f"check {cmd!r} is not in checks.phase", f"configured: {configured_phase_checks}")
+            if cmd not in configured_phase_checks:
+                raise RunweldError("unknown-phase-check", f"check {cmd!r} is not assigned to Phase {args.n}", f"assigned: {configured_phase_checks}")
             if cmd in reported_checks:
                 raise RunweldError("dup-phase-check", f"duplicate --check for {cmd!r}")
             low = outcome.strip().lower()
             if low != "passed" and not (low.startswith("failed:") and outcome.split(":", 1)[1].strip()):
                 raise RunweldError("bad-phase-outcome", f"invalid outcome {outcome!r} (expected `passed` or `failed: <reason>`)")
             reported_checks[cmd] = outcome.strip()
+        missing = [cmd for cmd in configured_phase_checks if cmd not in reported_checks]
+        if missing:
+            raise RunweldError("missing-phase-checks", f"Phase {args.n} report missing phase check outcome(s): {', '.join(missing)}")
 
         ph["report"] = {
             "became": became,
@@ -333,6 +353,11 @@ def build_phase_report(args: Any) -> WorkflowResult:
             "interfaces": args.interfaces,
             "at": utc_now(),
         }
+        ph.setdefault("check_history", []).append({
+            "checks": reported_checks,
+            "head": head_sha(task_worktree_path(task_ref, st)),
+            "at": ph["report"]["at"],
+        })
         record_history(st, "build.phase.report", f"P{args.n}: {len(commits)} commit(s)")
     return WorkflowResult(
         data=ph["report"],
@@ -346,25 +371,41 @@ def build_phase_done(args: Any) -> WorkflowResult:
     tid = task_ref.task_id
     with mutate_state(task_ref) as st:
         require_stage(st, "build")
+        require_approved_phase_plan(st)
         tree = task_worktree_path(task_ref, st)
         require_on_branch(tree, st["branch"])
         ph = _phase_by_n(st, args.n)
         if ph["status"] != "in progress":
             raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`")
+        _require_phase_waits(st, ph)
         report = ph.get("report")
         if not report:
             raise RunweldError("no-report", f"Phase {args.n} has no report", f"run `runweld build phase report {args.n} {tid} ...` first")
 
-        req_phase_checks = list((st["run"].get("checks") or {}).get("phase") or [])
-        missing_chk = [c for c in req_phase_checks if c not in (report.get("checks") or {})]
-        if missing_chk:
+        assigned = assigned_phase_checks(st["run"], args.n)
+        problems = phase_report_problems(args.n, assigned, report.get("checks") or {})
+        if problems:
             raise RunweldError(
-                "missing-phase-checks",
-                f"Phase {args.n} report missing phase check outcome(s): {', '.join(missing_chk)}",
+                "invalid-phase-checks",
+                "\n".join(problems),
                 f"rerun `runweld build phase report {args.n} {tid} ... --check \"<cmd>\" passed`",
             )
 
         allowed_roots = list(ph["territory"]) + list(ph.get("grants", []))
+        close_head = head_sha(tree)
+        check_history = ph.get("check_history") or []
+        report_head = check_history[-1].get("head") if check_history else None
+        report_hint = f"rerun the phase checks and record a fresh `runweld build phase report {args.n} {tid} ...`"
+        if not report_head or not is_ancestor(tree, report_head, close_head):
+            raise RunweldError("stale-phase-report", f"Phase {args.n} report is not on the current branch history", report_hint)
+        late = unreported_phase_changes(tree, st, ph, report_head, close_head, [])
+        if late:
+            sha, paths = next(iter(late.items()))
+            raise RunweldError(
+                "stale-phase-report",
+                f"Phase {args.n} commit {sha[:12]} touched {', '.join(paths)} after the report at {report_head[:12]}",
+                report_hint,
+            )
         reported = []
         for sha in report["commits"]:
             if not commit_is_after_base(tree, st["base"], sha):
@@ -374,7 +415,7 @@ def build_phase_done(args: Any) -> WorkflowResult:
                     "report only commits made for this phase on the task branch",
                 )
             reported.append(resolve_commit(tree, sha))
-        unreported = unreported_phase_changes(tree, st, ph, ph.get("before_head") or st["base"], "HEAD", reported)
+        unreported = unreported_phase_changes(tree, st, ph, ph.get("before_head") or st["base"], close_head, reported)
         for sha in [*reported, *unreported]:
             paths = unreported[sha] if sha in unreported else changed_files_in_commit(tree, sha)
             for changed in paths:

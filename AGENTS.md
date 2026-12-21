@@ -4,7 +4,7 @@
 **Typecheck.** none
 **Lint.** `scripts/check`
 **Tests.** `scripts/test`
-**Phase checks.** `scripts/check`
+**Phase checks.** Use a scoped `scripts/test <path>` or a focused check for the phase territory. The unfiltered `scripts/check` runs in integrated Review.
 **Full checks.** `scripts/check`, `scripts/test`
 **Required checks.** `scripts/check`, `scripts/test`
 **CI workflow.** `.github/workflows/ci.yml`
@@ -39,7 +39,8 @@ effort. Inspect and show resolved assignments from `runweld task executors
 explicitly to each dispatch, using the assigned range to select Reviewer Full or
 Delta.
 [SESSIONS.md](resources/references/SESSIONS.md) holds the shared handoff and
-acceptance rules.
+acceptance rules. The [run contract](resources/workflow/run-file/references/run-contract.md) describes project capabilities, selected task requirements,
+phase-local checks and automated Done scenarios.
 
 ## Project documents
 

@@ -5,11 +5,12 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify, write_run_contract, verification_steps
 sys.path.insert(0, str(Path("src").resolve()))
 from runweld.state.store import load_state, read_task_run_toml, resolve_task_ref
 
@@ -36,7 +37,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     assert {t["id"] for t in rn["tasks"]} == {"feat-search", "fix-greet"}
 
     # --- TAB A: full rails including review finding + fix + combined judge round+question + hybrid land + ff-only merge + cleanup_pending ---
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "Clear"], cwd=tree_a, state_dir=sdir, check=True)
+    complete_clarify(result="Match search queries case-insensitively.", cwd=tree_a, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "Backend only"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["spec", "start"], cwd=tree_a, state_dir=sdir, check=True)
     spec_draft = tdir_a / "spec-draft.md"
@@ -56,6 +57,14 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     )
     (tdir_a / "plan.md").unlink()
     (tdir_a / "plan.md").symlink_to(plan_draft.name)
+    write_run_contract(tdir_a, phase_checks={1: ["test -f src/search.py"]}, verification={1: {
+        "setup": "Use the fixture search module and seed matching text 'Hi'",
+        "action": "Import src.search and run the search",
+        "interactions": ["Query for 'hi' with different letter case"],
+        "expected": "The search returns the matching text 'Hi'",
+        "cleanup": "Discard the in-memory fixture data",
+        "needs": [], "mocks": [],
+    }})
     run_cli(["plan", "compile"], cwd=tree_a, state_dir=sdir, check=True)
     (tdir_a / "summary.md").write_text("Implement search in `src/search.py`.\n", encoding="utf-8")
     result = run_cli(["next", "--json"], cwd=tree_a, state_dir=sdir)
@@ -73,7 +82,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     git_run(["add", "src/search.py"], cwd=tree_a)
     git_run(["commit", "-m", "feat: search"], cwd=tree_a)
     sha1 = git_run(["rev-parse", "HEAD"], cwd=tree_a)
-    run_cli(["build", "phase", "report", "1", "--became", "Added search", "--commit", sha1, "--check", "scripts/check", "passed"], cwd=tree_a, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Added search", "--commit", sha1, "--check", "test -f src/search.py", "passed"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree_a, state_dir=sdir, check=True)
 
     # Review cycle 1: defect found -> fix loop -> re-verify
@@ -103,9 +112,19 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h2], cwd=tree_a, state_dir=sdir, check=True)
     rb2 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
     run_cli(["review", "complete", "--assignment", rb2["assignment"], "--range", rb2["range"]], cwd=tree_a, state_dir=sdir, check=True)
-    cap = tdir_a / "artifacts" / "done1.txt"
-    cap.write_text("ok\n", encoding="utf-8")
-    run_cli(["review", "verify", "result", "--cycle", str(cyc["id"]), "--head", h2, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, state_dir=sdir, check=True)
+    def record_search_verification(cycle, head):
+        matches = subprocess.check_output(
+            [sys.executable, "-B", "-c", "from src.search import search; print(search('hi', ['Hi', 'bye']))"],
+            cwd=tree_a, text=True,
+        )
+        assert matches.strip() == "['Hi']", matches
+        cap = tdir_a / "artifacts" / f"done1-{head[:12]}.txt"
+        cap.write_text(f"Search on {head} returned {matches}", encoding="utf-8")
+        steps = verification_steps(tdir_a, 1, run=load_state(tref_a)["run"], capture=cap)
+        run_cli(["review", "verify", "result", "--cycle", str(cycle), "--head", head,
+                 "--case", "1", "--steps-json", json.dumps(steps)], cwd=tree_a, state_dir=sdir, check=True)
+
+    record_search_verification(cyc["id"], h2)
 
     run_cli(["judge", "brief"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(
@@ -124,7 +143,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h3], cwd=tree_a, state_dir=sdir, check=True)
     rb3 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
     run_cli(["review", "complete", "--assignment", rb3["assignment"], "--range", rb3["range"]], cwd=tree_a, state_dir=sdir, check=True)
-    run_cli(["review", "verify", "result", "--cycle", str(c2["cycle"]), "--head", h3, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, state_dir=sdir, check=True)
+    record_search_verification(c2["cycle"], h3)
 
     assert "question-unanswered" in run_cli(["judge", "verdict", "pass", "--report", "nope"], cwd=tree_a, state_dir=sdir).stderr
     run_cli(["judge", "answer", "--text", "Keep original order"], cwd=tree_a, state_dir=sdir, check=True)
@@ -184,7 +203,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     run_cli(["review", "checks", "record", "--cmd", "scripts/test", "--exit", "0", "--head", h4], cwd=tree_a, state_dir=sdir, check=True)
     rb4 = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_a, state_dir=sdir, check=True).stdout)
     run_cli(["review", "complete", "--assignment", rb4["assignment"], "--range", rb4["range"]], cwd=tree_a, state_dir=sdir, check=True)
-    run_cli(["review", "verify", "result", "--cycle", str(c3["cycle"]), "--head", h4, "--case", "1", "--outcome", "passed", "--capture", str(cap)], cwd=tree_a, state_dir=sdir, check=True)
+    record_search_verification(c3["cycle"], h4)
     run_cli(["judge", "brief"], cwd=tree_a, state_dir=sdir, check=True)
     run_cli(["judge", "verdict", "pass", "--report", "Ship trimmed search", "--changes-json", json.dumps([{"behavior": "Trimmed query whitespace", "plan_ref": "Round 2"}])], cwd=tree_a, state_dir=sdir, check=True)
 
@@ -238,6 +257,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     run_cli(["clarify", "bug", "done", "--result", "wrong greeting", "--command", "scripts/test", "--artifact", str(red), "--by", "Oleg", "--words", "confirmed bug"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_b, state_dir=sdir, check=True)
     (tdir_b / "plan.md").write_text("# Fix greet\n\n## Phases\n\n### Phase 1: Fix\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greet returns hello — you check\n", encoding="utf-8")
+    write_run_contract(tdir_b, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile"], cwd=tree_b, state_dir=sdir, check=True)
     (tdir_b / "summary.md").write_text("Fix greet in src/app.py.\n", encoding="utf-8")
     rev_b = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)["revision"]
@@ -247,7 +267,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     git_run(["add", "src/app.py"], cwd=tree_b)
     git_run(["commit", "-m", "fix: greet"], cwd=tree_b)
     hb = git_run(["rev-parse", "HEAD"], cwd=tree_b)
-    run_cli(["build", "phase", "report", "1", "--became", "Fixed greet", "--commit", hb, "--check", "scripts/check", "passed"], cwd=tree_b, state_dir=sdir, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "Fixed greet", "--commit", hb, "--check", "test -f src/app.py", "passed"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["review", "start"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["review", "checks", "record", "--cmd", "scripts/check", "--exit", "0", "--head", hb], cwd=tree_b, state_dir=sdir, check=True)

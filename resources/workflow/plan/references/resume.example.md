@@ -35,9 +35,10 @@ silently removing another action's shortcut.
   lone modifier during recording.
 - Manual: open Shortcuts and judge whether it reads like the rest of Settings
   — **you check**.
-- Run `scripts/check` for each phase. Full and required checks are `scripts/check`
-  and `scripts/test`. Verify the Done cases in the running app from an isolated
-  worktree.
+- Each phase uses test, lint and typecheck commands scoped to its files and
+  shared interfaces. Full and required checks are `pnpm test`, `pnpm lint` and
+  `pnpm typecheck`. Verify the Done cases in the running app from an isolated
+  worktree. Each case starts with its own fixture profile and cleans up afterward.
 
 ## Scope and limits
 

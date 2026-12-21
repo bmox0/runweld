@@ -9,7 +9,7 @@ import os
 import stat
 import tempfile
 
-from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime
+from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime, write_run_contract
 
 from runweld.factory.config import (
     read_project_file,
@@ -325,6 +325,7 @@ with tempfile.TemporaryDirectory() as td:
         encoding="utf-8",
     )
     (leg_spec_dir / "summary.md").write_text("Legacy migration summary.\n", encoding="utf-8")
+    write_run_contract(leg_spec_dir, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile", "legacy-spec"], cwd=leg_spec_tree, state_dir=sdir, check=True)
     assert load_state(leg_spec_ref)["stage"] == "plan"
     rev_leg = json.loads(run_cli(["plan", "review", "legacy-spec", "--json"], cwd=leg_spec_tree, state_dir=sdir, check=True).stdout)["revision"]
@@ -369,7 +370,7 @@ with tempfile.TemporaryDirectory() as td:
         run_cli(["task", "start", "closed-draft", "--goal", "Close a draft", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
     )
     run_cli(
-        ["task", "complete", "closed-draft", "--by", "Oleg", "--reason", "Done early"],
+        ["task", "cancel", "closed-draft", "--by", "Oleg", "--reason", "Close the fixture draft"],
         cwd=repo, state_dir=sdir, env={"RUNWELD_HC_BIN": "/nonexistent-hc"}, check=True,
     )
     closed_run = Path(closed_out["run_file"])

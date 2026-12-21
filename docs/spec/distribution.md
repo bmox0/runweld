@@ -35,9 +35,9 @@ Done: Finish a task, remove its worktree, verify its artifacts remain readable i
 
 ## task-outcome
 
-An operator can close any active task early at its current stage with `runweld task complete` or `runweld task cancel` (`--by` and `--reason`). Closed tasks preserve their stage, outcome, branch, and evidence, refuse subsequent workflow transitions, and drop out of active task suggestions.
-Why: Tasks occasionally conclude during discovery or prototyping or are cancelled before merge, and their records must remain intact without staying active.
-Done: Close one task as `completed` at `prototype` and another as `cancelled` at `plan`; verify `task status` preserves their stage and outcome, `next` omits them from active work, and workflow commands refuse to advance them.
+An operator may cancel an active task with `runweld task cancel`, `--by` and `--reason`. Preserve stage, outcome, branch and evidence, refuse later workflow transitions and omit the cancelled task from active suggestions. Reserve successful completion for confirmed integration.
+Why: A change abandoned before delivery must remain distinguishable from a shipped one.
+Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
 
 ## command-help
 

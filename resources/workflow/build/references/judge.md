@@ -7,7 +7,7 @@ Stage 6 (`judge`) evaluates complete verification evidence in a fresh `judge` ex
 - The approved `<task>/spec.md` and `<task>/plan.md`.
 - Current HEAD check outcomes (`[checks].full` and `[checks].required`).
 - Completed review coverage and every open finding (`defect`, `convention`, `observation`, `unjudged`).
-- End-to-end verification outcomes and captures (for every automated Done case).
+- Current-revision step receipts, captures and retry history for every automated Done case. A failed or unavailable required step blocks pass.
 - Any human answer to a prior judge question (`runweld judge answer [TASK_ID] --text "..."`).
 
 ## Verdicts

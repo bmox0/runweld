@@ -14,7 +14,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from v9_helpers import git_run, make_repo, run_cli
+from v9_helpers import complete_clarify, git_run, make_repo, run_cli, write_run_contract
 
 from runweld.factory.config import read_project_file, write_local_secrets, write_project_file
 from runweld.factory.detect import ensure_agents_symlink
@@ -99,8 +99,9 @@ with tempfile.TemporaryDirectory() as td:
     factory_dir = tmp / "factory"
     repo = make_repo(tmp, "app")
     (repo / "AGENTS.md").write_text("# Rules\nAlways test.\n", encoding="utf-8")
-    git_run(["add", "AGENTS.md"], cwd=repo)
-    git_run(["commit", "-m", "docs: add AGENTS.md"], cwd=repo)
+    (repo / "scripts" / "check").write_text("#!/usr/bin/env bash\nruff check\n", encoding="utf-8")
+    git_run(["add", "AGENTS.md", "scripts/check"], cwd=repo)
+    git_run(["commit", "-m", "Record repository check and rules"], cwd=repo)
 
     run_cli(["factory", "init", "work", str(factory_dir)], cwd=tmp, state_dir=sdir, check=True)
     run_cli(
@@ -130,6 +131,10 @@ with tempfile.TemporaryDirectory() as td:
         "implementer": {"provider": "codex", "model": "gpt-5.4", "effort": "medium"},
     }
     raw_pcfg["checks"] = {**(raw_pcfg.get("checks") or {}), "build": "npm run build"}
+    raw_pcfg["capabilities"] = {
+        "browser": "Use the browser with an isolated test profile.",
+        "database": "Seed the local test database.",
+    }
     raw_pcfg["runtime"] = {**(raw_pcfg.get("runtime") or {}), "env_files": [".env"], "workspace": "worktree"}
     write_project_file(pref, raw_pcfg)
 
@@ -160,6 +165,11 @@ with tempfile.TemporaryDirectory() as td:
     assert p0["effective"]["runtime"]["env_files"] == [".env"]
     assert p0["effective"]["executors"]["implementer"]["provider"] == "codex"
     assert p0["raw"]["executors"]["implementer"]["model"] == "gpt-5.4"
+    audit = {row["command"]: row for row in p0.get("check_audit", [])}
+    assert "scripts/check" in audit, "Project Settings must expose the actual check audit"
+    assert audit["scripts/check"]["scope"] == "global", audit["scripts/check"]
+    assert "scripts/check" in audit["scripts/check"]["source"], audit["scripts/check"]
+    assert set(audit["scripts/check"]["selected"]) == {"phase", "full", "required"}
     project_rows = {(row["role"], row["scope"]): row for row in p0.get("assignments", [])}
     assert project_rows.get(("reviewer", "full"), {}).get("provider") == "agy", "project preview must show Reviewer Full"
     assert project_rows[("reviewer", "delta")]["provider"] == "opencode"
@@ -201,15 +211,36 @@ with tempfile.TemporaryDirectory() as td:
     )
     tree_u = Path(created["worktree"])
     tdir_u = Path(created["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree_u, state_dir=sdir, check=True)
+    complete_clarify(result="Inspect the dashboard metadata and browser rendering.", cwd=tree_u, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree_u, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree_u, state_dir=sdir, check=True)
     (tdir_u / "plan.md").write_text(
-        "# UI Demo\n\n## Phases\n\n### Phase 1: Core\nBuild the core snapshot metadata and endpoints.\n- Keep it read-only.\nTerritory: src/app.py\nWaits: none\n\n### Phase 2: Polish\nTerritory: src/ui.py\nWaits: 1\n\nPolish the workspace layout.\n\n## Done\n\n1. Works — you check\n",
+        "# UI Demo\n\n## Phases\n\n### Phase 1: Core\nBuild the core snapshot metadata and endpoints.\n- Keep it read-only.\nTerritory: src/app.py\nWaits: none\n\n### Phase 2: Polish\nTerritory: src/ui.py\nWaits: 1\n\nPolish the workspace layout.\n\n## Done\n\n1. Browser shows the project\n2. Layout appearance — you check\n",
         encoding="utf-8",
     )
     (tdir_u / "summary.md").write_text("Single phase.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree_u, state_dir=sdir, check=True)
+    incomplete, _ = build_global_snapshot()
+    draft = next(t for p in incomplete["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
+    assert draft["plan"]["review_revision"] is None
+    assert any("Phase 1" in problem for problem in draft["plan"].get("contract_problems", [])), draft["plan"]
+    assert not any("approve" in action.get("command", "") for action in draft["next_actions"])
+    run_path = tdir_u / "run.toml"
+    run_path.write_text(run_path.read_text().replace(
+        "[requirements]\n", '[requirements]\nbrowser = "Launch the app in an isolated browser profile."\n',
+    ))
+    bindings = {"1": ["ruff check src/app.py"], "2": ["ruff check src/ui.py"]}
+    rationale = {"1": "Lint only the snapshot module."}
+    scenario = {
+        "setup": "Seed the dashboard with the sample project",
+        "action": "Open the dashboard",
+        "interactions": ["Open the project", "Select the task"],
+        "expected": "The selected task summary is visible",
+        "cleanup": "Close the fixture browser",
+        "needs": ["browser"],
+        "mocks": [],
+    }
+    write_run_contract(tdir_u, phase_checks=bindings, rationales=rationale, verification={"1": scenario})
 
     # Seed scout fallback brief + symlinked scout brief (must be ignored)
     (tdir_u / "briefs").mkdir(parents=True, exist_ok=True)
@@ -234,7 +265,9 @@ with tempfile.TemporaryDirectory() as td:
                 _hc_calls.append(cmd)
         return _real_run(cmd, *args, **kwargs)
 
-    with _patch.object(_sp, "run", side_effect=_guard_no_hc):
+    with _patch.object(_sp, "run", side_effect=_guard_no_hc), _patch(
+        "runweld.ui.api.audit_project_checks", side_effect=AssertionError("audit during global poll")
+    ):
         snap_fallback, _etag_fb = build_global_snapshot()
     assert not _hc_calls, f"build_global_snapshot must never spawn hc, saw: {_hc_calls}"
     fb_task = next(t for p in snap_fallback["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
@@ -243,7 +276,13 @@ with tempfile.TemporaryDirectory() as td:
         "phase": ["scripts/check"],
         "full": ["scripts/check"],
         "required": ["scripts/check"],
+        "phases": bindings,
+        "rationale": rationale,
     }, fb_task["checks"]
+    assert fb_task["project_requirements"]["capabilities"] == raw_pcfg["capabilities"]
+    assert fb_task["project_requirements"]["required"] == ["scripts/check"]
+    assert fb_task["requirements"] == {"browser": "Launch the app in an isolated browser profile."}
+    assert fb_task["verification"] == {"1": scenario}
     assert fb_task["plan"]["phases"][0]["description"] == "Build the core snapshot metadata and endpoints.\n- Keep it read-only.", fb_task["plan"]["phases"][0]
     assert fb_task["plan"]["phases"][1]["description"] == "Polish the workspace layout.", fb_task["plan"]["phases"][1]
     assert fb_task["scouts"] == [
@@ -544,12 +583,17 @@ with tempfile.TemporaryDirectory() as td:
             assert code == 200
             return next(t for p in json.loads(body)["projects"] for t in p["tasks"] if t["id"] == "ui-tiers")
 
-        for stage in ("clarify", "prototype"):
-            run_cli([stage, "skip", "--by", "Test", "--words", "skip", "--reason", "fixture"],
-                    cwd=tier_tree, state_dir=sdir, check=True)
+        complete_clarify(result="Inspect draft and approved executor routing.", cwd=tier_tree, state_dir=sdir)
+        run_cli(["prototype", "skip", "--by", "Test", "--words", "skip", "--reason", "fixture"],
+                cwd=tier_tree, state_dir=sdir, check=True)
         tier_cli("plan", "start")
         for name in ("plan.md", "summary.md"):
             (tier_dir / name).write_bytes((tdir_u / name).read_bytes())
+        tier_run = tier_dir / "run.toml"
+        tier_run.write_text(tier_run.read_text().replace(
+            "[requirements]\n", '[requirements]\nbrowser = "Launch the app in an isolated browser profile."\n',
+        ))
+        write_run_contract(tier_dir, phase_checks=bindings, rationales=rationale, verification={"1": scenario})
         tier_cli("plan", "compile")
         preview = tier_cli("plan", "review")
         draft = tier_snapshot()
@@ -578,7 +622,6 @@ with tempfile.TemporaryDirectory() as td:
         assert len(http_task["assignments"]) == 10
         assert http_task["roles"]["planner"]["model"] == "gemini-3.8-pro"
 
-        tier_run = tier_dir / "run.toml"
         original = tier_run.read_text()
         tier_run.write_text(original.replace(
             '[executors.reviewer]\nmodel = "gpt-6.2-sol"',

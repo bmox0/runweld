@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 sys.path[:0] = [str(Path("test/cli").resolve()), str(Path("src").resolve())]
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.state.store import load_state, resolve_task_ref
 
 with tempfile.TemporaryDirectory() as td:
@@ -74,13 +74,21 @@ with tempfile.TemporaryDirectory() as td:
     secret = "fixture-private-value"
     secret_file = Path(data("project", "secrets", "--init")["path"])
     secret_file.write_text(f'[env]\nTOKEN = "{secret}"\n')
-    run("clarify", "skip", "choice", "--by", "Owner", "--words", "go")
+    complete_clarify("choice", result="Update the sample app.", cwd=repo, state_dir=sdir)
     run("prototype", "skip", "choice", "--by", "Owner", "--words", "go")
     (tdir / "plan.md").write_text(
         "# Choice\n\n## Phases\n\n### Phase 1: Update\nTerritory: src/app.py\n\n"
         "## Done\n\n1. Check the outcome.\n"
     )
     (tdir / "summary.md").write_text("Check the approved execution settings.\n")
+    write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]}, verification={1: {
+        "setup": "Use the sample src/app.py on the reviewed revision",
+        "action": "Import greet from src.app",
+        "interactions": ["Call greet without arguments"],
+        "expected": "greet returns the configured greeting",
+        "cleanup": "Remove the temporary Python import cache",
+        "needs": [], "mocks": [],
+    }})
     run("plan", "compile", "choice")
     draft = run_file.read_text().replace("[runtime]", '[runtime]\ne2e = "scripts/e2e"')
     run_file.write_text(draft)

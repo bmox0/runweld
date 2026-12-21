@@ -42,7 +42,7 @@ def _resolve_artifact(task_ref: TaskRef, raw_path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Stage 1a: clarify {start|save|done|skip|guide} (feature branch)
+# Stage 1a: clarify {start|save|done|guide} (feature branch)
 # ---------------------------------------------------------------------------
 
 def clarify_guide(_args: Any = None) -> WorkflowResult:
@@ -238,33 +238,6 @@ def clarify_done(args: Any) -> WorkflowResult:
     return WorkflowResult(
         data={"id": tid, "stage": next_stage, "clarify": bucket},
         lines=[f"Clarify completed for `{tid}` by {by}. Next stage: `{next_stage}`."],
-    )
-
-
-def clarify_skip(args: Any) -> WorkflowResult:
-    task_ref = resolve_task(args)
-    require_registered(task_ref)
-    tid = task_ref.task_id
-    by = require_nonempty(args.by, "--by")
-    words = require_nonempty(args.words, "--words")
-    reason = require_nonempty(args.reason, "--reason") if getattr(args, "reason", None) else words
-    with mutate_state(task_ref) as st:
-        require_stage(st, "clarify")
-        if st["bug"]:
-            raise RunweldError("cannot-skip-bug", "bug reproduction cannot be skipped", f"use `runweld clarify bug start {tid}`")
-        bucket = st["discovery"]["clarify"]
-        open_qs = has_open_questions(bucket)
-        if open_qs:
-            raise RunweldError("open-questions", "cannot skip clarify while open questions remain", "clear answered questions first")
-        bucket["status"] = "skipped"
-        bucket["reason"] = reason
-        bucket["skipped_by"] = by
-        bucket["skipped_words"] = words
-        next_stage = "plan" if st["discovery"]["prototype"]["status"] == "skipped" else "prototype"
-        transition(st, next_stage, action="clarify.skip", detail=f"by {by}: {reason}")
-    return WorkflowResult(
-        data={"id": tid, "stage": next_stage, "clarify": bucket},
-        lines=[f"Clarify skipped for `{tid}` by {by}. Next stage: `{next_stage}`."],
     )
 
 

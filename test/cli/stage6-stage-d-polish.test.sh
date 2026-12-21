@@ -11,7 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path("test/cli").resolve()))
 sys.path.insert(0, str(Path("src").resolve()))
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.engine.report import render_task_report
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import (
@@ -191,7 +191,7 @@ async def main() -> None:
 
         t_cap = json.loads(run_cli(["task", "start", "cap-demo", "--goal", "Test auto round cap", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         tree_k, tdir_k = Path(t_cap["worktree"]), Path(t_cap["task_dir"])
-        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
+        complete_clarify(result="Implement the feature exercised by Judge rounds.", cwd=tree_k, state_dir=sdir)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree_k, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=tree_k, state_dir=sdir, check=True)
         (tdir_k / "plan.md").write_text(
@@ -199,6 +199,14 @@ async def main() -> None:
             encoding="utf-8",
         )
         (tdir_k / "summary.md").write_text("One phase.\n", encoding="utf-8")
+        write_run_contract(tdir_k, phase_checks={1: ["test -f src/cap.py"]}, verification={1: {
+            "setup": "Use the latest src/cap.py in the worktree",
+            "action": "Import src.cap",
+            "interactions": ["Read the exported value V"],
+            "expected": "V is a positive integer and matches this revision",
+            "cleanup": "Use Python -B to leave no import cache",
+            "needs": [], "mocks": [],
+        }})
         run_cli(["plan", "compile"], cwd=tree_k, state_dir=sdir, check=True)
         rev_k = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev_k, "--by", "Oleg", "--words", "plan ok"], cwd=tree_k, state_dir=sdir, check=True)
@@ -206,7 +214,9 @@ async def main() -> None:
         # The Judge requests three rounds, then passes after the second explicit grant.
         cap_codex = write_exec(
             bins / "cap-codex",
-            r'''
+            f"import sys\nsys.path.insert(0, {str(Path('test/cli').resolve())!r})\n" + r'''
+from v9_helpers import verification_steps
+import tomllib
 import json, os, subprocess, sys
 from pathlib import Path
 
@@ -240,7 +250,7 @@ def commit_file(rel, content, msg):
 if "Implementer Brief" in prompt:
     assert sandbox == "danger-full-access", f"implementer must run with danger-full-access, got {sandbox!r}"
     sha = commit_file("src/cap.py", "V = 1\n", "feat: cap v1")
-    payload = {"status": "done", "became": "Created src/cap.py", "commits": [sha], "checks": {"scripts/check": "passed"}}
+    payload = {"status": "done", "became": "Created src/cap.py", "commits": [sha], "checks": {"test -f src/cap.py": "passed"}}
 elif "# Round " in prompt and "Brief" in prompt:
     assert sandbox == "danger-full-access", f"round implementer must run with danger-full-access, got {sandbox!r}"
     n_file = tdir / ".round-counter"
@@ -258,10 +268,13 @@ elif "Reviewer Brief" in prompt:
     payload = {"summary": "Clean review", "findings": []}
 elif "Verify Brief" in prompt:
     assert sandbox == "danger-full-access", f"verifier must be danger-full-access, got {sandbox!r}"
-    shot = tdir / "artifacts" / "case-1.png"
+    version = subprocess.check_output([sys.executable, "-B", "-c", "from src.cap import V; assert V > 0; print(V)"], text=True).strip()
+    shot = tdir / "artifacts" / f"case-1-v{version}.png"
     shot.parent.mkdir(parents=True, exist_ok=True)
     shot.write_bytes(b"\x89PNG\r\n\x1a\nok")
-    payload = {"summary": "Verified", "results": [{"case": 1, "outcome": "passed", "capture": str(shot), "detail": None, "width": "1200"}]}
+    run = tomllib.loads((tdir / "run.toml").read_text())
+    steps = verification_steps(tdir, 1, run=run, capture=shot, detail=f"Read V={version}")
+    payload = {"summary": "Verified", "results": [{"case": 1, "outcome": "passed", "steps": steps, "width": 1200}]}
 elif "Judge Brief" in prompt:
     assert not resuming, args
     assert sandbox == "danger-full-access", f"judge runs with danger-full-access, got {sandbox!r}"

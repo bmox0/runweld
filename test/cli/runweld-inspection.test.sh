@@ -13,7 +13,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import record_run_failure, write_run_status
 from runweld.runners import RunResult
@@ -175,6 +175,7 @@ with ExitStack() as cleanup:
         st["stage"] = "build"
         st["alloc"]["setup_done"] = True
         st["plan"]["phases"] = [{"n": 1, "title": "Phase 1", "status": "waiting", "territory": ["a.txt"], "waits": []}]
+        st["run"]["checks"]["phases"] = {"1": ["test -f a.txt"]}
     write_run_status(phase, {"outcome": "running", "step": "build", "pid": os.getpid(), "token": "expired"})
     at(phase, "build", "phase", "start", "1")
     for view in views(phase):
@@ -183,7 +184,8 @@ with ExitStack() as cleanup:
     git_run(["add", "a.txt"], cwd=phase.worktree)
     git_run(["commit", "-m", "Implement Phase 1"], cwd=phase.worktree)
     head = git_run(["rev-parse", "HEAD"], cwd=phase.worktree)
-    at(phase, "build", "phase", "report", "1", "--became", "Implemented Phase 1", "--commit", head)
+    at(phase, "build", "phase", "report", "1", "--became", "Implemented Phase 1", "--commit", head,
+       "--check", "test -f a.txt", "passed")
     for view in views(phase):
         assert (view["stage"], view["state"]) == ("build", "idle"), view
 
@@ -261,8 +263,9 @@ with ExitStack() as cleanup:
 
     # An eligible step dispatches once after acknowledgment and still waits for approval.
     draft = task("resume-draft")
-    at(draft, "clarify", "skip", "--by", "Operator", "--words", "Skip discovery")
+    complete_clarify(result="Implement resume draft.", cwd=draft.worktree, state_dir=sdir)
     at(draft, "prototype", "skip", "--by", "Operator", "--words", "Skip prototype")
+    write_run_contract(draft.task_dir, phase_checks={1: ["test -f src/app.py"]})
     runner = tmp / "fake-codex"
     runner.write_text(f"""#!/usr/bin/env python3
 import json

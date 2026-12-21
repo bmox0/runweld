@@ -19,13 +19,12 @@ Clarify settles product behavior and scope with the human through focused questi
   - Trade-offs: `runweld clarify save [TASK_ID] --context "<options, reasons and costs>" --question "..." --answer "<choice>"`
 - **Capture lasting domain terms.** When vocabulary settles, note terms for `CONTEXT.md` or offer an ADR via `runweld help guide domain-modeling`.
 
-## Completing or skipping Clarify
+## Completing Clarify
 
-Clarify requires explicit human confirmation in the terminal:
+Capture the agreed intent. For a clear request, record it directly. Planner verifies external feature intent on import and asks only about unresolved choices.
 
-- **Unified CLI (recommended via `/runweld`):** summarize settled decisions, capture the human's exact words, and run `runweld approve [TASK_ID] --by "<Human>" --words "<approval>"` (writes durable `<task>/handoff.md`) or `runweld skip [TASK_ID] --by "<Human>" --words "<confirmation>" --reason "..."`.
+- **Unified CLI (recommended via `/runweld`):** summarize settled decisions, capture the human's exact words, and run `runweld approve [TASK_ID] --by "<Human>" --words "<approval>"` (writes durable `<task>/handoff.md`).
 - **Direct stage CLI:**
   - Complete (only after open questions are cleared): `runweld clarify done [TASK_ID] --result "..." --by "<Human>" --words "<approval>"`
-  - Skip: `runweld clarify skip [TASK_ID] --by "<Human>" --words "<confirmation>" [--reason "..."]`
 
 After clarify, move to Stage 2 (`prototype`) — offer a quick throwaway prototype or skip to Stage 3 (`plan`) where the Engine drafts optional `spec.md`, `plan.md`, and `summary.md`.

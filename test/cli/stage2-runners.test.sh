@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime
+from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime, complete_clarify, write_run_contract
 
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import read_project_file, write_project_file
@@ -35,8 +35,9 @@ def write_exec(path: Path, code: str) -> Path:
 
 # ZERO `runweld` CLI invocations inside ANY fake runner! Pure Inversion of Control.
 FAKE_AGY = r'''
-import json, os, re, sys
+import json, os, re, subprocess, sys, tomllib
 from pathlib import Path
+from v9_helpers import verification_steps
 
 if "--version" in sys.argv:
     print("agy 1.5.15")
@@ -118,7 +119,10 @@ for raw in sys.stdin:
         elif "Verify Brief" in prompt:
             assert "Artifacts directory:" in prompt
             assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
-            art_dir = Path(os.environ["RUNWELD_TASK_PATH"]) / "artifacts"
+            task_dir = Path(os.environ["RUNWELD_TASK_PATH"])
+            art_dir = task_dir / "artifacts"
+            run = tomllib.loads((task_dir / "run.toml").read_text())
+            subprocess.run([sys.executable, "-B", "-c", "from src.a import VALUE_1; from src.b import VALUE_2; assert (VALUE_1, VALUE_2) == (1, 2)"], check=True)
             art_dir.mkdir(parents=True, exist_ok=True)
             # Save a minimal valid PNG header as screenshot evidence
             shot = art_dir / "case-1.png"
@@ -129,9 +133,8 @@ for raw in sys.stdin:
                     {
                         "case": 1,
                         "outcome": "passed",
-                        "capture": str(shot),
-                        "detail": None,
-                        "width": "1440",
+                        "steps": verification_steps(task_dir, 1, run=run, capture=shot),
+                        "width": 1440,
                     }
                 ],
             }
@@ -288,7 +291,7 @@ if "failed validation" in prompt and "implementer_phase" in prompt:
         "status": "done",
         "became": "Implemented src/b.py cleanly (repaired JSON)",
         "commits": [],  # Also tests commit auto-inference from Git!
-        "checks": {"scripts/check": "passed"},
+        "checks": {"test -f src/b.py": "passed"},
         "interfaces": "VALUE_2",
         "decisions": [],
     }
@@ -339,7 +342,7 @@ elif "Implementer Brief" in prompt:
                 "status": "done",
                 "became": f"Implemented {rel_file}",
                 "commits": [sha],
-                "checks": {"scripts/check": "passed"},
+                "checks": {f"test -f {rel_file}": "passed"},
                 "interfaces": f"VALUE_{phase_n}",
                 "decisions": [
                     {
@@ -405,7 +408,7 @@ async def main() -> None:
 
         bins = tmp / "fake-bins"
         bins.mkdir()
-        agy_bin = write_exec(bins / "agy", FAKE_AGY)
+        agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {str(Path('test/cli').resolve())!r})\n" + FAKE_AGY)
         codex_bin = write_exec(bins / "codex", FAKE_CODEX)
         oc_bin = write_exec(bins / "opencode", FAKE_OPENCODE)
 
@@ -550,7 +553,7 @@ async def main() -> None:
         assert "Build A and B in parallel." in (tdir / "handoff.md").read_text(encoding="utf-8")
         assert db.list_attempts(tref.pk) == [], "deterministic handoff must NOT spawn an LLM"
 
-        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=tree, state_dir=sdir, check=True)
+        complete_clarify(result="Implement modules A and B with independent checks.", cwd=tree, state_dir=sdir)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=tree, state_dir=sdir, check=True)
         run_cli(["spec", "start"], cwd=tree, state_dir=sdir, check=True)
         (tdir / "spec.md").write_text(
@@ -568,6 +571,14 @@ async def main() -> None:
             encoding="utf-8",
         )
         (tdir / "summary.md").write_text("Two parallel phases.\n", encoding="utf-8")
+        write_run_contract(tdir, phase_checks={1: ["test -f src/a.py"], 2: ["test -f src/b.py"]}, verification={1: {
+            "setup": "Use both committed modules in the worktree",
+            "action": "Import src.a and src.b in Python",
+            "interactions": ["Read VALUE_1 and VALUE_2 from the modules"],
+            "expected": "The imports succeed and the values are 1 and 2",
+            "cleanup": "Use Python -B to leave no import cache",
+            "needs": [], "mocks": [],
+        }})
         run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
         rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
@@ -621,7 +632,7 @@ async def main() -> None:
             run_cli(["task", "start", "blocked-demo", "--goal", "Test needs_grant auto-grant", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
         b_tree, b_tdir = Path(b_started["worktree"]), Path(b_started["task_dir"])
-        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=b_tree, state_dir=sdir, check=True)
+        complete_clarify(result="Implement module C using the shared constant.", cwd=b_tree, state_dir=sdir)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=b_tree, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=b_tree, state_dir=sdir, check=True)
         (b_tdir / "plan.md").write_text(
@@ -631,6 +642,7 @@ async def main() -> None:
             encoding="utf-8",
         )
         (b_tdir / "summary.md").write_text("One phase needing grant.\n", encoding="utf-8")
+        write_run_contract(b_tdir, phase_checks={1: ["test -f src/c.py"]})
         run_cli(["plan", "compile"], cwd=b_tree, state_dir=sdir, check=True)
         b_rev = json.loads(run_cli(["plan", "review", "--json"], cwd=b_tree, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", b_rev, "--by", "Oleg", "--words", "go"], cwd=b_tree, state_dir=sdir, check=True)
@@ -652,7 +664,7 @@ async def main() -> None:
             run_cli(["task", "start", "question-demo", "--goal", "Test product question pause", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
         )
         q_tree, q_tdir = Path(q_started["worktree"]), Path(q_started["task_dir"])
-        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear"], cwd=q_tree, state_dir=sdir, check=True)
+        complete_clarify(result="Implement module Q after deciding how empty queries work.", cwd=q_tree, state_dir=sdir)
         run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none"], cwd=q_tree, state_dir=sdir, check=True)
         run_cli(["plan", "start"], cwd=q_tree, state_dir=sdir, check=True)
         (q_tdir / "plan.md").write_text(
@@ -662,6 +674,7 @@ async def main() -> None:
             encoding="utf-8",
         )
         (q_tdir / "summary.md").write_text("One phase with product question.\n", encoding="utf-8")
+        write_run_contract(q_tdir, phase_checks={1: ["test -f src/q.py"]})
         run_cli(["plan", "compile"], cwd=q_tree, state_dir=sdir, check=True)
         q_rev = json.loads(run_cli(["plan", "review", "--json"], cwd=q_tree, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", q_rev, "--by", "Oleg", "--words", "go"], cwd=q_tree, state_dir=sdir, check=True)

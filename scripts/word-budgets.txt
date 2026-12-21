@@ -48,6 +48,7 @@ resources/workflow/review/GUIDE.md 315
 resources/workflow/review/references/CRITERIA.md 613
 resources/workflow/run-file/GUIDE.md 294
 resources/workflow/run-file/references/project-config.md 215
+resources/workflow/run-file/references/run-contract.md 510
 resources/workflow/spec/GUIDE.md 353
 resources/workflow/spec/references/FORMAT.md 1233
 resources/workflow/tdd/GUIDE.md 315

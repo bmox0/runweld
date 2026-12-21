@@ -10,7 +10,7 @@ from pathlib import Path
 import stat
 import tempfile
 
-from v9_helpers import REPO_ROOT, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import REPO_ROOT, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify
 
 from runweld.core.structured import (
     MAX_SCOUTS_PER_BATCH,
@@ -240,6 +240,7 @@ def write_exec(path: Path, body: str) -> Path:
 
 
 FAKE_PREP_CODEX = r'''
+from v9_helpers import write_run_contract
 import json, os, re, sys
 from pathlib import Path
 
@@ -387,6 +388,7 @@ elif tid == "prep-e2e":
             "## Done\n\n1. Renderer emits Markdown — you check\n",
             encoding="utf-8",
         )
+        write_run_contract(tdir, phase_checks={1: ["test -f src/render.py"]})
         (tdir / "summary.md").write_text("Single-phase Markdown renderer with spec.\n", encoding="utf-8")
         emit({
             "reply": "Drafted spec.md, plan.md, and summary.md for Iron Gate #1.",
@@ -464,6 +466,7 @@ elif tid == "clarify-then-plan":
             "## Done\n\n1. App works — you check\n",
             encoding="utf-8",
         )
+        write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]})
         (tdir / "summary.md").write_text("Single-phase direct plan.\n", encoding="utf-8")
         emit({
             "reply": "Drafted plan.md and summary.md.",
@@ -592,6 +595,7 @@ elif tid in ("imp-ok", "stale-scout"):
     assert "external plan" in prompt.lower() and "valid-plan.md" in prompt, prompt[:400]
     assert (tdir / "imported" / "plan.md").is_file(), "staged imported/plan.md must exist"
     # Plan is already Runweld-compliant: keep it 1:1 and draft concise summary.md
+    write_run_contract(tdir, phase_checks={1: ["test -f src/core.py"], 2: ["test -f tests/test_core.py"]})
     (tdir / "summary.md").write_text("Reviewed 2-phase imported plan ready for Iron Gate #1.\n", encoding="utf-8")
     emit({
         "reply": "Verified imported Runweld plan and drafted summary.md.",
@@ -607,6 +611,7 @@ elif tid == "imp-freeform":
         "## Done\n\n1. Endpoint responds with 200 — you check\n",
         encoding="utf-8",
     )
+    write_run_contract(tdir, phase_checks={1: ["test -f src/api.py"]})
     (tdir / "summary.md").write_text("Adapted free-form notes into a 1-phase Runweld plan.\n", encoding="utf-8")
     emit({
         "reply": "Adapted free-form external plan into Runweld plan.md and summary.md.",
@@ -627,6 +632,7 @@ elif tid == "plan-open-q":
             "## Done\n\n1. Retries succeed — you check\n",
             encoding="utf-8",
         )
+        write_run_contract(tdir, phase_checks={1: ["test -f src/retry.py"]})
         (tdir / "summary.md").write_text("Single-phase retry helper.\n", encoding="utf-8")
         emit({
             "reply": "Drafted initial retry plan.",
@@ -680,7 +686,10 @@ async def run_all() -> None:
         onboard_repo(repo, state_dir=sdir)
         project = db.get_project_by_key("work", "demo")
 
-        fake_codex = write_exec(tmp / "fake-codex", FAKE_PREP_CODEX)
+        fake_codex = write_exec(
+            tmp / "fake-codex",
+            f"import sys\nsys.path.insert(0, {str(REPO_ROOT / 'test/cli')!r})\n" + FAKE_PREP_CODEX,
+        )
         fake_hc = str(REPO_ROOT / "test" / "cli" / "fake_hc.py")
         os.environ["RUNWELD_HC_BIN"] = fake_hc
 
@@ -948,7 +957,7 @@ async def run_all() -> None:
         assert (tref_imp.task_dir / "plan.md").is_file()
         assert not (tref_imp.task_dir / "summary.md").exists(), "plan import must not auto-synthesize summary.md"
         st_imp = load_state(tref_imp)
-        assert st_imp["discovery"]["clarify"]["status"] == "skipped" and st_imp["discovery"]["clarify"]["skipped_by"] == "external-plan"
+        assert st_imp["discovery"]["clarify"]["status"] == "pending"
         assert st_imp["discovery"]["prototype"]["status"] == "skipped" and st_imp["discovery"]["prototype"]["skipped_by"] == "external-plan"
         assert st_imp["plan"]["ready_for_approval"] is False and st_imp["plan"]["imported"]["processed"] is False
 
@@ -970,6 +979,8 @@ async def run_all() -> None:
         assert r_imp["ready_for_approval"] is True and r_imp.get("revision"), r_imp
         st_imp_ready = load_state(tref_imp)
         assert st_imp_ready["plan"]["imported"]["processed"] is True and st_imp_ready["plan"]["ready_for_approval"] is True
+        assert st_imp_ready["discovery"]["clarify"]["status"] == "done"
+        assert "Verified imported Runweld plan" in st_imp_ready["discovery"]["clarify"]["result"]
         assert (tref_imp.task_dir / "summary.md").is_file()
 
         # Approve through Iron Gate #1 into `build`!
@@ -1203,7 +1214,7 @@ async def run_all() -> None:
         # and ready_for_approval=False with open questions!
         run_cli(["task", "start", "tmpl-plan", "--goal", "Test template plan", "--json"], cwd=repo, state_dir=sdir, check=True)
         tref_tp, _ = db.get_task(project.id, "tmpl-plan")
-        run_cli(["clarify", "skip", "tmpl-plan", "--by", "Oleg", "--words", "skip"], cwd=tref_tp.worktree, state_dir=sdir, check=True)
+        complete_clarify("tmpl-plan", result="Confirm the target platform before writing a plan.", cwd=tref_tp.worktree, state_dir=sdir)
         run_cli(["prototype", "skip", "tmpl-plan", "--by", "Oleg", "--words", "skip"], cwd=tref_tp.worktree, state_dir=sdir, check=True)
         run_cli(["plan", "start", "tmpl-plan"], cwd=tref_tp.worktree, state_dir=sdir, check=True)
         bad_tmpl_compile = run_cli(["plan", "compile", "tmpl-plan", "--json"], cwd=tref_tp.worktree, state_dir=sdir, check=False)
@@ -1433,7 +1444,7 @@ async def run_all() -> None:
         #    Orchestrator, Dashboard, and cross-session durable handoff, even when valid plan.md + summary.md exist!
         run_cli(["task", "start", "plan-open-q", "--goal", "Add retry helper", "--json"], cwd=repo, state_dir=sdir, check=True)
         tref_poq, _ = db.get_task(project.id, "plan-open-q")
-        run_cli(["clarify", "skip", "plan-open-q", "--by", "Oleg", "--words", "skip"], cwd=tref_poq.worktree, state_dir=sdir, check=True)
+        complete_clarify("plan-open-q", result="Add a helper for retrying transient failures.", cwd=tref_poq.worktree, state_dir=sdir)
         run_cli(["prototype", "skip", "plan-open-q", "--by", "Oleg", "--words", "skip"], cwd=tref_poq.worktree, state_dir=sdir, check=True)
         r_poq1 = await orch.drive_task(tref_poq, prep=True)
         assert r_poq1["ok"] and r_poq1["stage"] == "plan" and r_poq1["ready_for_approval"] is True and r_poq1.get("revision"), r_poq1
@@ -1532,6 +1543,10 @@ async def run_all() -> None:
             encoding="utf-8",
         )
         (tref_poq.task_dir / "summary.md").write_text("Two-phase exponential backoff + jitter helper.\n", encoding="utf-8")
+        draft_path = tref_poq.task_dir / "run.toml"
+        draft_path.write_text(draft_path.read_text().replace(
+            '"1" = ["test -f src/retry.py"]', '"1" = ["test -f src/retry.py"]\n"2" = ["test -f src/jitter.py"]',
+        ))
         run_cli(["plan", "compile", "plan-open-q", "--json"], cwd=tref_poq.worktree, state_dir=sdir, check=True)
         rev2_res = json.loads(run_cli(["plan", "review", "plan-open-q", "--json"], cwd=tref_poq.worktree, state_dir=sdir, check=True).stdout)
         rev2 = rev2_res["revision"]

@@ -13,7 +13,7 @@ import tempfile
 sys.path.insert(0, str(Path("test/cli").resolve()))
 sys.path.insert(0, str(Path("src").resolve()))
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify
 from runweld.engine.results import apply_result
 from runweld.engine.runner import TaskOrchestrator, _sanitize_guide_markdown
 from runweld.core.schema import resolve_role_executor
@@ -156,10 +156,10 @@ for raw in sys.stdin:
         parsed_run = read_task_run_toml(tdir1)
         assert "route" not in parsed_run
 
-        # clarify skip & prototype skip MUST require --by and --words
-        bad_gs = run_cli(["clarify", "skip", "--reason", "no human"], cwd=tree1, state_dir=sdir)
+        # Clarify completion and Prototype skip require human confirmation
+        bad_gs = run_cli(["clarify", "done", "--result", "Confirm notification behavior"], cwd=tree1, state_dir=sdir)
         assert bad_gs.returncode != 0 and "--by" in bad_gs.stderr and "--words" in bad_gs.stderr, bad_gs.stderr
-        run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip clarify"], cwd=tree1, state_dir=sdir, check=True)
+        complete_clarify(result="Confirm notification behavior", cwd=tree1, state_dir=sdir)
 
         bad_ps = run_cli(["prototype", "skip", "--reason", "no human"], cwd=tree1, state_dir=sdir)
         assert bad_ps.returncode != 0 and "--by" in bad_ps.stderr and "--words" in bad_ps.stderr, bad_ps.stderr

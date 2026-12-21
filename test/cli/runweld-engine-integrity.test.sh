@@ -17,7 +17,7 @@ import time
 import tomllib
 import urllib.request
 
-from v9_helpers import REPO_ROOT, git_run, make_repo, run_cli
+from v9_helpers import REPO_ROOT, git_run, make_repo, run_cli, complete_clarify, write_run_contract
 
 from runweld.cli.commands.build_review import checks_satisfied
 from runweld.engine.runner import TaskOrchestrator
@@ -67,13 +67,13 @@ def setup_project(tmp: Path, *, name: str, required_only_check: str | None = Non
     return sdir, fdir, repo
 
 
-def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | None = None, done_line: str = "1. Works"):
+def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | None = None, done_line: str, verification: dict | None = None):
     started = json.loads(
         run_cli(["task", "start", task_id, "--goal", f"Goal for {task_id}", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
     )
     tree = Path(started["worktree"])
     tdir = Path(started["task_dir"])
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "clear", "--reason", "clear"], cwd=tree, state_dir=sdir, check=True)
+    complete_clarify(result="Update the sample app value.", cwd=tree, state_dir=sdir)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "none", "--reason", "none"], cwd=tree, state_dir=sdir, check=True)
     run_cli(["plan", "start"], cwd=tree, state_dir=sdir, check=True)
     gate_hdr = f"Gate: {gate}\n\n" if gate else ""
@@ -82,6 +82,7 @@ def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | N
         encoding="utf-8",
     )
     (tdir / "summary.md").write_text("Single phase plan.\n", encoding="utf-8")
+    write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]}, verification=verification)
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
     pref = db.get_project_by_key("f", "app")
     tref, _ = db.get_task(pref.id, task_id)
@@ -178,7 +179,7 @@ if "Implementer Brief" in prompt:
     subprocess.run(["git", "add", "src/app.py"], cwd=cwd, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "feat: update app"], cwd=cwd, check=True)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
-    payload = {"status": "done", "became": "Updated VALUE to 2", "commits": [sha], "checks": {"true": "passed"}}
+    payload = {"status": "done", "became": "Updated VALUE to 2", "commits": [sha], "checks": {"test -f src/app.py": "passed"}}
 elif "Reviewer Brief" in prompt:
     payload = {"findings": [], "summary": "Clean"}
 elif "Judge Brief" in prompt:
@@ -382,7 +383,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     git(tree4, "add", "src/app.py")
     git(tree4, "commit", "-m", "feat: four")
     sha4 = git(tree4, "rev-parse", "HEAD")
-    run_cli(["build", "phase", "report", "1", "--became", "four", "--commit", sha4, "--check", "true", "passed"], cwd=tree4, state_dir=sdir4, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "four", "--commit", sha4, "--check", "test -f src/app.py", "passed"], cwd=tree4, state_dir=sdir4, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree4, state_dir=sdir4, check=True)
     run_cli(["review", "start"], cwd=tree4, state_dir=sdir4, check=True)
     run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree4, state_dir=sdir4, check=True)
@@ -419,7 +420,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     git(tree5, "add", "src/app.py")
     git(tree5, "commit", "-m", "feat: five")
     sha5 = git(tree5, "rev-parse", "HEAD")
-    run_cli(["build", "phase", "report", "1", "--became", "five", "--commit", sha5, "--check", "true", "passed"], cwd=tree5, state_dir=sdir5, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "five", "--commit", sha5, "--check", "test -f src/app.py", "passed"], cwd=tree5, state_dir=sdir5, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree5, state_dir=sdir5, check=True)
     run_cli(["review", "start"], cwd=tree5, state_dir=sdir5, check=True)
     run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree5, state_dir=sdir5, check=True)
@@ -440,7 +441,15 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     #    E2E verifier (no gate_level tiers, legacy Gate: ignored cleanly)!
     # ------------------------------------------------------------------
     sdir6, _fdir6, repo6 = setup_project(tmp, name="promo")
-    tref6, tree6, _tdir6 = prepare_compiled_plan(repo6, sdir6, "promo-task", gate="small", done_line="1. CLI prints VALUE=6")
+    tref6, tree6, _tdir6 = prepare_compiled_plan(repo6, sdir6, "promo-task", gate="small", done_line="1. CLI prints VALUE=6",
+        verification={1: {
+            "setup": "Use the reviewed src/app.py in the task worktree",
+            "action": "Run Python and import VALUE from src.app",
+            "interactions": ["Print VALUE to stdout"],
+            "expected": "stdout contains 6",
+            "cleanup": "Remove Python's generated import cache",
+            "needs": [], "mocks": [],
+        }})
     st6_compiled = load_state(tref6)
     assert "gate_level" not in st6_compiled["plan"], st6_compiled["plan"]
     assert st6_compiled["plan"]["done_cases"][0]["manual"] is False, "Legacy Gate: small must be ignored; non-manual Done cases stay automated"
@@ -451,7 +460,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     git(tree6, "add", "src/app.py")
     git(tree6, "commit", "-m", "feat: six")
     sha6_p = git(tree6, "rev-parse", "HEAD")
-    run_cli(["build", "phase", "report", "1", "--became", "six", "--commit", sha6_p, "--check", "true", "passed"], cwd=tree6, state_dir=sdir6, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "six", "--commit", sha6_p, "--check", "test -f src/app.py", "passed"], cwd=tree6, state_dir=sdir6, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree6, state_dir=sdir6, check=True)
     sha6 = git(tree6, "rev-parse", "HEAD")
     cyc6 = json.loads(run_cli(["review", "start", "--json"], cwd=tree6, state_dir=sdir6, check=True).stdout)
@@ -475,7 +484,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
     git(tree7, "add", "src/app.py")
     git(tree7, "commit", "-m", "feat: seven")
     sha7 = git(tree7, "rev-parse", "HEAD")
-    run_cli(["build", "phase", "report", "1", "--became", "seven", "--commit", sha7, "--check", "true", "passed"], cwd=tree7, state_dir=sdir7, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "seven", "--commit", sha7, "--check", "test -f src/app.py", "passed"], cwd=tree7, state_dir=sdir7, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree7, state_dir=sdir7, check=True)
 
     judge_calls_file = tmp / "judge-calls.json"
@@ -591,13 +600,14 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     assert pref9 is not None
     tref9, _ = db.get_task(pref9.id, "mr-guard")
     assert tref9 is not None
-    run_cli(["clarify", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
+    complete_clarify(result="Change the sample app and verify merge-request integration.", cwd=tree9, state_dir=sdir9)
     run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["plan", "start"], cwd=tree9, state_dir=sdir9, check=True)
     (tdir9 / "plan.md").write_text(
         "# Plan: MR Guard\n\n## Phases\n\n### Phase 1: Update\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Check — you check\n",
         encoding="utf-8",
     )
+    write_run_contract(tdir9, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile"], cwd=tree9, state_dir=sdir9, check=True)
     (tdir9 / "summary.md").write_text("Update src/app.py.\n", encoding="utf-8")
     rev9 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)["revision"]
@@ -607,7 +617,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     git(tree9, "add", "src/app.py")
     git(tree9, "commit", "-m", "feat: nine")
     sha9 = git(tree9, "rev-parse", "HEAD")
-    run_cli(["build", "phase", "report", "1", "--became", "nine", "--commit", sha9, "--check", "true", "passed"], cwd=tree9, state_dir=sdir9, check=True)
+    run_cli(["build", "phase", "report", "1", "--became", "nine", "--commit", sha9, "--check", "test -f src/app.py", "passed"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["build", "phase", "done", "1"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["review", "start"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0", "--head", sha9], cwd=tree9, state_dir=sdir9, check=True)

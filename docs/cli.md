@@ -38,13 +38,13 @@ Manage factory knowledge folders (each optionally its own Git repository):
 
 ### `project`
 
-Choose or create a factory first. For an unlinked checkout, `runweld project onboard --factory <name> --check --json` previews detected checks and pending setup. Specify the factory when several are registered.
+Choose or create a factory first. For an unlinked checkout, `runweld project onboard --factory <name> --check --json` previews settings, pending setup and the check audit, including sources and scope. Inspect a linked checkout with `runweld project show --json`. Neither inspection executes checks. Specify the factory when several are registered.
 
-- `runweld project onboard [--factory F] [--slug S] [--profile NAME] [--check] [--phase-check CMD ...] [--full-check CMD ...] [--required-check CMD ... | --no-required-checks] [--build CMD] [--port | --no-port] [--data-dir | --no-data-dir] [--workspace worktree|branch] [--env-file PATH ... | --no-env-files] [--dev CMD] [--url URL] [--e2e CMD] [--setup CMD | --no-setup] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [role exception flags]` — preview (`--check`) or onboard the current Git checkout into a factory without modifying the target repository (symlinks `<factory>/projects/<slug>/AGENTS.md` to `<repo>/AGENTS.md` when present)
+- `runweld project onboard [--factory F] [--slug S] [--profile NAME] [--check] [--capability NAME=INSTRUCTIONS ...] [--phase-check CMD ...] [--full-check CMD ...] [--required-check CMD ... | --no-required-checks] [--build CMD] [--port | --no-port] [--data-dir | --no-data-dir] [--workspace worktree|branch] [--env-file PATH ... | --no-env-files] [--dev CMD] [--url URL] [--e2e CMD] [--setup CMD | --no-setup] [--finish-how MODE] [--finish-target BRANCH] [--delete-backups | --no-delete-backups] [--delete-branch | --no-delete-branch] [role exception flags]` — preview (`--check`) or onboard the current Git checkout into a factory without modifying the target repository (symlinks `<factory>/projects/<slug>/AGENTS.md` to `<repo>/AGENTS.md` when present)
 - `runweld project link [--factory F] [--slug S]` — bind a local checkout to an existing `project.toml` (auto-matches by `git remote` or directory name)
 - `runweld project unlink [PROJECT] [-f F]` — remove the local machine link while keeping factory files
 - `runweld project list [-f F]` — list linked projects
-- `runweld project show [PROJECT] [-f F]` — show merged factory + project configuration and knowledge paths
+- `runweld project show [PROJECT] [-f F]` — show settings, capabilities, check audit and knowledge paths
 - `runweld project schema [--json]` — print authoritative schema, field semantics (`checks.build`, `runtime.e2e`, `env_files`, APFS CoW), `RUNWELD_*` env vars, inheritance rules, and built-in CDP browser driver commands
 - `runweld project validate [PROJECT] [-f F] [--json]` — validate effective project configuration, `AGENTS.md` symlink health, `env_files`, `RUNWELD_PORT`/`RUNWELD_DATA_DIR` references, and finish settings
 - `runweld project secrets [PROJECT] [-f F] [--init]` — inspect or create the `0600` machine-local test credentials file (`$RUNWELD_STATE_DIR/local/<factory>/<slug>.toml`)
@@ -68,7 +68,7 @@ Create and manage isolated tasks:
 - `runweld task setup [TASK_ID] [--preview]` — preview or run `[runtime].setup` with requested `RUNWELD_PORT` and `RUNWELD_DATA_DIR`. This uses the current draft before approval and the frozen settings afterward. Build runs setup when the approved command or allocation settings differ from the last completed setup.
 - `runweld task path [TASK_ID] [AREA]` — print the task directory or `<task_dir>/artifacts/<AREA>` (inside a worktree, `runweld task path <AREA>` resolves the current task automatically)
 - `runweld task config show [TASK_ID]` — print effective task (or project) run configuration (`<task>/run.toml` or `project.toml`)
-- `runweld task config check [TASK_ID]` — validate task (or project) run configuration
+- `runweld task config check [TASK_ID]` — validate task (or project) run configuration, including mandatory project checks and, for a compiled task plan, phase and case bindings
 - `runweld task config select [TASK_ID] --revision REV` — accept a reviewed executor change from the draft at the executor revision reported by `task config show`
 - `runweld task config reset [TASK_ID] --role ROLE` — remove one role exception from a draft to restore tier inheritance
 - `runweld task executors [TASK_ID]` — print resolved assignments for a task or project
@@ -76,8 +76,7 @@ Create and manage isolated tasks:
 Task start fixes `[runtime].workspace` and `[runtime].env_files` when creating the workspace. Plan review, approval, and `task config check` require those values to match the task's original settings.
 
 An explicit task preset or one-off pair takes priority over the project's preset. If neither is set, Runweld waits for a selection before dispatching agents. Inspect `runweld next <TASK_ID>` and apply a factory preset with the displayed task-scoped `profile use` command. A deliberate profile switch also selects the new assignments. Use `runweld task executors <TASK_ID>` to see each resolved assignment before dispatch.
-- `runweld task complete [TASK_ID] --by WHO --reason TEXT` — close a task early as `completed` at its current stage
-- `runweld task cancel [TASK_ID] --by WHO --reason TEXT` — close a task early as `cancelled` at its current stage
+- `runweld task cancel [TASK_ID] --by WHO --reason TEXT` — cancel at the active stage and preserve evidence in a deterministic report
 
 #### Choose two models for a task
 
@@ -213,7 +212,7 @@ Unified checkpoint approval with automatic handoff and optional detached Engine 
 
 Skip an optional discovery stage:
 
-- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips feature `clarify` or `prototype` with explicit human confirmation (bug tasks cannot skip `clarify bug`, and `plan` can never be skipped). Skipping `prototype` starts plan drafting by default. Use `--detach` to return after launch or `--no-auto` to skip without dispatch.
+- `runweld skip [TASK_ID] [--by WHO] [--words TEXT] [--reason TEXT] [--no-auto] [--detach] [--max-parallel N] [--runner-bin NAME=PATH ...]` — skips `prototype` with explicit human confirmation and starts plan drafting by default. Use `--detach` to return after launch or `--no-auto` to skip without dispatch.
 
 ### `handoff`
 
@@ -240,7 +239,7 @@ Update the installed CLI:
 Both the CLI (`runweld task list`, `runweld task status`, `runweld next`) and the read-only `runweld ui` observatory classify every task into exactly one of **6 canonical states** as follows. A current run failure or confirmed stop takes precedence over ordinary routing until superseded by a new checkpoint.
 
 1. **`Cancelled`** (`cancelled`) — archived cancelled task (`runweld task cancel`).
-2. **`Completed`** (`completed`) — completed early (`runweld task complete`) or cleanly merged into the target branch.
+2. **`Completed`** (`completed`) — integrated locally or confirmed merged remotely.
 3. **`Waiting on you`** (`waiting`) — active task paused at an explicit human decision or approval checkpoint.
 4. **`Running`** (`running`) — active task with a verified live supervisor or worker.
 5. **`Blocked`** (`blocked`) — an Engine error, uncertain attempt, failed mandatory check or pending finish cleanup needs attention. An interrupted run can still have a live worker.
@@ -254,11 +253,10 @@ The state machine enforces strict ordering: `clarify` → `prototype` → `plan`
 
 ### 1. `clarify` (Feature interview or bug reproduction)
 
-- Feature tasks:
+- Feature tasks record agreed intent in Clarify, or have Planner verify intent during external plan import. Ask only about unresolved decisions.
   - `runweld clarify start [TASK_ID]`
   - `runweld clarify save [TASK_ID] [--result TEXT] [--context TEXT] [--option TEXT ...] [--question TEXT ...] [--answer TEXT] [--clear-questions]` — record open questions with optional Markdown `--context` and repeatable `--option` choices, persist answered Q&A in one step (`--question "..." --answer "..."`), or archive cleared questions (`--clear-questions --answer "..."`, preserving stored `context` and `options`)
   - `runweld clarify done [TASK_ID] --result TEXT --by WHO --words TEXT`
-  - `runweld clarify skip [TASK_ID] --by WHO --words TEXT [--reason TEXT]`
   - `runweld clarify guide`
 - Bug tasks (`task start --bug`, cannot skip):
   - `runweld clarify bug start [TASK_ID]`
@@ -287,9 +285,9 @@ Optional product rule changes (`<task>/spec.md`) are drafted alongside `<task>/p
   - `runweld spec guide`
 - Plan commands (`plan`):
   - `runweld plan start [TASK_ID]` — create `<task>/plan.md` draft
-  - `runweld plan import [TASK_ID] --plan PATH [--spec PATH] [--summary PATH]` — stage an external plan (either already Runweld-formatted or free-form Markdown) under `<task>/imported/plan.md` along with optional `--spec` / `--summary` (validating source files before mutating task state, preserving any existing `<task>/spec.md` when `--spec` is omitted, enforcing bug reproduction on `--bug` tasks in `clarify`, invalidating any prior planner session, and setting `ready_for_approval = false`). Run `runweld run [TASK_ID] --prep` next so Planner reviews against the repository, adapts to Runweld format if needed, checks `spec.md`/`run.toml`, drafts `summary.md`, and stops cleanly at Iron Gate #1
+  - `runweld plan import [TASK_ID] --plan PATH [--spec PATH] [--summary PATH]` — stage an external plan (either already Runweld-formatted or free-form Markdown) under `<task>/imported/plan.md` along with optional `--spec` / `--summary` (validating source files before mutating task state, preserving any existing `<task>/spec.md` when `--spec` is omitted, enforcing bug reproduction on `--bug` tasks in `clarify`, invalidating any prior planner session, and setting `ready_for_approval = false`). Run `runweld run [TASK_ID] --prep` next so Planner verifies the intent against the repository, adapts to Runweld format if needed, checks `spec.md`/`run.toml`, drafts `summary.md`, and stops cleanly at Iron Gate #1
   - `runweld plan compile [TASK_ID]` — reject untouched placeholder templates, validate `<task>/spec.md` (when present and non-`none`), and parse/validate phases, territories, dependencies, and Done cases
-  - `runweld plan review [TASK_ID]` — validate `<task>/spec.md` and `<task>/summary.md` (<= 350 words) and show the revision binding live spec, plan, summary and run settings. The preview includes assignments, executor changes, checks, runtime and E2E, and finish settings. Open Planner questions or an unprocessed external import hold back review.
+  - `runweld plan review [TASK_ID]` — validate `<task>/spec.md` and `<task>/summary.md` (<= 350 words) and show the revision binding live spec, plan, summary and run settings. The saved six-section summary and generated `execution_summary` show assignments, draft changes, local checks by phase, Review checks, requirements, each scenario, runtime and finish. Read `contract_problems` to see what blocks approval. See the [run contract](../resources/workflow/run-file/references/run-contract.md). Open Planner questions or an unprocessed external import hold back review.
   - `runweld plan approve [TASK_ID] --revision REV --by WHO --words TEXT [--acceptor WHO --authority TEXT]` — atomically approve `<task>/spec.md` and `<task>/plan.md`, write an immutable historical snapshot under `<task>/revisions/<rev>/`, freeze `run.toml`, and open `build`
   - `runweld plan base <REF> [TASK_ID] [--note TEXT]` — update the task's base commit
   - `runweld plan guide`
@@ -300,7 +298,7 @@ Optional product rule changes (`<task>/spec.md`) are drafted alongside `<task>/p
 - `runweld build phase start <N> [TASK_ID] [--note TEXT]`
 - `runweld build phase brief <N> [TASK_ID] [--note TEXT]`
 - `runweld build phase report <N> [TASK_ID] --became TEXT --commit SHA ... [--check CMD OUTCOME ...] [--interfaces TEXT]`
-- `runweld build phase done <N> [TASK_ID]` — verify commits, territory/grants, clean paths, and configured phase checks
+- `runweld build phase done <N> [TASK_ID]` — verify commits, territory and grants, clean paths, dependencies, and passing outcomes for each assigned local check
 - `runweld build owner <PATH> [TASK_ID]` — show which phase owns a path
 - `runweld build grant <N> <PATH> [TASK_ID]` — grant an additional path to an active phase
 - `runweld build decision [TASK_ID] --question Q --from SRC --answer A --why W --cost C [--context TEXT] [--words TEXT] [--phase N] [--by WHO]` — during Build or Review, record a reversible decision with optional problem/evidence `--context` and verbatim human `--words` (rejects bare yes/no `--answer` lacking `--context` and substantive `--why` with `underspecified-decision`)
@@ -312,13 +310,13 @@ Optional product rule changes (`<task>/spec.md`) are drafted alongside `<task>/p
 
 ### 5. `review` (Checks, code review, E2E verification, fixes)
 
-- `runweld review start [TASK_ID] [--note TEXT]` — apply approved spec rules to `docs/spec/` (when present) and open a review cycle
+- `runweld review start [TASK_ID] [--note TEXT]` — once all phases close, apply approved spec rules (when present) and open a review cycle. `--note` records context.
 - `runweld review checks record [TASK_ID] --cmd CMD --exit CODE [--head SHA] [--log PATH]` — record a check command outcome bound to HEAD
 - `runweld review brief [TASK_ID]` — write reviewer brief with assigned commit range
 - `runweld review finding [TASK_ID] --assignment A --range R --kind defect|convention|observation|unjudged --text TEXT [--where FILE:LINE] [--source SRC] [--again ID]`
 - `runweld review complete [TASK_ID] --assignment A --range R` — attest review coverage for the exact range
 - `runweld review verify brief [TASK_ID] [--cases 1,2]`
-- `runweld review verify result [TASK_ID] --cycle N --head SHA --case N --outcome passed|failed|not-reached [--capture PATH] [--detail TEXT] [--width PX]`
+- `runweld review verify result [TASK_ID] --cycle N --head SHA --case N --steps-json JSON` — record all ordered step outcomes and captures. See the [verification guide](../resources/workflow/verify/GUIDE.md).
 - `runweld review verify browser [ARGS...]` — run the [Chromium browser driver](../resources/workflow/browser-test/GUIDE.md). Use `runweld review verify browser help` to list commands
 - `runweld review fix start|brief|report|done [TASK_ID]` — run a bounded fix cycle for open defects, open conventions (written project rule violations), failed checks, and failed Done cases
 - `runweld review guide`
@@ -356,7 +354,7 @@ The first substantive verdict requires `--engine` and `--predicted`. For a guide
 - `runweld finish link <URL> [TASK_ID]` — record an opened external PR/MR URL
 - `runweld finish confirm [TASK_ID]` — confirm external PR/MR merge, perform cleanup, and queue asynchronous `final-report.json` generation
 - `runweld finish cleanup [TASK_ID]` — retry worktree cleanup after resolving preserved unknown ignored files (refreshes recorded cleanup status without scheduling another reporter)
-- `runweld finish report [TASK_ID] [--runner-bin NAME=PATH]` — request or retry asynchronous final report generation for any closed task (`merged`, `completed`, or `cancelled`) without reopening or re-integrating
+- `runweld finish report [TASK_ID] [--runner-bin NAME=PATH]` — request or retry asynchronous final report generation for a confirmed integrated task without reopening or re-integrating
 - `runweld finish report schema [--json]` — print the versioned offline `final-report.json` contract
 - `runweld finish report check [TASK_ID] [--stdin] [--json]` — strictly validate `<task>/final-report.json` (or a candidate draft on stdin) without mutating task state
 - `runweld finish guide`
@@ -402,7 +400,7 @@ runweld skip report-search --by "Alex" --words "Skip the prototype" --detach
 runweld ui
 ```
 
-The Engine drafts optional product rule changes (`spec.md`) together with `plan.md` and `summary.md`, then pauses at Iron Gate #1. Inspect `runweld plan review report-search`, then use `runweld approve report-search --revision <rev> --by "Alex" --words "<approval>" --detach` with the reviewed revision to approve spec + plan, freeze `run.toml`, and start Build.
+The Engine drafts optional product rule changes (`spec.md`) together with `plan.md` and `summary.md`, then pauses at Iron Gate #1. Inspect the saved summary, generated settings and any gaps with `runweld plan review report-search --json`. Once the contract is complete, use `runweld approve report-search --revision <rev> --by "Alex" --words "<approval>" --detach` with the reviewed revision to approve spec + plan, freeze `run.toml`, and start Build.
 
 From a fresh client, start with `runweld next report-search --details --json`. Resume an eligible idle run with `runweld run report-search --detach`.
 

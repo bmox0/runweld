@@ -10,6 +10,7 @@ from typing import Any
 
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_json, sha256_text
 from runweld.core.machine import has_open_questions
+from runweld.core.phase_checks import phase_binding_problems
 from runweld.core.schema import (
     NAMED_AGENT_ROLES,
     format_tier_assignment,
@@ -18,6 +19,7 @@ from runweld.core.schema import (
     resolve_role_executor,
     utc_now,
 )
+from runweld.core.verification import concrete_instructions, duplicate_done_problems, verification_problems
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import (
     current_checkout_root,
@@ -281,6 +283,7 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
     lines = text.splitlines()
     title = ""
     phases: list[dict[str, Any]] = []
+    phase_bodies: dict[int, list[str]] = {}
     done_cases: list[dict[str, Any]] = []
     problems: list[str] = []
 
@@ -289,7 +292,10 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
     cur_phase: dict[str, Any] | None = None
 
     for raw in lines:
-        if raw.lstrip().startswith("```"):
+        fence = raw.lstrip().startswith("```")
+        if (in_fence or fence) and cur_phase is not None:
+            phase_bodies[cur_phase["n"]].append(raw)
+        if fence:
             in_fence = not in_fence
             continue
         if in_fence:
@@ -317,6 +323,7 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
                     "report": None,
                 }
                 phases.append(cur_phase)
+                phase_bodies[cur_phase["n"]] = []
                 continue
             if cur_phase is not None:
                 s = raw.strip()
@@ -334,6 +341,8 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
                             tok = tok.strip("`").lstrip("p")
                             if tok.isdigit():
                                 cur_phase["waits"].append(int(tok))
+                else:
+                    phase_bodies[cur_phase["n"]].append(raw)
         elif section == "done":
             dm = DONE_ITEM_RE.match(raw)
             if dm:
@@ -418,6 +427,7 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
                         )
     if not done_cases:
         problems.append("missing `## Done` with at least one numbered scenario")
+    problems.extend(duplicate_done_problems(done_cases))
 
     if problems:
         raise RunweldError(
@@ -425,7 +435,10 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
             "plan validation failed:\n  - " + "\n  - ".join(problems),
             "fix plan.md and rerun `runweld plan compile`",
         )
-    return {"title": title, "phases": phases, "done_cases": done_cases}
+    return {
+        "title": title, "phases": phases, "done_cases": done_cases,
+        "phase_bodies": {n: "\n".join(body).strip("\n") for n, body in phase_bodies.items()},
+    }
 
 
 def executor_change_lines(changes: list[dict[str, Any]]) -> list[str]:
@@ -467,11 +480,42 @@ def _has_unprocessed_import(pl: dict[str, Any] | None) -> bool:
     return isinstance(imp, dict) and not bool(imp.get("processed"))
 
 
-def _compute_live_plan_revision_raw(task_dir: Path, state: dict[str, Any], *, direct: bool = False) -> str | None:
-    """Compute the technical plan revision from disk + run.toml regardless of readiness holds, or None if invalid."""
+def run_contract_problems(
+    tree: Path, state: dict[str, Any], run_cfg: dict[str, Any], plan: dict[str, Any] | None,
+) -> list[str]:
+    project = state.get("project_requirements") or {}
+    requirements = run_cfg.get("requirements", {})
+    mandatory = project.get("required", [])
+    checks = run_cfg.get("checks", {})
+    problems = [
+        f"[requirements].{name} needs concrete instructions for this task"
+        for name, recipe in requirements.items()
+        if not concrete_instructions(recipe)
+    ]
+    problems.extend(
+        f"mandatory project check {cmd!r} is missing from [checks].required"
+        for cmd in mandatory if cmd not in checks.get("required", [])
+    )
+    if plan is None:
+        return problems
+    problems.extend(phase_binding_problems(tree, run_cfg, plan["phases"], state["run"].get("checks", {})))
+    problems.extend(verification_problems(run_cfg, plan["done_cases"]))
+    if state["plan"].get("approved"):
+        approved_checks = state["run"].get("checks", {}).get("phases", {})
+        for ph in plan["phases"]:
+            phase_id = str(ph["n"])
+            if ph["status"] != "waiting" and approved_checks.get(phase_id) != checks.get("phases", {}).get(phase_id):
+                problems.append(f"Phase {phase_id} has already started with different approved checks")
+    return problems
+
+
+def _live_plan_revision(
+    task_dir: Path, state: dict[str, Any], *, direct: bool = False,
+) -> tuple[str | None, list[str]]:
+    """Compute the technical revision and report gaps in its execution contract."""
     compiled = (state.get("plan") or {}).get("compiled_digest")
     if not compiled:
-        return None
+        return None, []
     spec_file = task_dir / "spec.md"
     plan_file = task_dir / "plan.md"
     summary_file = task_dir / "summary.md"
@@ -482,22 +526,22 @@ def _compute_live_plan_revision_raw(task_dir: Path, state: dict[str, Any], *, di
             spec_text: str | None = read_direct_bytes(spec_file).decode("utf-8") if spec_file.exists() else None
         else:
             if not plan_file.is_file() or not summary_file.is_file():
-                return None
+                return None, []
             plan_text = plan_file.read_text(encoding="utf-8")
             summary_text = summary_file.read_text(encoding="utf-8").strip()
             spec_text = spec_file.read_text(encoding="utf-8") if spec_file.is_file() else None
     except (OSError, UnicodeError):
-        return None
+        return None, []
     if _is_placeholder_plan(plan_text) or sha256_text(plan_text) != compiled:
-        return None
+        return None, []
     if not summary_text or len(summary_text.split()) > SUMMARY_MAX_WORDS:
-        return None
+        return None, []
     if spec_text is None:
         spec_digest = "none"
     else:
         if not _is_placeholder_spec(spec_text) and spec_text.strip().lower() != "none":
             if parse_spec_draft(spec_text)["problems"]:
-                return None
+                return None, []
         spec_digest = sha256_text(spec_text)
     try:
         live_run, _run_path = read_task_run_toml(
@@ -507,9 +551,14 @@ def _compute_live_plan_revision_raw(task_dir: Path, state: dict[str, Any], *, di
             allow_pending=False,
         )
         require_task_workspace(state, live_run)
-    except (RunweldError, OSError, UnicodeError):
-        return None
-    return _compute_revision(spec_digest, plan_text, summary_text, run_cfg=live_run)
+    except RunweldError as exc:
+        return None, [exc.message]
+    except (OSError, UnicodeError):
+        return None, []
+    problems = [] if state["plan"].get("approved") else run_contract_problems(
+        Path(state["worktree"]), state, live_run, state["plan"],
+    )
+    return _compute_revision(spec_digest, plan_text, summary_text, run_cfg=live_run), problems
 
 
 def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
@@ -518,7 +567,7 @@ def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = Fals
     approved = bool(pl.get("approved"))
     open_qs = has_open_questions(pl)
     imported_pending = _has_unprocessed_import(pl)
-    raw_rev = _compute_live_plan_revision_raw(task_dir, state, direct=direct)
+    raw_rev, problems = _live_plan_revision(task_dir, state, direct=direct)
 
     compiled_valid = False
     compiled = pl.get("compiled_digest")
@@ -539,6 +588,7 @@ def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = Fals
         and not open_qs
         and not imported_pending
         and not explicit_hold
+        and not problems
     )
     if approved:
         readiness_state = "approved"
@@ -559,6 +609,7 @@ def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = Fals
         "imported_pending": imported_pending,
         "revision": raw_rev if (approved or ready_for_approval) else None,
         "raw_revision": raw_rev,
+        "contract_problems": problems,
     }
 
 
@@ -708,6 +759,27 @@ def plan_start(args: Any) -> WorkflowResult:
     )
 
 
+def _preserve_started_phases(tdir: Path, plan: dict[str, Any], parsed: dict[str, Any]) -> None:
+    started = {p["n"] for p in plan["phases"] if p["status"] != "waiting"}
+    if not started:
+        return
+    approved = plan["approved"]
+    snapshot = tdir / "revisions" / approved["revision"] / "plan.md"
+    if not snapshot.is_file() or sha256_text(approved_text := snapshot.read_text(encoding="utf-8")) != approved["plan_digest"]:
+        raise RunweldError("approved-plan-unavailable", "restore the approved plan snapshot before revising started phases")
+    original = parse_plan_markdown(approved_text)
+    approved_phases = {p["n"]: p for p in original["phases"]}
+    revised_phases = {p["n"]: p for p in parsed["phases"]}
+    for n in sorted(started):
+        if n not in revised_phases:
+            raise RunweldError("phase-gone", f"started/done Phase {n} was removed from plan.md", "keep started phases in place when editing the plan")
+        if revised_phases[n] != approved_phases.get(n) or parsed["phase_bodies"][n] != original["phase_bodies"].get(n):
+            raise RunweldError(
+                "started-phase-changed", f"Phase {n} has already started with a different approved title, body, Territory, or Waits",
+                "keep started phases as approved and put new work in an unstarted phase",
+            )
+
+
 def plan_compile(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
     require_registered(task_ref)
@@ -723,6 +795,7 @@ def plan_compile(args: Any) -> WorkflowResult:
     with mutate_state(task_ref) as st:
         # Allowed in `plan` (or legacy `spec`, or during `build` for controlled plan revision, NEVER `merged`!)
         require_stage(st, "plan", "build", "spec")
+        _preserve_started_phases(tdir, st["plan"], parsed)
         if st["stage"] == "spec":
             transition(st, "plan", action="plan.migrate", detail="migrated legacy spec stage to unified plan stage")
         tree = task_worktree_path(task_ref, st)
@@ -743,20 +816,19 @@ def plan_compile(args: Any) -> WorkflowResult:
                 ph["status"] = old["status"]
                 ph["grants"] = old.get("grants", [])
                 ph["report"] = old.get("report")
+                if old.get("check_history"):
+                    ph["check_history"] = old["check_history"]
+                if old.get("before_head"):
+                    ph["before_head"] = old["before_head"]
             merged_phases.append(ph)
-        for n, old in prev_phases.items():
-            if old["status"] != "waiting" and not any(p["n"] == n for p in merged_phases):
-                raise RunweldError(
-                    "phase-gone",
-                    f"started/done Phase {n} was removed from plan.md",
-                    "keep started phases in place when editing the plan",
-                )
-
         st["plan"]["title"] = parsed["title"]
         st["plan"]["phases"] = merged_phases
         st["plan"]["done_cases"] = parsed["done_cases"]
-        st["plan"]["compiled_digest"] = sha256_text(text)
-        st["plan"]["status"] = "compiled"
+        digest = sha256_text(text)
+        st["plan"]["compiled_digest"] = digest
+        st["plan"]["status"] = (
+            "approved" if (st["plan"].get("approved") or {}).get("plan_digest") == digest else "compiled"
+        )
         st["plan"].setdefault("questions", [])
         st["plan"].setdefault("qa", [])
         if has_open_questions(st["plan"]) or _has_unprocessed_import(st["plan"]):
@@ -766,6 +838,7 @@ def plan_compile(args: Any) -> WorkflowResult:
         record_history(st, "plan.compile", f"phases={len(merged_phases)} spec_none={spec_info['none']}")
 
     spec_summary = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s)"
+    readiness = plan_readiness(tdir, st)
     return WorkflowResult(
         data={
             "id": tid,
@@ -776,7 +849,8 @@ def plan_compile(args: Any) -> WorkflowResult:
             "spec_none": spec_info["none"],
             "spec_digest": spec_info["digest"],
             "spec_entries": spec_info["entry_count"],
-            "ready_for_approval": bool(st["plan"].get("ready_for_approval")),
+            "ready_for_approval": readiness["ready_for_approval"],
+            "contract_problems": readiness["contract_problems"],
         },
         lines=[
             f"Compiled plan for `{tid}`: {parsed['title']}",
@@ -809,11 +883,70 @@ def plan_review(args: Any) -> WorkflowResult:
     live_run, run_path = read_task_run_toml(tdir, fallback=st["run"])
     require_task_workspace(st, live_run)
     rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
+    problems = run_contract_problems(tree, st, live_run, st["plan"])
     fin = live_run["finish"]
     spec_label = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s) ({spec_info['digest'][:12]})"
     selection = executor_selection(st, live_run)
     assignments = selection["assignments"]
     approve_command = f'runweld plan approve {tid} --revision {rev} --by "<Human>" --words "<approval>"'
+    project_requirements = st.get("project_requirements") or {}
+    changes = []
+    capabilities = project_requirements.get("capabilities", {})
+    for section in ("checks", "requirements", "verification", "runtime", "finish"):
+        before, after = st["run"].get(section, {}), live_run.get(section, {})
+        if section == "requirements":
+            before = {name: capabilities[name] for name in after if name in capabilities}
+        changes.extend(
+            {"field": f"{section}.{name}", "before": before.get(name), "after": after.get(name)}
+            for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)
+        )
+    checks = live_run["checks"]
+    requirements = live_run.get("requirements", {})
+    verification = live_run.get("verification", {})
+    phase_bindings = [
+        {
+            "phase": ph["n"],
+            "title": ph["title"],
+            "territory": ph["territory"],
+            "waits": ph["waits"],
+            "commands": checks.get("phases", {}).get(str(ph["n"]), []),
+            "rationale": checks.get("rationale", {}).get(str(ph["n"])),
+        }
+        for ph in st["plan"]["phases"]
+    ]
+    execution = ["Execution settings", *executor_selection_lines(selection)]
+    for phase in phase_bindings:
+        wait_text = ", ".join(str(n) for n in phase["waits"]) or "none"
+        execution.append(f"  Phase {phase['phase']} · {phase['title']} (waits: {wait_text})")
+        execution.extend(f"    {cmd}" for cmd in phase["commands"])
+        if phase["rationale"]:
+            execution.append(f"    Scope: {phase['rationale']}")
+    execution.extend(f"  Requirement {name}: {recipe}" for name, recipe in requirements.items())
+    for case in st["plan"]["done_cases"]:
+        case_n = case["n"]
+        execution.append(f"  Done {case_n} · {case['text']}")
+        if case["manual"]:
+            continue
+        scenario = verification.get(str(case_n), {})
+        for key in ("setup", "action", "interactions", "expected", "cleanup", "needs", "mocks"):
+            if key in scenario:
+                value = scenario[key]
+                if key == "interactions":
+                    execution.extend(f"    Interaction {i}: {step}" for i, step in enumerate(value, 1))
+                else:
+                    execution.append(f"    {key}: {(', '.join(value) or 'none') if isinstance(value, list) else value}")
+    execution.append(f"  Mandatory project checks: {project_requirements.get('required', [])}")
+    execution.extend([
+        f"  Phase check candidates: {checks['phase']}",
+        f"  Full review checks: {checks['full']}",
+        f"  Required review checks: {checks['required']}",
+        f"  Runtime: {live_run['runtime']}",
+        f"  Finish: {fin['how']} -> {fin['target']} (delete_backups={fin.get('delete_backups', True)}, delete_branch={fin.get('delete_branch', True)})",
+    ])
+    if changes:
+        execution.extend(["Draft settings changes", *executor_change_lines(changes)])
+    if problems:
+        execution.extend(["Resolve before approval", *(f"  - {problem}" for problem in problems)])
 
     payload = {
         "id": tid,
@@ -830,12 +963,19 @@ def plan_review(args: Any) -> WorkflowResult:
         "executor_selection": selection,
         "roles": {role: resolve_role_executor(live_run, role) for role in NAMED_AGENT_ROLES},
         **({"tiers": live_run["tiers"], "assignments": assignments} if assignments else {}),
-        "checks": live_run["checks"],
+        "checks": checks,
+        "phase_bindings": phase_bindings,
+        "project_requirements": project_requirements,
+        "requirements": requirements,
+        "verification": verification,
+        "settings_changes": changes,
+        "contract_problems": problems,
+        "execution_summary": "\n".join(execution),
         "runtime": live_run["runtime"],
         "finish": fin,
         "phases": len(st["plan"]["phases"]),
         "done_cases": len(st["plan"]["done_cases"]),
-        **({"approve_command": approve_command} if assignments else {}),
+        **({"approve_command": approve_command} if assignments and not problems else {}),
     }
     return WorkflowResult(
         data=payload,
@@ -843,15 +983,12 @@ def plan_review(args: Any) -> WorkflowResult:
             f"Plan review for `{tid}` (revision `{rev}`)",
             f"  spec:      {spec_label}",
             f"  run file:  {run_path or (tdir / TASK_RUN_FILENAME)}",
-            *executor_selection_lines(selection),
-            f"  checks:    {live_run['checks']}",
-            f"  runtime:   {live_run['runtime']}",
-            f"  finish:    {fin['how']} -> {fin['target']} (delete_backups={fin.get('delete_backups', True)}, delete_branch={fin.get('delete_branch', True)})",
             "---",
             summary_text,
             "---",
-            f"Approve spec+plan and open Build: {approve_command}" if assignments
-            else f"Choose executors via `runweld next {tid}` before approving the plan.",
+            *execution,
+            *([f"Choose executors via `runweld next {tid}` before approving the plan."] if not assignments else []),
+            *([f"Approve spec+plan and open Build: {approve_command}"] if assignments and not problems else []),
         ],
     )
 
@@ -893,6 +1030,13 @@ def plan_approve(args: Any) -> WorkflowResult:
                 f"revision mismatch: got {args.revision!r}, current is {expected_rev!r} (spec, plan, summary, or run.toml changed)",
                 f"rerun `runweld plan review {tid}` and approve the current revision",
             )
+        problems = run_contract_problems(tree, st, live_run, st["plan"])
+        if problems:
+            raise RunweldError(
+                "incomplete-run-contract",
+                "resolve the run settings before approval:\n  - " + "\n  - ".join(problems),
+                f"update run.toml and rerun `runweld plan review {tid}`",
+            )
 
         now = utc_now()
         # Atomically approve spec alongside plan at Iron Gate #1
@@ -911,6 +1055,7 @@ def plan_approve(args: Any) -> WorkflowResult:
         # Freeze validated run.toml snapshot into SQLite state on approval
         approved_record = {
             "revision": expected_rev,
+            "plan_digest": st["plan"]["compiled_digest"],
             "run_digest": sha256_json(live_run)[:16],
             "by": by,
             "words": words,
@@ -1009,8 +1154,16 @@ def _read_external_file(raw_path: str, flag: str) -> tuple[Path, str]:
     return resolved, text
 
 
-def _require_bug_evidence_for_import(st: dict[str, Any], tid: str) -> None:
-    if not st.get("bug") or st.get("stage") != "clarify":
+def _require_import_discovery(st: dict[str, Any], tid: str) -> None:
+    stage = st["stage"]
+    if stage in ("clarify", "prototype"):
+        bucket = "bug" if stage == "clarify" and st["bug"] else stage
+        if has_open_questions(st["discovery"][bucket]):
+            raise RunweldError(
+                "open-questions", f"cannot import a plan while {bucket} questions remain unanswered",
+                f"answer the open questions for `{tid}` before importing",
+            )
+    if not st["bug"] or stage != "clarify":
         return
     bug = (st.get("discovery") or {}).get("bug") or {}
     cmd = str(bug.get("command") or "").strip()
@@ -1033,7 +1186,7 @@ def plan_import(args: Any) -> WorkflowResult:
     # Validate stage, bug guard, source files, optional spec/summary, and run.toml BEFORE mutating anything!
     st0 = load_state(task_ref)
     require_stage(st0, "clarify", "prototype", "plan", "spec")
-    _require_bug_evidence_for_import(st0, tid)
+    _require_import_discovery(st0, tid)
     tree = task_worktree_path(task_ref, st0)
 
     plan_src_path, plan_text = _read_external_file(args.plan, "--plan")
@@ -1067,7 +1220,8 @@ def plan_import(args: Any) -> WorkflowResult:
                 f"trim `{summary_src_path}` to {SUMMARY_MAX_WORDS} words or fewer",
             )
 
-    live_run, run_path = read_task_run_toml(tdir, fallback=st0["run"])
+    live_run, _ = read_task_run_toml(tdir, fallback=st0["run"])
+    require_task_workspace(st0, live_run)
 
     imported_dir = tdir / "imported"
     imported_plan_path = imported_dir / "plan.md"
@@ -1077,10 +1231,12 @@ def plan_import(args: Any) -> WorkflowResult:
     # All pre-lock validations passed — re-validate under lock BEFORE writing any task file!
     with mutate_state(task_ref) as st:
         require_stage(st, "clarify", "prototype", "plan", "spec")
-        _require_bug_evidence_for_import(st, tid)
+        _require_import_discovery(st, tid)
 
         tree_live = task_worktree_path(task_ref, st)
         live_run, run_path = read_task_run_toml(tdir, fallback=st["run"])
+        require_task_workspace(st, live_run)
+        problems = run_contract_problems(tree_live, st, live_run, parsed_plan) if parsed_plan else []
         if raw_spec is not None and spec_text is not None:
             with tempfile.TemporaryDirectory(prefix="runweld-import-spec-") as tmp_spec_dir:
                 tmp_spec = Path(tmp_spec_dir) / "spec.md"
@@ -1126,13 +1282,6 @@ def plan_import(args: Any) -> WorkflowResult:
             atomic_write_text(tdir / "summary.md", summary_text + "\n")
 
         if not st["bug"]:
-            cl = st["discovery"]["clarify"]
-            if cl["status"] in ("pending", "active"):
-                cl["status"] = "skipped"
-                cl["reason"] = "imported external plan"
-                cl["skipped_by"] = "external-plan"
-                cl["skipped_words"] = "imported external plan"
-                cl["questions"] = []
             pr = st["discovery"]["prototype"]
             if pr["status"] in ("pending", "active"):
                 pr["status"] = "skipped"
@@ -1195,6 +1344,7 @@ def plan_import(args: Any) -> WorkflowResult:
             "title": parsed_plan["title"] if parsed_plan else None,
             "phases": len(parsed_plan["phases"]) if parsed_plan else 0,
             "done_cases": len(parsed_plan["done_cases"]) if parsed_plan else 0,
+            "contract_problems": problems,
             "spec_none": bool(spec_info["none"]) if spec_info else True,
             "spec_digest": spec_info["digest"] if spec_info else "none",
             "imported_plan_file": str(imported_plan_path),
@@ -1207,6 +1357,7 @@ def plan_import(args: Any) -> WorkflowResult:
         lines=[
             f"Staged external plan `{plan_src_path.name}` for `{tid}` ({fmt_label}).",
             f"  imported source: {imported_plan_path}",
+            *(f"  - {problem}" for problem in problems),
             f"Next: run `{next_cmd}` so Planner reviews, adapts (if needed), validates spec/run.toml, and drafts summary.md for Iron Gate #1.",
         ],
     )

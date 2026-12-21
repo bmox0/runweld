@@ -233,8 +233,31 @@ def format_factory_toml(cfg: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _validate_project_checks(cfg: dict[str, Any]) -> None:
+    checks = cfg.get("checks", {})
+    if not isinstance(checks, dict):
+        raise RunweldError("bad-project-config", "[checks] must be a table")
+    for key in ("phase", "full", "required"):
+        value = checks.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+            raise RunweldError("bad-project-config", f"[checks].{key} must be a list of non-empty strings")
+    if "build" in checks and not isinstance(checks["build"], str):
+        raise RunweldError("bad-project-config", "[checks].build must be a string")
+
+
+def _validate_capabilities(cfg: dict[str, Any]) -> None:
+    capabilities = cfg.get("capabilities", {})
+    if not isinstance(capabilities, dict) or not all(
+        isinstance(name, str) and name.strip() and isinstance(instructions, str) and instructions.strip()
+        for name, instructions in capabilities.items()
+    ):
+        raise RunweldError("bad-project-config", "[capabilities] must map non-empty names to non-empty instructions")
+
+
 def format_project_toml(cfg: dict[str, Any]) -> str:
     _validate_project_executors(cfg)
+    _validate_project_checks(cfg)
+    _validate_capabilities(cfg)
     lines: list[str] = [
         "# Runweld project configuration (git-tracked in factory repo)",
         f"schema_version = {SCHEMA_VERSION}",
@@ -262,6 +285,11 @@ def format_project_toml(cfg: dict[str, Any]) -> str:
         lines.append(f"{key} = {_toml_val(list(checks.get(key, [])))}")
     if checks.get("build"):
         lines.append(f"build = {_toml_val(checks['build'])}")
+    lines.append("")
+
+    lines.append("[capabilities]")
+    for name, instructions in cfg.get("capabilities", {}).items():
+        lines.append(f"{_toml_str(name)} = {_toml_val(instructions)}")
     lines.append("")
 
     runtime = cfg.get("runtime") or {}
@@ -381,6 +409,8 @@ def read_project_file(project: ProjectRef, *, required: bool = True) -> dict[str
     )
     data.pop("route", None)
     _validate_project_executors(data)
+    _validate_project_checks(data)
+    _validate_capabilities(data)
     _reject_top_level_secrets(data, location="project.toml")
     if "inbox" in data:
         proj_inbox = parse_project_inbox(data)
@@ -758,6 +788,7 @@ def load_effective_project_config(
         "slug": project.slug,
         "remote": str(pcfg.get("remote") or project.remote_url or ""),
         "executors": pcfg.get("executors", {}),
+        "capabilities": pcfg.get("capabilities", {}),
         "checks": out_checks,
         "runtime": out_runtime,
         "finish": out_finish,

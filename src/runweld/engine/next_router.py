@@ -42,7 +42,10 @@ from runweld.workflow.review import (
     _open_fix,
     _review_assignment,
     checks_satisfied,
+    current_verify_results,
+    missing_verify_cases,
     open_defects_and_failures,
+    review_evidence_records,
 )
 from runweld.workflow.spec_plan import _is_placeholder_plan, compute_live_plan_revision, plan_readiness
 
@@ -337,13 +340,6 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             if c["status"] == "pending":
                 actions.append(_act("work", "Read the clarify interview guide", command="runweld clarify guide", role="coordinator"))
                 actions.append(_act("run", "Start clarify interview with the human", command=f"runweld clarify start {tid}"))
-                actions.append(
-                    _act(
-                        "run",
-                        "Or skip clarify only after explicit human confirmation",
-                        command=f'runweld clarify skip {tid} --by "<Human>" --words "<unchanged human words>"',
-                    )
-                )
                 actions.append(_act("run", "Or drive preparation via reactive Planner + Scouts", command=f"runweld run {tid} --prep --detach"))
                 actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
             else:
@@ -589,10 +585,11 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
             exp_assign, exp_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
             exec_summary["reviewer"] = _fmt_exec(resolve_role_executor(eff_run, "reviewer", reviewer_scope=scope))
-            reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
-            auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
-            rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
-            missing_cases = [n for n in auto_cases if n not in rec_cases]
+            reviews = review_evidence_records(st, cycle, cur_head, "reviewer")
+            reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in reviews)
+            artifacts = tdir / "artifacts"
+            rec_cases = current_verify_results(st, cycle, cur_head, artifacts)
+            missing_cases = sorted(missing_verify_cases(st, cycle, cur_head, artifacts, rec_cases))
 
             for cmd_str in missing_chk:
                 actions.append(
@@ -606,21 +603,23 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
             if not reviewed:
                 actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="reviewer"))
                 actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="reviewer"))
-            if missing_cases:
-                actions.append(_act("run", f"Generate verify brief for Done case(s) {missing_cases}", command=f"runweld review verify brief {tid}", role="verifier"))
-                actions.append(_act("work", f"Run E2E verify for case(s) {missing_cases} and record results", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {missing_cases[0]} --outcome passed --capture <path>", role="verifier"))
-
-            if all_chk and reviewed and not missing_cases:
+            if all_chk and reviewed:
                 open_items = open_defects_and_failures(st, cycle, cur_head)
                 if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
                     actions.append(_act("run", f"Open Fix {len(cycle['fixes']) + 1} for {len(open_items)} open item(s)", command=f"runweld review fix start {tid}"))
                 elif failed_req:
                     actions.append(_act("work", f"Mandatory check(s) failed ({', '.join(failed_req)}) — fix and re-record checks"))
                 else:
-                    if pq and not pq.get("answer"):
-                        actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
-                    else:
-                        actions.append(_act("run", "All verification evidence ready — brief fresh Judge", command=f"runweld judge brief {tid}", role="judge"))
+                    pending_cases = missing_cases or sorted(n for n, result in rec_cases.items() if result["outcome"] != "passed")
+                    if pending_cases:
+                        cases_arg = ",".join(str(n) for n in pending_cases)
+                        actions.append(_act("run", f"Generate verify brief for Done case(s) {pending_cases}", command=f"runweld review verify brief {tid} --cases {cases_arg}", role="verifier"))
+                        actions.append(_act("work", f"Run E2E verify for case(s) {pending_cases} and record step evidence", command=f"runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} --case {pending_cases[0]} --steps-json '<ordered results>'", role="verifier"))
+                    if not missing_cases:
+                        if pq and not pq.get("answer"):
+                            actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
+                        else:
+                            actions.append(_act("run", "All verification evidence ready — brief fresh Judge", command=f"runweld judge brief {tid}", role="judge"))
 
     # Stage 6: judge (verdict + hybrid land)
     elif stage == "judge":

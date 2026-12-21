@@ -6,7 +6,7 @@ PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 from pathlib import Path
 import tempfile
 
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.engine.sessions import prior_session, save_session_record, session_record
 from runweld.runners import RunRequest
 from runweld.state import db
@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix="runweld-sessions-test-") as tmp:
     attempt("prep-plan-7", None, stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-3", model="model-b")
     attempt("prep-plan-8", "plan-sid-3", stage="plan", role="planner", task_ref=prep_ref, st=prep_state, output="plan-sid-3", model="model-b")
     # plan approve clears planner_session and invalidates hot Planner session
-    run_cli(["clarify", "skip", "planner-hot-test", "--by", "Tester", "--words", "skip"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    complete_clarify("planner-hot-test", result="Add the proposed source module.", cwd=prep_ref.worktree, state_dir=state_dir)
     run_cli(["prototype", "skip", "planner-hot-test", "--by", "Tester", "--words", "skip"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
     run_cli(["plan", "start", "planner-hot-test"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
     (prep_ref.task_dir / "plan.md").write_text(
@@ -136,6 +136,7 @@ with tempfile.TemporaryDirectory(prefix="runweld-sessions-test-") as tmp:
         encoding="utf-8",
     )
     (prep_ref.task_dir / "summary.md").write_text("One phase plan.\n", encoding="utf-8")
+    write_run_contract(prep_ref.task_dir, phase_checks={1: ["test -f src/a.py"]})
     run_cli(["plan", "compile", "planner-hot-test"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
     import json as _json
     rev = _json.loads(run_cli(["plan", "review", "planner-hot-test", "--json"], cwd=prep_ref.worktree, state_dir=state_dir, check=True).stdout)["revision"]

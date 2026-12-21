@@ -8,7 +8,7 @@ import tempfile
 import tomllib
 
 sys.path[:0] = [str(Path("test/cli").resolve()), str(Path("src").resolve())]
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.state import db
 from runweld.state.schema import NAMED_AGENT_ROLES, resolve_role_executor
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory() as td:
     cli("profile", "use", "standalone", "no-default")
     assert data("task", "config", "check", cwd=no_default_tree)["ok"]
     assert data("task", "executors", cwd=no_default_tree)["roles"]["planner"]["model"] == "profile-base"
-    cli("clarify", "skip", "--by", "Fixture", "--words", "skip", cwd=no_default_tree)
+    complete_clarify(result="Update the sample app.", cwd=no_default_tree, state_dir=sdir)
     cli("profile", "use", "standalone", "no-default")
     cli("prototype", "skip", "--by", "Fixture", "--words", "skip", cwd=no_default_tree)
     fcfg.write_text(original_factory)
@@ -146,13 +146,14 @@ with tempfile.TemporaryDirectory() as td:
     assert assignments(data("task", "config", "check", cwd=tree)) == rows
     assert resolve_role_executor(raw, "reviewer", reviewer_scope="delta")["model"] == "secondary-model"
 
-    cli("clarify", "skip", "--by", "Fixture", "--words", "skip", cwd=tree)
+    complete_clarify(result="Update the sample app.", cwd=tree, state_dir=sdir)
     cli("prototype", "skip", "--by", "Fixture", "--words", "skip", cwd=tree)
     (tdir / "plan.md").write_text("# Tier preview [run#tier-preview]\n\n## Phases\n\n### Phase 1: Example\n"
                                  "Territory: src/app.py\nWaits: none\n\n## Done\n\n1. App works — you check\n")
     (tdir / "summary.md").write_text("Exercise task executor selection.\n")
     run_file.write_text(run_file.read_text() + '\n[run]\nfixture = "keep"\n"build.mode" = "fast"\n'
                         'options = { "cache.size" = 1.25 }\n')
+    write_run_contract(run_file.parent, phase_checks={1: ["test -f src/app.py"]})
     cli("plan", "compile", cwd=tree)
     candidate = data("plan", "review", cwd=tree)
     assert assignments(candidate) == rows

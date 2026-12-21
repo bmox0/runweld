@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import re
+import shlex
 from typing import Any
 
+from runweld.core.check_scope import CHECK_TOOLS, PACKAGE_MANAGERS, audit_command, package_metadata, package_scripts, read_repo_text
 from runweld.core.models import ProjectRef
 from runweld.git_ops.verify import git
-from runweld.git_ops.worktree import _SKIP_DIRS, _should_skip_dir, find_node_modules_dirs
+from runweld.git_ops.worktree import _should_skip_dir, find_node_modules_dirs
 
 _ENV_FILE_RE = re.compile(r"^\.env(\..+)?$")
 _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,63})\s*=")
+_CHECK_NAME = re.compile(r"(?:^|[-_:])(?:check|lint|test|typecheck|eslint|circular|verify)(?:$|[-_:])")
+_REQUIRED_LABEL = re.compile(r"^\W*(?:required(?:\s+(?:checks?|verification))|ci\s+checks?)\b", re.I)
+_SENSITIVE_COMMAND = re.compile(r"(?:password|token|secret|api[_-]?key)\s*=|://[^\s/]+@", re.I)
 
 
 def detect_default_branch(checkout: Path) -> str:
@@ -88,6 +92,7 @@ def extract_env_var_names(checkout: Path, env_files: list[str] | None = None) ->
 
 
 def _detect_baseline_commands(checkout: Path) -> dict[str, Any]:
+    checkout = checkout.resolve()
     phase: list[str] = []
     full: list[str] = []
     setup = ""
@@ -103,21 +108,9 @@ def _detect_baseline_commands(checkout: Path) -> dict[str, Any]:
 
     pkg_path = checkout / "package.json"
     if pkg_path.is_file():
-        try:
-            pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            pkg = {}
-        raw_scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
-        scripts = {str(k): str(v) for k, v in raw_scripts.items() if isinstance(k, str) and isinstance(v, str)}
-        pm_field = str(pkg.get("packageManager") or "")
-        if (checkout / "pnpm-lock.yaml").is_file() or pm_field.startswith("pnpm"):
-            package_manager = "pnpm"
-        elif (checkout / "yarn.lock").is_file() or pm_field.startswith("yarn"):
-            package_manager = "yarn"
-        elif (checkout / "bun.lock").is_file() or (checkout / "bun.lockb").is_file() or pm_field.startswith("bun"):
-            package_manager = "bun"
-        else:
-            package_manager = "npm"
+        pkg = package_metadata(checkout, pkg_path)
+        scripts = package_scripts(pkg)
+        package_manager = _package_manager(checkout, checkout, pkg)
 
         def _run_script(name: str) -> str:
             if package_manager == "npm":
@@ -182,14 +175,133 @@ def _detect_baseline_commands(checkout: Path) -> dict[str, Any]:
             full.extend(["cargo clippy -- -D warnings", "cargo test"])
 
     return {
-        "phase": phase,
+        "phase": [command for command in phase if audit_command(checkout, command)["scope"] == "local"],
         "full": full,
-        "required": list(full),
+        "required": [],
         "setup": setup,
         "dev": dev,
         "package_manager": package_manager,
         "scripts": scripts,
     }
+
+
+def _package_manager(root: Path, cwd: Path, metadata: dict[str, Any]) -> str:
+    name = str(metadata.get("packageManager") or "").partition("@")[0]
+    if name in PACKAGE_MANAGERS:
+        return name
+    for path in (cwd, root):
+        for manager, lockfile in (
+            ("pnpm", "pnpm-lock.yaml"), ("yarn", "yarn.lock"), ("bun", "bun.lock"), ("bun", "bun.lockb"),
+            ("npm", "package-lock.json"),
+        ):
+            if (path / lockfile).is_file():
+                return manager
+    return "npm"
+
+
+def audit_project_checks(checkout: Path, checks: dict[str, Any], *, baseline: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Return discovered and selected commands with their static scope and source files."""
+    root = checkout.resolve()
+    discovered: dict[str, list[str]] = {}
+    declared_required: dict[str, list[str]] = {}
+    selected: dict[str, list[str]] = {}
+    baseline = baseline if baseline is not None else _detect_baseline_commands(root)
+    for field in ("phase", "full", "required"):
+        for command in baseline[field]:
+            manifest = "scripts/" if command.startswith("scripts/") else ""
+            if not manifest:
+                manifest = next((name for name in ("package.json", "pyproject.toml", "go.mod", "Cargo.toml")
+                                 if (root / name).is_file()), "")
+            discovered.setdefault(command, []).append(command if manifest == "scripts/" else manifest or "repository")
+        for command in checks.get(field, []):
+            selected.setdefault(command, []).append(field)
+    if checks.get("build"):
+        selected.setdefault(checks["build"], []).append("build")
+    for phase, commands in checks.get("phases", {}).items():
+        for command in commands:
+            selected.setdefault(command, []).append(f"phases.{phase}")
+
+    def add(command: str, source: str, *, required: bool = False) -> None:
+        sources = discovered.setdefault(command, [])
+        if source not in sources:
+            sources.append(source)
+        if required:
+            declared_required.setdefault(command, []).append(source)
+
+    paths = git(
+        "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+        ":(glob)**/AGENTS.md", ":(glob)**/package.json", ":(glob)**/scripts/*",
+        ":(glob).github/workflows/*.yml", ":(glob).github/workflows/*.yaml",
+        cwd=root, check=False,
+    ).stdout.split("\0") if root.is_dir() else []
+    for rel in sorted(set(paths) - {""}):
+        path = root / rel
+        if path.name == "package.json":
+            metadata = package_metadata(root, path)
+            pm = _package_manager(root, path.parent, metadata)
+            prefix = _prefix(root, path.parent)
+            for name in sorted(package_scripts(metadata)):
+                if _CHECK_NAME.search(name) and re.fullmatch(r"[\w:.-]+", name):
+                    command = "npm test" if pm == "npm" and name == "test" else f"{pm} run {name}"
+                    add(prefix + command, rel)
+        elif path.name == "AGENTS.md":
+            prefix = _prefix(root, path.parent)
+            required_section = False
+            fenced = False
+            for line in read_repo_text(root, path).splitlines():
+                if line.lstrip().startswith("```"):
+                    fenced = not fenced
+                    continue
+                required = bool(_REQUIRED_LABEL.match(line))
+                if line.lstrip().startswith("#"):
+                    required_section = required
+                candidates = [line.strip()] if fenced else re.findall(r"`([^`]+)`", line)
+                for command in candidates:
+                    if _looks_like_check(command):
+                        add(prefix + command.strip(), rel, required=required or required_section)
+        elif path.parent == root / ".github/workflows":
+            for command in re.findall(r"^\s*(?:-\s+)?run:\s+([^\n]+)", read_repo_text(root, path), re.M):
+                command = command.strip().strip("'\"")
+                if _looks_like_check(command):
+                    add(command, rel)
+        elif _CHECK_NAME.search(path.name):
+            add(shlex.quote(rel), rel)
+
+    return [
+        {"command": command, "discovered": list(dict.fromkeys(discovered.get(command, []))),
+         "declared_required": list(dict.fromkeys(declared_required.get(command, []))),
+         "selected": selected.get(command, []), **audit_command(root, command)}
+        for command in sorted(discovered.keys() | selected.keys())
+    ]
+
+
+def _prefix(root: Path, cwd: Path) -> str:
+    return f"cd {shlex.quote(cwd.relative_to(root).as_posix())} && " if cwd != root else ""
+
+
+def _looks_like_check(command: str) -> bool:
+    words = command.split(maxsplit=1)
+    if not words or _SENSITIVE_COMMAND.search(command):
+        return False
+    first = words[0]
+    return (first in CHECK_TOOLS | PACKAGE_MANAGERS | {"cd", "npx", "bunx", "sh", "bash", "uv", "poetry",
+                                                       "python", "python3", "test"} or first.startswith(("scripts/", "./")))
+
+
+def check_audit_lines(audit: list[dict[str, Any]]) -> list[str]:
+    lines = []
+    for item in audit:
+        selected = ", ".join(item["selected"]) or "unselected"
+        discovered = ", ".join(item["discovered"])
+        lines.append(f"  {item['command']} [{item['scope']}, {selected}]")
+        lines.append(f"    {item['explanation']} ({item['source']})")
+        if discovered:
+            lines.append(f"    Discovered in {discovered}")
+        if item["declared_required"]:
+            lines.append(f"    Documented as required in {', '.join(item['declared_required'])}")
+        if item["targets"]:
+            lines.append(f"    Targets {', '.join(item['targets'])}")
+    return lines
 
 
 def detect_repo_facts(checkout: Path) -> dict[str, Any]:

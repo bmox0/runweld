@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Phase 2 tests: preserve evidence through closure (local merges, PR confirm,
-# early completion, deterministic cancellation, image capture, stats, cleanup refresh, pruning).
+# deterministic cancellation, image capture, stats, cleanup refresh, pruning).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +32,7 @@ from runweld.core.final_report import (
 from runweld.state import db, store
 from runweld.workflow.final_report import build_recorded_facts, refresh_final_report_cleanup
 from runweld.workflow.report import DURABLE_TASK_FILES, prune_expired_ephemeral_files
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
+from v9_helpers import BIN_RUNWELD, clean_env, complete_clarify, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, verification_steps, write_run_contract
 
 PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n"
@@ -42,6 +42,17 @@ PNG_BYTES = (
 )
 JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 WEBP_BYTES = b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+
+
+SCENARIO = {
+    "setup": "Start with the fixture repository and seeded example data",
+    "action": "Open the implemented fixture",
+    "interactions": ["Read the generated content"],
+    "expected": "The generated file contains the expected value",
+    "cleanup": "Remove temporary test data",
+    "needs": [],
+    "mocks": [],
+}
 
 
 def advance_to_finish(
@@ -64,6 +75,8 @@ def advance_to_finish(
             f"Ship {task_id} cleanly",
             "--finish-how",
             how,
+            *(["--implementer-model", "repeated-fixture-model", "--no-delete-backups"]
+              if task_id in ("ff-merge", "noff-merge") else []),
             "--json",
         ],
         cwd=repo,
@@ -71,7 +84,7 @@ def advance_to_finish(
         check=True,
     )
     tref = store.resolve_task_ref(repo, task_id=task_id)
-    run_cli(["clarify", "skip", task_id, "--by", "alice", "--words", "skip", "--reason", "clear"], cwd=repo, state_dir=sdir, check=True)
+    complete_clarify(task_id, result="Agreed fixture outcome", cwd=repo, state_dir=sdir)
     run_cli(["prototype", "skip", task_id, "--by", "alice", "--words", "skip", "--reason", "cli"], cwd=repo, state_dir=sdir, check=True)
 
     # Write a prototype HTML file to verify it is excluded from final report screenshots.
@@ -82,7 +95,7 @@ def advance_to_finish(
     # Plan with 2 Done cases
     plan_text = """# Plan: Fixture
 
-Clarify: skipped
+Clarify: completed
 Prototype: skipped
 
 ## Result
@@ -117,6 +130,7 @@ Waits: none
 """
     (tref.task_dir / "plan.md").write_text(plan_text, encoding="utf-8")
     (tref.task_dir / "summary.md").write_text("# Summary\n\nFixture summary.\n", encoding="utf-8")
+    write_run_contract(tref.task_dir, phase_checks={1: ["test -s app.txt"]}, verification={1: SCENARIO, 2: SCENARIO})
     run_cli(["plan", "compile", task_id], cwd=repo, state_dir=sdir, check=True)
     rev = json.loads(run_cli(["plan", "review", task_id, "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
     run_cli(["plan", "approve", task_id, "--revision", rev, "--by", "alice", "--words", "approved"], cwd=repo, state_dir=sdir, check=True)
@@ -130,8 +144,16 @@ Waits: none
     phase_sha = git_run(["rev-parse", "HEAD"], cwd=wt).strip()
 
     run_cli(["build", "phase", "start", "1", task_id], cwd=repo, state_dir=sdir, check=True)
+    if with_extra_evidence_cases:
+        run_cli(
+            ["build", "phase", "report", "1", task_id, "--became", "Started fixture", "--commit", phase_sha,
+             "--check", "test -s app.txt", "failed: fixture data was missing"],
+            cwd=repo, state_dir=sdir, check=True,
+        )
+        refused = run_cli(["build", "phase", "done", "1", task_id], cwd=repo, state_dir=sdir)
+        assert refused.returncode != 0
     run_cli(
-        ["build", "phase", "report", "1", task_id, "--became", f"Implemented {task_id}", "--commit", phase_sha, "--check", "scripts/check", "passed"],
+        ["build", "phase", "report", "1", task_id, "--became", f"Implemented {task_id}", "--commit", phase_sha, "--check", "test -s app.txt", "passed"],
         cwd=repo,
         state_dir=sdir,
         check=True,
@@ -142,16 +164,16 @@ Waits: none
     run_cli(["review", "start", task_id], cwd=repo, state_dir=sdir, check=True)
     reviewed_head = git_run(["rev-parse", "HEAD"], cwd=wt).strip()
 
-    # Check verify brief documents artifacts/final/<reviewed-head>/ convention
-    vb_out = json.loads(run_cli(["review", "verify", "brief", task_id, "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    brief_text = Path(vb_out["brief"]).read_text(encoding="utf-8")
-    assert f"artifacts/final/{reviewed_head}" in brief_text, f"verify brief missing artifacts/final/<reviewed-head> convention:\n{brief_text}"
-
     # Record checks
     for chk_cmd in store.load_state(tref)["run"]["checks"]["full"]:
         run_cli(["review", "checks", "record", task_id, "--cmd", chk_cmd, "--exit", "0", "--head", reviewed_head], cwd=repo, state_dir=sdir, check=True)
     base_sha = store.load_state(tref)["base"]
     run_cli(["review", "complete", task_id, "--assignment", "cycle-1-initial", "--range", f"{base_sha}..{reviewed_head}"], cwd=repo, state_dir=sdir, check=True)
+
+    # Check verify brief documents artifacts/final/<reviewed-head>/ convention
+    vb_out = json.loads(run_cli(["review", "verify", "brief", task_id, "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    brief_text = Path(vb_out["brief"]).read_text(encoding="utf-8")
+    assert f"artifacts/final/{reviewed_head}" in brief_text, f"verify brief missing artifacts/final/<reviewed-head> convention:\n{brief_text}"
 
     # Captures
     if with_worktree_capture:
@@ -175,28 +197,25 @@ Waits: none
         # Instead, commit it on the branch before review — it lives ONLY in the worktree, NOT in task_dir/artifacts!)
         pass
 
-    run_cli(
-        ["review", "verify", "result", task_id, "--cycle", "1", "--head", reviewed_head, "--case", "1", "--outcome", "passed", "--capture", str(cap1)],
-        cwd=repo,
-        state_dir=sdir,
-        check=True,
-    )
+    run = store.load_state(tref)["run"]
+
+    def verify_case(case, **kwargs):
+        steps = verification_steps(tref.task_dir, case, run=run, **kwargs)
+        run_cli(
+            ["review", "verify", "result", task_id, "--cycle", "1", "--head", reviewed_head,
+             "--case", str(case), "--steps-json", json.dumps(steps)],
+            cwd=repo, state_dir=sdir, check=True,
+        )
+
+    verify_case(1, capture=cap1)
     if with_extra_evidence_cases:
-        run_cli(
-            ["review", "verify", "result", task_id, "--cycle", "1", "--head", reviewed_head, "--case", "2", "--outcome", "not-reached", "--detail", "requires physical iPhone device"],
-            cwd=repo,
-            state_dir=sdir,
-            check=True,
-        )
-    else:
-        cap2 = tref.task_dir / "artifacts" / "case-2.log"
-        cap2.write_text("ok\n", encoding="utf-8")
-        run_cli(
-            ["review", "verify", "result", task_id, "--cycle", "1", "--head", reviewed_head, "--case", "2", "--outcome", "passed", "--capture", str(cap2)],
-            cwd=repo,
-            state_dir=sdir,
-            check=True,
-        )
+        verify_case(2, outcome="not-reached", detail="requires physical iPhone device")
+        facts = build_recorded_facts(tref, store.load_state(tref))
+        assert facts["done_cases"][1]["status"] == "not_reached"
+        assert any(l["kind"] == "unreached_case" and l["source"] == "2" for l in facts["limitations"])
+    cap2 = tref.task_dir / "artifacts" / "case-2.log"
+    cap2.write_text("ok\n", encoding="utf-8")
+    verify_case(2, capture=cap2)
 
     if with_final_artifact:
         final_dir = tref.task_dir / "artifacts" / "final" / reviewed_head
@@ -281,11 +300,17 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     assert rf_ff["integration"]["cleanup_status"] == "completed"
     # Checks matched despite land rewrite (reviewed_head != land_head)!
     assert any(c["command"] == "scripts/check" and c["status"] == "passed" for c in rf_ff["commands"]), rf_ff["commands"]
-    # Done cases matched: case 1 passed, case 2 not_reached + in limitations
+    # Both cases passed on the integrated revision after the device case was retried.
     dc_by_id = {c["id"]: c for c in rf_ff["done_cases"]}
     assert dc_by_id["1"]["status"] == "passed" and dc_by_id["1"]["attachment_unavailable"] is False
-    assert dc_by_id["2"]["status"] == "not_reached"
-    assert any(l["kind"] == "unreached_case" and l["source"] == "2" for l in rf_ff["limitations"]), rf_ff["limitations"]
+    assert dc_by_id["2"]["status"] == "passed"
+    local_report = (tref_ff.task_dir / "report.md").read_text()
+    assert "requires physical iPhone device" in local_report
+    assert "retry of `cycle-1-case-2-attempt-1`" in local_report
+    assert "interaction-1" in local_report and rev_head_ff[:12] in local_report
+    assert "failed: fixture data was missing" in local_report and "test -s app.txt" in local_report
+    assert str(tref_ff.task_dir) not in json.dumps(doc_ff)
+    assert "## Project settings to consider" not in local_report
 
     # DB metadata & candidates persisted separately from blobs
     meta_ff = db.get_final_report_meta(tref_ff.pk)
@@ -380,7 +405,7 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     goal_ru = f"Исправить экспорт из {tmp_path}/secret/data.csv без потерь"
     run_cli(["task", "start", "cancel-proto", "--goal", goal_ru, "--json"], cwd=repo, state_dir=sdir, check=True)
     tref_can = store.resolve_task_ref(repo, task_id="cancel-proto")
-    run_cli(["clarify", "skip", "cancel-proto", "--by", "alice", "--words", "skip", "--reason", "quick"], cwd=repo, state_dir=sdir, check=True)
+    complete_clarify("cancel-proto", result="Agreed fixture outcome", cwd=repo, state_dir=sdir)
     # Now at stage == prototype
     run_cli(
         ["task", "cancel", "cancel-proto", "--by", "bob", "--reason", f"Superseded by {tmp_path}/other-plan.md", "--json"],
@@ -533,10 +558,10 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
             (tref_rs.pk,),
         )
 
-    run_cli(["task", "complete", "round-stale", "--by", "alice", "--reason", "shipped manually", "--json"], cwd=repo, state_dir=sdir, check=True)
+    run_cli(["task", "cancel", "round-stale", "--by", "alice", "--reason", "superseded", "--json"], cwd=repo, state_dir=sdir, check=True)
     fr_rs = json.loads((tref_rs.task_dir / FINAL_REPORT_FILENAME).read_text(encoding="utf-8"))
-    assert fr_rs["status"] == "pending"
-    rf_rs = fr_rs["recorded_facts"]
+    assert fr_rs["status"] == "ready" and fr_rs["mode"] == "deterministic"
+    rf_rs = db.get_final_report_record(tref_rs.pk)["recorded_facts"]
     # Cycle 2 had no fresh checks/results -> NO stale pass from cycle 1!
     cmd_map = {c["command"]: c for c in rf_rs["commands"]}
     assert cmd_map["scripts/check"]["status"] == "not_run"
@@ -610,9 +635,10 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
             {"n": 1, "text": "Follow-up task for dark-mode polish", "cause": "task", "author": "human", "status": "task", "round": None, "source": None, "at": "2026-12-16T10:02:00Z"}
         ]
 
-    run_cli(["task", "complete", "img-bounds", "--by", "alice", "--reason", "done", "--json"], cwd=repo, state_dir=sdir, check=True)
+    run_cli(["task", "cancel", "img-bounds", "--by", "alice", "--reason", "superseded", "--json"], cwd=repo, state_dir=sdir, check=True)
     fr_ib = json.loads((tref_ib.task_dir / FINAL_REPORT_FILENAME).read_text(encoding="utf-8"))
-    rf_ib = fr_ib["recorded_facts"]
+    assert fr_ib["status"] == "ready" and fr_ib["mode"] == "deterministic"
+    rf_ib = db.get_final_report_record(tref_ib.pk)["recorded_facts"]
     cmd_ib = {c["command"]: c for c in rf_ib["commands"]}
     assert cmd_ib["scripts/check"]["status"] == "failed" and cmd_ib["scripts/check"]["exit_code"] == 1
     dc_ib = rf_ib["done_cases"][0]
@@ -665,8 +691,8 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     run_cli(["task", "start", "prep-fail", "--goal", "Test isolated prep failure", "--json"], cwd=repo, state_dir=sdir, check=True)
     tref_pf = store.resolve_task_ref(repo, task_id="prep-fail")
     with store.mutate_state(tref_pf) as st:
-        st["status"] = "completed"
-        st["outcome"] = {"kind": "completed", "stage": "clarify", "by": "alice", "reason": "done", "at": "2026-12-16T11:00:00Z"}
+        st["status"] = "cancelled"
+        st["outcome"] = {"kind": "cancelled", "stage": "clarify", "by": "alice", "reason": "superseded", "at": "2026-12-16T11:00:00Z"}
     pf_res = finalize_closed_task(
         tref_pf,
         store.load_state(tref_pf),
@@ -700,6 +726,12 @@ with tempfile.TemporaryDirectory(prefix="runweld-fr-p2-") as tmp:
     assert fr_nf["status"] == "pending"
     assert fr_nf["recorded_facts"]["integration"]["mode"] == "no-ff"
     assert fr_nf["recorded_facts"]["integration"]["merge_sha_known"] is True
+    retro = (tref_nf.task_dir / "report.md").read_text().split("## Project settings to consider")[1]
+    assert "executors.implementer" in retro and "repeated-fixture-model" in retro
+    assert "finish.delete_backups" in retro and "finish.how" not in retro
+    assert "`ff-merge`" in retro and "`noff-merge`" in retro
+    assert "repeated-fixture-model" not in json.dumps(fr_nf)
+    assert b"repeated-fixture-model" not in tref_nf.project.config_path.read_bytes()
 
     # Prune expired briefs/ and logs/ -> BOTH report.md and final-report.json survive!
     (tref_can.task_dir / "briefs").mkdir(exist_ok=True)

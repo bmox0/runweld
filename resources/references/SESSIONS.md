@@ -28,7 +28,7 @@ Saved results govern recovery independently of provider session availability. Fo
 
 ## Human checkpoints and language
 
-- Never fabricate human approval. Record the human's actual name and words (`--by`, `--words`) on `clarify done|skip`, `clarify bug done`, `prototype done|skip`, `plan approve`, and `human-gate accept`.
+- Never fabricate human approval. Record the human's actual name and words (`--by`, `--words`) on `clarify done`, `clarify bug done`, `prototype done|skip`, `plan approve`, and `human-gate accept`.
 - Plan approval (Iron Gate #1) requires explicit `--revision` binding `<task>/spec.md`, `plan.md`, `summary.md`, and `run.toml`, atomically approving `spec.md`, saving `<task>/revisions/<rev>/`, freezing `run.toml`, and opening `build`. Open Planner questions or pending imports block approval until resolved.
 - Human-gate acceptance binds consent to the exact landed HEAD and acceptance page revision (`runweld human-gate page show [TASK_ID] --json` / `runweld approve [TASK_ID] --revision <rev> --by <name> --words "<approval>"`).
 - Write repository artifacts in the project's configured language; write summaries, questions, and human review guides in the human's conversation language.

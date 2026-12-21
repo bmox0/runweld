@@ -48,16 +48,17 @@ Done: Initialize local secrets with `runweld project secrets --init`, confirm fi
 
 ## mandatory-checks
 
-Every command listed in `[checks].required` must run and exit `0` at the current review HEAD before the task can pass verification or reach `judge` — even when a command appears only in `[checks].required` and is omitted from `[checks].full`. Neither the coordinator nor the judge may waive a missing or failing required check.
-Why: Mandatory project checks establish a non-negotiable quality bar across all runs and operators.
-Done: Configure a command in `[checks].required` that is absent from `[checks].full`; verify `checks_satisfied()` treats it as unsatisfied until executed and recorded with exit code `0` at HEAD, and verify autonomous `runweld run` executes the union of `full` and `required`.
-Done: Record a failing required check and verify `judge verdict pass` is refused until the failure is fixed and re-recorded green at the new HEAD.
+At task creation retain the project’s required commands independently of the editable run. Allow extra task checks. Never approve a draft missing any pinned requirement. Review runs the deduplicated union of full and required checks, including required-only commands, on the current HEAD. Missing or nonzero required checks cannot be waived.
+Why: A task-specific override must preserve project obligations.
+Done: Review the summary and resolved draft → phases, checks, E2E, environment, executors and finish are visible together. Reject stale approval, changes to fixed workspace choices and removal of mandatory project checks. Preserve approved settings across resume.
+Done: Run two independent phases → distinct local commands catch their own regressions, avoid unrelated failures, and never run the global suite. Reject wrong or missing reports. Integration respects waits and Review detects a cross-phase defect with all mandatory checks.
 
 ## e2e-within-run-config
 
-End-to-end verification sets up only what the task's approved `run.toml` and machine-local secrets provide. Any Done case requiring unavailable credentials, devices, or external services is recorded as `not-reached` with an explicit `--detail` explanation rather than blocking mid-run or fabricating a pass.
-Why: Autonomous runs should surface genuine environment gaps clearly to the judge and human reviewer without stalling interactively.
-Done: Record a `not-reached` outcome via `runweld review verify result` with `--detail "needs SSO account"` and confirm it is rejected without `--detail` and surfaced clearly in status, judge brief, and human-gate review.
+Automated scenarios identify required services, devices, test data and permitted substitutions. Use approved task instructions and local secrets. Never expose credentials in evidence. Record unavailable steps with a not-reached reason and block a successful verdict until the obligatory interaction is verified.
+Why: A missing device or interaction must be distinguishable from a passed case.
+Done: Compare two same-stack tasks → requirements determine dependencies, input, data, interactions, mocks, expected effect and cleanup. Reject an incomplete scenario. A launch alone cannot prove success.
+Done: Break an obligatory interaction → record failure even with later success or a returned FAILED value, continue independent steps and retain evidence. Unavailable stays not reached. Missing, contradictory or stale evidence cannot pass. A repaired rerun identifies the original failure.
 
 ## task-model-tiers
 
@@ -82,3 +83,12 @@ Why: Preparation must use the intended models even after a restart.
 Done: Offer GPT and Gemini to a Codex chat → GPT is the unique match. Add GPT Economy → one choice is requested. Without a reliable match ask once. An explicit project choice works. A task choice wins without changing the project.
 Done: Leave selection unresolved → preparation, messages, automatic transitions, imported plans and recovered requests create zero agent attempts. Select once and resume → no repeated question or duplicate attempt.
 Done: Change an executor in the draft → show the difference and wait, even when only one assignment changed. Change only project defaults → existing task stays pinned. Re-select → the next agent uses the new assignment.
+
+## capabilities-and-requirements
+
+Project capabilities describe available commands and operating instructions. Task requirements select what this change needs. Mandatory project checks survive every override.
+Why: A project may support more environments than a particular change touches.
+Done: Onboard a new project then inspect an existing one → capabilities, defaults, actual commands, sources, nested scopes and unknowns visible without running checks or silently changing files.
+Done: Select the unambiguous preset for the calling provider → actual Planner and Scouts match preview. Missing selection waits. Override finish target locally → other settings stay inherited and project remains unchanged.
+Done: Prepare a task needing only selected services → setup, data, migrations or simulator instructions appear where selected. Unrelated dependencies stay optional. Invalid dependencies or missing phase/case settings prevent approval on both native and imported plans.
+Done: Review the summary and resolved draft → phases, checks, E2E, environment, executors and finish are visible together. Reject stale approval, changes to fixed workspace choices and removal of mandatory project checks. Preserve approved settings across resume.
