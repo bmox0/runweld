@@ -207,7 +207,7 @@ class ReviewStageMixin:
                 worktree=str(tree),
                 branch=st["branch"],
                 commit_range=exp_range,
-                range_scope=f" ({scope.title()})" if st["run"].get("tiers") else "",
+                range_scope=f" ({scope.title()})",
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
                 knowledge_block="\n".join(r_kn_lines),

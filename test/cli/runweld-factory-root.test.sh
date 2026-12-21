@@ -73,12 +73,11 @@ with tempfile.TemporaryDirectory() as td:
     assert r_reset["source"] == "default"
 
     # Initialize factory `work` without passing <path> -> created under <factories_root>/work
-    f_init = run_json(
-        [
-            "factory", "init", "work",
-            "--provider", "codex", "--model", "gpt-5.4-mini",
-            "--planner-model", "gpt-5.4", "--judge-model", "gpt-5.4",
-        ],
+    f_init = run_json(["factory", "init", "work"], cwd=tmp)
+    run_json(
+        ["profile", "add", "fixture", "--factory", "work",
+         "--primary", "gpt-5.4", "--primary-provider", "codex",
+         "--secondary", "gpt-5.4-mini", "--secondary-provider", "codex"],
         cwd=tmp,
     )
     work_dir_a = (state_a / "factories" / "work").resolve()
@@ -89,7 +88,7 @@ with tempfile.TemporaryDirectory() as td:
     (tmp / "machine-a").mkdir(parents=True, exist_ok=True)
     app_a = make_repo(tmp / "machine-a", "billing-api")
     git_run(app_a, "remote", "add", "origin", "https://example.com/org/billing-api.git")
-    run_json(["project", "onboard", "--factory", "work"], cwd=app_a)
+    run_json(["project", "onboard", "--factory", "work", "--profile", "fixture"], cwd=app_a)
 
     # Verify zero machine-local paths leaked into portable factory files
     for pfile in (work_dir_a / "factory.toml", work_dir_a / "projects" / "billing-api" / "project.toml"):

@@ -20,15 +20,16 @@ from runweld.core.io import (
     toml_str as _toml_str,
     toml_val as _toml_val,
 )
-from runweld.core.models import FactoryRef, ProjectRef, validate_slug
+from runweld.core.models import SLUG_RE, FactoryRef, ProjectRef, validate_slug
 from runweld.core.schema import (
-    ALL_EXECUTOR_KEYS,
-    DEFAULT_EXECUTOR_KEY,
+    EXECUTOR_FIELDS,
     FINISH_MODES,
     NAMED_AGENT_ROLES,
     SCHEMA_VERSION,
+    TASK_TIER_KEYS,
     utc_now,
     validate_env_files,
+    validate_executor_pair,
     validate_executors,
     validate_workspace_mode,
 )
@@ -97,60 +98,68 @@ def parse_max_auto_rounds(cfg: dict[str, Any] | None) -> int:
 
 
 def validate_profiles(profiles: Any) -> dict[str, dict[str, Any]]:
-    """Validate and normalize `[profiles.<name>]` executor catalog entries."""
-    if profiles is None or profiles == {}:
+    """Validate the factory's named executor pairs."""
+    if profiles is None:
         return {}
     if not isinstance(profiles, dict):
         raise RunweldError(
             "bad-profile-config",
             "[profiles] must be a TOML table",
-            "define named executor profiles under `[profiles.<name>.default]` or explicit `[profiles.<name>.<role>]` tables",
+            "define [profiles.<name>.primary] and [profiles.<name>.secondary] with provider and model",
         )
-    normalized: dict[str, dict[str, Any]] = {}
-    for name, exec_cfg in profiles.items():
-        if not isinstance(name, str):
-            raise RunweldError(
-                "bad-profile",
-                f"invalid profile {name!r} (expected lowercase slug string)",
-                "use a lowercase slug like `codex` or `claude-pro` for profile",
-            )
-        validate_slug(name, "profile")
-        problems = validate_executors(exec_cfg)
+    for name, pair in profiles.items():
+        if not isinstance(name, str) or not SLUG_RE.fullmatch(name):
+            raise RunweldError("bad-profile", f"invalid profile {name!r} (expected lowercase slug string)")
+        problems = validate_executor_pair(pair, section=f"profiles.{name}")
         if problems:
             raise RunweldError(
                 "bad-profile-config",
                 f"invalid executor profile {name!r}: {'; '.join(problems)}",
-                f"configure `[profiles.{name}.default]` (or explicit role tables) with provider and model",
+                f"configure [profiles.{name}.primary] and [profiles.{name}.secondary] with provider and model",
             )
-        assert isinstance(exec_cfg, dict)
-        norm_execs: dict[str, dict[str, Any]] = {}
-        for role in ALL_EXECUTOR_KEYS:
-            ec = exec_cfg.get(role)
-            if isinstance(ec, dict):
-                cleaned = {k: ec[k] for k in ("provider", "model", "effort") if k in ec and ec[k] is not None}
-                if cleaned:
-                    norm_execs[role] = cleaned
-        normalized[name] = norm_execs
-    return normalized
+    return profiles
 
 
 def resolve_profile_executors(fcfg: dict[str, Any], profile_name: str | None) -> tuple[str | None, dict[str, Any]]:
-    """Resolve `(active_profile, executors)` from factory profiles or top-level `[executors]`."""
+    """Return the named factory pair or an unselected result."""
+    if profile_name is None:
+        return None, {}
     profiles = fcfg.get("profiles") or {}
-    if profile_name is not None:
-        if profile_name not in profiles:
+    if profile_name not in profiles:
+        raise RunweldError(
+            "unknown-profile",
+            f"executor profile {profile_name!r} not found in factory",
+            f"available profiles: {', '.join(sorted(profiles)) or '(none)'} — add one with `runweld profile add`",
+        )
+    return profile_name, copy.deepcopy(profiles[profile_name])
+
+
+def _factory_profiles(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    for key in ("executors", "default_profile", "profile", "tiers"):
+        if key in cfg:
             raise RunweldError(
-                "unknown-profile",
-                f"executor profile {profile_name!r} not found in factory",
-                f"available profiles: {', '.join(sorted(profiles)) or '(none)'} — add one with `runweld profile add`",
+                "bad-factory-config",
+                f"unexpected {key!r} in factory.toml",
+                "define named executor pairs under [profiles] and select a profile in project.toml or on the task",
             )
-        return profile_name, copy.deepcopy(profiles[profile_name])
+    return validate_profiles(cfg.get("profiles"))
 
-    default_profile = fcfg.get("default_profile")
-    if isinstance(default_profile, str) and default_profile and default_profile in profiles:
-        return default_profile, copy.deepcopy(profiles[default_profile])
 
-    return None, copy.deepcopy(fcfg.get("executors") or {})
+def _validate_project_executors(cfg: dict[str, Any]) -> None:
+    for key in ("profiles", "default_profile", "tiers"):
+        if key in cfg:
+            raise RunweldError(
+                "bad-project-config",
+                f"unexpected {key!r} in project.toml",
+                "select a factory preset with profile and define named role exceptions under [executors]",
+            )
+    if "profile" in cfg:
+        profile = cfg["profile"]
+        if not isinstance(profile, str) or not SLUG_RE.fullmatch(profile):
+            raise RunweldError("bad-project-config", f"invalid project profile {profile!r} (expected lowercase slug string)")
+    problems = validate_executors(cfg.get("executors", {}))
+    if problems:
+        raise RunweldError("bad-project-config", "; ".join(problems))
 
 
 def parse_retention_days(cfg: dict[str, Any] | None) -> int:
@@ -187,34 +196,15 @@ def format_factory_toml(cfg: dict[str, Any]) -> str:
         f"schema_version = {SCHEMA_VERSION}",
         f"name = {_toml_val(str(cfg['name']))}",
     ]
-    if cfg.get("default_profile"):
-        lines.append(f"default_profile = {_toml_val(str(cfg['default_profile']))}")
     lines.append("")
 
-    executors = cfg.get("executors") or {}
-    for role in ALL_EXECUTOR_KEYS:
-        ec = executors.get(role)
-        if isinstance(ec, dict) and ec:
-            lines.append(f"[executors.{role}]")
-            for key in ("provider", "model", "effort"):
-                if key in ec and ec[key] is not None:
-                    lines.append(f"{key} = {_toml_val(ec[key])}")
+    for name, pair in sorted(_factory_profiles(cfg).items()):
+        for tier in TASK_TIER_KEYS:
+            lines.append(f"[profiles.{name}.{tier}]")
+            for key in EXECUTOR_FIELDS:
+                if key in pair[tier]:
+                    lines.append(f"{key} = {_toml_val(pair[tier][key])}")
             lines.append("")
-
-    profiles = cfg.get("profiles") or {}
-    if isinstance(profiles, dict) and profiles:
-        for pname in sorted(profiles):
-            pexecs = profiles[pname]
-            if not isinstance(pexecs, dict):
-                continue
-            for role in ALL_EXECUTOR_KEYS:
-                ec = pexecs.get(role)
-                if isinstance(ec, dict) and ec:
-                    lines.append(f"[profiles.{pname}.{role}]")
-                    for key in ("provider", "model", "effort"):
-                        if key in ec and ec[key] is not None:
-                            lines.append(f"{key} = {_toml_val(ec[key])}")
-                    lines.append("")
 
     max_auto_rounds = parse_max_auto_rounds(cfg)
     lines.append("[pipeline]")
@@ -244,6 +234,7 @@ def format_factory_toml(cfg: dict[str, Any]) -> str:
 
 
 def format_project_toml(cfg: dict[str, Any]) -> str:
+    _validate_project_executors(cfg)
     lines: list[str] = [
         "# Runweld project configuration (git-tracked in factory repo)",
         f"schema_version = {SCHEMA_VERSION}",
@@ -251,19 +242,19 @@ def format_project_toml(cfg: dict[str, Any]) -> str:
     ]
     if cfg.get("remote"):
         lines.append(f"remote = {_toml_val(str(cfg['remote']))}")
-    if cfg.get("profile"):
-        lines.append(f"profile = {_toml_val(str(cfg['profile']))}")
+    if "profile" in cfg:
+        lines.append(f"profile = {_toml_val(cfg['profile'])}")
     lines.append("")
 
-    executors = cfg.get("executors") or {}
-    for role in ALL_EXECUTOR_KEYS:
-        ec = executors.get(role)
-        if isinstance(ec, dict) and ec:
-            lines.append(f"[executors.{role}]")
-            for key in ("provider", "model", "effort"):
-                if key in ec and ec[key] is not None:
-                    lines.append(f"{key} = {_toml_val(ec[key])}")
-            lines.append("")
+    executors = cfg.get("executors", {})
+    for role in NAMED_AGENT_ROLES:
+        if role not in executors:
+            continue
+        lines.append(f"[executors.{role}]")
+        for key in EXECUTOR_FIELDS:
+            if key in executors[role]:
+                lines.append(f"{key} = {_toml_val(executors[role][key])}")
+        lines.append("")
 
     checks = cfg.get("checks") or {}
     lines.append("[checks]")
@@ -338,28 +329,8 @@ def read_factory_config(factory: FactoryRef, *, required: bool = True) -> dict[s
     )
     data.setdefault("schema_version", SCHEMA_VERSION)
     data.setdefault("name", factory.name)
-    data.setdefault("executors", {})
     data.pop("route", None)
-    data["profiles"] = validate_profiles(data.get("profiles"))
-    raw_default = data.get("default_profile")
-    if raw_default is None or raw_default == "":
-        default_profile: str | None = None
-    elif isinstance(raw_default, str):
-        validate_slug(raw_default, "profile")
-        if raw_default not in data["profiles"]:
-            raise RunweldError(
-                "unknown-profile",
-                f"default_profile {raw_default!r} not found in factory",
-                f"available profiles: {', '.join(sorted(data['profiles'])) or '(none)'} — add one with `runweld profile add`",
-            )
-        default_profile = raw_default
-    else:
-        raise RunweldError(
-            "bad-factory-config",
-            f"invalid default_profile {raw_default!r} (expected profile slug string)",
-            f"fix `default_profile` in {path}",
-        )
-    data["default_profile"] = default_profile
+    data["profiles"] = _factory_profiles(data)
     data["pipeline"] = {"max_auto_rounds": parse_max_auto_rounds(data)}
     data["cleanup"] = {"retention_days": parse_retention_days(data)}
     _reject_top_level_secrets(data, location="factory.toml")
@@ -409,17 +380,7 @@ def read_project_file(project: ProjectRef, *, required: bool = True) -> dict[str
         fix=f"fix TOML syntax in {path}",
     )
     data.pop("route", None)
-    raw_profile = data.get("profile")
-    if raw_profile is None or raw_profile == "":
-        data.pop("profile", None)
-    elif isinstance(raw_profile, str):
-        data["profile"] = validate_slug(raw_profile, "profile")
-    else:
-        raise RunweldError(
-            "bad-project-config",
-            f"invalid project profile {raw_profile!r} (expected profile slug string)",
-            f"fix `profile` in {path}",
-        )
+    _validate_project_executors(data)
     _reject_top_level_secrets(data, location="project.toml")
     if "inbox" in data:
         proj_inbox = parse_project_inbox(data)
@@ -697,15 +658,9 @@ def clear_factory_inbox_secret(factory: FactoryRef) -> bool:
 
 def _merge_executors(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
-    keys: list[str] = list(ALL_EXECUTOR_KEYS)
-    for src in (base, override):
-        if isinstance(src, dict):
-            for k in src:
-                if k not in keys:
-                    keys.append(k)
-    for role in keys:
-        raw_b = base.get(role) if isinstance(base, dict) else None
-        raw_o = override.get(role) if isinstance(override, dict) else None
+    for role in dict.fromkeys((*base, *override)):
+        raw_b = base.get(role)
+        raw_o = override.get(role)
         if raw_b is None and raw_o is None:
             continue
         if (raw_b is not None and not isinstance(raw_b, dict)) or (raw_o is not None and not isinstance(raw_o, dict)):
@@ -729,7 +684,7 @@ def load_effective_project_config(
     *,
     required: bool = True,
     profile_override: str | None = None,
-    tier_models: tuple[str, str] | None = None,
+    tier_models: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Merge factory.toml defaults/profiles with projects/<slug>/project.toml and validate."""
     fcfg = read_factory_config(project.factory, required=required)
@@ -737,37 +692,17 @@ def load_effective_project_config(
     if fcfg is None or pcfg is None:
         return None
 
-    requested_profile = profile_override or pcfg.get("profile") or fcfg.get("default_profile")
-    active_profile, base_execs = resolve_profile_executors(fcfg, requested_profile)
-    if active_profile is not None:
-        fac_execs = fcfg.get("executors") or {}
-        fac_named_overlay = {
-            role: fac_execs[role]
-            for role in NAMED_AGENT_ROLES
-            if role in fac_execs and role not in base_execs
-        }
-        if fac_named_overlay:
-            base_execs = _merge_executors(base_execs, fac_named_overlay)
-
-    proj_execs = pcfg.get("executors") or {}
-    if tier_models is not None and not isinstance(proj_execs, dict):
-        raise RunweldError("incomplete-config", "[executors] must be a table", f"update {project.config_path}")
-    if profile_override:
-        proj_overlay = {role: proj_execs[role] for role in NAMED_AGENT_ROLES if role in proj_execs}
+    if tier_models is None:
+        requested_profile = profile_override if profile_override is not None else pcfg.get("profile")
+        active_profile, tiers = resolve_profile_executors(fcfg, requested_profile)
     else:
-        proj_overlay = proj_execs
-    executors = _merge_executors(base_execs, proj_overlay)
-    tiers = None
-    if tier_models is not None:
-        default = executors.get(DEFAULT_EXECUTOR_KEY) or {}
-        tiers = {"primary": tier_models[0], "secondary": tier_models[1]}
-        if isinstance(default, dict):
-            tiers.update({key: default[key] for key in ("provider", "effort") if key in default})
-        # The selected default contributes provider and effort only. Named exceptions start at project scope.
-        executors = {
-            role: cfg for role, cfg in executors.items() if role not in ALL_EXECUTOR_KEYS
-        }
-        executors.update({role: proj_execs[role] for role in NAMED_AGENT_ROLES if role in proj_execs})
+        if profile_override is not None:
+            raise RunweldError("incomplete-config", "select a profile or provide an executor pair")
+        problems = validate_executor_pair(tier_models)
+        if problems:
+            raise RunweldError("incomplete-config", "; ".join(problems))
+        active_profile = None
+        tiers = copy.deepcopy(tier_models)
 
     checks = pcfg.get("checks") or {"phase": [], "full": [], "required": []}
     runtime = pcfg.get("runtime") or {"setup": "", "port": False, "data_dir": False}
@@ -778,7 +713,7 @@ def load_effective_project_config(
         "delete_branch": True,
     }
 
-    problems = validate_executors(executors) if tiers is None else []
+    problems: list[str] = []
     if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
         problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
     if not isinstance(checks, dict):
@@ -822,15 +757,15 @@ def load_effective_project_config(
         "factory": project.factory.name,
         "slug": project.slug,
         "remote": str(pcfg.get("remote") or project.remote_url or ""),
-        "executors": executors,
+        "executors": pcfg.get("executors", {}),
         "checks": out_checks,
         "runtime": out_runtime,
         "finish": out_finish,
         "pipeline": dict(fcfg["pipeline"]),
     }
-    if tiers is not None:
+    if tiers:
         result["tiers"] = tiers
-    elif active_profile is not None:
+    if active_profile is not None:
         result["profile"] = active_profile
     return result
 

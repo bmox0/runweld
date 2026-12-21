@@ -52,7 +52,7 @@ from runweld.engine.status import classify_task_status
 from runweld.errors import RunweldError
 from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
 from runweld.state import db
-from runweld.state.store import load_state, task_worktree_path
+from runweld.state.store import effective_task_run, executor_selection, load_state, task_worktree_path
 from runweld.workflow.build import start_feedback_round
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
 from runweld.workflow.spec_plan import compute_live_plan_revision, plan_readiness
@@ -230,7 +230,9 @@ class TaskOrchestrator(
             st0["stage"] in ("spec", "plan", "build", "review", "judge")
             or (st0["stage"] in ("clarify", "prototype") and prep_requested)
         ):
-            require_hc(allow_autostart=not has_unresolved_hc_worker(task_ref))
+            run_cfg, _, _ = effective_task_run(task_ref.task_dir, st0)
+            if executor_selection(st0, run_cfg)["state"] == "selected":
+                require_hc(allow_autostart=not has_unresolved_hc_worker(task_ref))
         pending_clear = bool(clear_blocker)
         with db.transaction():
             st0 = load_state(task_ref)
@@ -472,9 +474,12 @@ class TaskOrchestrator(
         except asyncio.CancelledError:
             outcome = "stopped"
         except RunweldError as exc:
-            outcome = "failed"
-            error = exc.message
-            review_needs_inspection = exc.code == "review-recovery-blocked"
+            if exc.code == "executor-selection-required":
+                outcome = "waiting_human"
+            else:
+                outcome = "failed"
+                error = exc.message
+                review_needs_inspection = exc.code == "review-recovery-blocked"
         except Exception as exc:
             outcome = "failed"
             error = str(exc) or type(exc).__name__

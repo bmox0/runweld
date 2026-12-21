@@ -185,11 +185,8 @@ class ResultsTests(unittest.TestCase):
                     review(orchestrator)
             self.assertEqual(load_state(self.task)["review"]["cycles"][0]["findings"], [])
             saved = db.list_attempts(self.task.pk)[0]
-            legacy = json.loads(saved["assignment_json"])
-            legacy.pop("review", None)
-            with db.transaction() as conn:
-                conn.execute("UPDATE task_attempts SET assignment_json = ? WHERE id = ?",
-                             (json.dumps(legacy), saved["id"]))
+            self.assertEqual(json.loads(saved["assignment_json"])["review"]["executor"],
+                             {"provider": "openai", "model": "gpt-5"})
             self.assertEqual(review(TaskOrchestrator(registry=registry)), "continue")
         state = load_state(self.task)
         cycle = state["review"]["cycles"][0]
@@ -223,7 +220,10 @@ class ResultsTests(unittest.TestCase):
 
         with mutate_state(self.task) as state:
             state["stage"] = "review"
-            state["run"]["tiers"] = {"provider": "openai", "primary": "large", "secondary": "small", "effort": "high"}
+            state["run"]["tiers"] = {
+                "primary": {"provider": "openai", "model": "large", "effort": "high"},
+                "secondary": {"provider": "openai", "model": "small", "effort": "high"},
+            }
             state["run"]["executors"] = {}
             state["run"]["checks"] = {"phase": [], "full": [], "required": []}
             write_task_run_toml(self.task.task_dir, state["run"])
@@ -283,6 +283,7 @@ class ResultsTests(unittest.TestCase):
             review("cycle-3-initial", base, "full", "large")
             with mutate_state(self.task) as state:
                 state["run"]["executors"]["reviewer"] = {"model": "pinned"}
+                write_task_run_toml(self.task.task_dir, state["run"])
                 state["review"]["cycles"][-1]["fixes"].append({
                     "status": "done", "before_head": git_run(["rev-parse", "HEAD"], cwd=self.tree),
                 })
@@ -301,9 +302,13 @@ class ResultsTests(unittest.TestCase):
         commit_range = f"{baseline}..{head}"
         with mutate_state(self.task) as state:
             state["stage"] = "review"
-            state["run"]["tiers"] = {"provider": "team-codex", "primary": "large", "secondary": "small"}
+            state["run"]["tiers"] = {
+                "primary": {"provider": "team-codex", "model": "large"},
+                "secondary": {"provider": "team-codex", "model": "small"},
+            }
             state["run"]["executors"] = {"reviewer": {"model": "pinned"}}
             state["run"]["checks"] = {"phase": [], "full": [], "required": []}
+            write_task_run_toml(self.task.task_dir, state["run"])
             state["review"]["cycles"] = [
                 {"id": 1, "reviews": [{"head": baseline}], "findings": []},
                 {"id": 2, "checks": [], "reviews": [], "findings": [], "results": [], "fixes": []},

@@ -101,7 +101,6 @@ with tempfile.TemporaryDirectory() as tmp:
         fac_off,
         {
             "name": "disabled-fac",
-            "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
         },
     )
     proj_off_checkout = tmp_path / "repo-off"
@@ -156,7 +155,6 @@ with tempfile.TemporaryDirectory() as tmp:
         fac_on,
         {
             "name": "personal",
-            "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
             "inbox": {
                 "enabled": True,
                 "url": "http://127.0.0.1:9911",

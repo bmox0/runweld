@@ -279,6 +279,11 @@ def allocate_port_db(
         for candidate in range(preferred, preferred + 500):
             if candidate not in used and is_bindable(candidate):
                 if task_pk is not None:
-                    conn.execute("UPDATE tasks SET port = ?, updated_at = ? WHERE pk = ?", (candidate, utc_now(), task_pk))
+                    state = load_task_state(task_pk, db_file=db_file)
+                    state["alloc"]["port"] = candidate
+                    conn.execute(
+                        "UPDATE tasks SET port = ?, state_json = ?, updated_at = ? WHERE pk = ?",
+                        (candidate, json.dumps(state, ensure_ascii=False), utc_now(), task_pk),
+                    )
                 return candidate
     raise RunweldError("no-port", "could not find a free local port", "close unused local servers and retry")

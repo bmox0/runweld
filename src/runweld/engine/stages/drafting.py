@@ -19,6 +19,7 @@ from runweld.core.structured import (
     validate_prototyper,
     validate_scout,
 )
+from runweld.engine.attempts import require_executor_selection
 from runweld.engine.handoff import (
     _fmt_exec,
     _format_durable_discovery_context,
@@ -380,6 +381,30 @@ class DraftingStageMixin:
                     mst["planner_session"] = ps
         return load_state(task_ref)
 
+    @staticmethod
+    def _awaiting_planner_result(task_ref: TaskRef, stage: str) -> bool:
+        return any(
+            att["stage"] == stage and att["role"] == "planner" and att["status"] in ("running", "done")
+            and att.get("assignment_json") and not att.get("applied_at")
+            for att in db.list_attempts(task_ref.pk)
+        )
+
+    def _save_prep_message(
+        self, task_ref: TaskRef, st: dict[str, Any], stage: str, text: str, request_id: str,
+    ) -> dict[str, Any]:
+        ps = self._planner_session(st)
+        if request_id and ps["last_message_request_id"] == request_id:
+            return st
+        if not ps["queued_messages"] and not self._awaiting_planner_result(task_ref, stage):
+            return self._record_incoming_prep_message(task_ref, st, stage, text, request_id=request_id)
+        # Updating discovery before applying the Planner result would supersede its assignment.
+        with mutate_state(task_ref) as mst:
+            ps = self._planner_session(mst)
+            ps["queued_messages"].append({"text": text, "request_id": request_id})
+            ps["last_message_request_id"] = request_id
+            mst["planner_session"] = ps
+        return load_state(task_ref)
+
     def _apply_scout_batch(
         self,
         task_ref: TaskRef,
@@ -405,7 +430,10 @@ class DraftingStageMixin:
 
         for item in gathered:
             if isinstance(item, BaseException):
-                if isinstance(item, asyncio.CancelledError) and cancelled_exc is None:
+                if (
+                    isinstance(item, asyncio.CancelledError)
+                    or isinstance(item, RunweldError) and item.code == "executor-selection-required"
+                ) and cancelled_exc is None:
                     cancelled_exc = item
                 elif first_error is None:
                     first_error = (str(item) or type(item).__name__, fallback_attempt, False)
@@ -769,6 +797,7 @@ class DraftingStageMixin:
                 "stopped": stopped,
             }
 
+        already_recorded_msg = False
         try:
             raw_message = (user_text or "").strip()
             is_human_message = bool(raw_message) and raw_message not in (
@@ -801,13 +830,9 @@ class DraftingStageMixin:
 
             st = load_state(task_ref)
             cur_stage = st["stage"]
-            already_recorded_msg = bool(
-                eff_request_id and self._planner_session(st).get("last_message_request_id") == eff_request_id
-            )
-            if is_human_message and not already_recorded_msg:
-                st = self._record_incoming_prep_message(
-                    task_ref, st, cur_stage, raw_message, request_id=eff_request_id
-                )
+            if is_human_message:
+                st = self._save_prep_message(task_ref, st, cur_stage, raw_message, eff_request_id)
+                already_recorded_msg = True
                 cur_stage = st["stage"]
 
             if rec_parts:
@@ -836,6 +861,20 @@ class DraftingStageMixin:
                 cur_stage = st["stage"]
                 if cur_stage not in ("clarify", "prototype", "plan"):
                     break
+
+                queued_messages = self._planner_session(st)["queued_messages"]
+                if queued_messages and not self._awaiting_planner_result(task_ref, cur_stage):
+                    with db.transaction():
+                        for queued in queued_messages:
+                            st = self._record_incoming_prep_message(
+                                task_ref, st, cur_stage, queued["text"], request_id=queued["request_id"],
+                            )
+                        with mutate_state(task_ref) as mst:
+                            ps = self._planner_session(mst)
+                            ps["queued_messages"].clear()
+                            mst["planner_session"] = ps
+                    st = load_state(task_ref)
+                    followup_prompt = "\n\n".join([*(queued["text"] for queued in queued_messages), followup_prompt])
 
                 handoff_parts: list[str] = []
                 durable_ctx = _format_durable_discovery_context(st)
@@ -1065,6 +1104,9 @@ class DraftingStageMixin:
                 # Action 1: spawn_scouts (parallel read-only reconnaissance)
                 # ----------------------------------------------------------
                 if action == "spawn_scouts":
+                    st_now = load_state(task_ref)
+                    run_cfg, _src, _drifted = effective_task_run(tdir, st_now)
+                    require_executor_selection(st_now, run_cfg)
                     apply_result(task_ref, attempt, [], mutate=_record_planner_session)
                     if scout_rounds >= MAX_SCOUT_ROUNDS_PER_TURN:
                         followup_prompt = (
@@ -1075,8 +1117,6 @@ class DraftingStageMixin:
                         continue
 
                     scout_rounds += 1
-                    st_now = load_state(task_ref)
-                    run_cfg, _src, _drifted = effective_task_run(tdir, st_now)
                     scout_exec = _fmt_exec(resolve_role_executor(run_cfg, "scout"))
                     scout_role_guide = load_role_guide("scout")
 
@@ -1141,6 +1181,9 @@ class DraftingStageMixin:
                 # Action 2: spawn_prototyper (throwaway UI/logic artifact)
                 # ----------------------------------------------------------
                 if action == "spawn_prototyper":
+                    st_now = load_state(task_ref)
+                    run_cfg, _src, _drifted = effective_task_run(tdir, st_now)
+                    require_executor_selection(st_now, run_cfg)
                     apply_result(task_ref, attempt, [], mutate=_record_planner_session)
                     if proto_spawns >= MAX_PROTOTYPE_SPAWNS_PER_TURN:
                         followup_prompt = (
@@ -1150,8 +1193,6 @@ class DraftingStageMixin:
                         continue
 
                     proto_spawns += 1
-                    st_now = load_state(task_ref)
-                    run_cfg, _src, _drifted = effective_task_run(tdir, st_now)
                     proto_exec = _fmt_exec(resolve_role_executor(run_cfg, "prototyper"))
                     proto_spec = parsed["prototyper"]
                     assert isinstance(proto_spec, dict)
@@ -1441,6 +1482,11 @@ class DraftingStageMixin:
                 stage_name=cur_stage,
             )
         except RunweldError as exc:
+            if exc.code == "executor-selection-required":
+                if is_human_message and not already_recorded_msg:
+                    st = load_state(task_ref)
+                    self._save_prep_message(task_ref, st, st["stage"], raw_message, eff_request_id)
+                raise
             detail = f"{exc.message}\n\nFix: {exc.fix}" if exc.fix else exc.message
             return _fail_turn(detail, attempt_obj=last_attempt, stage_name=cur_stage)
         except Exception as exc:

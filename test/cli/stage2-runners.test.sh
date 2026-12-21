@@ -15,7 +15,7 @@ import tempfile
 from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime
 
 from runweld.engine.runner import TaskOrchestrator
-from runweld.factory.config import load_effective_project_config, write_project_file
+from runweld.factory.config import read_project_file, write_project_file
 from runweld.runners import (
     DEFAULT_REGISTRY,
     AgyRunner,
@@ -492,18 +492,16 @@ async def main() -> None:
         #    RO Judge pass -> Lander real guide -> Human Gate -> Accept -> Finish cleanup!
         factory_dir = tmp / "factory"
         repo = make_repo(tmp, "demo")
+        run_cli(["factory", "init", "work", str(factory_dir)], cwd=tmp, state_dir=sdir, check=True)
         run_cli(
-            [
-                "factory", "init", "work", str(factory_dir),
-                "--provider", "opencode", "--model", "deepseek/v3",
-                "--planner-provider", "agy", "--planner-model", "gemini-3.8-pro", "--planner-effort", "high",
-                "--judge-provider", "agy", "--judge-model", "gemini-3.8-pro", "--judge-effort", "high",
-            ],
+            ["profile", "add", "fixture", "--factory", "work",
+             "--primary", "gemini-3.8-pro", "--primary-provider", "agy", "--primary-effort", "high",
+             "--secondary", "deepseek/v3", "--secondary-provider", "opencode"],
             cwd=tmp, state_dir=sdir, check=True,
         )
         run_cli(
             [
-                "project", "onboard", "--factory", "work",
+                "project", "onboard", "--factory", "work", "--profile", "fixture",
                 "--phase-check", "scripts/check",
                 "--full-check", "scripts/check",
                 "--required-check", "scripts/check",
@@ -511,10 +509,10 @@ async def main() -> None:
             cwd=repo, state_dir=sdir, check=True,
         )
         pref = db.get_project_by_key("work", "demo")
-        eff = load_effective_project_config(pref)
-        eff["executors"]["reviewer"] = {"provider": "codex", "model": "gpt-5.4", "effort": "high"}
-        eff["executors"]["verifier"] = {"provider": "agy", "model": "gemini-3.8-flash", "effort": "high"}
-        write_project_file(pref, eff)
+        project_cfg = read_project_file(pref)
+        project_cfg.setdefault("executors", {})["reviewer"] = {"provider": "codex", "model": "gpt-5.4", "effort": "high"}
+        project_cfg["executors"]["verifier"] = {"provider": "agy", "model": "gemini-3.8-flash", "effort": "high"}
+        write_project_file(pref, project_cfg)
 
         started = json.loads(
             run_cli(["task", "start", "parallel-demo", "--goal", "Build A and B in parallel", "--json"], cwd=repo, state_dir=sdir, check=True).stdout

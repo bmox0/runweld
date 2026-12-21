@@ -6,8 +6,9 @@ import json
 from typing import Any
 
 from runweld.core.machine import question_text
-from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES
+from runweld.core.schema import format_tier_assignment
 from runweld.engine.next_router import build_next_payload
+from runweld.workflow.spec_plan import executor_selection_lines
 
 
 def _print_durable_context(ctx: dict[str, Any]) -> None:
@@ -107,19 +108,29 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
             print(f"Worktree: {wt}")
         elif br:
             print(f"Branch: {br}")
-        ex = payload.get("executors")
-        if isinstance(ex, dict):
-            default_ex = ex.get(DEFAULT_EXECUTOR_KEY)
-            parts: list[str] = []
-            if default_ex and default_ex != "-":
-                parts.append(f"default={default_ex}")
-            for role in NAMED_AGENT_ROLES:
-                val = ex.get(role)
-                if val and val != "-" and val != default_ex:
-                    parts.append(f"{role}={val}")
-            if not parts:
-                parts = [f"{k}={v}" for k, v in ex.items() if v and v != "-"]
-            print("Executors: " + (" · ".join(parts) if parts else "-"))
+        selection = payload.get("executor_selection")
+        if selection:
+            print("Executors:")
+            print("\n".join(executor_selection_lines(selection)))
+            for option in selection.get("options", []):
+                print(f"  {option['profile']}")
+                for tier, ec in option["tiers"].items():
+                    parts = [ec["provider"], ec["model"]]
+                    if ec.get("effort"):
+                        parts.append(ec["effort"])
+                    print(f"    {tier.capitalize()}  {' / '.join(parts)}")
+                for row in option["assignments"]:
+                    if row["override"]:
+                        print(f"    {format_tier_assignment(row)}")
+                for problem in option["problems"]:
+                    print(f"    {problem}")
+                if option["command"]:
+                    print(f"    $ {option['command']}")
+        elif "executor_selection" in payload:
+            print("Executors: invalid task run configuration")
+        elif isinstance(ex := payload.get("executors"), dict):
+            parts = [f"{role}={value}" for role, value in ex.items() if value and value != "-"]
+            print("Executors: " + (" · ".join(parts) if parts else "selection pending"))
         ctx = payload.get("context")
         if isinstance(ctx, dict):
             if ctx.get("herdr_terminal"):

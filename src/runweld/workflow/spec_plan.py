@@ -11,13 +11,11 @@ from typing import Any
 from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_json, sha256_text
 from runweld.core.machine import has_open_questions
 from runweld.core.schema import (
-    DEFAULT_EXECUTOR_KEY,
     NAMED_AGENT_ROLES,
     format_tier_assignment,
     require_nonempty,
     require_single_line,
     resolve_role_executor,
-    task_tier_assignments,
     utc_now,
 )
 from runweld.errors import RunweldError
@@ -42,9 +40,11 @@ from runweld.spec.engine import (
 )
 from runweld.state.store import (
     TASK_RUN_FILENAME,
+    executor_selection,
     load_state,
     mutate_state,
     read_task_run_toml,
+    require_task_workspace,
     resolve_project_ref,
     task_worktree_path,
 )
@@ -55,6 +55,7 @@ from runweld.workflow.guards import (
     require_stage,
     transition,
 )
+from runweld.workflow.workspace import task_setup_complete, task_setup_lock
 
 PHASE_HEAD_RE = re.compile(r"^###\s+Phase\s+(\d+)\s*[:—-]\s*(.+)$")
 DONE_ITEM_RE = re.compile(r"^\s*(\d+)\.\s+(.+)$")
@@ -427,30 +428,24 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
     return {"title": title, "phases": phases, "done_cases": done_cases}
 
 
-def _fmt_exec(ec: dict[str, Any]) -> str:
-    parts = [str(ec.get("provider") or ""), str(ec.get("model") or "")]
-    if ec.get("effort"):
-        parts.append(str(ec["effort"]))
-    return " / ".join(p for p in parts if p) or "-"
+def executor_change_lines(changes: list[dict[str, Any]]) -> list[str]:
+    def setting(value: Any) -> str:
+        if isinstance(value, dict):
+            return ", ".join(f"{key}={val}" for key, val in value.items())
+        return "(unset)" if value is None else str(value)
+
+    return [
+        f"  {row['field']}: {setting(row['before'])} → {setting(row['after'])}"
+        for row in changes
+    ]
 
 
-def _format_executor_lines(run_cfg: dict[str, Any], *, prefix: str = "  ") -> list[str]:
-    if assignments := task_tier_assignments(run_cfg):
-        return [f"{prefix}{format_tier_assignment(row)}" for row in assignments]
-    executors = (run_cfg or {}).get("executors") or {}
-    lines: list[str] = []
-    default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
-    if isinstance(default_ec, dict) and default_ec:
-        lines.append(f"{prefix}default:   {_fmt_exec(default_ec)}")
-    for role in NAMED_AGENT_ROLES:
-        if role in executors and isinstance(executors[role], dict) and executors[role]:
-            resolved = resolve_role_executor(run_cfg, role)
-            lines.append(f"{prefix}{role + ':':<11}{_fmt_exec(resolved)}")
-    if not lines:
-        for role in NAMED_AGENT_ROLES:
-            resolved = resolve_role_executor(run_cfg, role)
-            if resolved:
-                lines.append(f"{prefix}{role + ':':<11}{_fmt_exec(resolved)}")
+def executor_selection_lines(selection: dict[str, Any]) -> list[str]:
+    lines = [f"  {format_tier_assignment(row)}" for row in selection["assignments"]]
+    if selection["changes"]:
+        lines.extend(["  Executor selection changed", *executor_change_lines(selection["changes"])])
+    if not selection["assignments"]:
+        lines.append("  Executor profile selection pending")
     return lines
 
 
@@ -509,8 +504,9 @@ def _compute_live_plan_revision_raw(task_dir: Path, state: dict[str, Any], *, di
             task_dir,
             fallback=state.get("run"),
             direct=direct,
-            allow_legacy_fallback=bool((state.get("plan") or {}).get("approved")),
+            allow_pending=False,
         )
+        require_task_workspace(state, live_run)
     except (RunweldError, OSError, UnicodeError):
         return None
     return _compute_revision(spec_digest, plan_text, summary_text, run_cfg=live_run)
@@ -811,10 +807,13 @@ def plan_review(args: Any) -> WorkflowResult:
     _require_plan_ready_for_gate(st, tid, check_hold=True)
     summary_text = _validate_summary(tdir / "summary.md")
     live_run, run_path = read_task_run_toml(tdir, fallback=st["run"])
+    require_task_workspace(st, live_run)
     rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
     fin = live_run["finish"]
     spec_label = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s) ({spec_info['digest'][:12]})"
-    assignments = task_tier_assignments(live_run)
+    selection = executor_selection(st, live_run)
+    assignments = selection["assignments"]
+    approve_command = f'runweld plan approve {tid} --revision {rev} --by "<Human>" --words "<approval>"'
 
     payload = {
         "id": tid,
@@ -828,13 +827,15 @@ def plan_review(args: Any) -> WorkflowResult:
         "run_file": str(run_path or (tdir / TASK_RUN_FILENAME)),
         "summary": summary_text,
         "executors": live_run["executors"],
+        "executor_selection": selection,
         "roles": {role: resolve_role_executor(live_run, role) for role in NAMED_AGENT_ROLES},
         **({"tiers": live_run["tiers"], "assignments": assignments} if assignments else {}),
         "checks": live_run["checks"],
+        "runtime": live_run["runtime"],
         "finish": fin,
         "phases": len(st["plan"]["phases"]),
         "done_cases": len(st["plan"]["done_cases"]),
-        "approve_command": f"runweld plan approve {tid} --revision {rev} --by \"<Human>\" --words \"<approval>\"",
+        **({"approve_command": approve_command} if assignments else {}),
     }
     return WorkflowResult(
         data=payload,
@@ -842,13 +843,15 @@ def plan_review(args: Any) -> WorkflowResult:
             f"Plan review for `{tid}` (revision `{rev}`)",
             f"  spec:      {spec_label}",
             f"  run file:  {run_path or (tdir / TASK_RUN_FILENAME)}",
-            *_format_executor_lines(live_run, prefix="  "),
-            f"  checks:    phase={live_run['checks'].get('phase', [])} · required={live_run['checks'].get('required', [])}",
+            *executor_selection_lines(selection),
+            f"  checks:    {live_run['checks']}",
+            f"  runtime:   {live_run['runtime']}",
             f"  finish:    {fin['how']} -> {fin['target']} (delete_backups={fin.get('delete_backups', True)}, delete_branch={fin.get('delete_branch', True)})",
             "---",
             summary_text,
             "---",
-            f"Approve spec+plan and open Build: runweld plan approve {tid} --revision {rev} --by \"<Human>\" --words \"<approval>\"",
+            f"Approve spec+plan and open Build: {approve_command}" if assignments
+            else f"Choose executors via `runweld next {tid}` before approving the plan.",
         ],
     )
 
@@ -866,7 +869,7 @@ def plan_approve(args: Any) -> WorkflowResult:
     if acceptor and not authority:
         raise RunweldError("no-authority", "--acceptor requires --authority", "provide --authority explaining the delegation")
 
-    with mutate_state(task_ref) as st:
+    with task_setup_lock(task_ref), mutate_state(task_ref) as st:
         require_stage(st, "plan", "build", "spec")
         tree = task_worktree_path(task_ref, st)
         spec_file = tdir / "spec.md"
@@ -881,7 +884,8 @@ def plan_approve(args: Any) -> WorkflowResult:
             raise RunweldError("plan-stale", "plan.md changed since compile", f"rerun `runweld plan compile {tid}` and `runweld plan review {tid}`")
         _require_plan_ready_for_gate(st, tid, check_hold=True)
         summary_text = _validate_summary(tdir / "summary.md")
-        live_run, _run_path = read_task_run_toml(tdir, fallback=st["run"])
+        live_run, _run_path = read_task_run_toml(tdir, fallback=st["run"], allow_pending=False)
+        require_task_workspace(st, live_run)
         expected_rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
         if args.revision != expected_rev:
             raise RunweldError(
@@ -926,6 +930,9 @@ def plan_approve(args: Any) -> WorkflowResult:
             spec_state=st["spec"],
             saved_at=now,
         )
+        st["alloc"]["setup_done"] = task_setup_complete(st, live_run)
+        if not live_run["runtime"]["port"]:
+            st["alloc"]["port"] = None
         st["run"] = live_run
         st["plan"]["revision"] = expected_rev
         st["plan"]["status"] = "approved"
@@ -956,7 +963,7 @@ def plan_approve(args: Any) -> WorkflowResult:
             "last_completed_request_id": "",
         }
         transition(st, "build", action="plan.approve", detail=f"rev={expected_rev} by {by}")
-        exec_lines = _format_executor_lines(live_run, prefix="  ")
+        exec_lines = executor_selection_lines(executor_selection(st, live_run))
 
     lines = [
         f"Spec, plan & run.toml approved and frozen for `{tid}` (revision `{expected_rev}`) by {by}.",

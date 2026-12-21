@@ -24,11 +24,12 @@ from runweld.core.io import (
 from runweld.core.machine import require_active_task
 from runweld.core.models import ProjectRef, TaskRef
 from runweld.core.schema import (
-    ALL_EXECUTOR_KEYS,
+    EXECUTOR_FIELDS,
     FINISH_MODES,
+    NAMED_AGENT_ROLES,
     SCHEMA_VERSION,
     TASK_TIER_KEYS,
-    is_legacy_executors,
+    task_tier_assignments,
     validate_env_files,
     validate_run_executors,
     validate_task_id,
@@ -51,25 +52,22 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
         f"schema_version = {SCHEMA_VERSION}",
         f"release = {_toml_val(str(rel))}",
     ]
-    raw_profile = cfg.get("profile")
-    if isinstance(raw_profile, str) and raw_profile.strip():
-        lines.append(f"profile = {_toml_val(raw_profile.strip())}")
+    if "profile" in cfg:
+        lines.append(f"profile = {_toml_val(cfg['profile'])}")
     lines.append("")
-    if "tiers" in cfg:
-        lines.append("[tiers]")
-        for key in TASK_TIER_KEYS:
-            if key in cfg["tiers"]:
-                lines.append(f"{key} = {_toml_val(cfg['tiers'][key])}")
-        lines.append("")
-    for role in ALL_EXECUTOR_KEYS:
-        ec = cfg.get("executors", {}).get(role)
-        if not isinstance(ec, dict) or not ec:
-            continue
-        lines.append(f"[executors.{role}]")
-        for key in ("provider", "model", "effort"):
-            if key in ec and ec[key] is not None:
-                lines.append(f"{key} = {_toml_val(ec[key])}")
-        lines.append("")
+    for section, configs, keys in (
+        ("tiers", cfg.get("tiers", {}), TASK_TIER_KEYS),
+        ("executors", cfg.get("executors", {}), NAMED_AGENT_ROLES),
+    ):
+        for name in keys:
+            if name not in configs:
+                continue
+            ec = configs[name]
+            lines.append(f"[{section}.{name}]")
+            for key in EXECUTOR_FIELDS:
+                if key in ec:
+                    lines.append(f"{key} = {_toml_val(ec[key])}")
+            lines.append("")
 
     checks = cfg.get("checks", {})
     lines.append("[checks]")
@@ -114,12 +112,8 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
     return "\n".join(lines)
 
 
-def _normalize_run_dict(data: dict[str, Any], *, allow_legacy_executors: bool = False) -> dict[str, Any]:
-    raw_executors = data.get("executors")
-    if allow_legacy_executors and "tiers" not in data and is_legacy_executors(raw_executors):
-        problems: list[str] = []
-    else:
-        problems = validate_run_executors(data)
+def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> dict[str, Any]:
+    problems = validate_run_executors(data, allow_pending=allow_pending)
     finish = data.get("finish")
     if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
         problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
@@ -139,14 +133,6 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_legacy_executors: bool = 
     if not isinstance(runtime, dict):
         problems.append("[runtime] must be a table")
 
-    raw_profile = data.get("profile")
-    profile_val: str | None = None
-    if raw_profile is not None:
-        if not isinstance(raw_profile, str) or "\n" in raw_profile or "\r" in raw_profile or "\0" in raw_profile:
-            problems.append("invalid profile (expected single-line string)")
-        elif raw_profile.strip():
-            profile_val = raw_profile.strip()
-
     if problems:
         raise RunweldError(
             "bad-run-config",
@@ -159,7 +145,7 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_legacy_executors: bool = 
     out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "release": str(data.get("release") or __version__),
-        **({"profile": profile_val} if profile_val is not None else {}),
+        **({"profile": data["profile"]} if "profile" in data else {}),
         "executors": data.get("executors", {}),
         **({"tiers": data["tiers"]} if "tiers" in data else {}),
         "checks": {
@@ -191,6 +177,9 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_legacy_executors: bool = 
 
 
 def write_task_run_toml(task_dir: Path, run_cfg: dict[str, Any]) -> Path:
+    problems = validate_run_executors(run_cfg, allow_pending=True)
+    if problems:
+        raise RunweldError("bad-run-config", "; ".join(problems), "fix the task's `run.toml` before proceeding")
     path = task_dir / TASK_RUN_FILENAME
     atomic_write_text(path, format_task_run_toml(run_cfg))
     return path
@@ -207,21 +196,32 @@ def read_task_run_toml(
     *,
     fallback: dict[str, Any] | None = None,
     direct: bool = False,
-    allow_legacy_fallback: bool = False,
+    allow_pending: bool = True,
 ) -> tuple[dict[str, Any], Path | None]:
     """Read and validate `<task>/run.toml` if present, or fall back to state['run']."""
     path = task_dir / TASK_RUN_FILENAME
     if not path.exists():
         if fallback is not None:
-            return _normalize_run_dict(fallback, allow_legacy_executors=allow_legacy_fallback), None
+            return _normalize_run_dict(fallback, allow_pending=allow_pending), None
         raise RunweldError("missing-run-toml", f"{path} does not exist", "start the task via `runweld task start`")
     if path.is_symlink() or not path.is_file():
         raise RunweldError("bad-run-config", f"{path} must be a regular file", "replace it with a valid TOML file")
     try:
         raw = tomllib.loads(read_task_text(path, direct=direct))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise RunweldError("bad-run-config", f"cannot parse {path}: {exc}", f"fix TOML syntax in {path}") from None
-    return _normalize_run_dict(raw), path
+    return _normalize_run_dict(raw, allow_pending=allow_pending), path
+
+
+def require_task_workspace(state: dict[str, Any], run_cfg: dict[str, Any]) -> None:
+    inherited = (state.get("run") or {}).get("runtime") or {}
+    fixed = {
+        "workspace": state.get("workspace") or inherited.get("workspace", "worktree"),
+        "env_files": inherited.get("env_files", []),
+    }
+    changed = [f"[runtime].{key} is fixed at task start" for key, value in fixed.items() if run_cfg["runtime"][key] != value]
+    if changed:
+        raise RunweldError("bad-run-config", "; ".join(changed), "restore these settings in the task's `run.toml`")
 
 
 def effective_task_run(task_dir: Path, state: dict[str, Any], *, direct: bool = False) -> tuple[dict[str, Any], str, bool]:
@@ -236,19 +236,51 @@ def effective_task_run(task_dir: Path, state: dict[str, Any], *, direct: bool = 
     run_path = task_dir / TASK_RUN_FILENAME
     if not approved and not closed:
         cfg, used_path = read_task_run_toml(task_dir, fallback=state.get("run"), direct=direct)
+        require_task_workspace(state, cfg)
         src = str(used_path) if used_path else f"task:{state['id']}"
         return cfg, src, False
 
-    frozen = _normalize_run_dict(state["run"], allow_legacy_executors=True)
+    frozen = _normalize_run_dict(state["run"], allow_pending=not approved)
     drifted = False
     if approved and run_path.is_file():
         try:
             live, _ = read_task_run_toml(task_dir, direct=direct)
             drifted = sha256_json(live) != sha256_json(frozen)
         except RunweldError:
-            drifted = not is_legacy_executors(frozen.get("executors"))
+            drifted = True
     label = f"task:{state['id']} (approved)" if approved else f"task:{state['id']} ({state.get('status')})"
     return frozen, label, drifted
+
+
+def executor_selection(state: dict[str, Any], run_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Compare the effective executor inputs to the task's accepted selection."""
+    accepted = state.get("run") or {}
+    inputs = {key: run_cfg.get(key) for key in ("profile", "tiers")}
+    inputs["executors"] = run_cfg.get("executors", {})
+    assignments = task_tier_assignments(run_cfg)
+    previous_fields = {"profile": accepted.get("profile")}
+    current_fields = {"profile": inputs["profile"]}
+    for section, keys in (("tiers", TASK_TIER_KEYS), ("executors", NAMED_AGENT_ROLES)):
+        for key in keys:
+            field = f"{section}.{key}"
+            previous_fields[field] = (accepted.get(section) or {}).get(key)
+            current_fields[field] = (inputs[section] or {}).get(key)
+
+    changes = []
+    status = "pending"
+    if assignments or accepted.get("tiers"):
+        changes = [
+            {"field": field, "before": previous_fields[field], "after": value}
+            for field, value in current_fields.items()
+            if previous_fields[field] != value
+        ]
+        status = "changed" if changes else "selected"
+    return {
+        "state": status,
+        "revision": sha256_json(inputs),
+        "assignments": assignments,
+        "changes": changes,
+    }
 
 
 # ---------------------------------------------------------------------------

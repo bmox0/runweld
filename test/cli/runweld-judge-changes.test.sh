@@ -316,9 +316,9 @@ async def main() -> None:
         run_cli(
             [
                 "profile", "add", "codex",
-                "--provider", "codex", "--model", "gpt-5-mini",
-                "--judge-model", "gpt-5",
-                "--default", "--json",
+                "--primary", "gpt-5", "--primary-provider", "codex",
+                "--secondary", "gpt-5-mini", "--secondary-provider", "codex",
+                "--json",
             ],
             cwd=repo,
             state_dir=sdir,

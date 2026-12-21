@@ -142,7 +142,12 @@ for raw in sys.stdin:
         assert "[cleanup]" in (fdir / "factory.toml").read_text(encoding="utf-8")
         (fdir / "factory.toml").write_text((fdir / "factory.toml").read_text(encoding="utf-8") + '\n[route]\nclarify = "take"\nprototype = "ask"\n', encoding="utf-8")
 
-        t1 = json.loads(run_cli(["task", "start", "hardening-1", "--goal", "Stage C checks", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+        t1 = json.loads(run_cli(
+            ["task", "start", "hardening-1", "--goal", "Stage C checks",
+             "--primary", "gpt-6.2-astra", "--primary-provider", "codex",
+             "--secondary", "gpt-6.2-sol", "--secondary-provider", "codex", "--json"],
+            cwd=repo, state_dir=sdir, check=True,
+        ).stdout)
         tree1, tdir1 = Path(t1["worktree"]), Path(t1["task_dir"])
         assert t1["stage"] == "clarify"
         assert "[route]" not in (tdir1 / "run.toml").read_text(encoding="utf-8")
@@ -184,11 +189,6 @@ last_file.write_text(reply, encoding="utf-8")
         git_run(["commit", "--allow-empty", "-m", "Sandbox probe review range"], cwd=tree1)
         review_head = git_run(["rev-parse", "HEAD"], cwd=tree1)
         with mutate_state(tref1) as mst:
-            mst["run"]["executors"] = {
-                "default": {"provider": "codex", "model": "gpt-6.2-sol", "effort": ""},
-                "planner": {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""},
-                "judge": {"provider": "codex", "model": "gpt-6.2-astra", "effort": ""},
-            }
             mst["stage"] = "review"
             mst["review"]["cycles"] = [{
                 "id": 1, "head": review_head, "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],

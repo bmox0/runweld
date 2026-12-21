@@ -31,7 +31,7 @@ from runweld.prompts import render_prompt
 from runweld.runners import DEFAULT_REGISTRY, RunEvent, RunRequest, RunResult
 from runweld.runners.base import resolve_binary
 from runweld.state import db
-from runweld.state.store import effective_task_run, load_state
+from runweld.state.store import effective_task_run, executor_selection, load_state
 from runweld.workflow.final_report import (
     publish_final_report_document,
     task_forbidden_roots,
@@ -401,31 +401,6 @@ async def _drive_final_report_async(
                     forbidden_roots=forbidden_roots,
                 )
 
-    # 3. Resolve executor (frozen when approved).
-    run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, st)
-    ec = resolve_role_executor(run_cfg, "reporter")
-    provider = str(ec.get("provider") or "").strip()
-    model = str(ec.get("model") or "").strip()
-    effort = str(ec.get("effort") or "").strip()
-
-    runner = DEFAULT_REGISTRY.get(provider)
-    if runner is None:
-        return _fail_report(
-            task_ref,
-            generation_id,
-            f"No CLI runner registered for reporter provider `{provider}`",
-            forbidden_roots=forbidden_roots,
-        )
-    bin_override = (runner_bins or {}).get(runner.name)
-    binary = resolve_binary(runner.binary, bin_override)
-    if not binary:
-        return _fail_report(
-            task_ref,
-            generation_id,
-            f"Reporter CLI binary `{bin_override or runner.binary}` for provider `{runner.name}` not found in PATH",
-            forbidden_roots=forbidden_roots,
-        )
-
     durable_context = _durable_context_block(task_ref, forbidden_roots=forbidden_roots)
     system_prompt = read_guide_file("agents/reporter.md")
     base_subkey = f"final-report-{generation_id[:12]}"
@@ -485,11 +460,41 @@ async def _drive_final_report_async(
                 add_dirs=[],
                 persist_session=False,
                 resume_session=None,
-                binary_override=bin_override,
             )
             extra_payload = None
         else:
             recover_stopped = False
+            run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, st)
+            if executor_selection(st, run_cfg)["state"] != "selected":
+                return _fail_report(
+                    task_ref,
+                    generation_id,
+                    "Reporter cannot start because the task closed without an executor selection",
+                    forbidden_roots=forbidden_roots,
+                )
+            ec = resolve_role_executor(run_cfg, "reporter")
+            provider = str(ec.get("provider") or "").strip()
+            model = str(ec.get("model") or "").strip()
+            effort = str(ec.get("effort") or "").strip()
+
+            runner = DEFAULT_REGISTRY.get(provider)
+            if runner is None:
+                return _fail_report(
+                    task_ref,
+                    generation_id,
+                    f"No CLI runner registered for reporter provider `{provider}`",
+                    forbidden_roots=forbidden_roots,
+                )
+            bin_override = (runner_bins or {}).get(runner.name)
+            binary = resolve_binary(runner.binary, bin_override)
+            if not binary:
+                return _fail_report(
+                    task_ref,
+                    generation_id,
+                    f"Reporter CLI binary `{bin_override or runner.binary}` for provider `{runner.name}` not found in PATH",
+                    forbidden_roots=forbidden_roots,
+                )
+
             host = ensure_hc_running(hc_bin)
             if not host.get("server_running") or not host.get("path"):
                 detail = host.get("error") or "local hc server is unavailable"
@@ -621,7 +626,7 @@ async def _drive_final_report_async(
         from runweld.engine.worker import cleanup_applied_worker
 
         reporter_title = format_worker_title(
-            "reporter", subkey, str(attempt.get("model") or model), str(attempt.get("effort") or effort),
+            "reporter", subkey, attempt["model"], attempt["effort"],
         )
         append_task_timeline(
             task_ref,
@@ -631,9 +636,9 @@ async def _drive_final_report_async(
                 "stage": "finish",
                 "role": "reporter",
                 "subkey": subkey,
-                "provider": runner.name,
-                "model": str(attempt.get("model") or model),
-                "effort": str(attempt.get("effort") or effort),
+                "provider": attempt["provider"],
+                "model": attempt["model"],
+                "effort": attempt["effort"],
                 "title": reporter_title,
                 "msg": f"Running {reporter_title}",
             },

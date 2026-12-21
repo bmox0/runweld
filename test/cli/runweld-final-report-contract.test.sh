@@ -288,38 +288,23 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
     assert "summary" in schema_txt.stdout and "stats" in schema_txt.stdout, schema_txt.stdout
 
     # ------------------------------------------------------------------
-    # 2. Reporter role registration, profiles, precedence, frozen config, old tasks
+    # 2. Reporter role registration, profiles, precedence and frozen config
     # ------------------------------------------------------------------
-    from runweld.core.schema import ALL_EXECUTOR_KEYS, NAMED_AGENT_ROLES, resolve_role_executor
+    from runweld.core.schema import NAMED_AGENT_ROLES, resolve_role_executor
     from runweld.state import db, store
 
     assert len(NAMED_AGENT_ROLES) == 9, NAMED_AGENT_ROLES
     assert "reporter" in NAMED_AGENT_ROLES, NAMED_AGENT_ROLES
-    assert "reporter" in ALL_EXECUTOR_KEYS, ALL_EXECUTOR_KEYS
 
     repo = make_repo(tmp)
     fdir = init_factory(tmp, "work", state_dir=sdir)
     onboard_repo(repo, factory_name="work", state_dir=sdir)
 
-    # Define two profiles, select one at project scope, verify cross-provider leak guard + validation
+    # Select a second profile at project scope and check cross-provider validation.
     run_cli(
-        [
-            "profile", "add", "alpha",
-            "--provider", "openai", "--model", "gpt-5-mini",
-            "--planner-model", "gpt-5", "--planner-effort", "high",
-            "--judge-model", "gpt-5", "--judge-effort", "high",
-            "--default", "--json",
-        ],
-        cwd=repo, state_dir=sdir, check=True,
-    )
-    run_cli(
-        [
-            "profile", "add", "beta",
-            "--provider", "anthropic", "--model", "claude-4-sonnet",
-            "--planner-model", "claude-4-opus", "--planner-effort", "high",
-            "--judge-model", "claude-4-opus", "--judge-effort", "high",
-            "--json",
-        ],
+        ["profile", "add", "beta", "--factory", "work",
+         "--primary", "claude-4-opus", "--primary-provider", "anthropic", "--primary-effort", "high",
+         "--secondary", "claude-4-sonnet", "--secondary-provider", "anthropic"],
         cwd=repo, state_dir=sdir, check=True,
     )
     run_cli(["profile", "use", "beta", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
@@ -332,13 +317,14 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
         encoding="utf-8",
     )
     bad_start = run_cli(["task", "start", "roles-bad", "--goal", "Check leak guard", "--json"], cwd=repo, state_dir=sdir)
-    assert bad_start.returncode != 0 and "incomplete-config" in bad_start.stderr and "reviewer" in bad_start.stderr, bad_start.stderr
+    assert bad_start.returncode != 0 and "without setting model" in bad_start.stderr and "reviewer" in bad_start.stderr, bad_start.stderr
     assert resolve_role_executor(
         {
-            "executors": {
-                "default": {"provider": "anthropic", "model": "claude-4-sonnet"},
-                "reviewer": {"provider": "codex"},
-            }
+            "tiers": {
+                "primary": {"provider": "anthropic", "model": "claude-4-opus", "effort": "high"},
+                "secondary": {"provider": "anthropic", "model": "claude-4-sonnet"},
+            },
+            "executors": {"reviewer": {"provider": "codex"}},
         },
         "reviewer",
     ) == {"provider": "codex"}
@@ -360,18 +346,8 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
     assert ex1["roles"]["reporter"] == {"provider": "anthropic", "model": "claude-4-sonnet"}, ex1["roles"]["reporter"]
     assert ex1["roles"]["reviewer"] == {"provider": "codex", "model": "gpt-5.4"}, ex1["roles"]["reviewer"]
 
-    # Precedence: factory -> project -> task, then freeze and change factory
+    # Project and task exceptions override the factory preset's Secondary assignment.
     fac_toml = fdir / "factory.toml"
-    fac_toml.write_text(
-        fac_toml.read_text(encoding="utf-8") + "\n[executors.reporter]\nprovider = \"factory-prov\"\nmodel = \"factory-rep\"\n",
-        encoding="utf-8",
-    )
-    t_fac = json.loads(
-        run_cli(["task", "start", "prec-fac", "--goal", "Factory reporter", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
-    )
-    ex_fac = json.loads(run_cli(["task", "executors", "prec-fac", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_fac["roles"]["reporter"] == {"provider": "factory-prov", "model": "factory-rep"}, ex_fac["roles"]["reporter"]
-
     proj_toml.write_text(
         proj_toml.read_text(encoding="utf-8") + "\n[executors.reporter]\nprovider = \"project-prov\"\nmodel = \"project-rep\"\n",
         encoding="utf-8",
@@ -400,7 +376,7 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
         st["run"] = cfg
         st["plan"]["approved"] = {"by": "Oleg", "words": "approved", "at": "2026-12-16T09:00:00Z", "revision": "rev-1"}
     fac_toml.write_text(
-        fac_toml.read_text(encoding="utf-8").replace("factory-rep", "changed-factory-rep"),
+        fac_toml.read_text(encoding="utf-8").replace("claude-4-sonnet", "changed-secondary"),
         encoding="utf-8",
     )
     proj_toml.write_text(
@@ -409,15 +385,6 @@ with tempfile.TemporaryDirectory(prefix="rw-fr-contract-") as td:
     )
     ex_frozen = json.loads(run_cli(["task", "executors", "prec-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
     assert ex_frozen["roles"]["reporter"] == {"provider": "task-prov", "model": "task-rep", "effort": "low"}, ex_frozen["roles"]["reporter"]
-
-    # Old task without `reporter` key in frozen run config falls back cleanly to secondary
-    old_run = {
-        "executors": {
-            "primary": {"provider": "openai", "model": "gpt-5"},
-            "secondary": {"provider": "openai", "model": "gpt-5-mini"},
-        }
-    }
-    assert resolve_role_executor(old_run, "reporter") == {"provider": "openai", "model": "gpt-5-mini"}
 
     # ------------------------------------------------------------------
     # 3. Shared assembler & validator tests (all 4 statuses + strict rules)

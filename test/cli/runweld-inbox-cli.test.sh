@@ -279,19 +279,20 @@ def main() -> None:
             # -----------------------------------------------------------------
             # 2. Setup factory + two projects; verify disabled-by-default enqueues 0
             # -----------------------------------------------------------------
+            run_cli("factory", "init", "personal", "--json", env=env)
             run_cli(
-                "factory", "init", "personal",
-                "--provider", "codex", "--model", "gpt-5.4-mini",
-                "--json",
-                env=env,
+                "profile", "add", "fixture", "--factory", "personal",
+                "--primary", "gpt-5.4-mini", "--primary-provider", "codex",
+                "--secondary", "gpt-5.4-mini", "--secondary-provider", "codex",
+                "--json", env=env,
             )
             repo_a = tmp / "proj-a"
             repo_b = tmp / "proj-b"
             init_git_repo(repo_a)
             init_git_repo(repo_b)
 
-            run_cli("project", "onboard", "--factory", "personal", "--slug", "proj-a", "--json", env=env, cwd=repo_a)
-            run_cli("project", "onboard", "--factory", "personal", "--slug", "proj-b", "--json", env=env, cwd=repo_b)
+            run_cli("project", "onboard", "--factory", "personal", "--profile", "fixture", "--slug", "proj-a", "--json", env=env, cwd=repo_a)
+            run_cli("project", "onboard", "--factory", "personal", "--profile", "fixture", "--slug", "proj-b", "--json", env=env, cwd=repo_b)
 
             # Default factory has [inbox] disabled -> starting & mutating a task enqueues zero rows
             run_cli("task", "start", "default-off", "--goal", "No inbox configured", "-p", "personal/proj-a", "--json", env=env)
@@ -575,7 +576,7 @@ def main() -> None:
             # D2: re-running `factory init` preserves `[inbox]` in factory.toml
             run_cli("inbox", "configure", "-f", "personal", "--token-stdin", "--json", env=env, stdin_text=f"{TOKEN_1}\n")
             assert fac.local_inbox_path.is_file()
-            run_cli("factory", "init", "personal", "--provider", "codex", "--model", "gpt-5", "--json", env=env)
+            run_cli("factory", "init", "personal", "--json", env=env)
             st_after_init = json.loads(run_cli("inbox", "status", "-f", "personal", "--json", env=env).stdout)
             fac_after_init = st_after_init["factories"][0]
             assert fac_after_init["enabled"] is True, f"factory init wiped [inbox]: {fac_after_init}"

@@ -12,27 +12,24 @@ import tempfile
 from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime
 
 from runweld.factory.config import (
-    load_effective_project_config,
+    read_project_file,
     read_local_secrets,
     write_local_secrets,
     write_project_file,
 )
+from runweld.core.schema import validate_run_executors
 from runweld.prompts import list_prompt_templates, render_prompt
 from runweld.state import db
 from runweld.state.schema import (
-    ALL_EXECUTOR_KEYS,
-    DEFAULT_EXECUTOR_KEY,
     NAMED_AGENT_ROLES,
     STAGES,
     resolve_role_executor,
     validate_env_files,
-    validate_executors,
 )
 from runweld.ui.snapshot import build_global_snapshot
 
 # 0. Stage 1 constants: 8 stages, explicit 9 named agent roles (no manager, no primary/secondary)
 assert STAGES == ("clarify", "prototype", "plan", "build", "review", "judge", "human-gate", "finish")
-assert DEFAULT_EXECUTOR_KEY == "default"
 assert NAMED_AGENT_ROLES == (
     "scout",
     "planner",
@@ -44,7 +41,6 @@ assert NAMED_AGENT_ROLES == (
     "lander",
     "reporter",
 )
-assert ALL_EXECUTOR_KEYS == ("default", *NAMED_AGENT_ROLES)
 
 # 1. Prompt templates exist and render cleanly (manager.md removed)
 templates = list_prompt_templates()
@@ -68,82 +64,30 @@ assert "demo" in rendered and "Ship it" in rendered and "{{task_id}}" not in ren
 rendered_judge = render_prompt("judge", task_id="demo", cycle_id=1, executor="codex / gpt-5", worktree="/tmp", branch="b", head="abc", spec_file="s", plan_file="p")
 assert "Gate level" not in rendered_judge and "{{gate_level}}" not in rendered_judge
 
-# 2. Explicit named role executor validation & resolution
-# 2a. Legacy primary/secondary keys rejected with migration hint
-legacy_errs = validate_executors(
-    {
-        "primary": {"provider": "agy", "model": "gemini-3.8-pro"},
-        "secondary": {"provider": "opencode", "model": "deepseek-v3"},
-    }
-)
-assert legacy_errs and any("legacy" in e and "[executors.default]" in e for e in legacy_errs), legacy_errs
-
-# 2b. Dead manager role rejected
-mgr_errs = validate_executors(
-    {
-        "default": {"provider": "opencode", "model": "deepseek-v3"},
-        "manager": {"provider": "opencode", "model": "deepseek-v3"},
-    }
-)
-assert mgr_errs and any("manager" in e for e in mgr_errs), mgr_errs
-
-# 2c. Cross-provider override without model clears inherited model & effort & fails validation;
-#     cross-provider override WITH model but WITHOUT effort does NOT leak default's effort!
-leak_cfg = {
-    "executors": {
-        "default": {"provider": "opencode", "model": "deepseek-v3", "effort": "high"},
-        "verifier": {"provider": "agy"},  # switches provider without model -> must NOT inherit deepseek-v3 or high
-    }
+# 2. Named role exceptions [run#executor-profiles-and-roles]
+pair = {
+    "primary": {"provider": "agy", "model": "gemini-3.8-pro", "effort": "high"},
+    "secondary": {"provider": "opencode", "model": "deepseek-v3", "effort": "high"},
 }
-leak_errs = validate_executors(leak_cfg["executors"])
-assert leak_errs and any("verifier" in e and "model" in e for e in leak_errs), leak_errs
+for role in ("manager", "default", "primary", "secondary"):
+    errors = validate_run_executors({"tiers": pair, "executors": {role: pair["primary"]}})
+    assert any(f"unknown executor role {role!r}" in error for error in errors), errors
+
+leak_cfg = {"tiers": pair, "executors": {"verifier": {"provider": "agy"}}}
+errors = validate_run_executors(leak_cfg)
+assert any("verifier" in error and "without setting model" in error for error in errors), errors
 assert resolve_role_executor(leak_cfg, "verifier") == {"provider": "agy"}
 
-cross_effort_cfg = {
-    "executors": {
-        "default": {"provider": "opencode", "model": "deepseek-v3", "effort": "high"},
-        "reviewer": {"provider": "codex", "model": "gpt-5.4"},  # explicit model, NO effort -> must NOT inherit "high"
-    }
-}
-assert validate_executors(cross_effort_cfg["executors"]) == []
-assert resolve_role_executor(cross_effort_cfg, "reviewer") == {"provider": "codex", "model": "gpt-5.4"}
+cfg = {"tiers": pair, "executors": {"reviewer": {"provider": "codex", "model": "gpt-5.4"}}}
+assert validate_run_executors(cfg) == []
+assert resolve_role_executor(cfg, "planner") == pair["primary"]
+assert resolve_role_executor(cfg, "implementer") == pair["secondary"]
+assert resolve_role_executor(cfg, "scout") == pair["secondary"]
+assert resolve_role_executor(cfg, "reviewer") == {"provider": "codex", "model": "gpt-5.4"}
+assert resolve_role_executor(cfg, "judge") == pair["primary"]
 
-# 2d. Valid [executors.default] + explicit role overrides resolve strictly with zero cycle magic
-cfg = {
-    "executors": {
-        "default": {"provider": "opencode", "model": "deepseek-v3"},
-        "planner": {"provider": "agy", "model": "gemini-3.8-pro", "effort": "high"},
-        "reviewer": {"provider": "codex", "model": "gpt-5.4", "effort": "xhigh"},
-        "judge": {"provider": "agy", "model": "gemini-3.8-pro", "effort": "high"},
-    }
-}
-assert validate_executors(cfg["executors"]) == []
-assert resolve_role_executor(cfg, "planner")["model"] == "gemini-3.8-pro"
-assert resolve_role_executor(cfg, "implementer")["model"] == "deepseek-v3"
-assert resolve_role_executor(cfg, "scout")["model"] == "deepseek-v3"
-assert resolve_role_executor(cfg, "reviewer")["provider"] == "codex"
-assert resolve_role_executor(cfg, "judge")["provider"] == "agy"
-
-# 2e. All 9 named roles explicit without [executors.default] passes validation
 all_explicit = {role: {"provider": "codex", "model": "gpt-5.4"} for role in NAMED_AGENT_ROLES}
-assert validate_executors(all_explicit) == []
-missing_one = {role: {"provider": "codex", "model": "gpt-5.4"} for role in NAMED_AGENT_ROLES if role != "scout"}
-missing_errs = validate_executors(missing_one)
-assert missing_errs and any("scout" in e for e in missing_errs), missing_errs
-
-# 2f. Read-only compatibility fallback for historical frozen snapshots containing primary/secondary
-legacy_snapshot = {
-    "executors": {
-        "primary": {"provider": "agy", "model": "gemini-3.8-pro", "effort": "high"},
-        "secondary": {"provider": "opencode", "model": "deepseek-v3"},
-        "reviewer": {"provider": "codex", "model": "gpt-5.4"},
-    }
-}
-assert resolve_role_executor(legacy_snapshot, "planner")["model"] == "gemini-3.8-pro"
-assert resolve_role_executor(legacy_snapshot, "judge")["model"] == "gemini-3.8-pro"
-assert resolve_role_executor(legacy_snapshot, "implementer")["model"] == "deepseek-v3"
-assert resolve_role_executor(legacy_snapshot, "scout")["model"] == "deepseek-v3"
-assert resolve_role_executor(legacy_snapshot, "reviewer")["model"] == "gpt-5.4"
+assert any("missing executor selection" in error for error in validate_run_executors({"executors": all_explicit}))
 
 # 3. env_files validation rejects escapes
 assert validate_env_files([".env", "apps/web/.env.local", ".env"]) == [".env", "apps/web/.env.local"]
@@ -168,18 +112,16 @@ with tempfile.TemporaryDirectory() as td:
     git_run(["commit", "-m", "ignore env"], cwd=repo)
     (repo / ".env").write_text("API_URL=http://localhost:8080\n", encoding="utf-8")
 
+    run_cli(["factory", "init", "work", str(factory_dir)], cwd=tmp, state_dir=sdir, check=True)
     run_cli(
-        [
-            "factory", "init", "work", str(factory_dir),
-            "--provider", "opencode", "--model", "deepseek-v3",
-            "--planner-provider", "agy", "--planner-model", "gemini-3.8-pro", "--planner-effort", "high",
-            "--judge-provider", "agy", "--judge-model", "gemini-3.8-pro", "--judge-effort", "high",
-        ],
+        ["profile", "add", "fixture", "--factory", "work",
+         "--primary", "gemini-3.8-pro", "--primary-provider", "agy", "--primary-effort", "high",
+         "--secondary", "deepseek-v3", "--secondary-provider", "opencode"],
         cwd=tmp, state_dir=sdir, check=True,
     )
     run_cli(
         [
-            "project", "onboard", "--factory", "work",
+            "project", "onboard", "--factory", "work", "--profile", "fixture",
             "--phase-check", "scripts/check",
             "--full-check", "scripts/check",
             "--required-check", "scripts/check",
@@ -191,11 +133,11 @@ with tempfile.TemporaryDirectory() as td:
     assert pref is not None
 
     # Update project.toml with named role override + env_files
-    eff = load_effective_project_config(pref)
-    assert eff is not None
-    eff["executors"]["reviewer"] = {"provider": "codex", "model": "gpt-5.4", "effort": "high"}
-    eff["runtime"]["env_files"] = [".env"]
-    write_project_file(pref, eff)
+    raw = read_project_file(pref)
+    assert raw is not None
+    raw.setdefault("executors", {})["reviewer"] = {"provider": "codex", "model": "gpt-5.4", "effort": "high"}
+    raw["runtime"]["env_files"] = [".env"]
+    write_project_file(pref, raw)
 
     # Local secrets write with 0600 permissions
     sec_path = write_local_secrets(pref, env={"SECRET_KEY": "s3cr3t"}, accounts={"admin": "a@b.c"})
@@ -213,7 +155,7 @@ with tempfile.TemporaryDirectory() as td:
     assert ".env" in wt_task["managed_files"]
 
     ex_out = json.loads(run_cli(["task", "executors", "wt-env", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_out["executors"]["default"]["provider"] == "opencode"
+    assert ex_out["tiers"]["secondary"]["provider"] == "opencode"
     assert ex_out["roles"]["reviewer"]["provider"] == "codex"
     assert ex_out["roles"]["implementer"]["provider"] == "opencode"
     assert ex_out["roles"]["planner"]["provider"] == "agy"
@@ -411,40 +353,36 @@ with tempfile.TemporaryDirectory() as td:
     routed_gl = _route_task(leg_spec_ref, load_state(leg_spec_ref))
     assert routed_gl["id"] == "legacy-spec"
 
-    # 8c. Legacy frozen snapshots with primary/secondary (both approved AND closed-unapproved)
-    legacy_execs = {
-        "primary": {"provider": "agy", "model": "gemini-3.8-pro", "effort": "high"},
-        "secondary": {"provider": "opencode", "model": "deepseek-v3"},
-    }
-    # Approved task with legacy executors in frozen state['run']
+    # 8c. An approved snapshot with retired executor tables fails instead of falling back.
     with mutate_state(leg_spec_ref) as lst:
-        lst["run"]["executors"] = dict(legacy_execs)
-    ex_leg_app = json.loads(run_cli(["task", "executors", "legacy-spec", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_leg_app["roles"]["planner"]["model"] == "gemini-3.8-pro"
-    assert ex_leg_app["roles"]["implementer"]["model"] == "deepseek-v3"
-    chk_leg_app = json.loads(run_cli(["task", "config", "check", "legacy-spec", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert chk_leg_app["ok"] is True, chk_leg_app
+        approved_run = dict(lst["run"])
+        lst["run"].pop("tiers")
+        lst["run"]["executors"] = pair
+    for command in (["task", "executors"], ["task", "config", "check"]):
+        invalid = run_cli(command + ["legacy-spec"], cwd=repo, state_dir=sdir)
+        assert invalid.returncode and "bad-run-config" in invalid.stderr, invalid
+    with mutate_state(leg_spec_ref) as lst:
+        lst["run"] = approved_run
 
-    # Closed-unapproved task (`status == "completed"`, `plan.approved == None`) with legacy executors
-    leg_closed_out = json.loads(
-        run_cli(["task", "start", "legacy-closed", "--goal", "Closed unapproved legacy", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+    # A closed draft uses its saved pair even when its run file changes.
+    closed_out = json.loads(
+        run_cli(["task", "start", "closed-draft", "--goal", "Close a draft", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
     )
-    leg_closed_ref = resolve_task_ref(task_id="legacy-closed", cwd=Path(leg_closed_out["worktree"]))
     run_cli(
-        ["task", "complete", "legacy-closed", "--by", "Oleg", "--reason", "Done early"],
+        ["task", "complete", "closed-draft", "--by", "Oleg", "--reason", "Done early"],
         cwd=repo, state_dir=sdir, env={"RUNWELD_HC_BIN": "/nonexistent-hc"}, check=True,
     )
-    with mutate_state(leg_closed_ref) as lst:
-        lst["run"]["executors"] = dict(legacy_execs)
-    ex_leg_cls = json.loads(run_cli(["task", "executors", "legacy-closed", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_leg_cls["roles"]["judge"]["model"] == "gemini-3.8-pro"
-    assert ex_leg_cls["roles"]["reporter"]["model"] == "deepseek-v3"
-    chk_leg_cls = json.loads(run_cli(["task", "config", "check", "legacy-closed", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert chk_leg_cls["ok"] is True, chk_leg_cls
-    snap_leg2, _ = build_global_snapshot()
-    cls_snap = next(t for p in snap_leg2["projects"] for t in p["tasks"] if t["id"] == "legacy-closed")
-    assert cls_snap["roles"]["planner"]["model"] == "gemini-3.8-pro"
-    assert cls_snap["roles"]["implementer"]["model"] == "deepseek-v3"
+    closed_run = Path(closed_out["run_file"])
+    closed_run.write_text(closed_run.read_text().replace("deepseek-v3", "candidate-model"))
+    closed_exec = json.loads(run_cli(["task", "executors", "closed-draft", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    assert closed_exec["roles"]["judge"]["model"] == "gemini-3.8-pro"
+    assert closed_exec["roles"]["reporter"]["model"] == "deepseek-v3"
+    checked = json.loads(run_cli(["task", "config", "check", "closed-draft", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+    assert checked["ok"] is True, checked
+    snapshot, _ = build_global_snapshot()
+    closed_snapshot = next(t for p in snapshot["projects"] for t in p["tasks"] if t["id"] == "closed-draft")
+    assert closed_snapshot["roles"]["planner"]["model"] == "gemini-3.8-pro"
+    assert closed_snapshot["roles"]["implementer"]["model"] == "deepseek-v3"
 
     stop_test_runtime(repo, sdir)
 

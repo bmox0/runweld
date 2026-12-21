@@ -44,6 +44,7 @@ def _normalize_planner_session(st: dict[str, Any]) -> dict[str, Any]:
             "reset_count": 0,
             "last_message_request_id": "",
             "last_completed_request_id": "",
+            "queued_messages": [],
         }
     return {
         "stage": raw.get("stage"),
@@ -53,6 +54,7 @@ def _normalize_planner_session(st: dict[str, Any]) -> dict[str, Any]:
         "reset_count": int(raw.get("reset_count") or 0),
         "last_message_request_id": str(raw.get("last_message_request_id") or ""),
         "last_completed_request_id": str(raw.get("last_completed_request_id") or ""),
+        "queued_messages": list(raw.get("queued_messages") or []),
     }
 
 

@@ -6,6 +6,7 @@ import datetime
 import re
 from typing import Any
 
+from runweld.core.models import SLUG_RE
 from runweld.errors import RunweldError
 
 SCHEMA_VERSION = 9
@@ -34,7 +35,6 @@ NOTE_CAUSES = (
     "code-taste",
     "task",
 )
-DEFAULT_EXECUTOR_KEY = "default"
 NAMED_AGENT_ROLES = (
     "scout",
     "planner",
@@ -46,9 +46,8 @@ NAMED_AGENT_ROLES = (
     "lander",
     "reporter",
 )
-ALL_EXECUTOR_KEYS = (DEFAULT_EXECUTOR_KEY, *NAMED_AGENT_ROLES)
-LEGACY_EXECUTOR_KEYS = ("primary", "secondary")
-TASK_TIER_KEYS = ("primary", "secondary", "provider", "effort")
+TASK_TIER_KEYS = ("primary", "secondary")
+EXECUTOR_FIELDS = ("provider", "model", "effort")
 WORKSPACE_MODES = ("worktree", "branch")
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -103,41 +102,29 @@ def _is_valid_nonempty_str(val: Any) -> bool:
     return isinstance(val, str) and bool(val.strip()) and "\n" not in val and "\r" not in val and "\0" not in val
 
 
-def _validate_single_executor(cfg: Any, role: str, *, required: bool) -> list[str]:
-    problems: list[str] = []
+def _validate_single_executor(cfg: Any, section: str, *, required: bool) -> list[str]:
     if not isinstance(cfg, dict):
-        if required:
-            problems.append(f"missing [executors.{role}]")
-        else:
-            problems.append(f"[executors.{role}] must be a table")
-        return problems
+        return [f"[{section}] must be a table"]
+    problems = [f"unknown executor field {section}.{key}" for key in cfg if key not in EXECUTOR_FIELDS]
     for key in ("provider", "model"):
-        val = cfg.get(key)
-        if val is None and not required:
-            continue
-        if not _is_valid_nonempty_str(val):
-            problems.append(f"missing or invalid executors.{role}.{key}")
-    if "effort" in cfg and cfg["effort"] is not None:
-        if not _is_valid_nonempty_str(cfg["effort"]) and not (
-            role != DEFAULT_EXECUTOR_KEY and cfg["effort"] is False
-        ):
-            problems.append(f"invalid executors.{role}.effort")
+        if (required or key in cfg) and not _is_valid_nonempty_str(cfg.get(key)):
+            problems.append(f"missing or invalid {section}.{key}")
+    if "effort" in cfg and not _is_valid_nonempty_str(cfg["effort"]):
+        if required or cfg["effort"] is not False:
+            problems.append(f"invalid {section}.effort")
     return problems
 
 
-def is_legacy_executors(executors: Any) -> bool:
-    """Return True when an executors table uses historical primary/secondary keys without `default`."""
-    return (
-        isinstance(executors, dict)
-        and DEFAULT_EXECUTOR_KEY not in executors
-        and any(k in executors for k in LEGACY_EXECUTOR_KEYS)
-    )
-
-
-def _resolve_without_legacy(executors: dict[str, Any], role: str) -> dict[str, Any]:
-    raw_default = executors.get(DEFAULT_EXECUTOR_KEY)
-    base = dict(raw_default) if isinstance(raw_default, dict) else {}
-    return _resolve_executor_override(base, executors.get(role))
+def validate_executor_pair(tiers: Any, *, section: str = "tiers") -> list[str]:
+    if not isinstance(tiers, dict):
+        return [f"[{section}] must be a table"]
+    problems = [f"unknown executor group {section}.{key}" for key in tiers if key not in TASK_TIER_KEYS]
+    for tier in TASK_TIER_KEYS:
+        if tier not in tiers:
+            problems.append(f"missing [{section}.{tier}]")
+        else:
+            problems.extend(_validate_single_executor(tiers[tier], f"{section}.{tier}", required=True))
+    return problems
 
 
 def _resolve_executor_override(base: dict[str, Any], override: Any) -> dict[str, Any]:
@@ -155,116 +142,50 @@ def _resolve_executor_override(base: dict[str, Any], override: Any) -> dict[str,
     return {k: v for k, v in base.items() if v is not None}
 
 
-def validate_executors(executors: dict[str, Any] | None) -> list[str]:
-    problems: list[str] = []
+def validate_executors(executors: Any) -> list[str]:
+    """Validate the structure of named role exceptions."""
     if not isinstance(executors, dict):
-        return ["missing [executors] section"]
-
-    has_legacy = False
+        return ["[executors] must be a table"]
+    problems: list[str] = []
     for role, cfg in executors.items():
-        if role in LEGACY_EXECUTOR_KEYS:
-            has_legacy = True
-            problems.append(
-                f"legacy executor key {role!r} is no longer supported — "
-                "migrate to [executors.default] and explicit [executors.<role>] tables"
-            )
-            continue
-        if role == DEFAULT_EXECUTOR_KEY:
-            if cfg is not None:
-                problems.extend(_validate_single_executor(cfg, DEFAULT_EXECUTOR_KEY, required=True))
-            continue
         if role not in NAMED_AGENT_ROLES:
-            problems.append(
-                f"unknown executor role {role!r} (valid keys: {', '.join(ALL_EXECUTOR_KEYS)})"
-            )
-            continue
-        if cfg is not None:
-            problems.extend(_validate_single_executor(cfg, role, required=False))
-
-    if has_legacy:
-        return problems
-
-    default_cfg = executors.get(DEFAULT_EXECUTOR_KEY)
-    has_default = isinstance(default_cfg, dict)
-    default_prov = default_cfg.get("provider") if has_default else None
-
-    missing_roles: list[str] = []
-    for role in NAMED_AGENT_ROLES:
-        override = executors.get(role)
-        if override is not None and not isinstance(override, dict):
-            continue
-        if (
-            has_default
-            and isinstance(override, dict)
-            and override.get("provider")
-            and override.get("provider") != default_prov
-            and not override.get("model")
-        ):
-            problems.append(
-                f"executors.{role} overrides provider to {override['provider']!r} without setting model"
-            )
-            continue
-        resolved = _resolve_without_legacy(executors, role)
-        prov_ok = _is_valid_nonempty_str(resolved.get("provider"))
-        model_ok = _is_valid_nonempty_str(resolved.get("model"))
-        if not prov_ok or not model_ok:
-            if not has_default:
-                missing_roles.append(role)
-                if isinstance(override, dict):
-                    if not prov_ok and "provider" not in override:
-                        problems.append(f"missing executors.{role}.provider")
-                    if not model_ok and "model" not in override:
-                        problems.append(f"missing executors.{role}.model")
-
-    if not has_default and missing_roles:
-        if len(missing_roles) == len(NAMED_AGENT_ROLES) and not any(
-            isinstance(executors.get(r), dict) for r in NAMED_AGENT_ROLES
-        ):
-            problems.append(
-                "missing [executors.default] (configure [executors.default] or explicit provider/model for every role)"
-            )
+            problems.append(f"unknown executor role {role!r} (valid keys: {', '.join(NAMED_AGENT_ROLES)})")
         else:
-            unconfigured = [r for r in missing_roles if not isinstance(executors.get(r), dict)]
-            if unconfigured:
-                problems.append(
-                    f"missing [executors.default] or explicit executor table(s) for role(s): {', '.join(unconfigured)}"
-                )
+            problems.extend(_validate_single_executor(cfg, f"executors.{role}", required=False))
     return problems
 
 
-def validate_run_executors(run_cfg: dict[str, Any]) -> list[str]:
+def _tier_for_role(role: str, reviewer_scope: str = "full") -> str:
+    primary = role in ("planner", "judge") or (role == "reviewer" and reviewer_scope == "full")
+    return "primary" if primary else "secondary"
+
+
+def validate_run_executors(run_cfg: dict[str, Any], *, allow_pending: bool = False) -> list[str]:
+    exceptions = run_cfg.get("executors", {})
+    problems = validate_executors(exceptions)
+    problems.extend(f"unexpected {key!r} in task configuration" for key in ("profiles", "default_profile") if key in run_cfg)
+    if "profile" in run_cfg:
+        profile = run_cfg["profile"]
+        if not isinstance(profile, str) or not SLUG_RE.fullmatch(profile):
+            problems.append("invalid profile (expected lowercase slug string)")
     if "tiers" not in run_cfg:
-        return validate_executors(run_cfg.get("executors"))
+        if not allow_pending or "profile" in run_cfg:
+            problems.append("missing executor selection ([tiers.primary] and [tiers.secondary])")
+        return problems
 
     tiers = run_cfg["tiers"]
-    if not isinstance(tiers, dict):
-        return ["[tiers] must be a table"]
-    problems = [
-        f"missing or invalid tiers.{key}"
-        for key in TASK_TIER_KEYS
-        if (key != "effort" or key in tiers) and not _is_valid_nonempty_str(tiers.get(key))
-    ]
-    problems.extend(f"unknown tiers key {key!r}" for key in tiers if key not in TASK_TIER_KEYS)
-    if run_cfg.get("profile"):
-        problems.append("[tiers] cannot be combined with a profile")
-    exceptions = run_cfg.get("executors", {})
-    if not isinstance(exceptions, dict):
-        return [*problems, "[executors] must be a table"]
-    if DEFAULT_EXECUTOR_KEY in exceptions:
-        problems.append("[tiers] replaces [executors.default]")
-    problems.extend(
-        f"unknown executor field executors.{role}.{key} (valid fields: provider, model, effort)"
-        for role, cfg in exceptions.items()
-        if role in NAMED_AGENT_ROLES and isinstance(cfg, dict)
-        for key in cfg
-        if key not in ("provider", "model", "effort")
-    )
+    problems.extend(validate_executor_pair(tiers))
     if problems:
         return problems
 
-    # Both tiers have the same provider and complete model IDs, so one base can validate every exception.
-    base = {"provider": tiers["provider"], "model": tiers["primary"]}
-    return validate_executors({DEFAULT_EXECUTOR_KEY: base, **exceptions})
+    for role, exception in exceptions.items():
+        provider = exception.get("provider")
+        if not provider or "model" in exception:
+            continue
+        inherited = TASK_TIER_KEYS if role == "reviewer" else (_tier_for_role(role),)
+        if any(tiers[tier]["provider"] != provider for tier in inherited):
+            problems.append(f"executors.{role} overrides provider to {provider!r} without setting model")
+    return problems
 
 
 def resolve_executor_assignment(
@@ -273,23 +194,10 @@ def resolve_executor_assignment(
     """Resolve executor settings with the tier and explicit override, if any."""
     if reviewer_scope not in ("full", "delta"):
         raise ValueError(f"unknown reviewer scope {reviewer_scope!r}")
-    executors = (run_cfg or {}).get("executors") or {}
     tiers = (run_cfg or {}).get("tiers")
-    tier = None
-    raw_default = executors.get(DEFAULT_EXECUTOR_KEY)
-    if tiers and role in NAMED_AGENT_ROLES:
-        primary = role in ("planner", "judge") or (role == "reviewer" and reviewer_scope == "full")
-        tier = "primary" if primary else "secondary"
-        base = {"provider": tiers["provider"], "model": tiers[tier], "effort": tiers.get("effort")}
-    elif isinstance(raw_default, dict) and raw_default:
-        base = dict(raw_default)
-    elif role != DEFAULT_EXECUTOR_KEY and is_legacy_executors(executors):
-        legacy_tier = "primary" if role in ("planner", "judge") else "secondary"
-        base = dict(executors.get(legacy_tier) or executors.get("primary") or executors.get("secondary") or {})
-    else:
-        base = {}
-
-    override = executors.get(role) if role != DEFAULT_EXECUTOR_KEY else None
+    tier = _tier_for_role(role, reviewer_scope) if tiers and role in NAMED_AGENT_ROLES else None
+    override = (run_cfg.get("executors") or {}).get(role) if tier else None
+    base = dict(tiers[tier]) if tier else {}
     return {
         **_resolve_executor_override(base, override),
         "role": role,

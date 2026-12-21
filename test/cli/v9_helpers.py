@@ -108,21 +108,11 @@ def init_factory(
     state_dir: Path | None = None,
 ) -> Path:
     fdir = (tmp / f"{name}-factory").resolve()
+    run_cli(["factory", "init", name, str(fdir)], cwd=tmp, binary=binary, state_dir=state_dir, check=True)
     run_cli(
-        [
-            "factory",
-            "init",
-            name,
-            str(fdir),
-            "--provider",
-            "openai",
-            "--model",
-            "gpt-5-mini",
-            "--planner-model",
-            "gpt-5",
-            "--judge-model",
-            "gpt-5",
-        ],
+        ["profile", "add", "fixture", "--factory", name,
+         "--primary", "gpt-5", "--primary-provider", "openai",
+         "--secondary", "gpt-5-mini", "--secondary-provider", "openai"],
         cwd=tmp,
         binary=binary,
         state_dir=state_dir,
@@ -150,6 +140,8 @@ def onboard_repo(
         "onboard",
         "--factory",
         factory_name,
+        "--profile",
+        "fixture",
         "--port",
         "--data-dir",
         "--finish-how",

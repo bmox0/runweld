@@ -278,7 +278,6 @@ with tempfile.TemporaryDirectory() as tmp:
         fac,
         {
             "name": "personal",
-            "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
             "inbox": {
                 "enabled": True,
                 "url": inbox_url,
@@ -549,7 +548,6 @@ with tempfile.TemporaryDirectory() as tmp:
             fac,
             {
                 "name": "personal",
-                "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
                 "inbox": {
                     "enabled": True,
                     "url": inbox_url,

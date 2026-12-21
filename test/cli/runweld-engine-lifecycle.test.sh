@@ -207,24 +207,12 @@ else:
 """,
     )
 
+    run_cli(["factory", "init", "personal", str(fdir)], cwd=tmp, state_dir=sdir, check=True)
     run_cli(
-        [
-            "factory",
-            "init",
-            "personal",
-            str(fdir),
-            "--provider",
-            "codex",
-            "--model",
-            "gpt-5-mini",
-            "--planner-model",
-            "gpt-5",
-            "--judge-model",
-            "gpt-5",
-        ],
-        cwd=tmp,
-        state_dir=sdir,
-        check=True,
+        ["profile", "add", "fixture", "--factory", "personal",
+         "--primary", "gpt-5", "--primary-provider", "codex",
+         "--secondary", "gpt-5-mini", "--secondary-provider", "codex"],
+        cwd=tmp, state_dir=sdir, check=True,
     )
     run_cli(
         [
@@ -232,6 +220,8 @@ else:
             "onboard",
             "--factory",
             "personal",
+            "--profile",
+            "fixture",
             "--finish-how",
             "ff-only",
             "--finish-target",

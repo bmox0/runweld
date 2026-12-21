@@ -591,7 +591,6 @@ with tempfile.TemporaryDirectory() as tmp:
         fref,
         {
             "name": "personal",
-            "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
         },
     )
     write_project_file(pref_a, {"slug": "app-a"})
@@ -750,7 +749,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Host-level machine-local config (0600) makes factories with NO [inbox] section default-ON
     bare_fac = FactoryRef(name="bare", root=state_dir / "factories" / "bare")
     bare_fac.root.mkdir(parents=True, exist_ok=True)
-    write_factory_config(bare_fac, {"name": "bare", "executors": {"default": {"provider": "codex", "model": "gpt-5"}}})
+    write_factory_config(bare_fac, {"name": "bare"})
     bare_proj_on = ProjectRef(id=10, factory=bare_fac, slug="api", checkout=tmp_path / "api")
     bare_proj_off = ProjectRef(id=11, factory=bare_fac, slug="secret-proj", checkout=tmp_path / "secret-proj")
     write_project_file(bare_proj_on, {"slug": "api"})
@@ -762,7 +761,6 @@ with tempfile.TemporaryDirectory() as tmp:
         optout_fac,
         {
             "name": "optout",
-            "executors": {"default": {"provider": "codex", "model": "gpt-5"}},
             "inbox": {"enabled": False},
         },
     )

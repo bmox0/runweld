@@ -32,7 +32,7 @@ Base commands (17):
   factory      Manage git-backed factory knowledge repos (`root`, `init`, `clone`, `add`, `list`, `show`, `remove`)
   project      Onboard, link, and inspect projects (`onboard`, `link`, `unlink`, `list`, `show`, `schema`, `validate`, `secrets`, `lesson`)
   next         Route to what is due next (single source of truth; `--details --json` includes durable context)
-  task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `config show|check`, `executors`, `complete`, `cancel`)
+  task         Manage tasks (`start [--profile NAME]`, `list`, `status`, `setup`, `path`, `config show|check|select|reset`, `executors`, `complete`, `cancel`)
   profile      Manage named executor profiles in `factory.toml` (`list`, `add`, `use`)
   ui           Read-only multi-project observatory (`ui [start|stop|status|serve|open]`)
   daemon       Start, stop, or inspect the local execution coordinator (`start|stop|status`)
@@ -59,16 +59,17 @@ Workflow stages (8, strictly ordered by State Machine):
 Examples:
   runweld skills install
   runweld factory root
-  runweld factory init personal --provider codex --model gpt-5.4-mini --planner-model gpt-5.4 --judge-model gpt-5.4
+  runweld factory init personal
+  runweld profile add gpt --factory personal --primary gpt-6.3-astra --primary-provider codex --primary-effort high --secondary gpt-6.2-sol --secondary-provider codex --secondary-effort high
   runweld factory clone work git@github.com:org/work-factory.git
-  runweld project onboard --factory personal
+  runweld project onboard --factory personal --profile gpt
   runweld project link --factory work
   runweld tools models codex
-  runweld profile add codex --provider codex --model gpt-5.4-mini --planner-model gpt-5.4 --judge-model gpt-5.4 --default
   runweld profile list
-  runweld profile use codex --project
-  runweld task start report-search --goal "Find reports by title" --profile codex
+  runweld profile use gpt --project
+  runweld task start report-search --goal "Find reports by title" --profile gpt
   runweld next report-search --details
+  runweld task executors report-search
   runweld clarify start report-search
   runweld clarify save report-search --result "Search report titles"
   runweld approve report-search --by "Alex" --words "Search titles only"
@@ -86,6 +87,8 @@ AGENT_HELP = """# Runweld Agent Guide
    - Distinguish read-only questions (status, blockers, "can we continue?", "what happens if...?", architecture questions) from mutating actions: read-only queries never mutate state, start runs, clear blockers, or launch `runweld ui`.
    - Resolve tasks without requiring IDs: check explicit target -> current task worktree -> current project (`next --json`, `task list --json`, checking `--all` if none active) -> `--all-projects` when global. Match by goal, stage, state, and `last_activity_at` / `updated_at` / `created_at`; ask to disambiguate when 2+ tasks match, and check for duplicates before `task start`.
    - Treat an explicit unambiguous request (e.g. stopping a named task) as authorization; never treat generic "continue" as consent for `--clear-blocker`, `--grant-round`, or approving an unreviewed revision. Re-check live state before significant transitions.
+   - Before dispatch, inspect `executor_selection` in `runweld next [TASK_ID] --json`. Honor an explicit task choice, then the project's profile. If pending, use the sole option whose reported `provider` matches the calling chat's known provider and whose `problems` list is empty. Ask once when choices are mixed, ambiguous, or the provider is unknown and there is no reliable match. Use returned commands for task selection. Preset names are labels. Keep the calling chat's own model and provider.
+   - Choosing a profile authorizes its assignments. Read `runweld task executors [TASK_ID]` and show each role's provider, exact model, and effort, including Reviewer Full and Delta and any overrides, before dispatch. For manual edits, show the diff and get the owner's deliberate choice with `runweld task config select <id> --revision <rev>` or approval of the reviewed plan revision.
 2. Three-layer storage model (zero target-repo footprint — no `.runweld/`, no lockfiles, and no `.gitignore` edits):
    - **CLI engine (`runweld`)**: installed program only; never stores user factory configs. Install the global `/runweld` skill into client home directories via `runweld skills install`.
    - **Machine-local runtime (`$RUNWELD_STATE_DIR`, default `~/.local/state/runweld`)**: SQLite WAL `runweld.db`, isolated task worktrees (`trees/`), local run history (`tasks/`), `0600` test credentials (`local/`), and separate execution and UI daemon metadata. Machine-specific and never committed to Git.
@@ -96,19 +99,19 @@ AGENT_HELP = """# Runweld Agent Guide
      a. Inspect the unified storage root with `runweld factory root` (change via `runweld factory root <path>` if the human prefers a custom folder).
      b. Ask whether to **create a new factory** or **clone an existing remote factory repo**:
         - Clone existing (reproducible server/laptop setup): `runweld factory clone <name> <git-url>` (clones into `<factories_root>/<name>`, validates `factory.toml`, registers it, and lists `defined_projects`).
-        - Create new: probe installed runners with `runweld tools check` and inspect available models with `runweld tools models <provider>`, confirm default and optional per-role provider & model with the human, then run `runweld factory init <name> --provider P --model M [--<role>-provider P2 --<role>-model M2]` (defaults to `<factories_root>/<name>`).
+        - Create new: run `runweld factory init <name>` (defaults to `<factories_root>/<name>`). Probe installed runners with `runweld tools check` and available models with `runweld tools models <provider>`. Confirm both assignments with the human, then add a factory preset with `runweld profile add <preset> --factory <name> --primary M --primary-provider P --secondary M2 --secondary-provider P2`. Each tier can set its own effort.
         - Register an already-cloned folder outside `factories_root`: `runweld factory add <name> <path>`.
      c. Link or onboard repositories:
         - If the cloned factory already defines projects (`runweld factory show <name>`), run `runweld project link --factory <name>` inside each local repo checkout (auto-matches by `git remote`).
-        - For a brand-new repository, run `runweld project onboard --factory <name> --check --json` and confirm checks and executors with the human, then `runweld project onboard --factory <name>`.
+        - For a brand-new repository, run `runweld project onboard --factory <name> --check --json`. Confirm checks and any optional project profile with the human, then onboard with `runweld project onboard --factory <name> [--profile <preset>]`.
      d. Install the global `/runweld` skill with `runweld skills install` and start the dashboard via `runweld ui` so the human can monitor tasks visually.
    - Knowledge & secrets: keep project notes in `<factory>/projects/<slug>/knowledge.md`, record lessons with `runweld project lesson add --text "..."`, and store machine-local test accounts via `runweld project secrets --init`.
-   - Executor profiles & declarative config: manage named presets in `factory.toml` via `runweld profile list|add|use` and start tasks with `runweld task start <id> --goal "..." --profile <name>`. For per-role overrides (`[executors.<role>]`) or other declarative TOML fields, check `runweld project schema --json`, edit the documented TOML file (`factory.toml`, `project.toml`, or `<task>/run.toml`), and validate with `runweld project validate` / `runweld task config check` + `runweld task executors` (note: `<task>/run.toml` freezes on `plan approve`; edits afterward report `drifted: true` and require `plan review` + `plan approve`).
+   - Executor profiles & declarative config: manage named presets in `factory.toml` via `runweld profile list|add|use` and start tasks with `runweld task start <id> --goal "..." [--profile <name>]`. Configure per-role overrides (`[executors.<role>]`) in `project.toml` or the task draft. Check `runweld project schema --json` for supported settings and validate with `runweld project validate` or `runweld task config check`. `plan approve` freezes `<task>/run.toml`. Edits afterward report `drifted: true` and require `plan review` and `plan approve`.
 4. Stages are strictly enforced in order:
    {stages}
 5. Separation of concerns:
    - `clarify` & `prototype` can be led directly in your native AI client via `/runweld` (persisting settled Q&A, artifacts, and handoffs) or driven reactively by the Orchestrator (`runweld run <id> --prep` / `--message "..."`), where a hot `planner` session coordinates parallel `scout` workers and an optional `prototyper`. External plans may also be staged via `runweld plan import <id> --plan <path> [--spec <path>] [--summary <path>]` so `planner` verifies, adapts (if needed), checks `spec.md`/`run.toml`, and drafts `summary.md` before Iron Gate #1 (bug tasks still require reproduction evidence first).
-   - `plan` (Iron Gate #1) confirms shared understanding before autonomous work: it authors optional `spec.md` (*what & why* -> `docs/spec/`) alongside `plan.md` (*how*) and free-form `summary.md`; `plan approve` (and `runweld approve` on `plan`) requires `--revision`, refuses while Planner has open questions or an unprocessed external import, snapshots the approved materials under `<task>/revisions/<rev>/`, clears the planner session, and immediately opens `build`.
+   - `plan` (Iron Gate #1) confirms shared understanding before Build. Review the optional `spec.md`, `plan.md`, and `summary.md` together with the resolved assignments, checks, runtime (including E2E) and finish settings from `runweld plan review`. `plan approve` (and `runweld approve` on `plan`) requires `--revision`, refuses while Planner has open questions or an unprocessed external import, snapshots the approved materials under `<task>/revisions/<rev>/`, clears the planner session, and immediately opens `build`.
    - `review` runs full project checks and independent code review first (recording every check via `runweld review checks record`), fixes defects, and then runs E2E verification on the clean revision for every automated (non-manual) Done case.
 6. Autonomous execution & session-switch resilience:
    - Install hc from https://herdr.dev/core/. Clean autonomous runs start local hc automatically when installed (or run `hc server start` manually); tasks with an unresolved running worker fail closed if hc is stopped. Foreground and detached runs use only local hc. Use `runweld task list --all-projects` to find live runs.

@@ -33,7 +33,7 @@ from runweld.prompts import render_prompt
 from runweld.runners import RunResult
 from runweld.state.store import load_state, mutate_state, task_worktree_path
 from runweld.workflow.build import _open_round, render_round_brief, unreported_phase_changes
-from runweld.workflow.workspace import run_supervised_task_setup
+from runweld.workflow.workspace import run_supervised_task_setup, task_setup_lock
 
 MAX_AUTO_GRANTS_PER_PHASE = 2
 MAX_AUTO_GRANT_PATHS_PER_PHASE = 8
@@ -107,10 +107,12 @@ class BuildStageMixin:
         tid = task_ref.task_id
         env = self._runner_env(task_ref, st)
         if not (st.get("alloc") or {}).get("setup_done"):
-            await run_supervised_task_setup(task_ref, st, cancel)
-            with mutate_state(task_ref) as mst:
-                mst["alloc"] = st["alloc"]
-            st = load_state(task_ref)
+            with task_setup_lock(task_ref):
+                st = load_state(task_ref)
+                await run_supervised_task_setup(task_ref, st, cancel)
+                with mutate_state(task_ref) as mst:
+                    mst["alloc"] = st["alloc"]
+                st = load_state(task_ref)
             env = self._runner_env(task_ref, st)
 
         kn = load_project_knowledge(task_ref.project)

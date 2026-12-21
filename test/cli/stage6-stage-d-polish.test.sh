@@ -48,35 +48,33 @@ async def main() -> None:
         # ------------------------------------------------------------------
         assert "prototyper" in NAMED_AGENT_ROLES
 
-        # Add two profiles: `codex` (default) and `agy`
+        # Add Codex and Gemini presets
         added_codex = json.loads(
             run_cli(
                 [
-                    "profile", "add", "codex",
-                    "--provider", "codex", "--model", "gpt-6.2-sol", "--effort", "high",
-                    "--planner-model", "gpt-6.2-astra", "--planner-effort", "high",
-                    "--judge-model", "gpt-6.2-astra", "--judge-effort", "high",
-                    "--default", "--json",
+                    "profile", "add", "codex", "--factory", "work",
+                    "--primary", "gpt-6.2-astra", "--primary-provider", "codex", "--primary-effort", "high",
+                    "--secondary", "gpt-6.2-sol", "--secondary-provider", "codex", "--secondary-effort", "high",
+                    "--json",
                 ],
                 cwd=repo, state_dir=sdir, check=True,
             ).stdout
         )
-        assert added_codex["profile"] == "codex" and added_codex["default_profile"] == "codex"
+        assert added_codex["profile"] == "codex" and added_codex["tiers"]["secondary"]["effort"] == "high"
 
         run_cli(
             [
-                "profile", "add", "agy",
-                "--provider", "agy", "--model", "gemini-3.8-flash",
-                "--planner-model", "gemini-3.8-pro",
-                "--judge-model", "gemini-3.8-pro",
+                "profile", "add", "agy", "--factory", "work",
+                "--primary", "gemini-3.8-pro", "--primary-provider", "agy",
+                "--secondary", "gemini-3.8-flash", "--secondary-provider", "agy",
                 "--json",
             ],
             cwd=repo, state_dir=sdir, check=True,
         )
 
         listed = json.loads(run_cli(["profile", "list", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-        assert set(listed["profiles"].keys()) == {"codex", "agy"}, listed
-        assert listed["default_profile"] == "codex", listed
+        assert set(listed["profiles"].keys()) == {"fixture", "codex", "agy"}, listed
+        assert listed["profiles"]["codex"] == added_codex["tiers"], listed
 
         # Switch project to `agy`, verify project.toml updated, then create a task with explicit `--profile codex`
         run_cli(["profile", "use", "agy", "--project", "--json"], cwd=repo, state_dir=sdir, check=True)
@@ -86,20 +84,20 @@ async def main() -> None:
         tree_c, tdir_c = Path(t_codex["worktree"]), Path(t_codex["task_dir"])
         ex_show = json.loads(run_cli(["task", "executors", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
         assert ex_show.get("profile") == "codex", ex_show
-        assert ex_show["executors"]["default"]["provider"] == "codex"
-        assert ex_show["executors"]["planner"]["model"] == "gpt-6.2-astra"
+        assert ex_show["tiers"]["secondary"]["provider"] == "codex"
+        assert ex_show["roles"]["planner"]["model"] == "gpt-6.2-astra"
         assert resolve_role_executor(ex_show, "prototyper")["model"] == "gpt-6.2-sol"
 
         # Switch task profile via `profile use agy prof-task`
         run_cli(["profile", "use", "agy", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True)
         ex_after = json.loads(run_cli(["task", "executors", "prof-task", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-        assert ex_after.get("profile") == "agy" and ex_after["executors"]["default"]["model"] == "gemini-3.8-flash", ex_after
+        assert ex_after.get("profile") == "agy" and ex_after["tiers"]["secondary"]["model"] == "gemini-3.8-flash", ex_after
 
         # UI snapshot exposes factory profiles, project profile, and task prototyper role!
         snap, _etag = build_global_snapshot()
         fac_snap = next(f for f in snap["factories"] if f["name"] == "work")
-        assert set((fac_snap.get("profiles") or {}).keys()) == {"codex", "agy"}, fac_snap
-        assert fac_snap.get("default_profile") == "codex"
+        assert set((fac_snap.get("profiles") or {}).keys()) == {"fixture", "codex", "agy"}, fac_snap
+        assert "default_profile" not in fac_snap
         assert fac_snap["pipeline"]["max_auto_rounds"] == 1
         proj_snap = snap["projects"][0]
         assert proj_snap.get("profile") == "agy", proj_snap

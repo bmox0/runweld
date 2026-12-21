@@ -53,17 +53,14 @@ def setup_project(tmp: Path, *, name: str, required_only_check: str | None = Non
     git(repo, "commit", "-m", "chore: seed")
 
     os.environ["RUNWELD_STATE_DIR"] = str(sdir)
+    run_cli(["factory", "init", "f", str(fdir)], cwd=repo, state_dir=sdir, check=True)
     run_cli(
-        [
-            "factory", "init", "f", str(fdir),
-            "--provider", "codex", "--model", "gpt-5.4-mini",
-            "--planner-model", "gpt-5.4", "--judge-model", "gpt-5.4",
-        ],
-        cwd=repo,
-        state_dir=sdir,
-        check=True,
+        ["profile", "add", "fixture", "--factory", "f",
+         "--primary", "gpt-5.4", "--primary-provider", "codex",
+         "--secondary", "gpt-5.4-mini", "--secondary-provider", "codex"],
+        cwd=repo, state_dir=sdir, check=True,
     )
-    onboard_args = ["project", "onboard", "--factory", "f", "--slug", "app", "--phase-check", "true", "--full-check", "true"]
+    onboard_args = ["project", "onboard", "--factory", "f", "--profile", "fixture", "--slug", "app", "--phase-check", "true", "--full-check", "true"]
     if required_only_check:
         onboard_args.extend(["--required-check", required_only_check])
     run_cli(onboard_args, cwd=repo, state_dir=sdir, check=True)
@@ -554,13 +551,13 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     chk_json = json.loads(run_cli(["task", "config", "check", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
     assert chk_json["ok"] is True and f"task:{tref7.task_id}" in chk_json["source"], chk_json
     ex_json = json.loads(run_cli(["task", "executors", "--json"], cwd=tree7, state_dir=sdir7, check=True).stdout)
-    assert f"task:{tref7.task_id}" in ex_json["source"] and ex_json["executors"]["default"]["provider"] == "codex", ex_json
+    assert f"task:{tref7.task_id}" in ex_json["source"] and ex_json["tiers"]["secondary"]["provider"] == "codex", ex_json
 
     # `resources/workflow/run-file/references/example.run.toml` parses cleanly with current schema
     ex_toml = tomllib.loads((REPO_ROOT / "resources" / "workflow" / "run-file" / "references" / "example.run.toml").read_text(encoding="utf-8"))
     norm_ex = _normalize_run_dict(ex_toml)
-    assert norm_ex["executors"]["default"]["provider"]
-    assert norm_ex["executors"]["default"]["model"]
+    assert norm_ex["tiers"]["secondary"]["provider"]
+    assert norm_ex["tiers"]["secondary"]["model"]
     assert norm_ex["checks"]["required"]
     assert norm_ex["runtime"]["workspace"] in ("worktree", "branch")
 

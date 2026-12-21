@@ -210,8 +210,14 @@ def main() -> None:
         server.start()
         try:
             # 1. Create two factories with ZERO [inbox] in factory.toml + projects + active task
-            run_cli("factory", "init", "work", "--provider", "codex", "--model", "gpt-5", "--json", env=env_nowake)
-            run_cli("factory", "init", "personal", "--provider", "codex", "--model", "gpt-5", "--json", env=env_nowake)
+            for factory in ("work", "personal"):
+                run_cli("factory", "init", factory, "--json", env=env_nowake)
+                run_cli(
+                    "profile", "add", "fixture", "--factory", factory,
+                    "--primary", "gpt-5", "--primary-provider", "codex",
+                    "--secondary", "gpt-5", "--secondary-provider", "codex",
+                    "--json", env=env_nowake,
+                )
 
             repo_w = tmp / "repo-work"
             repo_p = tmp / "repo-personal"
@@ -219,9 +225,9 @@ def main() -> None:
             for r in (repo_w, repo_p, repo_p_off):
                 init_git_repo(r)
 
-            run_cli("project", "onboard", "--factory", "work", "--slug", "api", "--json", cwd=repo_w, env=env_nowake)
-            run_cli("project", "onboard", "--factory", "personal", "--slug", "web", "--json", cwd=repo_p, env=env_nowake)
-            run_cli("project", "onboard", "--factory", "personal", "--slug", "private", "--json", cwd=repo_p_off, env=env_nowake)
+            run_cli("project", "onboard", "--factory", "work", "--profile", "fixture", "--slug", "api", "--json", cwd=repo_w, env=env_nowake)
+            run_cli("project", "onboard", "--factory", "personal", "--profile", "fixture", "--slug", "web", "--json", cwd=repo_p, env=env_nowake)
+            run_cli("project", "onboard", "--factory", "personal", "--profile", "fixture", "--slug", "private", "--json", cwd=repo_p_off, env=env_nowake)
             run_cli("inbox", "disable", "-p", "personal/private", "--json", env=env_nowake)
 
             # Start an active task BEFORE connecting -> zero outbox rows yet
@@ -311,7 +317,7 @@ def main() -> None:
 
             # 5. Registering a new factory while connected triggers daemon catalog push `PUT /v1/hosts/factories`
             server.clear()
-            run_cli("factory", "init", "labs", "--provider", "codex", "--model", "gpt-5", "--json", env=env)
+            run_cli("factory", "init", "labs", "--json", env=env)
             deadline = time.monotonic() + 8.0
             cat_req = None
             while time.monotonic() < deadline:

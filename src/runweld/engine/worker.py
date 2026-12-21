@@ -180,6 +180,9 @@ def _reserve(
         env = {str(k): str(v) for k, v in (req.env or {}).items() if not str(k).startswith("HERDR_")}
     else:
         env = clean_subprocess_env(req.env)
+        for key in ("RUNWELD_PORT", "RUNWELD_DATA_DIR"):
+            if key not in (req.env or {}):
+                env.pop(key, None)
     for key in _HC_TERMINAL_ENV:
         env.pop(key, None)
     local_env = read_local_secrets(task_ref.project).get("env") or {}

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from runweld import __version__
 from runweld.cli.commands import base, build_review, factory, inbox, judge_finish, runtime_ops, skills
@@ -30,46 +29,20 @@ def _add_opt_id(p: argparse.ArgumentParser) -> None:
     _add_project_flags(p)
 
 
-def _add_executor_flags(p: argparse.ArgumentParser, *, allow_clear_effort: bool = True) -> None:
-    p.add_argument("--provider", help="default executor provider name ([executors.default])")
-    p.add_argument("--model", help="default executor model name ([executors.default])")
-    if allow_clear_effort:
-        dg = p.add_mutually_exclusive_group()
-        dg.add_argument("--effort", help="optional default effort level")
-        dg.add_argument("--no-effort", action="store_true", help="clear default effort")
-    else:
-        p.add_argument("--effort", help="optional default effort level")
+def _add_role_executor_flags(p: argparse.ArgumentParser) -> None:
     for role in NAMED_AGENT_ROLES:
         p.add_argument(f"--{role}-provider", help=f"{role} executor provider name")
         p.add_argument(f"--{role}-model", help=f"{role} executor model name")
-        if allow_clear_effort:
-            g = p.add_mutually_exclusive_group()
-            g.add_argument(f"--{role}-effort", help=f"optional {role} effort level")
-            g.add_argument(f"--no-{role}-effort", action="store_true", help=f"clear {role} effort")
-        else:
-            p.add_argument(f"--{role}-effort", help=f"optional {role} effort level")
+        g = p.add_mutually_exclusive_group()
+        g.add_argument(f"--{role}-effort", help=f"optional {role} effort level")
+        g.add_argument(f"--no-{role}-effort", action="store_true", help=f"clear {role} effort")
 
 
-class _ScopeOptionAction(argparse.Action):
-    """Allow `-f/--factory` and `-p/--project` as either value selectors or bare scope flags."""
-
-    def __init__(self, option_strings: list[str], dest: str, *, flag_dest: str, **kwargs: Any) -> None:
-        self.flag_dest = flag_dest
-        kwargs["nargs"] = "?"
-        kwargs.setdefault("default", None)
-        super().__init__(option_strings, dest, **kwargs)
-
-    def __call__(
-        self,
-        parser: argparse.ArgumentParser,
-        namespace: argparse.Namespace,
-        values: Any,
-        option_string: str | None = None,
-    ) -> None:
-        if values is None:
-            setattr(namespace, self.flag_dest, True)
-        else:
-            setattr(namespace, self.dest, values)
+def _add_tier_flags(p: argparse.ArgumentParser, *, required: bool = False) -> None:
+    for tier, roles in (("primary", "Planner, Judge, and Reviewer Full"), ("secondary", "all other assignments")):
+        p.add_argument(f"--{tier}", metavar="MODEL", required=required, help=f"model for {roles}")
+        p.add_argument(f"--{tier}-provider", required=required, help=f"{tier} executor provider name")
+        p.add_argument(f"--{tier}-effort", help=f"optional {tier} effort level")
 
 
 def build_parser() -> TreeParser:
@@ -94,7 +67,7 @@ def build_parser() -> TreeParser:
         epilog="""Unified factories root (default ~/.local/state/runweld/factories, or $RUNWELD_FACTORIES_DIR):
   <factories_root>/
     <name>/
-      factory.toml                     # default executors, profiles & cleanup settings
+      factory.toml                     # executor profiles & cleanup settings
       shared/lessons.md                # shared lessons for all projects
       projects/<slug>/project.toml     # remote, checks, runtime, finish, executor overrides
       projects/<slug>/AGENTS.md        # project agent instructions (zero target-repo footprint)
@@ -103,9 +76,7 @@ def build_parser() -> TreeParser:
 Examples:
   runweld factory root                                      # inspect unified factories directory
   runweld factory root ~/Documents/Runweld                  # optional custom directory for factories
-  runweld factory init personal \\
-    --provider codex --model gpt-5.4-mini \\
-    --planner-model gpt-5.4 --judge-model gpt-5.4
+  runweld factory init personal
   runweld factory clone work git@github.com:org/work-factory.git
   runweld factory add custom ~/custom-factory               # register an existing local clone
   runweld factory list
@@ -125,7 +96,6 @@ Examples:
     p_fac_init.add_argument("path", nargs="?", metavar="PATH", help="optional custom path (defaults to <factories_root>/<name>)")
     p_fac_init.add_argument("--git", action="store_true", help="initialize a Git repository inside the factory directory")
     p_fac_init.add_argument("--remote", metavar="URL", help="optional Git remote URL (implies --git and configures origin)")
-    _add_executor_flags(p_fac_init)
     _add_json(p_fac_init)
     p_fac_init.set_defaults(handler=factory.cmd_factory_init)
 
@@ -195,7 +165,8 @@ Examples:
     p_prj_onb.add_argument("--slug", help="project slug inside factory (default: repository directory name)")
     p_prj_onb.add_argument("--check", action="store_true", help="read-only onboarding diagnostic")
     _add_json(p_prj_onb)
-    _add_executor_flags(p_prj_onb)
+    p_prj_onb.add_argument("--profile", help="executor profile name from factory.toml")
+    _add_role_executor_flags(p_prj_onb)
     p_prj_onb.add_argument("--phase-check", action="append", help="check command run per phase (repeatable)")
     p_prj_onb.add_argument("--full-check", action="append", help="full verification check command (repeatable)")
     req_g = p_prj_onb.add_mutually_exclusive_group()
@@ -307,12 +278,11 @@ Examples:
     p_ts.add_argument("--delete-backups", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--delete-branch", action=argparse.BooleanOptionalAction, default=None)
     p_ts.add_argument("--profile", default=None, help="Executor profile name from factory.toml")
-    p_ts.add_argument("--primary", metavar="MODEL", help="model for Planner, Judge, and Reviewer Full (requires --secondary)")
-    p_ts.add_argument("--secondary", metavar="MODEL", help="model for all other assignments (requires --primary)")
+    _add_tier_flags(p_ts)
     p_ts.add_argument("--auto", action="store_true", help="immediately invoke the engine router after creating the task")
     p_ts.add_argument("--detach", action="store_true", help="with --auto, return after a confirmed start or immediate outcome")
     p_ts.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
-    _add_executor_flags(p_ts)
+    _add_role_executor_flags(p_ts)
     _add_json(p_ts)
     p_ts.set_defaults(handler=base.cmd_task_start)
 
@@ -341,20 +311,25 @@ Examples:
     p_tp.add_argument("area", nargs="?", help="optional subdirectory name")
     p_tp.set_defaults(handler=base.cmd_task_path)
 
-    p_tcfg = s_task.add_parser("config", help="inspect or validate task (or project) run configuration")
+    p_tcfg = s_task.add_parser("config", help="inspect and validate run configuration or select draft executors")
     s_tcfg = p_tcfg.add_subparsers(dest="action", metavar="ACTION", required=True)
     for act in ("show", "check"):
         p_tcfga = s_tcfg.add_parser(act, help=f"{act} task or project run configuration")
         _add_opt_id(p_tcfga)
         _add_json(p_tcfga)
         p_tcfga.set_defaults(handler=base.cmd_task_config)
+    p_select = s_tcfg.add_parser("select", help="accept the reviewed executor selection from a draft task")
+    _add_opt_id(p_select)
+    p_select.add_argument("--revision", required=True, help="executor revision shown by task config show")
+    _add_json(p_select)
+    p_select.set_defaults(handler=base.cmd_task_config_select)
     p_reset = s_tcfg.add_parser("reset", help="restore tier inheritance for one role in a draft task")
     _add_opt_id(p_reset)
     p_reset.add_argument("--role", required=True, choices=NAMED_AGENT_ROLES)
     _add_json(p_reset)
     p_reset.set_defaults(handler=base.cmd_task_config_reset)
 
-    p_tex = s_task.add_parser("executors", help="show resolved default and per-role executors")
+    p_tex = s_task.add_parser("executors", help="show resolved executor assignments")
     _add_opt_id(p_tex)
     _add_json(p_tex)
     p_tex.set_defaults(handler=base.cmd_task_executors)
@@ -380,34 +355,26 @@ Examples:
     p_apr_a = s_pr_top.add_parser("add", help="add or update a named executor profile in factory.toml")
     p_apr_a.add_argument("name", metavar="NAME", help="lowercase profile slug (e.g. codex, claude)")
     p_apr_a.add_argument("-f", "--factory", help="factory name (auto-detected from cwd or single factory)")
-    _add_executor_flags(p_apr_a, allow_clear_effort=False)
-    p_apr_a.add_argument("--default", action="store_true", help="set as factory default_profile")
+    _add_tier_flags(p_apr_a, required=True)
     _add_json(p_apr_a)
     p_apr_a.set_defaults(handler=runtime_ops.cmd_profile_add)
 
     p_apr_u = s_pr_top.add_parser(
         "use",
-        help="apply an executor profile to a task (default), project (`--project`), or factory (`--factory`)",
+        help="apply an executor profile to a task or project",
     )
     p_apr_u.add_argument("name", metavar="NAME", help="executor profile name from factory.toml")
     p_apr_u.add_argument("id", nargs="?", metavar="TASK_ID", help="task ID (or <project>/<task_id>; auto-detected in worktree)")
-    p_apr_u.set_defaults(set_factory=False, set_project=False)
-    p_apr_u.add_argument(
-        "-f",
-        "--factory",
-        action=_ScopeOptionAction,
-        flag_dest="set_factory",
-        metavar="FACTORY",
-        help="factory selector, or bare `--factory` to set factory default_profile",
-    )
+    p_apr_u.add_argument("-f", "--factory", help="factory name (disambiguates project slug)")
     p_apr_u.add_argument(
         "-p",
         "--project",
-        action=_ScopeOptionAction,
-        flag_dest="set_project",
+        nargs="?",
+        const="",
         metavar="PROJECT",
-        help="project selector, or bare `--project` to set project.toml profile",
+        help="project selector, or bare `--project` to update the current project",
     )
+    p_apr_u.add_argument("--revision", help="expected executor selection revision from `runweld next`")
     _add_json(p_apr_u)
     p_apr_u.set_defaults(handler=runtime_ops.cmd_profile_use)
 

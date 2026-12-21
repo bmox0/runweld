@@ -693,7 +693,7 @@ async def hc_autostart_blocked_when_unresolved_running_worker_exists(tmp):
     state = initial_task_state(
         task_id="guard-task", folder="guard-task", goal="Verify autostart guard", bug=False,
         branch="main", base=head, worktree=str(repo),
-        run_config={"executors": {"default": executor}, "finish": {"how": "ff-only"}},
+        run_config={"tiers": {"primary": executor, "secondary": executor}, "finish": {"how": "ff-only"}},
     )
     state["stage"] = "plan"
     state["spec"]["status"] = "checked"

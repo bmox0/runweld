@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ import subprocess
 from typing import Any
 
 from runweld import __version__
-from runweld.core.schema import format_tier_assignment, task_tier_assignments, validate_run_executors
+from runweld.core.schema import task_tier_assignments, validate_executor_pair, validate_run_executors
 from runweld.engine.machine import (
     record_history,
     require_active_task,
@@ -26,6 +27,7 @@ from runweld.engine.status import (
 from runweld.engine.supervisor import run_supervised, stop_supervised, wait_for_run
 from runweld.errors import RunweldError
 from runweld.factory.config import (
+    _merge_executors,
     factory_retention_days,
     load_effective_project_config,
 )
@@ -34,11 +36,9 @@ from runweld.git_ops.verify import has_head_commit, resolve_commit
 from runweld.guides.loader import package_repo_root
 from runweld.state import db
 from runweld.state.schema import (
-    DEFAULT_EXECUTOR_KEY,
     FINISH_MODES,
     NAMED_AGENT_ROLES,
     initial_task_state,
-    is_legacy_executors,
     require_nonempty,
     require_single_line,
     resolve_role_executor,
@@ -50,18 +50,21 @@ from runweld.state.schema import (
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     effective_task_run,
+    executor_selection,
     infer_task_from_cwd,
     list_project_tasks,
     load_state,
     mutate_state,
     read_task_run_toml,
     require_draft_run,
+    require_task_workspace,
     resolve_project_ref,
     resolve_task_ref,
     task_worktree_path,
     write_task_run_toml,
 )
-from runweld.workflow.workspace import create_task_workspace, run_task_setup
+from runweld.workflow.spec_plan import executor_selection_lines
+from runweld.workflow.workspace import create_task_workspace, run_task_setup, task_setup_lock
 
 
 def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, lines: list[str]) -> int:
@@ -80,80 +83,65 @@ def _fmt_executor(ec: dict[str, Any] | None) -> str:
     return " / ".join(parts) if parts else "(unset)"
 
 
-def _format_executors_summary(run_cfg: dict[str, Any]) -> str:
-    if tiers := run_cfg.get("tiers"):
-        return f"{tiers['provider']} · Primary {tiers['primary']} · Secondary {tiers['secondary']}"
-    executors = (run_cfg or {}).get("executors") or {}
-    parts: list[str] = []
-    if isinstance(executors.get(DEFAULT_EXECUTOR_KEY), dict) and executors[DEFAULT_EXECUTOR_KEY]:
-        parts.append(f"default={_fmt_executor(executors[DEFAULT_EXECUTOR_KEY])}")
-    for role in NAMED_AGENT_ROLES:
-        if role in executors and isinstance(executors[role], dict) and executors[role]:
-            parts.append(f"{role}={_fmt_executor(resolve_role_executor(run_cfg, role))}")
-    if not parts:
-        parts = [f"{role}={_fmt_executor(resolve_role_executor(run_cfg, role))}" for role in NAMED_AGENT_ROLES]
-    return " · ".join(parts)
+def read_tier_flags(args: Any, *, error_code: str) -> dict[str, dict[str, str]] | None:
+    pair = {}
+    for tier in ("primary", "secondary"):
+        entry = {}
+        for field in ("provider", "model", "effort"):
+            dest = tier if field == "model" else f"{tier}_{field}"
+            value = getattr(args, dest, None)
+            if value is not None:
+                entry[field] = require_single_line(value, "--" + dest.replace("_", "-"))
+        if entry:
+            pair[tier] = entry
+    if not pair:
+        return None
+    problems = validate_executor_pair(pair)
+    if problems:
+        raise RunweldError(
+            error_code,
+            "; ".join(problems),
+            "pass --primary MODEL --primary-provider P and --secondary MODEL --secondary-provider P",
+        )
+    return pair
 
 
-def _apply_cli_executor_overrides(run_cfg: dict[str, Any], args: Any) -> None:
-    out = run_cfg["executors"]
-    tiers = run_cfg.get("tiers")
-    d_prov = getattr(args, "provider", None)
-    d_model = getattr(args, "model", None)
-    d_eff = getattr(args, "effort", None)
-    d_no_eff = bool(getattr(args, "no_effort", False))
-    if d_prov is not None or d_model is not None or d_eff is not None or d_no_eff:
-        cur = tiers if tiers is not None else dict(out.get(DEFAULT_EXECUTOR_KEY) or {})
-        if d_prov is not None:
-            clean_prov = require_single_line(d_prov, "--provider")
-            if clean_prov != cur.get("provider"):
-                if d_model is None:
-                    cur.pop("model", None)
-                if d_eff is None:
-                    cur.pop("effort", None)
-            cur["provider"] = clean_prov
-        if d_model is not None:
-            cur["model"] = require_single_line(d_model, "--model")
-        if d_no_eff:
-            cur.pop("effort", None)
-        elif d_eff is not None:
-            cur["effort"] = require_single_line(d_eff, "--effort")
-        if cur and tiers is None:
-            out[DEFAULT_EXECUTOR_KEY] = cur
-    # Apply explicit per-role overrides
+def apply_role_executor_flags(run_cfg: dict[str, Any], args: Any) -> None:
+    executors = run_cfg["executors"]
+    overrides = {}
     for role in NAMED_AGENT_ROLES:
-        r_prov = getattr(args, f"{role}_provider", None)
-        r_model = getattr(args, f"{role}_model", None)
-        r_eff = getattr(args, f"{role}_effort", None)
-        r_no_eff = bool(getattr(args, f"no_{role}_effort", False))
-        if r_prov is None and r_model is None and r_eff is None and not r_no_eff:
+        provider = getattr(args, f"{role}_provider", None)
+        model = getattr(args, f"{role}_model", None)
+        effort = getattr(args, f"{role}_effort", None)
+        no_effort = bool(getattr(args, f"no_{role}_effort", False))
+        if provider is None and model is None and effort is None and not no_effort:
             continue
-        raw = out.get(role)
-        if raw is not None and not isinstance(raw, dict):
-            raise RunweldError("bad-run-config", f"[executors.{role}] must be a table")
-        cur = dict(raw or {})
-        if r_prov is not None:
-            clean_prov = require_single_line(r_prov, f"--{role}-provider")
-            inherited_provider = cur.get("provider") or (tiers or {}).get("provider")
-            if clean_prov != inherited_provider:
-                if tiers is not None and r_model is None:
-                    raise RunweldError(
-                        "bad-run-config",
-                        f"--{role}-provider changes provider without setting model",
-                        f"pass --{role}-model",
-                    )
-                if r_model is None:
-                    cur.pop("model", None)
-                if r_eff is None and cur.get("effort") is not False:
-                    cur.pop("effort", None)
-            cur["provider"] = clean_prov
-        if r_model is not None:
-            cur["model"] = require_single_line(r_model, f"--{role}-model")
-        if r_no_eff:
-            cur["effort"] = False
-        elif r_eff is not None:
-            cur["effort"] = require_single_line(r_eff, f"--{role}-effort")
-        out[role] = cur
+        previous = executors.get(role, {})
+        override = {}
+        if provider is not None:
+            provider = require_single_line(provider, f"--{role}-provider")
+            scopes = ("full", "delta") if role == "reviewer" else ("full",)
+            prior_providers = {
+                resolve_role_executor(run_cfg, role, reviewer_scope=scope).get("provider") or previous.get("provider")
+                for scope in scopes
+            }
+            if prior_providers == {provider}:
+                executors[role] = {**previous, "provider": provider}
+            elif model is None:
+                raise RunweldError(
+                    "bad-run-config",
+                    f"--{role}-provider changes provider without setting model",
+                    f"pass --{role}-model",
+                )
+            override["provider"] = provider
+        if model is not None:
+            override["model"] = require_single_line(model, f"--{role}-model")
+        if effort is not None:
+            override["effort"] = require_single_line(effort, f"--{role}-effort")
+        elif no_effort or previous.get("effort") is False:
+            override["effort"] = False
+        overrides[role] = override
+    run_cfg["executors"] = _merge_executors(executors, overrides)
 
 
 # ---------------------------------------------------------------------------
@@ -168,14 +156,9 @@ def cmd_task_start(args: Any) -> int:
     )
     assert pref is not None
     profile_override = getattr(args, "profile", None)
-    primary, secondary = getattr(args, "primary", None), getattr(args, "secondary", None)
-    tier_models = None
-    if primary is not None or secondary is not None:
-        if primary is None or secondary is None:
-            raise RunweldError("bad-run-config", "--primary and --secondary must be supplied together")
-        if profile_override is not None or getattr(args, "model", None) is not None:
-            raise RunweldError("bad-run-config", "--primary and --secondary cannot be combined with --profile or --model")
-        tier_models = (require_single_line(primary, "--primary"), require_single_line(secondary, "--secondary"))
+    tier_models = read_tier_flags(args, error_code="bad-run-config")
+    if profile_override is not None and tier_models is not None:
+        raise RunweldError("bad-run-config", "--profile cannot be combined with a one-off executor pair")
     if profile_override is not None:
         profile_override = require_single_line(profile_override, "--profile")
     if profile_override is not None or tier_models is not None:
@@ -226,13 +209,13 @@ def cmd_task_start(args: Any) -> int:
         run_cfg["finish"]["delete_backups"] = args.delete_backups
     if args.delete_branch is not None:
         run_cfg["finish"]["delete_branch"] = args.delete_branch
-    _apply_cli_executor_overrides(run_cfg, args)
-    exec_problems = validate_run_executors(run_cfg)
+    apply_role_executor_flags(run_cfg, args)
+    exec_problems = validate_run_executors(run_cfg, allow_pending=True)
     if exec_problems:
         raise RunweldError(
             "bad-run-config",
             "; ".join(exec_problems),
-            "pass valid --provider/--model or --<role>-provider/--<role>-model flags",
+            "choose --profile or a complete one-off pair, and check any role exceptions",
         )
     run_cfg.pop("route", None)
 
@@ -268,6 +251,7 @@ def cmd_task_start(args: Any) -> int:
     )
     state["alloc"]["managed_files"] = managed_files
     tref = db.insert_task(pref, task_id=task_id, folder=folder, task_dir=task_dir, worktree=tree, state=state)
+    selection = executor_selection(state, run_cfg)
 
     run_res: dict[str, Any] | None = None
     if getattr(args, "auto", False):
@@ -293,6 +277,8 @@ def cmd_task_start(args: Any) -> int:
         "stage": state["stage"],
         "bug": state["bug"],
         "managed_files": managed_files,
+        "executor_selection": selection,
+        "assignments": selection["assignments"],
         **({"profile": run_cfg["profile"]} if run_cfg.get("profile") else {}),
         **({"run": run_res} if run_res is not None else {}),
     }
@@ -307,7 +293,7 @@ def cmd_task_start(args: Any) -> int:
             f"  task dir: {task_dir}",
             f"  run file: {run_file} (editable until `runweld plan approve`)",
             *(["  profile: " + run_cfg["profile"]] if run_cfg.get("profile") else []),
-            f"  executors: {_format_executors_summary(run_cfg)}",
+            *executor_selection_lines(selection),
             *(
                 [
                     f"  auto-run: outcome={run_res.get('outcome')} · state={run_res.get('state') or run_res.get('status')}",
@@ -463,18 +449,16 @@ def cmd_task_setup(args: Any) -> int:
         task_id=args.id,
     )
     require_registered(tref)
-    st_snap = load_state(tref)
-    require_active_task(st_snap)
-    if args.preview:
-        info = run_task_setup(tref, st_snap, preview=True)
-    else:
-        # Run setup (and atomic DB port allocation) outside `mutate_state` to avoid
-        # nested `BEGIN IMMEDIATE` locks and avoid holding the write lock across shell commands.
-        info = run_task_setup(tref, st_snap, preview=False)
-        with mutate_state(tref) as st:
-            require_active_task(st)
-            st["alloc"] = st_snap["alloc"]
-            record_history(st, "task.setup", f"port={info['port']}")
+    with nullcontext() if args.preview else task_setup_lock(tref):
+        st_snap = load_state(tref)
+        require_active_task(st_snap)
+        run_cfg, _, _ = effective_task_run(tref.task_dir, st_snap)
+        info = run_task_setup(tref, st_snap, preview=args.preview, run_cfg=run_cfg)
+        if not args.preview:
+            with mutate_state(tref) as st:
+                require_active_task(st)
+                st["alloc"] = st_snap["alloc"]
+                record_history(st, "task.setup", f"port={info['port']}")
     lines = [
         f"Setup for `{tref.task_id}` ({'preview' if args.preview else 'applied'}):",
         f"  command: {info['setup_command'] or '(none)'}",
@@ -631,7 +615,7 @@ def cmd_update(args: Any) -> int:
     return 0
 
 
-def _resolve_optional_task_or_project(args: Any) -> tuple[dict[str, Any], str, bool]:
+def _resolve_optional_task_or_project(args: Any, *, check: bool = False) -> tuple[dict[str, Any], str, bool, dict[str, Any] | None]:
     tref = None
     if args.id:
         tref = resolve_task_ref(
@@ -645,7 +629,15 @@ def _resolve_optional_task_or_project(args: Any) -> tuple[dict[str, Any], str, b
     if tref is not None:
         st = load_state(tref)
         cfg, source, drifted = effective_task_run(tref.task_dir, st)
-        return cfg, source, drifted
+        if check and drifted:
+            live, _ = read_task_run_toml(tref.task_dir, fallback=st["run"])
+            require_task_workspace(st, live)
+        selection = executor_selection(st, cfg)
+        if selection["state"] == "changed" and selection["assignments"]:
+            selection["select_command"] = (
+                f"runweld task config select {tref.task_id} -p {tref.project.key} --revision {selection['revision']}"
+            )
+        return cfg, source, drifted, selection
 
     pref = resolve_project_ref(
         factory_name=getattr(args, "factory", None),
@@ -654,32 +646,27 @@ def _resolve_optional_task_or_project(args: Any) -> tuple[dict[str, Any], str, b
     )
     assert pref is not None
     cfg = require_registered(pref)
-    return cfg, str(pref.config_path), False
+    selection = None if validate_run_executors(cfg, allow_pending=True) else executor_selection({"run": cfg}, cfg)
+    return cfg, str(pref.config_path), False, selection
 
 
 def cmd_task_config(args: Any) -> int:
-    cfg, source, drifted = _resolve_optional_task_or_project(args)
-
-    executors = cfg.get("executors") or {}
-    if "tiers" not in cfg and is_legacy_executors(executors) and any(
-        tag in source for tag in ("(approved)", "(completed)", "(cancelled)", "(merged)")
-    ):
-        problems: list[str] = []
-    else:
-        problems = validate_run_executors(cfg)
+    cfg, source, drifted, selection = _resolve_optional_task_or_project(args, check=args.action == "check")
+    problems = validate_run_executors(cfg, allow_pending=True)
     if (cfg.get("finish") or {}).get("how") not in FINISH_MODES:
         problems.append("invalid finish.how")
-    assignments = task_tier_assignments(cfg)
+    if args.action == "check" and problems:
+        raise RunweldError(
+            "bad-run-config",
+            "; ".join(problems),
+            "fix config via `runweld project onboard` or edit `<task>/run.toml`",
+        )
     payload = {"source": source, "drifted": drifted, "config": cfg}
-    if assignments:
-        payload["assignments"] = assignments
+    if selection is not None:
+        payload["executor_selection"] = selection
+        if selection["assignments"]:
+            payload["assignments"] = selection["assignments"]
     if args.action == "check":
-        if problems:
-            raise RunweldError(
-                "bad-run-config",
-                "; ".join(problems),
-                "fix config via `runweld project onboard` or edit `<task>/run.toml`",
-            )
         msg = f"Run config OK ({source})"
         if drifted:
             msg += " — warning: run.toml modified since plan approval; rerun `runweld plan review` to re-approve"
@@ -689,14 +676,12 @@ def cmd_task_config(args: Any) -> int:
             lines=[msg],
         )
     lines = [f"Run config ({source}):"]
-    if assignments:
-        lines.extend(f"  {format_tier_assignment(row)}" for row in assignments)
-    else:
-        if isinstance(executors.get(DEFAULT_EXECUTOR_KEY), dict) and executors[DEFAULT_EXECUTOR_KEY]:
-            lines.append(f"  executors.default: {_fmt_executor(executors[DEFAULT_EXECUTOR_KEY])}")
-        for role in NAMED_AGENT_ROLES:
-            if role in executors and isinstance(executors[role], dict) and executors[role]:
-                lines.append(f"  executors.{role}: {_fmt_executor(resolve_role_executor(cfg, role))}")
+    if problems:
+        lines.extend(f"  {problem}" for problem in problems)
+    elif selection is not None:
+        lines.extend(executor_selection_lines(selection))
+        if select_command := selection.get("select_command"):
+            lines.append(f"  Accept reviewed executors: `{select_command}`")
     lines.extend([
         f"  checks.phase: {cfg.get('checks', {}).get('phase', [])}",
         f"  checks.full: {cfg.get('checks', {}).get('full', [])}",
@@ -713,20 +698,42 @@ def cmd_task_config(args: Any) -> int:
     )
 
 
+def cmd_task_config_select(args: Any) -> int:
+    tref = resolve_task_ref(factory_name=args.factory, project_slug=args.project, task_id=args.id)
+    with mutate_state(tref) as st:
+        require_draft_run(st)
+        cfg, _ = read_task_run_toml(tref.task_dir, fallback=st["run"], allow_pending=False)
+        selection = executor_selection(st, cfg)
+        if args.revision != selection["revision"]:
+            raise RunweldError(
+                "selection-stale",
+                "executor selection changed since review",
+                f"run `runweld task config show {tref.task_id} -p {tref.project.key}` and use the current executor revision",
+            )
+        if selection["state"] == "changed":
+            st["run"].pop("profile", None)
+            st["run"].update({key: cfg[key] for key in ("profile", "tiers", "executors") if key in cfg})
+            record_history(st, "task.config.select", f"revision={selection['revision']}")
+        selected = executor_selection(st, cfg)
+    return _emit(
+        {"id": tref.task_id, "executor_selection": selected},
+        as_json=args.json,
+        lines=[f"Selected executors for `{tref.task_id}`", *executor_selection_lines(selected)],
+    )
+
+
 def cmd_task_config_reset(args: Any) -> int:
     tref = resolve_task_ref(factory_name=args.factory, project_slug=args.project, task_id=args.id)
     with mutate_state(tref) as st:
         require_draft_run(st)
         cfg, _ = read_task_run_toml(tref.task_dir, fallback=st.get("run"))
-        if "tiers" not in cfg:
-            raise RunweldError("not-tiered", "role reset requires a tiered draft task")
         removed = args.role in cfg["executors"]
         if removed:
             del cfg["executors"][args.role]
             write_task_run_toml(tref.task_dir, cfg)
-            st["run"] = cfg
+            st["run"]["executors"].pop(args.role, None)
             record_history(st, "task.config.reset", f"role={args.role}")
-    message = f"`{args.role}` inherits its tier on `{tref.task_id}`"
+    message = f"`{args.role}` inherits its tier on `{tref.task_id}`" if cfg.get("tiers") else f"Reset `{args.role}` exception on `{tref.task_id}`"
     return _emit(
         {"id": tref.task_id, "role": args.role, "reset": removed, "assignments": task_tier_assignments(cfg)},
         as_json=args.json,
@@ -735,25 +742,17 @@ def cmd_task_config_reset(args: Any) -> int:
 
 
 def cmd_task_executors(args: Any) -> int:
-    cfg, source, drifted = _resolve_optional_task_or_project(args)
+    cfg, source, drifted, selection = _resolve_optional_task_or_project(args)
+    if selection is None:
+        raise RunweldError("bad-run-config", "; ".join(validate_run_executors(cfg, allow_pending=True)))
     executors = cfg["executors"]
 
     resolved_roles = {role: resolve_role_executor(cfg, role) for role in NAMED_AGENT_ROLES}
-    assignments = task_tier_assignments(cfg)
+    assignments = selection["assignments"]
     lines = [f"Executors ({source}):"]
     if cfg.get("profile"):
         lines.append(f"  profile: {cfg['profile']}")
-    if assignments:
-        lines.extend(f"  {format_tier_assignment(row)}" for row in assignments)
-    else:
-        default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
-        if isinstance(default_ec, dict) and default_ec:
-            lines.append(f"  default: {_fmt_executor(default_ec)}")
-        elif is_legacy_executors(executors):
-            lines.append("  default: (legacy frozen snapshot)")
-        for role in NAMED_AGENT_ROLES:
-            suffix = " (override)" if (role in executors and isinstance(default_ec, dict) and default_ec) else ""
-            lines.append(f"  {role}: {_fmt_executor(resolved_roles[role])}{suffix}")
+    lines.extend(executor_selection_lines(selection))
     if drifted:
         lines.append("  warning: run.toml modified since plan approval; re-approve plan to apply")
     return _emit(
@@ -762,6 +761,7 @@ def cmd_task_executors(args: Any) -> int:
             "drifted": drifted,
             "profile": cfg.get("profile"),
             "executors": executors,
+            "executor_selection": selection,
             "roles": resolved_roles,
             **({"tiers": cfg["tiers"], "assignments": assignments} if assignments else {}),
         },

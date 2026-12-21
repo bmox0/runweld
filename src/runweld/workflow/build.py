@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ from runweld.workflow.guards import (
     require_stage,
     transition,
 )
-from runweld.workflow.workspace import run_task_setup
+from runweld.workflow.workspace import run_task_setup, task_setup_lock
 
 _TRIVIAL_CONFIRMATION_WORDS = frozenset(
     {"yes", "no", "ok", "okay", "y", "n", "да", "нет", "ок", "ага", "угу", "approved"}
@@ -148,26 +149,27 @@ def build_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
     require_registered(task_ref)
     tid = task_ref.task_id
-    st_snap = load_state(task_ref)
-    require_stage(st_snap, "build")
-    if not st_snap["plan"].get("approved"):
-        raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
-    tree = task_worktree_path(task_ref, st_snap)
-    require_on_branch(tree, st_snap["branch"])
-    # Run setup outside mutate_state to avoid nested SQLite BEGIN IMMEDIATE lock on port allocation
-    # and to avoid holding the DB write lock across long-running setup commands.
-    info = run_task_setup(task_ref, st_snap, preview=False)
-    with mutate_state(task_ref) as st:
-        require_stage(st, "build")
-        if not st["plan"].get("approved"):
+    with task_setup_lock(task_ref):
+        st_snap = load_state(task_ref)
+        require_stage(st_snap, "build")
+        if not st_snap["plan"].get("approved"):
             raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
-        st["alloc"] = st_snap["alloc"]
-        record_history(st, "build.start", f"port={info['port']}")
-        imp = fmt_exec(resolve_role_executor(st["run"], "implementer"))
-        rev = fmt_exec(resolve_role_executor(st["run"], "reviewer"))
-        jdg = fmt_exec(resolve_role_executor(st["run"], "judge"))
-        executors = st["run"]["executors"]
-        ready_phases = [p["n"] for p in st["plan"]["phases"] if p["status"] == "waiting" and not p["waits"]]
+        tree = task_worktree_path(task_ref, st_snap)
+        require_on_branch(tree, st_snap["branch"])
+        # Run setup outside mutate_state to avoid nested SQLite BEGIN IMMEDIATE lock on port allocation
+        # and to avoid holding the DB write lock across long-running setup commands.
+        info = run_task_setup(task_ref, st_snap, preview=False)
+        with mutate_state(task_ref) as st:
+            require_stage(st, "build")
+            if not st["plan"].get("approved"):
+                raise RunweldError("plan-unapproved", "plan must be approved before build", f"run `runweld plan approve {tid}`")
+            st["alloc"] = st_snap["alloc"]
+            record_history(st, "build.start", f"port={info['port']}")
+            imp = fmt_exec(resolve_role_executor(st["run"], "implementer"))
+            rev = fmt_exec(resolve_role_executor(st["run"], "reviewer"))
+            jdg = fmt_exec(resolve_role_executor(st["run"], "judge"))
+            executors = st["run"]["executors"]
+            ready_phases = [p["n"] for p in st["plan"]["phases"] if p["status"] == "waiting" and not p["waits"]]
     return WorkflowResult(
         data={"id": tid, "stage": "build", "worktree": str(tree), "executors": executors, "setup": info},
         lines=[
@@ -203,36 +205,42 @@ def build_phase_start(args: Any) -> WorkflowResult:
                 f"Phase {args.n} waits on Phase {dep} (currently `{dph['status']}`)",
                 f"complete Phase {dep} first",
             )
-    setup_alloc: dict[str, Any] | None = None
-    if not (st_snap.get("alloc") or {}).get("setup_done"):
-        run_task_setup(task_ref, st_snap, preview=False)
-        setup_alloc = st_snap["alloc"]
+    needs_setup = not st_snap["alloc"].get("setup_done")
+    with task_setup_lock(task_ref) if needs_setup else nullcontext():
+        setup_alloc: dict[str, Any] | None = None
+        if needs_setup:
+            st_snap = load_state(task_ref)
+            require_stage(st_snap, "build")
+            run_task_setup(task_ref, st_snap, preview=False)
+            setup_alloc = st_snap["alloc"]
 
-    with mutate_state(task_ref) as st:
-        require_stage(st, "build")
-        if _open_round(st):
-            raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
-        tree = task_worktree_path(task_ref, st)
-        require_on_branch(tree, st["branch"])
-        ph = _phase_by_n(st, args.n)
-        if ph["status"] == "in progress":
-            raise RunweldError("already-started", f"Phase {args.n} is already in progress")
-        if ph["status"] == "done" and not args.note:
-            raise RunweldError("phase-done", f"Phase {args.n} is already done", "pass `--note \"...\"` only if intentionally reopening it")
-        for dep in ph["waits"]:
-            dph = _phase_by_n(st, dep)
-            if dph["status"] != "done" and not args.note:
-                raise RunweldError(
-                    "phase-blocked",
-                    f"Phase {args.n} waits on Phase {dep} (currently `{dph['status']}`)",
-                    f"complete Phase {dep} first",
-                )
-        if setup_alloc is not None and not (st.get("alloc") or {}).get("setup_done"):
-            st["alloc"] = setup_alloc
-        ph["status"] = "in progress"
-        ph["before_head"] = head_sha(tree)
-        record_history(st, "build.phase.start", f"P{args.n}" + (f" ({args.note})" if args.note else ""))
-        imp = fmt_exec(resolve_role_executor(st["run"], "implementer"))
+        with mutate_state(task_ref) as st:
+            require_stage(st, "build")
+            if _open_round(st):
+                raise RunweldError("round-open", "cannot start a phase while a feedback round is open", "finish the open round first")
+            tree = task_worktree_path(task_ref, st)
+            require_on_branch(tree, st["branch"])
+            ph = _phase_by_n(st, args.n)
+            if ph["status"] == "in progress":
+                raise RunweldError("already-started", f"Phase {args.n} is already in progress")
+            if ph["status"] == "done" and not args.note:
+                raise RunweldError("phase-done", f"Phase {args.n} is already done", "pass `--note \"...\"` only if intentionally reopening it")
+            for dep in ph["waits"]:
+                dph = _phase_by_n(st, dep)
+                if dph["status"] != "done" and not args.note:
+                    raise RunweldError(
+                        "phase-blocked",
+                        f"Phase {args.n} waits on Phase {dep} (currently `{dph['status']}`)",
+                        f"complete Phase {dep} first",
+                    )
+            if not st["alloc"].get("setup_done"):
+                if setup_alloc is None:
+                    raise RunweldError("setup-raced", "Plan approval changed setup while starting the phase", "retry phase start")
+                st["alloc"] = setup_alloc
+            ph["status"] = "in progress"
+            ph["before_head"] = head_sha(tree)
+            record_history(st, "build.phase.start", f"P{args.n}" + (f" ({args.note})" if args.note else ""))
+            imp = fmt_exec(resolve_role_executor(st["run"], "implementer"))
     return WorkflowResult(
         data=ph,
         lines=[

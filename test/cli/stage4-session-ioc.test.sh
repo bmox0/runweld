@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 from v9_helpers import make_repo, run_cli, stop_test_runtime
-from runweld.factory.config import load_effective_project_config, write_project_file
+from runweld.factory.config import read_project_file, write_project_file
 from runweld.state import db
 
 
@@ -238,18 +238,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, ExitStack() 
     factory_dir = tmp / "factory"
     repo = make_repo(tmp, "app")
     cleanup.callback(stop_test_runtime, repo, sdir)
+    run_cli(["factory", "init", "work", str(factory_dir)], cwd=tmp, state_dir=sdir, check=True)
     run_cli(
-        [
-            "factory", "init", "work", str(factory_dir),
-            "--provider", "opencode", "--model", "deepseek/v3",
-            "--planner-provider", "agy", "--planner-model", "gemini-3.8-pro",
-            "--judge-provider", "agy", "--judge-model", "gemini-3.8-pro",
-        ],
+        ["profile", "add", "fixture", "--factory", "work",
+         "--primary", "gemini-3.8-pro", "--primary-provider", "agy",
+         "--secondary", "deepseek/v3", "--secondary-provider", "opencode"],
         cwd=tmp, state_dir=sdir, check=True,
     )
     run_cli(
         [
-            "project", "onboard", "--factory", "work",
+            "project", "onboard", "--factory", "work", "--profile", "fixture",
             "--phase-check", "scripts/check",
             "--full-check", "scripts/check",
             "--required-check", "scripts/check",
@@ -257,9 +255,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, ExitStack() 
         cwd=repo, state_dir=sdir, check=True,
     )
     pref = db.get_project_by_key("work", "app")
-    eff = load_effective_project_config(pref)
-    eff["executors"]["reviewer"] = {"provider": "codex", "model": "gpt-5.4"}
-    write_project_file(pref, eff)
+    project_cfg = read_project_file(pref)
+    project_cfg.setdefault("executors", {})["reviewer"] = {"provider": "codex", "model": "gpt-5.4"}
+    write_project_file(pref, project_cfg)
 
     started = json.loads(
         run_cli(["task", "start", "full-ioc", "--goal", "Add greeting helper", "--json"], cwd=repo, state_dir=sdir, check=True).stdout

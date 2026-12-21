@@ -165,14 +165,14 @@ with tempfile.TemporaryDirectory() as td:
     assert stale.returncode != 0 and "review-stale" in stale.stderr
     # Live `task executors` reflects edited run.toml before approval
     ex_live = json.loads(run_cli(["task", "executors", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_live["executors"]["default"]["model"] == "gpt-5-custom"
+    assert ex_live["tiers"]["secondary"]["model"] == "gpt-5-custom"
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
     assert rev != rev1
     run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
     # Post-approval edits to run.toml do NOT silently alter frozen executors and are flagged as drifted
     run_toml.write_text(run_toml.read_text(encoding="utf-8").replace('model = "gpt-5-custom"', 'model = "gpt-5-drifted"'), encoding="utf-8")
     ex_frozen = json.loads(run_cli(["task", "executors", "alpha", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-    assert ex_frozen["executors"]["default"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
+    assert ex_frozen["tiers"]["secondary"]["model"] == "gpt-5-custom" and ex_frozen["drifted"] is True
 
     # Single-session build works without any terminal-multiplexer handoff (even if HERDR env vars are present)
     env_with_herdr = {"HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p1"}

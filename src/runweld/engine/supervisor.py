@@ -43,7 +43,7 @@ from runweld.state import db
 from runweld.state.notifications import (
     dismiss_task_notifications, notification_lock, notifications_dir, update_notification_if_pending,
 )
-from runweld.state.store import load_state, resolve_task_ref, task_worktree_path
+from runweld.state.store import effective_task_run, executor_selection, load_state, resolve_task_ref, task_worktree_path
 from runweld.workflow.build import pending_round_decision
 
 
@@ -524,6 +524,9 @@ def run_supervised(
         st["stage"] in ("spec", "plan", "build", "review", "judge")
         or (st["stage"] in ("clarify", "prototype") and bool(prep or prep_message))
     )
+    if needs_hc:
+        run_cfg, _, _ = effective_task_run(task_ref.task_dir, st)
+        needs_hc = executor_selection(st, run_cfg)["state"] == "selected"
     host = (
         require_hc(hc_bin, allow_autostart=not has_unresolved_hc_worker(task_ref))
         if needs_hc
@@ -577,10 +580,10 @@ def run_supervised(
             pid = result.get("pid") or _live_supervisor(task_ref)
             if result.get("id") == request_id and current.get("phase") != "stopping":
                 response = dict(result["response"])
-                ok = response["ok"]
-                if detach and ok:
+                finished_detached = detach and response["ok"] and response.get("checkpoint") != "executor-selection"
+                if finished_detached:
                     response["outcome"] = "finished_immediately"
-                return {**_base_result(task_ref, detach=detach and ok, pid=pid), **response}
+                return {**_base_result(task_ref, detach=finished_detached, pid=pid), **response}
             if current.get("id") != request_id:
                 break
             if detach and pid is not None and _confirmed_worker(task_ref, pid):
@@ -898,7 +901,7 @@ def _reconcile(
             view = classify_task_status(task_ref, st)
             result = {"ok": outcome == "waiting_human" or st["status"] in ("merged", "completed"),
                       "outcome": outcome or st["status"], "state": view["state"], "reason": view["reason"],
-                      "error": view.get("error"), "next_action": view["next_action"]}
+                      "error": view.get("error"), "checkpoint": view["checkpoint"], "next_action": view["next_action"]}
         elif faults <= 1:
             restarting = intent["starts"] > 0
             if restarting and not paused_driver:

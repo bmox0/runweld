@@ -20,20 +20,25 @@ from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_rep
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.supervisor import _check_input_stamp, _check_inputs_unchanged
 from runweld.errors import RunweldError
+from runweld.runners import RunResult
 from runweld.state import db
 from runweld.state.store import sha256_text
 from runweld.workflow.workspace import run_supervised_task_setup
 
 
 @contextmanager
-def fixture():
+def fixture(*, allocate=True):
     with tempfile.TemporaryDirectory(prefix="rw-shell-work-") as path:
         tmp = Path(path).resolve()
         os.environ["RUNWELD_HC_BIN"] = str(Path("test/cli/fake_hc.py").resolve())
         os.environ["RUNWELD_HERDR_BIN"] = str(Path("test/cli/disabled-herdr").resolve())
         state_dir = init_state_env(tmp)
         repo = make_repo(tmp)
-        onboard_repo(repo, state_dir=state_dir)
+        fdir = onboard_repo(repo, state_dir=state_dir)
+        if not allocate:
+            project_config = fdir / "projects" / repo.name / "project.toml"
+            project_config.write_text(project_config.read_text().replace("port = true", "port = false")
+                                      .replace("data_dir = true", "data_dir = false"))
         run_cli(["task", "start", "shell", "--goal", "Cover shell work"], cwd=repo, state_dir=state_dir, check=True)
         project = db.get_project_by_key("work", "project")
         ref, _ = db.get_task(project.id, "shell")
@@ -324,6 +329,178 @@ class ShellWork(unittest.TestCase):
                 self.assertIsNone(db.get_task_lease(ref.pk)["worker_pgid"])
             finally:
                 db.release_task_lease(ref.pk, owner_pid=os.getpid())
+
+    def test_worker_environment_uses_enabled_draft_allocations(self):
+        """run#port-and-data-dir"""
+        with fixture(allocate=False) as (tmp, sdir, ref):
+            draft = ref.task_dir / "run.toml"
+            original = draft.read_text()
+            initial = db.load_task_state(ref.pk)
+            draft.write_text(original.replace("port = false", "port = true").replace("data_dir = false", "data_dir = true"))
+            setup = json.loads(run_cli(["task", "setup", "--json"], cwd=ref.worktree, state_dir=sdir, check=True).stdout)
+            provider = tmp / "fake-codex"
+            observed = tmp / "observed"
+            provider.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "sys.stdin.read()\n"
+                "keys = ('RUNWELD_PORT', 'RUNWELD_DATA_DIR')\n"
+                f"with open({str(observed)!r}, 'a') as out:\n"
+                "    print(json.dumps({k: os.environ[k] for k in keys if k in os.environ}), file=out)\n"
+                "print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'finished'}}))\n"
+            )
+            provider.chmod(0o700)
+            orch = TaskOrchestrator(binary_overrides={"codex": str(provider)})
+
+            def dispatch(state, role):
+                _, result = asyncio.run(orch._run_agent_attempt(
+                    ref, state, stage="clarify", subkey=role, role=role, prompt="Inspect the draft", result_assignment={},
+                ))
+                self.assertTrue(result.ok, result.error)
+
+            with patch.dict(os.environ, {"RUNWELD_PORT": "9999", "RUNWELD_DATA_DIR": "/stale-data"}):
+                dispatch(initial, "planner")
+                draft.write_text(original)
+                dispatch(db.load_task_state(ref.pk), "scout")
+            enabled, disabled = map(json.loads, observed.read_text().splitlines())
+            self.assertIsNotNone(setup["port"])
+            self.assertIsNotNone(setup["data_dir"])
+            self.assertEqual(enabled, {"RUNWELD_PORT": str(setup["port"]), "RUNWELD_DATA_DIR": setup["data_dir"]})
+            self.assertEqual(disabled, {})
+
+    def compiled_plan(self, ref, sdir):
+        def cli(*args):
+            return run_cli(list(args), cwd=ref.worktree, state_dir=sdir, check=True).stdout
+
+        cli("clarify", "skip", "--by", "Fixture", "--words", "skip")
+        cli("prototype", "skip", "--by", "Fixture", "--words", "skip")
+        (ref.task_dir / "plan.md").write_text("# Setup\n\n## Phases\n\n### Phase 1: Work\n"
+                                             "Territory: src/\nWaits: none\n\n## Done\n\n1. Works — you check\n")
+        (ref.task_dir / "summary.md").write_text("Exercise setup changes before approval.\n")
+        cli("plan", "compile")
+        return cli
+
+    def approval(self, cli):
+        review = json.loads(cli("plan", "review", "--json"))
+        return ["plan", "approve", "--revision", review["revision"], "--by", "Fixture", "--words", "approve"]
+
+    def test_draft_and_approved_setup_share_exclusive_workspace(self):
+        """planning#progressive-run-settings"""
+        with fixture() as (tmp, sdir, ref):
+            cli = self.compiled_plan(ref, sdir)
+            exclude = Path(git_run(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], cwd=ref.worktree))
+            with exclude.open("a") as f:
+                f.write("\n.env\n")
+            draft = ref.task_dir / "run.toml"
+            inherited = draft.read_text()
+            started, release = (tmp / name for name in ("started", "release"))
+            setup_script = tmp / "setup.sh"
+            setup_script.write_text(
+                'echo "$RUNWELD_PORT" > "$1.tmp"; mv "$1.tmp" "$1"\n'
+                'while test ! -f "$2"; do sleep 0.05; done; echo "$3" > .env\n',
+            )
+            script = f"sh {shlex.quote(str(setup_script))} {shlex.quote(str(started))} {shlex.quote(str(release))}"
+            draft.write_text(inherited.replace('setup = ""', f'setup = "{script} draft"')
+                             .replace("port = true", "port = false"))
+
+            def start_setup(*args):
+                started.unlink(missing_ok=True)
+                release.unlink(missing_ok=True)
+                return subprocess.Popen([str(BIN_RUNWELD), *args], cwd=ref.worktree, env=clean_env(state_dir=sdir),
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+            def wait_started():
+                deadline = time.monotonic() + 5
+                while not started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(started.exists(), "setup fixture was not executed")
+
+            def finish(proc):
+                release.touch()
+                out, err = proc.communicate(timeout=8)
+                self.assertEqual(proc.returncode, 0, out + err)
+
+            manual = start_setup("task", "setup")
+            try:
+                wait_started()
+                draft.write_text(inherited.replace('setup = ""', f'setup = "{script} approved"'))
+                approval = self.approval(cli)
+                blocked = run_cli(approval, cwd=ref.worktree, state_dir=sdir)
+                self.assertNotEqual(blocked.returncode, 0, "approval overlapped draft setup")
+                self.assertIn("locked", blocked.stderr)
+            finally:
+                finish(manual)
+
+            cli(*approval)
+            build = start_setup("build", "phase", "start", "1")
+            try:
+                wait_started()
+                port = int(started.read_text())
+                draft.write_text(draft.read_text().replace("port = true", "port = false"))
+                blocked = run_cli(self.approval(cli), cwd=ref.worktree, state_dir=sdir)
+                self.assertNotEqual(blocked.returncode, 0, "reapproval overlapped approved setup")
+                self.assertIn("locked", blocked.stderr)
+                blocked = subprocess.run(
+                    [str(BIN_RUNWELD), "task", "setup"], cwd=ref.worktree, env=clean_env(state_dir=sdir),
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertNotEqual(blocked.returncode, 0, "manual setup overlapped approved setup")
+                self.assertIn("locked", blocked.stderr)
+                with db.mutate_task_state(ref.pk):
+                    pass
+                self.assertNotEqual(db.allocate_port_db(preferred=port, is_bindable=lambda _: True), port)
+            finally:
+                finish(build)
+
+            started.unlink()
+            cli("task", "setup")
+            self.assertFalse(started.exists(), "successful Build setup ran again")
+            alloc = db.load_task_state(ref.pk)["alloc"]
+            self.assertTrue(alloc["setup_done"])
+            self.assertEqual(alloc["port"], port)
+            self.assertEqual(alloc["setup_files"], [".env"])
+            self.assertEqual((ref.worktree / ".env").read_text(), "approved\n")
+            self.assertNotEqual(db.allocate_port_db(preferred=port, is_bindable=lambda _: True), port)
+
+    def test_reapproval_during_worker_registration_requires_fresh_dispatch(self):
+        """planning#progressive-run-settings"""
+        with fixture() as (_, sdir, ref):
+            cli = self.compiled_plan(ref, sdir)
+            cli(*self.approval(cli))
+            cli("task", "setup")
+            state = db.load_task_state(ref.pk)
+            self.assertTrue(state["alloc"]["port"] and state["alloc"]["data_dir"])
+            draft = ref.task_dir / "run.toml"
+            draft.write_text(draft.read_text().replace("port = true", "port = false")
+                             .replace("data_dir = true", "data_dir = false"))
+            approval = self.approval(cli)
+            orch = TaskOrchestrator(binary_overrides={"codex": "/usr/bin/true"})
+            permit = orch._dispatch_permit
+            observed = []
+
+            def reapprove(task):
+                cli(*approval)
+                return permit(task)
+
+            async def worker(_task, _attempt, req, _event):
+                observed.append(req.env)
+                return RunResult(ok=True)
+
+            def dispatch(state):
+                return asyncio.run(orch._run_agent_attempt(
+                    ref, state, stage="build", subkey="1", role="implementer",
+                    prompt="Implement the approved revision", result_assignment={},
+                ))
+
+            with patch("runweld.engine.worker.run_worker", worker):
+                with patch.object(orch, "_dispatch_permit", reapprove):
+                    with self.assertRaisesRegex(RunweldError, "changed while preparing the worker"):
+                        dispatch(state)
+                self.assertEqual(db.list_attempts(ref.pk), [])
+                dispatch(db.load_task_state(ref.pk))
+            self.assertEqual(len(observed), 1)
+            self.assertNotIn("RUNWELD_PORT", observed[0])
+            self.assertNotIn("RUNWELD_DATA_DIR", observed[0])
 
     def test_dependency_copy_is_cancellable(self):
         """build#live-process-recovery"""

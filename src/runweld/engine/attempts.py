@@ -50,6 +50,7 @@ from runweld.runners.base import clean_subprocess_env, resolve_binary
 from runweld.state import db
 from runweld.state.store import (
     effective_task_run,
+    executor_selection,
     load_state,
     mutate_state,
     task_worktree_path,
@@ -58,6 +59,13 @@ from runweld.workflow.build import require_round_limit_verdict, start_feedback_r
 
 StructuredValidator = Callable[[dict[str, Any], str], dict[str, Any]]
 PostCheckFn = Callable[[dict[str, Any], str, str], list[str]]
+
+
+def require_executor_selection(state: dict[str, Any], run_cfg: dict[str, Any]) -> str:
+    selection = executor_selection(state, run_cfg)
+    if selection["state"] != "selected":
+        raise RunweldError("executor-selection-required", "Confirm the executor assignments before launching workers")
+    return selection["revision"]
 
 
 def _worktree_git_writable_dirs(tree: Path) -> list[str]:
@@ -89,13 +97,14 @@ class AttemptMixin:
     def _bin_runweld(self) -> str:
         return str((package_repo_root() / "bin" / "runweld").resolve())
 
-    def _runner_env(self, task_ref: TaskRef, st: dict[str, Any]) -> dict[str, str]:
+    def _runner_env(self, task_ref: TaskRef, st: dict[str, Any], *, run_cfg: dict[str, Any] | None = None) -> dict[str, str]:
         bin_dir = str((package_repo_root() / "bin").resolve())
         cur_path = os.environ.get("PATH", "")
         path_val = f"{bin_dir}:{cur_path}" if bin_dir not in cur_path.split(":") else cur_path
         secrets = read_local_secrets(task_ref.project)
         local_env = secrets.get("env") if isinstance(secrets.get("env"), dict) else {}
         alloc = st.get("alloc") or {}
+        runtime = (st["run"] if run_cfg is None else run_cfg).get("runtime") or {}
         env = {
             **{str(k): str(v) for k, v in local_env.items() if str(v) != ""},
             "PATH": path_val,
@@ -104,10 +113,14 @@ class AttemptMixin:
             "RUNWELD_TASK_PATH": str(task_ref.task_dir),
             "RUNWELD_WORKTREE": str(task_worktree_path(task_ref, st)),
         }
-        if alloc.get("port") is not None:
+        if alloc.get("port") is not None and runtime.get("port"):
             env["RUNWELD_PORT"] = str(alloc["port"])
-        if alloc.get("data_dir"):
+        else:
+            env.pop("RUNWELD_PORT", None)
+        if alloc.get("data_dir") and runtime.get("data_dir"):
             env["RUNWELD_DATA_DIR"] = str(alloc["data_dir"])
+        else:
+            env.pop("RUNWELD_DATA_DIR", None)
         if os.environ.get("RUNWELD_STATE_DIR"):
             env["RUNWELD_STATE_DIR"] = os.environ["RUNWELD_STATE_DIR"]
         return env
@@ -190,10 +203,12 @@ class AttemptMixin:
                 cancel_event=cancel_event,
             )
         else:
+            latest = load_state(task_ref)
+            run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, latest)
+            selection_revision = require_executor_selection(latest, run_cfg)
             if "review" in result_assignment:
                 ec = result_assignment["review"]["executor"]
             else:
-                run_cfg, _src, _drifted = effective_task_run(task_ref.task_dir, st)
                 ec = resolve_role_executor(run_cfg, role)
             provider = str(ec.get("provider") or "")
             model = str(ec.get("model") or "")
@@ -230,7 +245,6 @@ class AttemptMixin:
                 read_only=read_only,
                 full_access=not read_only and (full_access is None or bool(full_access)),
                 add_dirs=list(dict.fromkeys(add_dirs)),
-                env=self._runner_env(task_ref, st),
                 binary_override=bin_override,
                 cancel_event=cancel_event,
             )
@@ -243,7 +257,16 @@ class AttemptMixin:
                 )
                 if not req.prompt.strip() or (runner.name == "codex" and not req.persist_session):
                     record = None
-            with self._dispatch_permit(task_ref):
+            with self._dispatch_permit(task_ref), db.transaction():
+                current = load_state(task_ref)
+                current_run, _, _ = effective_task_run(task_ref.task_dir, current)
+                if require_executor_selection(current, current_run) != selection_revision:
+                    raise RunweldError("executor-selection-raced", "Executor assignments changed while preparing the worker")
+                latest_revision = (latest["plan"].get("approved") or {}).get("revision")
+                current_revision = (current["plan"].get("approved") or {}).get("revision")
+                if current_revision != latest_revision:
+                    raise RunweldError("plan-approval-raced", "Plan approval changed while preparing the worker")
+                req.env = self._runner_env(task_ref, current, run_cfg=current_run)
                 attempt = db.insert_attempt(
                     task_ref.pk,
                     stage=stage,
@@ -704,7 +727,7 @@ class AttemptMixin:
                         return attempt, failed_res, None
                 else:
                     if schema_kind == "planner_turn" and stage in ("clarify", "prototype", "spec", "plan"):
-                        arts = planner_artifacts(task_ref, stage)
+                        arts = planner_artifacts(task_ref, stage, parsed.get("action", ""))
                         if stage in ("spec", "plan") or any(
                             arts.get(k) is not None for k in ("spec.md", "plan.md", "summary.md")
                         ):

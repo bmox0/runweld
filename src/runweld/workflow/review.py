@@ -73,14 +73,11 @@ def _review_assignment(
     """Return the assignment ID, exact commit range, and reviewer scope."""
     finished_fixes = [f for f in cycle["fixes"] if f["status"] == "done"]
     task_base = st["base"]
-    tiered = bool(st["run"].get("tiers"))
     assignment = f"cycle-{cycle['id']}-initial"
     baseline = None
     if finished_fixes:
         assignment = f"cycle-{cycle['id']}-fix-{len(finished_fixes)}"
         baseline = finished_fixes[-1].get("before_head")
-        if not tiered:
-            return assignment, f"{baseline}..{head}", "full" if baseline == task_base else "delta"
     elif cycle["id"] > 1:
         prev_cycle = _previous_cycle(st, cycle)
         prev_reviews = (prev_cycle or {}).get("reviews") or []
@@ -93,11 +90,10 @@ def _review_assignment(
             tree = Path(raw_wt)
     if isinstance(baseline, str) and baseline.strip() and tree is not None and tree.is_dir():
         baseline = baseline.strip()
-        if tiered:
-            try:
-                baseline = resolve_commit(tree, baseline)
-            except RunweldError:
-                baseline = task_base
+        try:
+            baseline = resolve_commit(tree, baseline)
+        except RunweldError:
+            baseline = task_base
         if baseline not in (task_base, head) and is_ancestor(tree, baseline, head):
             return assignment, f"{baseline}..{head}", "delta"
     return assignment, f"{task_base}..{head}", "full"
@@ -349,7 +345,7 @@ def review_brief(args: Any) -> WorkflowResult:
         worktree=str(tree),
         branch=st["branch"],
         commit_range=commit_range,
-        range_scope=f" ({scope.title()})" if st["run"].get("tiers") else "",
+        range_scope=f" ({scope.title()})",
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
@@ -366,7 +362,7 @@ def review_brief(args: Any) -> WorkflowResult:
             "id": tid,
             "assignment": assignment,
             "range": commit_range,
-            **({"scope": scope} if st["run"].get("tiers") else {}),
+            "scope": scope,
             "executor": ec,
             "brief": str(brief_path),
             "project_knowledge": project_knowledge_summary(knowledge),
@@ -439,9 +435,10 @@ def review_complete(args: Any) -> WorkflowResult:
                 f"got ({args.assignment}, {args.range}), expected ({exp_assign}, {exp_range})",
                 "complete the exact active review assignment and range",
             )
-        entry = {"assignment": exp_assign, "range": exp_range, "head": cur_head, "at": utc_now()}
-        if st["run"].get("tiers"):
-            entry.update(scope=scope, executor=resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope))
+        entry = {
+            "assignment": exp_assign, "range": exp_range, "head": cur_head, "at": utc_now(),
+            "scope": scope, "executor": resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope),
+        }
         cycle["reviews"].append(entry)
         record_history(st, "review.complete", f"{exp_assign} ({exp_range})")
     return WorkflowResult(

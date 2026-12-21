@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 from pathlib import Path
 import re
 from typing import Any, Callable
 
+from runweld.core.io import sha256_json
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor, utc_now
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import head_sha, is_ancestor, require_on_branch
 from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
 from runweld.state import db
-from runweld.state.store import load_state, task_worktree_path
+from runweld.state.store import load_state, read_task_run_toml, task_worktree_path
 from runweld.workflow.dispatch import run_workflow_commands
 from runweld.workflow.review import _open_fix, _review_assignment
 
@@ -27,21 +28,33 @@ def _file_digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
-def planner_artifacts(task_ref: TaskRef, stage: str) -> dict[str, str | None]:
+def _non_executor_run(run_cfg: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in run_cfg.items() if key not in ("profile", "tiers", "executors")}
+
+
+def planner_artifacts(task_ref: TaskRef, stage: str, action: str = "") -> dict[str, str | None]:
     names = {
         "clarify": ("spec.md", "plan.md", "summary.md", "run.toml"),
         "prototype": ("spec.md", "plan.md", "summary.md", "run.toml"),
         "spec": ("spec.md",),
         "plan": ("spec.md", "plan.md", "summary.md", "run.toml"),
     }.get(stage, ())
-    return {name: _file_digest(task_ref.task_dir / name) for name in names}
+    artifacts = {name: _file_digest(task_ref.task_dir / name) for name in names}
+    if artifacts.get("run.toml") and action in ("spawn_scouts", "spawn_prototyper"):
+        with suppress(RunweldError):
+            run_cfg, _ = read_task_run_toml(task_ref.task_dir, direct=True)
+            artifacts["run.toml"] = sha256_json(_non_executor_run(run_cfg))
+    return artifacts
 
 
 def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey: str) -> str:
     plan = st["plan"]
     spec = st["spec"]
+    # A new executor selection leaves previously reserved preparation work recoverable.
+    draft = not plan["approved"] and schema in ("planner_turn", "scout", "prototyper")
     inputs: list[Any] = [
-        st["status"], st["stage"], st["branch"], st["base"], st["run"], st["worktree"],
+        st["status"], st["stage"], st["branch"], st["base"],
+        _non_executor_run(st["run"]) if draft else st["run"], st["worktree"],
         spec["approved"], plan["approved"],
     ]
     if spec["approved"]:
@@ -127,15 +140,8 @@ def _check_review_target(
     executor = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
     runner = registry.get(str(executor.get("provider") or ""))
     expected = {"assignment": assignment, "range": commit_range, "scope": scope, "executor": executor}
-    if "review" in meta:
-        compatible = meta["review"] == expected
-    else:
-        # The legacy digest binds fix baselines and task base, but omits previous-cycle reviews.
-        compatible = not st["run"].get("tiers") and (cycle["id"] == 1 or "-fix-" in assignment)
-        if not compatible:
-            raise recovery_error(attempt, "the previous attempt has no recoverable review range evidence")
     if (
-        not compatible or meta["schema"] != "reviewer" or attempt["role"] != "reviewer"
+        meta.get("review") != expected or meta["schema"] != "reviewer" or attempt["role"] != "reviewer"
         or attempt["stage"] != "review" or meta["subkey"] != f"review-{assignment}" or meta["before_head"] != head
         or not re.fullmatch(rf"review-{re.escape(assignment)}(?:-repair-[1-9][0-9]*)?", attempt["subkey"])
         or runner is None or attempt.get("provider") != runner.name
@@ -174,7 +180,7 @@ def result_payload(
         raise recovery_error(attempt, "the previous attempt has no validated result")
     artifacts = result.get("_draft_artifacts")
     if artifacts is not None and (
-        planner_artifacts(task_ref, attempt["stage"]) != artifacts
+        planner_artifacts(task_ref, attempt["stage"], result.get("action", "")) != artifacts
         or (result.get("artifact") and not Path(result["artifact"]).is_file())
     ):
         raise recovery_error(attempt, "the drafted artifacts changed after validation")

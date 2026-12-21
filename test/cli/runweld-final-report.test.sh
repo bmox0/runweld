@@ -511,8 +511,7 @@ class FinalReportEngineTests(unittest.TestCase):
         # Change factory.toml AFTER freeze -> frozen task override must win
         factory_toml = self.pref.factory.root / "factory.toml"
         factory_toml.write_text(
-            factory_toml.read_text(encoding="utf-8")
-            + '\n[executors.reporter]\nprovider = "codex"\nmodel = "changed-factory-model"\n',
+            factory_toml.read_text(encoding="utf-8").replace("gpt-5-mini", "changed-factory-model"),
             encoding="utf-8",
         )
 

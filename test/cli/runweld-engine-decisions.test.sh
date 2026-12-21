@@ -42,7 +42,9 @@ class Decisions(unittest.TestCase):
         repo = make_repo(tmp)
         onboard_repo(repo, state_dir=self.state_dir)
         task = json.loads(run_cli(
-            ["task", "start", "decisions", "--goal", "Exercise decisions", "--json"],
+            ["task", "start", "decisions", "--goal", "Exercise decisions",
+             "--primary", "fixture", "--primary-provider", "codex",
+             "--secondary", "fixture", "--secondary-provider", "codex", "--json"],
             cwd=repo, state_dir=self.state_dir, check=True,
         ).stdout)
         self.tree = Path(task["worktree"])
@@ -52,7 +54,6 @@ class Decisions(unittest.TestCase):
         with mutate_state(self.ref) as state:
             state["stage"] = "review"
             state["alloc"]["setup_done"] = True
-            state["run"]["executors"]["default"] = {"provider": "codex", "model": "fixture"}
             state["run"]["checks"] = {"phase": [], "full": [], "required": []}
             state["review"]["cycles"] = [{
                 "id": 1, "round": None, "head": self.head,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from functools import partial
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ import subprocess
 import time
 from typing import Any, Callable
 
+from runweld.core.io import file_lock, sha256_json
 from runweld.core.models import ProjectRef, TaskRef
 from runweld.core.schema import validate_workspace_mode
 from runweld.errors import RunweldError
@@ -24,6 +25,11 @@ from runweld.git_ops.worktree import (
     create_task_workspace as _create_task_workspace_git,
 )
 from runweld.state import db
+
+
+def task_setup_lock(task_ref: TaskRef) -> AbstractContextManager[None]:
+    """Serialize workspace setup and its state writeback with plan approval."""
+    return file_lock(task_ref.task_dir / ".setup.lock", blocking=False)
 
 
 def allocate_port(*, preferred: int = 4100, task_pk: int | None = None) -> int:
@@ -119,17 +125,32 @@ def _run_setup_process(
                 db.update_task_lease_worker(task_ref.pk, worker_pid=None, worker_pgid=None)
 
 
+def _setup_inputs(run_cfg: dict[str, Any]) -> tuple[str, bool, bool]:
+    runtime = run_cfg.get("runtime") or {}
+    return (runtime.get("setup") or "").strip(), bool(runtime.get("port")), bool(runtime.get("data_dir"))
+
+
+def task_setup_complete(state: dict[str, Any], run_cfg: dict[str, Any]) -> bool:
+    alloc = state["alloc"]
+    if not alloc.get("setup_done"):
+        return False
+    revision = alloc.get("setup_revision") or sha256_json(_setup_inputs(state.get("run") or {}))
+    return revision == sha256_json(_setup_inputs(run_cfg))
+
+
 def run_task_setup(
     task_ref: TaskRef, state: dict[str, Any], *, preview: bool = False,
     cancelled: Callable[[], bool] | None = None,
+    run_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run or preview the configured runtime setup command inside the external task worktree."""
     if cancelled is not None and cancelled():
         raise asyncio.CancelledError
-    runtime = (state.get("run") or {}).get("runtime") or {}
-    setup_cmd = (runtime.get("setup") or "").strip()
-    need_port = bool(runtime.get("port", False))
-    need_data = bool(runtime.get("data_dir", False))
+    if run_cfg is None:
+        run_cfg = state.get("run") or {}
+    runtime = run_cfg.get("runtime") or {}
+    setup_inputs = _setup_inputs(run_cfg)
+    setup_cmd, need_port, need_data = setup_inputs
     workspace_mode = str(state.get("workspace") or runtime.get("workspace") or "worktree")
 
     alloc = state.setdefault(
@@ -140,9 +161,11 @@ def run_task_setup(
     if not tree.is_dir():
         raise RunweldError("tree-gone", f"worktree {tree} is missing", "restore the task worktree")
 
-    port = alloc.get("port")
+    already_done = task_setup_complete(state, run_cfg)
+    port = alloc.get("port") if need_port else None
     if need_port and port is None and not preview:
         port = allocate_port(task_pk=task_ref.pk)
+    if not preview:
         alloc["port"] = port
 
     data_dir_path = task_ref.task_dir / "artifacts" / "data"
@@ -165,13 +188,13 @@ def run_task_setup(
 
     info: dict[str, Any] = {
         "setup_command": setup_cmd or None,
-        "already_done": bool(alloc.get("setup_done")),
+        "already_done": already_done,
         "port": port,
         "data_dir": str(data_dir_path) if need_data else None,
         "env": env_vars,
         "local_secret_env_keys": local_env_keys,
     }
-    if preview or alloc.get("setup_done"):
+    if preview or already_done:
         return info
     if cancelled is not None and cancelled():
         raise asyncio.CancelledError
@@ -213,11 +236,11 @@ def run_task_setup(
             )
         info["output"] = proc.stdout
 
-    after_ignored = _ignored_files(tree)
-    created = sorted(after_ignored - before_ignored)
+    created = _ignored_files(tree) - before_ignored
     if created:
-        alloc["setup_files"] = created
+        alloc["setup_files"] = sorted(created.union(alloc.get("setup_files") or ()))
 
     alloc["setup_done"] = True
+    alloc["setup_revision"] = sha256_json(setup_inputs)
     info["already_done"] = True
     return info

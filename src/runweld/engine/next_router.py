@@ -7,10 +7,10 @@ from typing import Any
 from runweld.core.io import read_task_text, sha256_text
 from runweld.core.machine import has_open_questions
 from runweld.core.models import TaskRef
-from runweld.core.schema import DEFAULT_EXECUTOR_KEY, NAMED_AGENT_ROLES, resolve_role_executor
+from runweld.core.schema import NAMED_AGENT_ROLES, resolve_role_executor, validate_run_executors
 from runweld.engine.status import active_workers_for_task, classify_task_status, last_worker_result, task_dashboard_url
 from runweld.errors import RunweldError
-from runweld.factory.config import load_effective_project_config, load_project_knowledge
+from runweld.factory.config import load_effective_project_config, load_project_knowledge, read_factory_config
 from runweld.git_ops.verify import (
     has_head_commit,
     head_sha,
@@ -22,6 +22,7 @@ from runweld.state import db
 from runweld.state.store import (
     TASK_RUN_FILENAME,
     effective_task_run,
+    executor_selection,
     infer_task_from_cwd,
     list_project_tasks,
     load_state,
@@ -64,6 +65,46 @@ def _fmt_exec(ec: dict[str, Any] | None) -> str:
     if ec.get("effort"):
         parts.append(str(ec["effort"]))
     return " / ".join(parts)
+
+
+def _executor_selection_action(
+    task_ref: TaskRef, run_cfg: dict[str, Any], selection: dict[str, Any],
+) -> dict[str, Any]:
+    scope = f"{task_ref.task_id} -p {task_ref.project.key}"
+    if selection["assignments"]:
+        command = f"runweld task config select {scope} --revision {selection['revision']}"
+        return _act("ask", "Review and accept the changed executor assignments before dispatch",
+                    command=command, checkpoint="executor-selection")
+
+    try:
+        profiles = (read_factory_config(task_ref.project.factory, required=False) or {}).get("profiles", {})
+    except (RunweldError, UnicodeError):
+        profiles = {}
+        selection["catalog_error"] = "Fix factory.toml to read the executor preset catalog"
+    options = []
+    for name, tiers in sorted(profiles.items()):
+        cfg = {**run_cfg, "profile": name, "tiers": tiers}
+        problems = validate_run_executors(cfg)
+        candidate = executor_selection({}, cfg) if not problems else None
+        assignments = candidate["assignments"] if candidate else []
+        providers = {row["provider"] for row in [*tiers.values(), *assignments]}
+        options.append({
+            "profile": name,
+            "tiers": tiers,
+            "assignments": assignments,
+            "provider": next(iter(providers)) if len(providers) == 1 and not problems else None,
+            "problems": problems,
+            "command": f"runweld profile use {name} {scope} --revision {candidate['revision']}" if candidate else None,
+        })
+    selection["options"] = options
+    if any(option["command"] for option in options):
+        summary = (
+            "Choose an executor preset before dispatch. Use the sole preset whose assignments all match the chat's "
+            "known provider, or ask once for a choice"
+        )
+    else:
+        summary = selection.get("catalog_error") or "Define a factory preset or edit the task's Primary and Secondary executors"
+    return _act("ask", summary, command=f"runweld next {scope}", checkpoint="executor-selection")
 
 
 def _max_auto_rounds_actions(tid: str, blocker: dict[str, Any]) -> list[dict[str, Any]]:
@@ -151,16 +192,9 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
     try:
         eff_run, _run_src, _run_drifted = effective_task_run(tdir, st, direct=direct)
     except RunweldError as exc:
-        eff_run = st.get("run") or {}
+        eff_run = {}
         run_error = exc.message
     exec_summary = {role: _fmt_exec(resolve_role_executor(eff_run, role)) for role in NAMED_AGENT_ROLES}
-    default_hint = ""
-    if not eff_run.get("tiers"):
-        executors = eff_run.get("executors") or (st.get("run") or {}).get("executors") or {}
-        default_ec = executors.get(DEFAULT_EXECUTOR_KEY)
-        default_label = _fmt_exec(default_ec) if isinstance(default_ec, dict) and default_ec else exec_summary["implementer"]
-        exec_summary = {DEFAULT_EXECUTOR_KEY: default_label, **exec_summary}
-        default_hint = f" (default={default_label})"
     knowledge = load_project_knowledge(task_ref.project)
 
     live_proc: dict[str, Any] | None = None
@@ -435,9 +469,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                     spec_drifted = bool(sp.get("checked_digest") and sp.get("checked_digest") != spec_digest)
                 except (RunweldError, OSError, UnicodeError):
                     spec_drifted = True
-            if run_error:
-                actions.append(_act("work", f"Fix invalid `{tdir / TASK_RUN_FILENAME}`: {run_error}", command=f"runweld task config check {tid}", role="coordinator"))
-            elif _is_placeholder_plan(raw_plan_text):
+            if _is_placeholder_plan(raw_plan_text):
                 actions.append(_act("run", "Auto-draft & validate `spec.md`, `plan.md`, and `summary.md` via Runweld engine (recommended)", command=f"runweld run {tid} --detach"))
                 actions.append(_act("work", "Replace template `plan.md` with the implementation plan and compile", command=f"runweld plan compile {tid}", role="planner"))
                 actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
@@ -456,7 +488,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
                 actions.append(
                     _act(
                         "ask",
-                        f"Present the spec, plan summary, and executors{default_hint} to the human. Approval binds the spec and plan together and opens `build`.",
+                        "Present the spec, plan summary, and executors to the human. Approval binds the spec and plan together and opens `build`.",
                         command=f'runweld approve {tid} --revision {rev_arg} --by "<Human>" --words "<approval>" --detach',
                         checkpoint="plan-approval",
                     )
@@ -556,7 +588,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         else:
             all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
             exp_assign, exp_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
-            exec_summary["reviewer"] = _fmt_exec(resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope))
+            exec_summary["reviewer"] = _fmt_exec(resolve_role_executor(eff_run, "reviewer", reviewer_scope=scope))
             reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in cycle.get("reviews", []))
             auto_cases = [c["n"] for c in st["plan"]["done_cases"] if not c["manual"]]
             rec_cases = {r["case"] for r in cycle.get("results", []) if r.get("head") == cur_head}
@@ -658,6 +690,20 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         else:
             actions.append(_act("run", f"Merge `{st['branch']}` into `{fin['target']}` ({fin['how']}) and clean up worktree", command=f"runweld finish apply {tid}"))
 
+    selection = executor_selection(st, eff_run) if not run_error else None
+    selection_action = None
+    if run_error:
+        selection_action = _act(
+            "wait",
+            f"Fix `{tdir / TASK_RUN_FILENAME}` before dispatch. {run_error}",
+            command=f"runweld task config check {tid} -p {task_ref.project.key}",
+        )
+    elif selection and selection["state"] != "selected":
+        selection_action = _executor_selection_action(task_ref, eff_run, selection)
+    if selection_action:
+        actions = [action for action in actions if not (action.get("command") or "").startswith("runweld run ")]
+        actions.insert(0, selection_action)
+
     guide_text = None
     if guide_ref:
         try:
@@ -690,6 +736,7 @@ def _route_task(task_ref: TaskRef, st: dict[str, Any], *, direct: bool = False) 
         "worktree": str(tree),
         "branch": st["branch"],
         "executors": exec_summary,
+        "executor_selection": selection,
         "review_head": review_head,
         "build_blocker": st.get("build_blocker"),
         "actions": actions,
