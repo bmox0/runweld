@@ -44,7 +44,8 @@ def _init_git_repo(repo_dir: Path, branch: str = "task/t-1") -> str:
     (repo_dir / "README.md").write_text("base\n", encoding="utf-8")
     subprocess.run(["git", "add", "README.md"], cwd=repo_dir, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True)
-    subprocess.run(["git", "checkout", "-b", branch], cwd=repo_dir, check=True, capture_output=True)
+    if branch != "main":
+        subprocess.run(["git", "checkout", "-b", branch], cwd=repo_dir, check=True, capture_output=True)
     return head_sha(repo_dir)
 
 
@@ -294,7 +295,7 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         self.factory = db.register_factory("f1", self.factory_root)
         write_factory_config(self.factory, {"name": "f1", "profiles": {}, "pipeline": {"max_auto_rounds": 1}})
         self.checkout = self.root / "repo"
-        self.checkout.mkdir(parents=True, exist_ok=True)
+        self.base_sha = _init_git_repo(self.checkout, branch="main")
         self.project = db.register_project("f1", "demo", self.checkout)
         write_project_file(self.project, {"slug": "demo", "checks": {"phase": ["true"], "full": ["true"], "required": ["true"]}})
 
@@ -310,7 +311,14 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         plan_md: str | None = None,
     ) -> tuple[TaskRef, Path, str]:
         tree = self.root / "worktrees" / task_id
-        base = _init_git_repo(tree, branch=f"task/{task_id}")
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "worktree", "add", "-b", f"task/{task_id}", str(tree), "main"],
+            cwd=self.checkout,
+            check=True,
+            capture_output=True,
+        )
+        base = self.base_sha
         task_dir = self.factory_root / "projects" / "demo" / "tasks" / task_id
         task_dir.mkdir(parents=True, exist_ok=True)
 
