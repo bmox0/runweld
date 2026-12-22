@@ -27,6 +27,13 @@ from runweld.runners.base import (
 _EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
 _EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
 _EFFORT_LABEL_RE = re.compile(r"\s*\((low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
+_AGY_API_ERROR_RE = re.compile(
+    r"^\s*⚠\s*(?:FAILED_PRECONDITION|RESOURCE_EXHAUSTED|UNAUTHENTICATED|PERMISSION_DENIED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED)\s*\(code\s+\d+\):",
+)
+_HEADLESS_SYSTEM_NOTE = (
+    "Headless Runweld worker mode: never stop early before commands finish. "
+    "Wait for all verification and background commands to complete, then return only the final requested output."
+)
 _READ_ONLY_TOOLS = frozenset(
     {
         "read_file",
@@ -418,6 +425,11 @@ class AgyRunner(BaseRunner):
         usage = RunUsage()
         answer_chunks: list[str] = []
         tool_since = False
+        open_tool_calls: set[str] = set()
+        post_tool_text = False
+        post_tool_usage = False
+        stdout_closed = False
+        stream_activity = asyncio.Event()
         session_id = req.resume_session or ""
         denied_reasons: dict[str, str] = {}
         stderr_lines: list[str] = []
@@ -437,7 +449,7 @@ class AgyRunner(BaseRunner):
                 stderr_lines.append(line.decode("utf-8", "replace").rstrip())
 
         async def read_stdout() -> None:
-            nonlocal tool_since
+            nonlocal tool_since, post_tool_text, post_tool_usage, stdout_closed
             try:
                 while True:
                     raw = await read_stream_line(proc.stdout)
@@ -468,12 +480,15 @@ class AgyRunner(BaseRunner):
                                     answer_chunks.clear()
                                     tool_since = False
                                 answer_chunks.append(txt)
+                                post_tool_text = True
                                 emit(RunEvent(kind="text", text=txt, delta=True))
                         elif kind == "agent_thought_chunk":
                             content = upd.get("content") if isinstance(upd.get("content"), dict) else {}
                             txt = str(content.get("text") or "")
                             if txt:
                                 emit(RunEvent(kind="thinking", text=txt, delta=True))
+                        elif kind == "usage_update":
+                            post_tool_usage = True
                         elif kind in ("tool_call", "tool_call_update"):
                             tid = str(upd.get("toolCallId") or "")
                             tname = str(upd.get("name") or "tool")
@@ -481,10 +496,16 @@ class AgyRunner(BaseRunner):
                             if not isinstance(targs, dict):
                                 targs = {}
                             tool_since = True
-                            if kind == "tool_call":
-                                emit(RunEvent(kind="tool", tool_id=tid, text=_describe_tool(tname, targs)))
+                            post_tool_text = False
+                            post_tool_usage = False
                             st = str(upd.get("status") or "")
+                            if kind == "tool_call":
+                                if tid and st not in ("completed", "failed"):
+                                    open_tool_calls.add(tid)
+                                emit(RunEvent(kind="tool", tool_id=tid, text=_describe_tool(tname, targs)))
                             if st in ("completed", "failed"):
+                                if tid:
+                                    open_tool_calls.discard(tid)
                                 why = denied_reasons.get(tid, "")
                                 emit(
                                     RunEvent(
@@ -494,6 +515,7 @@ class AgyRunner(BaseRunner):
                                         text=why or str(upd.get("output") or "")[:400],
                                     )
                                 )
+                        stream_activity.set()
                     elif method == "session/request_permission" and "id" in msg:
                         tcall = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
                         tid = str(tcall.get("toolCallId") or "")
@@ -507,9 +529,12 @@ class AgyRunner(BaseRunner):
                         if not ok_perm and tid:
                             denied_reasons[tid] = reason
                         rpc.respond(msg["id"], _permission_outcome(params.get("options"), ok_perm))
+                        stream_activity.set()
                     elif method and "id" in msg:
                         rpc.fail(msg["id"], f"Runweld does not implement {method}")
             finally:
+                stdout_closed = True
+                stream_activity.set()
                 rpc.close("agy ACP stream closed unexpectedly")
 
         async def cancel_watcher() -> None:
@@ -543,8 +568,12 @@ class AgyRunner(BaseRunner):
                     new_params: dict[str, Any] = {"cwd": str(req.cwd), "mcpServers": []}
                     if req.add_dirs and not req.no_tools:
                         new_params["additionalDirectories"] = list(req.add_dirs)
-                    if req.system_prompt:
-                        new_params["_meta"] = {"antigravity": {"systemPrompt": {"append": req.system_prompt}}}
+                    sys_append = (
+                        f"{req.system_prompt}\n\n{_HEADLESS_SYSTEM_NOTE}"
+                        if req.system_prompt
+                        else _HEADLESS_SYSTEM_NOTE
+                    )
+                    new_params["_meta"] = {"antigravity": {"systemPrompt": {"append": sys_append}}}
                     res = await rpc.request("session/new", new_params, timeout=30.0)
                     session_id = str(res.get("sessionId") or "")
                     if session_id:
@@ -582,6 +611,21 @@ class AgyRunner(BaseRunner):
                     output_tokens=int(u.get("outputTokens") or 0) + int(u.get("thoughtTokens") or 0),
                     cached_tokens=int(u.get("cachedReadTokens") or 0),
                 )
+                if open_tool_calls:
+                    # agy acp can return end_turn while a backgrounded tool_call (e.g. run_command >10s)
+                    # is still running, then emit tool_call_update + reactive wakeup text + usage_update.
+                    while not (stdout_closed or stopped):
+                        if open_tool_calls or not post_tool_usage:
+                            stream_activity.clear()
+                            await stream_activity.wait()
+                            continue
+                        debounce = 0.35 if post_tool_text else 2.0
+                        stream_activity.clear()
+                        try:
+                            await asyncio.wait_for(stream_activity.wait(), timeout=debounce)
+                        except asyncio.TimeoutError:
+                            if not open_tool_calls and post_tool_usage:
+                                break
                 emit(
                     RunEvent(
                         kind="usage",
@@ -614,4 +658,6 @@ class AgyRunner(BaseRunner):
             err_tail = "\n".join(stderr_lines[-20:]).strip()
             msg = protocol_error if not err_tail else f"{protocol_error}\n{err_tail}"
             return RunResult(ok=False, text=text, usage=usage, session_id=session_id, error=msg, exit_code=proc.returncode)
+        if _AGY_API_ERROR_RE.match(text):
+            return RunResult(ok=False, text=text, usage=usage, session_id=session_id, error=text, exit_code=proc.returncode)
         return RunResult(ok=True, text=text, usage=usage, session_id=session_id, exit_code=proc.returncode)

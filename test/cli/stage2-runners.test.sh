@@ -35,7 +35,7 @@ def write_exec(path: Path, code: str) -> Path:
 
 # ZERO `runweld` CLI invocations inside ANY fake runner! Pure Inversion of Control.
 FAKE_AGY = r'''
-import json, os, re, subprocess, sys, tomllib
+import json, os, re, subprocess, sys, time, tomllib
 from pathlib import Path
 from v9_helpers import verification_steps
 
@@ -46,6 +46,7 @@ if "--version" in sys.argv:
 session_id = "agy-sess-1"
 selected_model = ""
 resuming = False
+system_prompt_append = ""
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -62,6 +63,8 @@ for raw in sys.stdin:
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
     elif method == "session/new":
+        meta = params.get("_meta") or {}
+        system_prompt_append = (((meta.get("antigravity") or {}).get("systemPrompt") or {}).get("append") or "")
         send({
             "jsonrpc": "2.0",
             "id": mid,
@@ -102,6 +105,62 @@ for raw in sys.stdin:
                 "content": {"text": f"perm={opt} model={selected_model}"},
             }}})
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 12}}})
+            continue
+
+        if "TEST_BG_TOOL_AGY" in prompt:
+            assert "Headless Runweld worker mode" in system_prompt_append, system_prompt_append
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "toolCallId": "bg-1", "name": "run_command",
+                "args": {"CommandLine": "scripts/test"}, "status": "in_progress",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"text": "Running checks in the background; waiting for completion."},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "usage_update", "used": 100, "size": 1000}}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 50, "outputTokens": 15}}})
+            time.sleep(0.15)
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "bg-1", "name": "run_command", "status": "completed", "output": "ok",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"text": "{\"status\": \"done\", \"bg\": true}"},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "usage_update", "used": 140, "size": 1000}}})
+            continue
+
+        if "TEST_BG_CHAINED_AGY" in prompt:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "toolCallId": "bg-c1", "name": "run_command", "status": "in_progress",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"text": "Waiting for step 1..."},
+            }}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 30, "outputTokens": 10}}})
+            time.sleep(0.1)
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "bg-c1", "name": "run_command", "status": "completed",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "usage_update", "used": 120, "size": 1000}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "toolCallId": "bg-c2", "name": "run_command", "status": "in_progress",
+            }}})
+            time.sleep(0.1)
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "bg-c2", "name": "run_command", "status": "completed",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"text": "{\"chained\": 2}"},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "usage_update", "used": 160, "size": 1000}}})
+            continue
+
+        if "TEST_API_ERROR_AGY" in prompt:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"text": "⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use."},
+            }}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 0, "outputTokens": 0}}})
             continue
 
         # Handle Judge brief (fresh session, full diagnostic tool access, pure JSON, blind to runweld!)
@@ -432,6 +491,21 @@ async def main() -> None:
             resume_session=agy_res.session_id, binary_override=str(agy_bin), read_only=True,
         ))
         assert agy_resume.ok and agy_resume.session_id == agy_res.session_id, agy_resume
+        agy_bg = await AgyRunner().run(RunRequest(
+            prompt="TEST_BG_TOOL_AGY", cwd=tmp, model="gemini-3.8-pro", effort="medium",
+            binary_override=str(agy_bin),
+        ))
+        assert agy_bg.ok and agy_bg.text == '{"status": "done", "bg": true}', agy_bg
+        agy_chain = await AgyRunner().run(RunRequest(
+            prompt="TEST_BG_CHAINED_AGY", cwd=tmp, model="gemini-3.8-pro", effort="medium",
+            binary_override=str(agy_bin),
+        ))
+        assert agy_chain.ok and agy_chain.text == '{"chained": 2}', agy_chain
+        agy_err = await AgyRunner().run(RunRequest(
+            prompt="TEST_API_ERROR_AGY", cwd=tmp, model="gemini-3.8-pro", effort="medium",
+            binary_override=str(agy_bin),
+        ))
+        assert not agy_err.ok and "FAILED_PRECONDITION" in agy_err.error, agy_err
 
         codex_res = await CodexRunner().run(
             RunRequest(
