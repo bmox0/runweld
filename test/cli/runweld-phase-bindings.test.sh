@@ -241,12 +241,16 @@ with tempfile.TemporaryDirectory() as tmp:
         return ref.task_dir / f"fake-result-{attempt_id}.json"
 
     async def work(ref, attempt, request, _on_event):
-        assert request.cwd == other_tree
         if attempt["role"] == "planner":
+            assert request.cwd == other_tree
             assert "Project execution catalog" in request.prompt or "repair" in attempt["subkey"] or "Phase 1" in request.prompt
             result = {"action": "ready_for_plan_gate", "reply": "Ready for the gate.", "stage_action": "ready"}
         else:
             n = int(attempt["subkey"].split("-")[-1])
+            if n < 3:
+                assert request.cwd != other_tree and request.cwd.name == f"phase-{n}", request.cwd
+            else:
+                assert request.cwd == other_tree, request.cwd
             assert attempt["role"] == "implementer" and request.model == "gpt-5-mini"
             cmd = (a, b, integration)[n - 1]
             assert f"**Phase checks:** {cmd}" in request.prompt, request.prompt
