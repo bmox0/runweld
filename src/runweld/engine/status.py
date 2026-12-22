@@ -173,6 +173,32 @@ def acknowledged_legacy_attempt_ids(record: dict[str, Any]) -> set[int]:
     return {i for i in ids if type(i) is int} if isinstance(ids, list) else set()
 
 
+def acknowledged_failed_attempt_ids(record: dict[str, Any]) -> set[int]:
+    ack = record.get("inspection_ack")
+    ids = ack.get("failed_attempt_ids") if isinstance(ack, dict) else None
+    return {i for i in ids if type(i) is int} if isinstance(ids, list) else set()
+
+
+def acknowledge_failed_attempts(
+    task_ref: TaskRef, attempt_ids: list[int], *, state: dict[str, Any] | None = None,
+) -> None:
+    if not attempt_ids:
+        return
+    st = state or load_state(task_ref)
+    previous = read_run_status_record(task_ref)
+    prev_ack = previous.get("inspection_ack") if isinstance(previous.get("inspection_ack"), dict) else {}
+    merged = sorted(acknowledged_failed_attempt_ids(previous) | {int(i) for i in attempt_ids})
+    write_run_status(
+        task_ref,
+        {
+            **previous,
+            "inspection": previous.get("inspection") if isinstance(previous.get("inspection"), dict) else {},
+            "inspection_ack": {**prev_ack, "failed_attempt_ids": merged},
+        },
+        state=st,
+    )
+
+
 def pending_run_inspection(
     task_ref: TaskRef, st: dict[str, Any], record: dict[str, Any],
     attempts: list[dict[str, Any]], previous_lease: dict[str, Any] | None,

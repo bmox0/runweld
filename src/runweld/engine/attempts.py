@@ -573,7 +573,12 @@ class AttemptMixin:
         target_head: str | None = None,
         review_target: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], RunResult, dict[str, Any] | None]:
-        from runweld.engine.status import acknowledged_legacy_attempt_ids, read_run_status_record
+        from runweld.engine.status import (
+            acknowledge_failed_attempts,
+            acknowledged_failed_attempt_ids,
+            acknowledged_legacy_attempt_ids,
+            read_run_status_record,
+        )
         from runweld.engine.supervisor import is_unstarted_dispatch
 
         tree = task_worktree_path(task_ref, st)
@@ -583,13 +588,16 @@ class AttemptMixin:
             raise RunweldError("attempt-target-changed", f"{subkey} was prepared for {target_head[:12]}, HEAD is {origin_head[:12]}")
         scope = assignment_scope(task_ref, st, schema_kind, subkey)
         task_attempts = db.list_attempts(task_ref.pk)
-        acknowledged = acknowledged_legacy_attempt_ids(read_run_status_record(task_ref))
+        status_record = read_run_status_record(task_ref)
+        acknowledged = acknowledged_legacy_attempt_ids(status_record)
+        acknowledged_failed = acknowledged_failed_attempt_ids(status_record)
         attempts = [
             item for item in task_attempts
             if item["stage"] == stage and item["role"] == role
             and (item["subkey"] == subkey or item["subkey"].startswith(f"{subkey}-repair-"))
             and not is_unstarted_dispatch(item)
             and not (item["id"] in acknowledged and item["status"] == "stopped" and not item["assignment_json"])
+            and not (item["id"] in acknowledged_failed and item["status"] == "failed")
             and (role != "scout" or not item["assignment_json"] or attempt_assignment(item)["subkey"] == subkey)
         ]
         matched = {item["id"] for item in attempts}
@@ -606,6 +614,34 @@ class AttemptMixin:
             resolved = max((item["id"] for item in attempts if item["applied_at"]), default=0)
             attempts = [item for item in attempts if item["id"] > resolved]
         last = attempts[-1] if attempts else None
+        clear_up_to = getattr(self, "_clear_failed_up_to", {}).get(task_ref.full_id, 0)
+        if (
+            last
+            and last["status"] == "failed"
+            and clear_up_to >= last["id"]
+            and all(item["status"] == "failed" for item in attempts)
+        ):
+            try:
+                last_rejected = json.loads(last["result_json"] or "{}") if last.get("result_json") else {}
+            except ValueError:
+                last_rejected = {}
+            last_errors = last_rejected.get("repair_errors") if isinstance(last_rejected, dict) else None
+            final_subkey = subkey if max_repairs == 0 else f"{subkey}-repair-{max_repairs}"
+            exhausted = (not last_errors) or (last["subkey"] == final_subkey)
+            if exhausted:
+                metas = [attempt_assignment(item) for item in attempts]
+                dirty = dirty_paths(tree)
+                if all(m.get("before_head") == origin_head for m in metas) and not dirty:
+                    acknowledge_failed_attempts(task_ref, [item["id"] for item in attempts], state=st)
+                    attempts = []
+                    last = None
+                else:
+                    detail = (
+                        f"worktree has uncommitted changes ({', '.join(dirty[:5])}); clean or inspect before retrying"
+                        if dirty
+                        else f"branch HEAD moved since failed attempt #{last['id']}; inspect before retrying"
+                    )
+                    raise recovery_error(last, detail)
         if last and last["status"] == "stopped" and last["result_head"] == origin_head:
             meta = attempt_assignment(last)
             if schema_kind == "reviewer":

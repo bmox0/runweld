@@ -729,6 +729,124 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
         self.assertEqual(load_state(self.task)["plan"]["phases"][0]["status"], "done")
         self.assertEqual(git_run(["rev-parse", "HEAD"], cwd=self.tree), commits["b.txt"])
 
+    def test_clear_blocker_resumes_exhausted_failed_reviewer_series(self):
+        with mutate_state(self.task) as state:
+            state["stage"] = "review"
+            state["plan"]["done_cases"] = []
+            state["run"]["checks"] = {"phase": [], "full": [], "required": []}
+            write_task_run_toml(self.task.task_dir, state["run"])
+            state["review"]["cycles"] = [
+                {"id": 1, "checks": [], "reviews": [], "findings": [], "results": [], "fixes": []},
+            ]
+            # Park judge with a pending question so drive_task stops right after review finishes.
+            state["judge"]["pending_question"] = {"question": "Confirm?", "answer": ""}
+
+        calls = []
+        raw = self.task.task_dir / "raw-clear.json"
+
+        async def run(_task, attempt, _request, _on_event):
+            calls.append(attempt["subkey"])
+            raw.write_text(json.dumps({"output_head": self.head}))
+            # First two attempts (initial + repair-1) return non-JSON to exhaust max_repairs.
+            if len(calls) <= 2:
+                return RunResult(ok=True, text="not json at all", session_id="rev-s1")
+            return RunResult(ok=True, text='{"summary":"Clean review","findings":[]}', session_id="rev-s2")
+
+        registry = RunnerRegistry()
+        registry.register(SimpleNamespace(
+            name="codex", binary="true", capabilities=RunnerCapabilities(supports_resume=True), run=run,
+        ), aliases=("openai",))
+
+        with patch.object(engine_worker, "run_worker", run), patch.object(
+            engine_worker, "worker_result_path", return_value=raw,
+        ), patch("runweld.engine.supervisor.require_hc"), patch(
+            "runweld.engine.supervisor.has_unresolved_hc_worker", return_value=False,
+        ):
+            orch = TaskOrchestrator(registry=registry)
+            first = asyncio.run(orch.drive_task(self.task))
+            self.assertEqual(first["outcome"], "failed", first)
+            self.assertIn("--clear-blocker", first["next_action"])
+            self.assertEqual(calls, ["review-cycle-1-initial", "review-cycle-1-initial-repair-1"])
+            failed_ids = [a["id"] for a in db.list_attempts(self.task.pk)]
+            self.assertEqual(len(failed_ids), 2)
+
+            # Plain run stays safely blocked without dispatching another worker.
+            plain = asyncio.run(orch.drive_task(self.task))
+            self.assertEqual(plain["outcome"], "failed", plain)
+            self.assertIn("--clear-blocker", plain["next_action"])
+            self.assertEqual(len(calls), 2)
+
+            # Explicit --clear-blocker on clean worktree and unchanged HEAD supersedes and succeeds.
+            cleared = asyncio.run(orch.drive_task(self.task, clear_blocker=True))
+            self.assertEqual(cleared["outcome"], "waiting_human", cleared)
+            self.assertEqual(calls, ["review-cycle-1-initial", "review-cycle-1-initial-repair-1", "review-cycle-1-initial"])
+            ack = read_run_status_record(self.task).get("inspection_ack") or {}
+            self.assertEqual(ack.get("failed_attempt_ids"), failed_ids)
+            reviews = load_state(self.task)["review"]["cycles"][-1]["reviews"]
+            self.assertEqual(len(reviews), 1)
+            self.assertEqual(reviews[0]["assignment"], "cycle-1-initial")
+
+    def test_clear_blocker_guards_dirty_worktree_and_moved_head_for_failed_attempt(self):
+        with mutate_state(self.task) as state:
+            state["stage"] = "review"
+            state["plan"]["done_cases"] = []
+            state["run"]["checks"] = {"phase": [], "full": [], "required": []}
+            write_task_run_toml(self.task.task_dir, state["run"])
+            state["review"]["cycles"] = [
+                {"id": 1, "checks": [], "reviews": [], "findings": [], "results": [], "fixes": []},
+            ]
+            state["judge"]["pending_question"] = {"question": "Confirm?", "answer": ""}
+
+        calls = []
+        raw = self.task.task_dir / "raw-guard.json"
+
+        async def run(_task, attempt, _request, _on_event):
+            calls.append(attempt["subkey"])
+            raw.write_text(json.dumps({"output_head": self.head}))
+            if len(calls) == 1:
+                return RunResult(ok=False, error="runner timed out after 1800s")
+            return RunResult(ok=True, text='{"summary":"Clean after retry","findings":[]}', session_id="rev-ok")
+
+        registry = RunnerRegistry()
+        registry.register(SimpleNamespace(
+            name="codex", binary="true", capabilities=RunnerCapabilities(supports_resume=True), run=run,
+        ), aliases=("openai",))
+
+        with patch.object(engine_worker, "run_worker", run), patch.object(
+            engine_worker, "worker_result_path", return_value=raw,
+        ), patch("runweld.engine.supervisor.require_hc"), patch(
+            "runweld.engine.supervisor.has_unresolved_hc_worker", return_value=False,
+        ):
+            orch = TaskOrchestrator(registry=registry)
+            first = asyncio.run(orch.drive_task(self.task))
+            self.assertEqual(first["outcome"], "failed", first)
+            self.assertIn("--clear-blocker", first["next_action"])
+            self.assertEqual(len(calls), 1)
+
+            # Dirty worktree blocks even --clear-blocker.
+            dirty_file = self.tree / "leftover.txt"
+            dirty_file.write_text("uncommitted\n", encoding="utf-8")
+            blocked_dirty = asyncio.run(orch.drive_task(self.task, clear_blocker=True))
+            self.assertEqual(blocked_dirty["outcome"], "failed", blocked_dirty)
+            self.assertIn("uncommitted changes", blocked_dirty["error"])
+            self.assertEqual(len(calls), 1)
+            dirty_file.unlink()
+
+            # Moved HEAD blocks even --clear-blocker.
+            (self.tree / "moved.txt").write_text("moved\n", encoding="utf-8")
+            git_run(["add", "moved.txt"], cwd=self.tree)
+            git_run(["commit", "-m", "Unexpected commit"], cwd=self.tree)
+            blocked_head = asyncio.run(orch.drive_task(self.task, clear_blocker=True))
+            self.assertEqual(blocked_head["outcome"], "failed", blocked_head)
+            self.assertIn("branch HEAD moved", blocked_head["error"])
+            self.assertEqual(len(calls), 1)
+
+            # After restoring expected HEAD and clean worktree, --clear-blocker resumes cleanly.
+            git_run(["reset", "--hard", self.head], cwd=self.tree)
+            resumed = asyncio.run(orch.drive_task(self.task, clear_blocker=True))
+            self.assertEqual(resumed["outcome"], "waiting_human", resumed)
+            self.assertEqual(len(calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
