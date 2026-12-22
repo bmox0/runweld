@@ -10,9 +10,15 @@ from typing import Any, Iterator
 
 from runweld import __version__
 from runweld.core.io import (
+    _open_direct_file as _open_direct_file,
+    atomic_write_bytes as atomic_write_bytes,
+    atomic_write_json as atomic_write_json,
     atomic_write_text,
+    file_lock as file_lock,
+    read_direct_bytes as read_direct_bytes,
     read_task_text,
     sha256_json,
+    sha256_text as sha256_text,
     toml_str as _toml_str,
     toml_val as _toml_val,
 )

@@ -131,11 +131,12 @@ def _ensure_python3_on_path():
 def run(path):
     try:
         if path.endswith(".py"):
+            p = Path(path)
             env = os.environ.copy()
             src_dir = str((Path.cwd() / "src").resolve())
             env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_dir
             result = subprocess.run(
-                [sys.executable, "-B", "-m", "unittest", "-v", path],
+                [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(p.parent), "-p", p.name, "-v"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
