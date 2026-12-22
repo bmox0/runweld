@@ -1276,6 +1276,17 @@ def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
 
     for tref, st in tasks:
         try:
+            closed = st.get("status") in ("merged", "completed", "cancelled")
+            live_sup = _live_supervisor(tref) is not None
+            lease = db.get_task_lease(tref.pk)
+            lease_alive = bool(lease and db.attempt_process_alive(lease))
+            if closed or (not live_sup and not lease_alive):
+                from runweld.workflow.workspace import cleanup_phase_worktrees_for_task
+
+                cleanup_phase_worktrees_for_task(tref, st)
+        except (OSError, RunweldError, ValueError):
+            pass
+        try:
             if not has_task_terminal_state(tref):
                 continue
             if _live_supervisor(tref) is not None or live_report_driver_pid(tref) is not None:

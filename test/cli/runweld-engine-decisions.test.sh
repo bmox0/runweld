@@ -66,10 +66,11 @@ class Decisions(unittest.TestCase):
     def git(self, *args):
         return git_run(list(args), cwd=self.tree)
 
-    def worker_result(self, attempt, payload):
+    def worker_result(self, attempt, payload, *, cwd=None):
         path = worker_result_path(self.ref, attempt["id"])
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"output_head": self.git("rev-parse", "HEAD")}))
+        head = git_run(["rev-parse", "HEAD"], cwd=cwd) if cwd is not None else self.git("rev-parse", "HEAD")
+        path.write_text(json.dumps({"output_head": head}))
         return RunResult(ok=True, text=json.dumps(payload))
 
     def review(self):
@@ -288,18 +289,18 @@ class Decisions(unittest.TestCase):
                 "territory": [path], "waits": [], "report": None,
             } for n, path in paths.items()]
 
-        async def worker(_task, attempt, _req, _event):
+        async def worker(_task, attempt, req, _event):
             if attempt["subkey"] == "phase-1":
                 raise RunweldError("provider-stalled", "Phase 1 provider stalled")
             if attempt["subkey"] == "phase-2":
-                return self.worker_result(attempt, {"status": "blocked", "reason": "question", "question": "Confirm Phase 2?"})
-            (self.tree / "c.txt").write_text("Phase 3 work\n")
-            self.git("add", "c.txt")
-            self.git("commit", "-m", "Complete Phase 3")
+                return self.worker_result(attempt, {"status": "blocked", "reason": "question", "question": "Confirm Phase 2?"}, cwd=req.cwd)
+            (req.cwd / "c.txt").write_text("Phase 3 work\n")
+            git_run(["add", "c.txt"], cwd=req.cwd)
+            git_run(["commit", "-m", "Complete Phase 3"], cwd=req.cwd)
             return self.worker_result(attempt, {
-                "status": "done", "became": "Completed Phase 3", "commits": [self.git("rev-parse", "HEAD")],
+                "status": "done", "became": "Completed Phase 3", "commits": [git_run(["rev-parse", "HEAD"], cwd=req.cwd)],
                 "checks": {"test -f c.txt": "passed"},
-            })
+            }, cwd=req.cwd)
 
         with patch("runweld.engine.worker.run_worker", worker):
             result = asyncio.run(self.engine.drive_task(self.ref))

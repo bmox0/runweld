@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AbstractContextManager, suppress
 from functools import partial
+import json
 import os
 from pathlib import Path
 import signal
@@ -21,10 +22,14 @@ from runweld.git_ops.worktree import (
     _PURE_JS_INSTALL_RE,
     _ignored_files,
     _port_bindable,
+    cleanup_task_phase_worktrees,
     clone_worktree_deps,
+    create_phase_worktree,
     create_task_workspace as _create_task_workspace_git,
+    remove_phase_worktree,
 )
 from runweld.state import db
+from runweld.state.store import load_state, task_worktree_path
 
 
 def task_setup_lock(task_ref: TaskRef) -> AbstractContextManager[None]:
@@ -244,3 +249,106 @@ def run_task_setup(
     alloc["setup_revision"] = sha256_json(setup_inputs)
     info["already_done"] = True
     return info
+
+
+def prepare_phase_worktree(
+    task_ref: TaskRef,
+    state: dict[str, Any],
+    phase_n: int,
+    *,
+    reset_existing: bool = False,
+    run_clone: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+) -> dict[str, Any]:
+    """Create and prepare an isolated phase worktree from the task worktree's current HEAD."""
+    source_tree = task_worktree_path(task_ref, state)
+    env_files = list(((state.get("run") or {}).get("runtime") or {}).get("env_files") or [])
+    return create_phase_worktree(
+        task_ref.project,
+        task_ref.task_id,
+        phase_n,
+        source_tree=source_tree,
+        base_ref="HEAD",
+        env_files=env_files,
+        reset_existing=reset_existing,
+        run_clone=run_clone,
+    )
+
+
+def _attempt_phase_ref(attempt: dict[str, Any]) -> tuple[Path | None, str | None]:
+    raw = attempt.get("assignment_json") or ""
+    if not raw:
+        return None, None
+    try:
+        meta = json.loads(raw)
+    except ValueError:
+        return None, None
+    if not isinstance(meta, dict):
+        return None, None
+    wt = meta.get("worktree")
+    br = meta.get("branch")
+    wt_path = Path(wt) if isinstance(wt, str) and wt else None
+    br_name = br if isinstance(br, str) and br else None
+    return wt_path, br_name
+
+
+def cleanup_phase_worktrees_for_task(
+    task_ref: TaskRef,
+    state: dict[str, Any] | None = None,
+) -> list[str]:
+    """Clean up leftover isolated phase worktrees/branches when no running or unapplied attempt references them."""
+    st = state if state is not None else load_state(task_ref)
+    attempts = db.list_attempts(task_ref.pk)
+    closed = st.get("status") in ("merged", "completed", "cancelled")
+
+    keep_worktrees: set[Path] = set()
+    keep_branches: set[str] = set()
+    if closed:
+        # Defer cleanup on a closed task only while a running or unapplied done attempt remains.
+        if any(a["status"] == "running" or (a["status"] == "done" and not a.get("applied_at")) for a in attempts):
+            return []
+        return cleanup_task_phase_worktrees(task_ref.project, task_ref.task_id)
+
+    # Active task: group references per isolated phase worktree/branch and keep anything live,
+    # unapplied, or awaiting inspection for an unresolved failure/stop.
+    by_target: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for att in attempts:
+        wt_path, br_name = _attempt_phase_ref(att)
+        if wt_path is None and br_name is None:
+            continue
+        key = (str(wt_path.resolve()) if wt_path is not None else "", br_name or "")
+        by_target.setdefault(key, []).append(att)
+
+    for (wt_str, br_name), group in by_target.items():
+        has_live_or_unapplied = any(
+            a["status"] == "running"
+            or (a["status"] == "done" and not a.get("applied_at"))
+            or (a["status"] == "stopped" and db.can_recover_stopped_result(a))
+            for a in group
+        )
+        latest = group[-1]
+        needs_inspection = latest["status"] in ("failed", "stopped") and not latest.get("applied_at")
+        if has_live_or_unapplied or needs_inspection:
+            if wt_str:
+                keep_worktrees.add(Path(wt_str))
+            if br_name:
+                keep_branches.add(br_name)
+
+    return cleanup_task_phase_worktrees(
+        task_ref.project,
+        task_ref.task_id,
+        keep_worktrees=keep_worktrees,
+        keep_branches=keep_branches,
+    )
+
+
+__all__ = [
+    "allocate_port",
+    "cleanup_phase_worktrees_for_task",
+    "create_task_workspace",
+    "prepare_phase_worktree",
+    "remove_phase_worktree",
+    "run_supervised_task_setup",
+    "run_task_setup",
+    "task_setup_lock",
+    "task_setup_complete",
+]

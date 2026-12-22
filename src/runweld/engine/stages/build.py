@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -24,17 +25,20 @@ from runweld.git_ops.verify import (
     commit_is_after_base,
     dirty_paths,
     git,
+    head_sha,
     is_ancestor,
     norm_rel,
     path_inside_roots,
     paths_overlap,
 )
+from runweld.git_ops.worktree import cherry_pick_commits, remove_phase_worktree
 from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
 from runweld.runners import RunResult
+from runweld.state import db
 from runweld.state.store import load_state, mutate_state, task_worktree_path
 from runweld.workflow.build import _open_round, render_round_brief, require_approved_phase_plan, unreported_phase_changes
-from runweld.workflow.workspace import run_supervised_task_setup, task_setup_lock
+from runweld.workflow.workspace import prepare_phase_worktree, run_supervised_task_setup, task_setup_lock
 
 MAX_AUTO_GRANTS_PER_PHASE = 2
 MAX_AUTO_GRANT_PATHS_PER_PHASE = 8
@@ -96,6 +100,53 @@ def _infer_commits(
     if proc.returncode != 0:
         return []
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _existing_phase_worktree(task_ref: TaskRef, phase_n: int) -> tuple[Path, str] | None:
+    """Return `(phase_tree, phase_branch)` if an unresolved isolated attempt exists for `phase_n`."""
+    from runweld.engine.status import (
+        acknowledged_failed_attempt_ids,
+        acknowledged_legacy_attempt_ids,
+        read_run_status_record,
+    )
+    from runweld.engine.supervisor import is_unstarted_dispatch
+
+    subkey = f"phase-{phase_n}"
+    status_record = read_run_status_record(task_ref)
+    acknowledged = acknowledged_legacy_attempt_ids(status_record)
+    acknowledged_failed = acknowledged_failed_attempt_ids(status_record)
+    attempts = [
+        item for item in db.list_attempts(task_ref.pk)
+        if item["stage"] == "build" and item["role"] == "implementer"
+        and (item["subkey"] == subkey or item["subkey"].startswith(f"{subkey}-repair-"))
+        and not is_unstarted_dispatch(item)
+        and not (item["id"] in acknowledged and item["status"] == "stopped" and not item["assignment_json"])
+        and not (item["id"] in acknowledged_failed and item["status"] == "failed")
+    ]
+    resolved = max((item["id"] for item in attempts if item["applied_at"]), default=0)
+    pending = [item for item in attempts if item["id"] > resolved]
+    if not pending:
+        return None
+    raw = pending[-1].get("assignment_json") or ""
+    if not raw:
+        return None
+    try:
+        meta = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(meta, dict) and isinstance(meta.get("worktree"), str) and isinstance(meta.get("branch"), str):
+        if meta["worktree"] and meta["branch"]:
+            return Path(meta["worktree"]), meta["branch"]
+    return None
+
+
+def _can_clean_unused_phase_worktree(phase_tree: Path, before_head: str) -> bool:
+    if not phase_tree.is_dir():
+        return True
+    try:
+        return head_sha(phase_tree) == before_head and not dirty_paths(phase_tree)
+    except RunweldError:
+        return False
 
 
 class BuildStageMixin:
@@ -217,38 +268,67 @@ class BuildStageMixin:
         batch = ready_nums[: self.max_parallel_phases]
         ec = resolve_role_executor(st["run"], "implementer")
         role_guide = load_role_guide("implementer").strip()
+        use_isolated_for_new = len(batch) >= 2 and st.get("workspace") == "worktree"
 
-        # Start waiting phases and write IoC prompts sequentially before parallel dispatch
-        prepared: list[tuple[int, dict[str, Any], Path, str]] = []
-        for n in batch:
-            cur_st = load_state(task_ref)
-            ph = next(p for p in cur_st["plan"]["phases"] if p["n"] == n)
-            if ph["status"] == "waiting":
-                await self._run_cli(["build", "phase", "start", str(n), tid], cwd=tree, env_extra=env)
+        # Start waiting phases, prepare isolated phase worktrees (when parallel in worktree mode),
+        # and write IoC prompts sequentially before parallel dispatch.
+        prepared: list[tuple[int, dict[str, Any], Path, str, Path, str, bool]] = []
+        freshly_created: list[tuple[Path, str]] = []
+        try:
+            for n in batch:
                 cur_st = load_state(task_ref)
                 ph = next(p for p in cur_st["plan"]["phases"] if p["n"] == n)
-            configured_phase_checks = assigned_phase_checks(cur_st["run"], n)
-            brief_path = tdir / "briefs" / f"phase-{n}.md"
-            prompt = render_prompt(
-                "implementer-phase",
-                task_id=tid,
-                phase_n=n,
-                phase_title=ph["title"],
-                executor=_fmt_exec(ec),
-                worktree=str(tree),
-                branch=cur_st["branch"],
-                territory=", ".join(ph["territory"]),
-                grants=", ".join(ph.get("grants") or []) or "none",
-                spec_file=str(tdir / "spec.md"),
-                plan_file=str(tdir / "plan.md"),
-                knowledge_block=kn_block,
-                phase_checks=", ".join(configured_phase_checks),
-                note_block="",
-                output_instructions=format_output_schema("implementer_phase", configured_checks=configured_phase_checks),
-                role_guide=role_guide,
-            )
-            atomic_write_text(brief_path, prompt)
-            prepared.append((n, ph, brief_path, prompt))
+                if ph["status"] == "waiting":
+                    await self._run_cli(["build", "phase", "start", str(n), tid], cwd=tree, env_extra=env)
+                    cur_st = load_state(task_ref)
+                    ph = next(p for p in cur_st["plan"]["phases"] if p["n"] == n)
+
+                existing_phase_wt = _existing_phase_worktree(task_ref, n)
+                if existing_phase_wt is not None:
+                    phase_tree, phase_branch = existing_phase_wt
+                    is_isolated = True
+                elif use_isolated_for_new:
+                    pw = prepare_phase_worktree(task_ref, cur_st, n, reset_existing=True)
+                    phase_tree = pw["worktree"]
+                    phase_branch = pw["branch"]
+                    is_isolated = True
+                    freshly_created.append((phase_tree, phase_branch))
+                else:
+                    phase_tree = tree
+                    phase_branch = cur_st["branch"]
+                    is_isolated = False
+
+                configured_phase_checks = assigned_phase_checks(cur_st["run"], n)
+                brief_path = tdir / "briefs" / f"phase-{n}.md"
+                prompt = render_prompt(
+                    "implementer-phase",
+                    task_id=tid,
+                    phase_n=n,
+                    phase_title=ph["title"],
+                    executor=_fmt_exec(ec),
+                    worktree=str(phase_tree),
+                    branch=phase_branch,
+                    territory=", ".join(ph["territory"]),
+                    grants=", ".join(ph.get("grants") or []) or "none",
+                    spec_file=str(tdir / "spec.md"),
+                    plan_file=str(tdir / "plan.md"),
+                    knowledge_block=kn_block,
+                    phase_checks=", ".join(configured_phase_checks),
+                    note_block="",
+                    output_instructions=format_output_schema("implementer_phase", configured_checks=configured_phase_checks),
+                    role_guide=role_guide,
+                )
+                atomic_write_text(brief_path, prompt)
+                prepared.append((n, ph, brief_path, prompt, phase_tree, phase_branch, is_isolated))
+        except BaseException:
+            for wt_path, wt_branch in freshly_created:
+                try:
+                    remove_phase_worktree(
+                        task_ref.project, phase_tree=wt_path, phase_branch=wt_branch, task_id=tid,
+                    )
+                except (OSError, RunweldError):
+                    pass
+            raise
 
         st_now = load_state(task_ref)
 
@@ -257,7 +337,10 @@ class BuildStageMixin:
             ph: dict[str, Any],
             brief_path: Path,
             prompt: str,
-        ) -> tuple[int, dict[str, Any], RunResult, dict[str, Any] | None]:
+            phase_tree: Path,
+            phase_branch: str,
+            is_isolated: bool,
+        ) -> tuple[int, dict[str, Any], RunResult, dict[str, Any] | None, Path, str, bool]:
             allowed_roots = list(ph["territory"]) + list(ph.get("grants") or [])
             configured_phase_checks = assigned_phase_checks(st_now["run"], phase_n)
 
@@ -265,27 +348,46 @@ class BuildStageMixin:
                 if parsed["status"] == "blocked":
                     return []
                 errs = phase_report_problems(phase_n, configured_phase_checks, parsed["checks"])
-                dirty = [p for p in dirty_paths(tree) if path_inside_roots(p, allowed_roots)]
-                if dirty:
-                    errs.append(
-                        f"uncommitted files remain in Phase {phase_n} territory ({', '.join(dirty[:5])}); "
-                        "commit or discard changes inside your territory"
-                    )
+                if is_isolated:
+                    dirty = dirty_paths(phase_tree)
+                    if dirty:
+                        errs.append(
+                            f"uncommitted files remain in Phase {phase_n} worktree ({', '.join(dirty[:5])}); "
+                            "commit or discard all uncommitted changes"
+                        )
+                else:
+                    dirty = [p for p in dirty_paths(phase_tree) if path_inside_roots(p, allowed_roots)]
+                    if dirty:
+                        errs.append(
+                            f"uncommitted files remain in Phase {phase_n} territory ({', '.join(dirty[:5])}); "
+                            "commit or discard changes inside your territory"
+                        )
                 commits = list(parsed.get("commits") or [])
-                unreported = unreported_phase_changes(tree, st_now, ph, before_head, output_head, commits)
-                parsed["commits"] = [*commits, *unreported]
+                if is_isolated:
+                    inferred = _infer_commits(phase_tree, before_head, output_head=output_head)
+                    unreported = {
+                        sha: changed_files_in_commit(phase_tree, sha)
+                        for sha in inferred
+                        if sha not in commits
+                    }
+                    parsed["commits"] = [*commits, *unreported]
+                    min_base = before_head
+                else:
+                    unreported = unreported_phase_changes(phase_tree, st_now, ph, before_head, output_head, commits)
+                    parsed["commits"] = [*commits, *unreported]
+                    min_base = st_now["base"]
                 if not commits and not unreported:
                     errs.append(
-                        f"no commits found for Phase {phase_n} on branch `{st_now['branch']}` after {st_now['base'][:12]} "
+                        f"no commits found for Phase {phase_n} on branch `{phase_branch}` after {min_base[:12]} "
                         "inside your territory; commit your changes and include the commit SHA(s) in `commits`"
                     )
                     return errs
                 for sha in parsed["commits"]:
                     try:
-                        if not commit_is_after_base(tree, st_now["base"], sha) or not is_ancestor(tree, sha, output_head):
-                            errs.append(f"commit {sha} is not on branch `{st_now['branch']}` after base {st_now['base'][:12]}")
+                        if not commit_is_after_base(phase_tree, min_base, sha) or not is_ancestor(phase_tree, sha, output_head):
+                            errs.append(f"commit {sha} is not on branch `{phase_branch}` after base {min_base[:12]}")
                             continue
-                        paths = unreported[sha] if sha in unreported else changed_files_in_commit(tree, sha)
+                        paths = unreported[sha] if sha in unreported else changed_files_in_commit(phase_tree, sha)
                         for changed in paths:
                             if not path_inside_roots(changed, allowed_roots):
                                 errs.append(
@@ -309,31 +411,85 @@ class BuildStageMixin:
                 post_check=_check_phase_post,
                 read_only=False,
                 cancel_event=cancel,
+                worktree_override=phase_tree if is_isolated else None,
+                branch_override=phase_branch if is_isolated else None,
             )
-            return phase_n, att, res, parsed
+            return phase_n, att, res, parsed, phase_tree, phase_branch, is_isolated
 
         outcomes = await asyncio.gather(
-            *[_run_one_phase(n, ph, bp, pr) for n, ph, bp, pr in prepared], return_exceptions=True,
+            *[_run_one_phase(n, ph, bp, pr, ptree, pbr, iso) for n, ph, bp, pr, ptree, pbr, iso in prepared],
+            return_exceptions=True,
         )
         if any(isinstance(item, asyncio.CancelledError) for item in outcomes):
             return "stopped"
         results = [item for item in outcomes if not isinstance(item, BaseException)]
-        if cancel.is_set() or any(r.stopped for _n, _att, r, _p in results):
+        if cancel.is_set() or any(r.stopped for _n, _att, r, _p, _pt, _pb, _iso in results):
             return "stopped"
 
-        blocked_results: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
-        blocked_item: tuple[int, dict[str, Any], dict[str, Any]] | None = None
+        blocked_results: list[tuple[int, dict[str, Any], dict[str, Any], Path, str, bool]] = []
+        blocked_item: tuple[int, dict[str, Any], dict[str, Any], Path, str, bool] | None = None
         failed_error = next((str(item) for item in outcomes if isinstance(item, Exception)), None)
 
-        # Process completed phases first so their territories are released before evaluating parallel grant requests.
-        for phase_n, att, res, parsed in results:
+        # Integrate and process completed phases sequentially in ascending phase_n order so their
+        # commits land deterministically and their territories are released before grant evaluation.
+        results.sort(key=lambda item: item[0])
+        for phase_n, att, res, parsed, phase_tree, phase_branch, is_isolated in results:
             if not res.ok or parsed is None:
                 if not failed_error:
                     failed_error = f"phase {phase_n} failed: {res.error}"
                 continue
             if parsed["status"] == "blocked":
-                blocked_results.append((phase_n, att, parsed))
+                blocked_results.append((phase_n, att, parsed, phase_tree, phase_branch, is_isolated))
                 continue
+
+            if is_isolated:
+                already_integrated = (
+                    parsed.get("_integrated_head") == att.get("result_head")
+                    and bool(att.get("result_head"))
+                )
+                if already_integrated:
+                    integrated_commits = list(parsed["commits"])
+                else:
+                    try:
+                        integrated_commits = cherry_pick_commits(tree, st_now["branch"], list(parsed["commits"]))
+                    except RunweldError as exc:
+                        conflict_msg = (
+                            f"Phase {phase_n} cherry-pick conflict integrating `{phase_branch}` into `{st_now['branch']}`: "
+                            f"{exc.message} (phase worktree preserved at {phase_tree})"
+                        )
+                        with db.transaction() as conn:
+                            conn.execute(
+                                "UPDATE task_attempts SET error = ? "
+                                "WHERE task_pk = ? AND id = ? AND status = 'done' AND applied_at IS NULL",
+                                (conflict_msg, task_ref.pk, att["id"]),
+                            )
+                        self._record_blocker(
+                            task_ref,
+                            stage="build",
+                            subkey=f"phase-{phase_n}",
+                            parsed={
+                                "reason": "integration_conflict",
+                                "question": conflict_msg,
+                                "paths": [],
+                            },
+                            phase=phase_n,
+                            attempt_id=None,
+                        )
+                        failed_error = failed_error or conflict_msg
+                        continue
+                    integrated_head = head_sha(tree)
+                    updated_parsed = {**parsed, "commits": integrated_commits, "_integrated_head": integrated_head}
+                    updated_json = json.dumps(updated_parsed)
+                    with db.transaction() as conn:
+                        conn.execute(
+                            "UPDATE task_attempts SET result_head = ?, result_json = ? "
+                            "WHERE task_pk = ? AND id = ? AND status = 'done' AND applied_at IS NULL",
+                            (integrated_head, updated_json, task_ref.pk, att["id"]),
+                        )
+                    att = {**att, "result_head": integrated_head, "result_json": updated_json}
+                    parsed = updated_parsed
+            else:
+                integrated_commits = list(parsed["commits"])
 
             commands = []
             for dec in parsed.get("decisions") or []:
@@ -360,7 +516,7 @@ class BuildStageMixin:
                 )
 
             rep_args = ["build", "phase", "report", str(phase_n), tid, "--became", parsed["became"]]
-            for sha in parsed["commits"]:
+            for sha in integrated_commits:
                 rep_args.extend(["--commit", sha])
             for cmd_key, outcome in (parsed.get("checks") or {}).items():
                 rep_args.extend(["--check", cmd_key, outcome])
@@ -370,10 +526,30 @@ class BuildStageMixin:
                 apply_result(task_ref, att, [*commands, rep_args, ["build", "phase", "done", str(phase_n), tid]])
             except RunweldError as exc:
                 failed_error = failed_error or exc.message
+            else:
+                if is_isolated:
+                    try:
+                        remove_phase_worktree(
+                            task_ref.project, phase_tree=phase_tree, phase_branch=phase_branch, task_id=tid,
+                        )
+                    except (OSError, RunweldError):
+                        pass
 
-        for phase_n, att, parsed in blocked_results:
+        for phase_n, att, parsed, phase_tree, phase_branch, is_isolated in blocked_results:
+            isolated_has_commits = False
+            before_head = ""
+            if is_isolated:
+                try:
+                    meta = json.loads(att.get("assignment_json") or "{}")
+                    before_head = str(meta.get("before_head") or "")
+                except ValueError:
+                    before_head = ""
+                res_head = str(att.get("result_head") or "")
+                if res_head and not is_ancestor(tree, res_head, head_sha(tree)):
+                    isolated_has_commits = True
+
             auto_granted = False
-            if parsed.get("reason") == "needs_grant" and parsed.get("paths"):
+            if not isolated_has_commits and parsed.get("reason") == "needs_grant" and parsed.get("paths"):
                 req_paths = _validate_auto_grant_paths(parsed.get("paths"))
                 if req_paths:
                     cur_st = load_state(task_ref)
@@ -446,21 +622,57 @@ class BuildStageMixin:
                                 apply_result(task_ref, att, commands)
                                 self._emit("task.updated", {"task_uid": task_ref.full_id, "task_id": tid})
                                 auto_granted = True
+                                if is_isolated and before_head and _can_clean_unused_phase_worktree(phase_tree, before_head):
+                                    try:
+                                        remove_phase_worktree(
+                                            task_ref.project, phase_tree=phase_tree, phase_branch=phase_branch, task_id=tid,
+                                        )
+                                    except (OSError, RunweldError):
+                                        pass
                             except RunweldError:
                                 auto_granted = False
             if not auto_granted and blocked_item is None:
-                blocked_item = (phase_n, att, parsed)
+                blocked_item = (phase_n, att, parsed, phase_tree, phase_branch, is_isolated)
 
         if blocked_item is not None:
-            phase_n, att, parsed = blocked_item
+            phase_n, att, parsed, phase_tree, phase_branch, is_isolated = blocked_item
+            blk_attempt_id: int | None = att["id"]
+            blk_parsed = parsed
+            before_head = ""
+            if is_isolated:
+                try:
+                    meta = json.loads(att.get("assignment_json") or "{}")
+                    before_head = str(meta.get("before_head") or "")
+                except ValueError:
+                    before_head = ""
+                res_head = str(att.get("result_head") or "")
+                if res_head and not is_ancestor(tree, res_head, head_sha(tree)):
+                    blk_attempt_id = None
+                    q = str(parsed.get("question") or "").strip()
+                    blk_parsed = {
+                        **parsed,
+                        "question": f"{q} (phase worktree preserved at {phase_tree} on branch `{phase_branch}`)".strip(),
+                    }
             self._record_blocker(
                 task_ref,
                 stage="build",
                 subkey=f"phase-{phase_n}",
-                parsed=parsed,
+                parsed=blk_parsed,
                 phase=phase_n,
-                attempt_id=att["id"],
+                attempt_id=blk_attempt_id,
             )
+            if (
+                is_isolated
+                and blk_attempt_id is not None
+                and before_head
+                and _can_clean_unused_phase_worktree(phase_tree, before_head)
+            ):
+                try:
+                    remove_phase_worktree(
+                        task_ref.project, phase_tree=phase_tree, phase_branch=phase_branch, task_id=tid,
+                    )
+                except (OSError, RunweldError):
+                    pass
         if failed_error is not None:
             self._last_errors[task_ref.full_id] = failed_error
             return "failed"

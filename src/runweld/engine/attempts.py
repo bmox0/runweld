@@ -9,6 +9,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any, Callable
 
@@ -45,7 +46,7 @@ from runweld.git_ops.verify import (
     resolve_commit,
 )
 from runweld.guides.loader import package_repo_root
-from runweld.runners import RunEvent, RunRequest, RunResult
+from runweld.runners import RunEvent, RunnerRegistry, RunRequest, RunResult
 from runweld.runners.base import clean_subprocess_env, resolve_binary
 from runweld.state import db
 from runweld.state.repos import resource_slots
@@ -89,6 +90,63 @@ def _worktree_git_writable_dirs(tree: Path) -> list[str]:
     return dirs
 
 
+def _check_attempt_revision(
+    task_ref: TaskRef,
+    attempt: dict[str, Any],
+    output_head: str,
+    *,
+    tree: Path,
+    branch: str,
+    is_isolated: bool,
+    registry: RunnerRegistry,
+) -> None:
+    if not is_isolated:
+        check_result_revision(task_ref, attempt, output_head, registry=registry)
+        return
+    st = load_state(task_ref)
+    meta = attempt_assignment(attempt)
+    if assignment_scope(task_ref, st, meta["schema"], meta["subkey"]) != meta["scope"]:
+        raise recovery_error(attempt, "the assignment or its approved inputs changed")
+    require_on_branch(tree, branch)
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", output_head):
+        raise recovery_error(attempt, "the worker did not record its resulting revision")
+    current_head = head_sha(tree)
+    eligible = is_ancestor(tree, meta["before_head"], output_head) and is_ancestor(tree, output_head, current_head)
+    if not eligible:
+        raise recovery_error(attempt, f"expected revision {output_head[:12]}, found {current_head[:12]}")
+
+
+def _load_done_attempt_result(
+    task_ref: TaskRef,
+    attempt: dict[str, Any],
+    *,
+    tree: Path,
+    branch: str,
+    is_isolated: bool,
+    registry: RunnerRegistry,
+) -> dict[str, Any]:
+    if not is_isolated:
+        return result_payload(task_ref, attempt, registry=registry)
+    try:
+        parsed = json.loads(attempt["result_json"])
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict) or not parsed:
+        raise recovery_error(attempt, "the previous attempt has no validated result")
+    if parsed.get("_integrated_head") == attempt.get("result_head") and attempt.get("result_head"):
+        return result_payload(task_ref, attempt, registry=registry)
+    _check_attempt_revision(
+        task_ref,
+        attempt,
+        attempt["result_head"],
+        tree=tree,
+        branch=branch,
+        is_isolated=True,
+        registry=registry,
+    )
+    return parsed
+
+
 class AttemptMixin:
     """Mixin providing subprocess CLI, agent worker attempts, structured validation, blockers, and shell checks."""
 
@@ -98,7 +156,14 @@ class AttemptMixin:
     def _bin_runweld(self) -> str:
         return str((package_repo_root() / "bin" / "runweld").resolve())
 
-    def _runner_env(self, task_ref: TaskRef, st: dict[str, Any], *, run_cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    def _runner_env(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        *,
+        run_cfg: dict[str, Any] | None = None,
+        worktree_override: Path | None = None,
+    ) -> dict[str, str]:
         bin_dir = str((package_repo_root() / "bin").resolve())
         cur_path = os.environ.get("PATH", "")
         path_val = f"{bin_dir}:{cur_path}" if bin_dir not in cur_path.split(":") else cur_path
@@ -106,13 +171,14 @@ class AttemptMixin:
         local_env = secrets.get("env") if isinstance(secrets.get("env"), dict) else {}
         alloc = st.get("alloc") or {}
         runtime = (st["run"] if run_cfg is None else run_cfg).get("runtime") or {}
+        effective_tree = worktree_override or task_worktree_path(task_ref, st)
         env = {
             **{str(k): str(v) for k, v in local_env.items() if str(v) != ""},
             "PATH": path_val,
             "RUNWELD_PROJECT_KEY": task_ref.project.key,
             "RUNWELD_TASK_ID": task_ref.task_id,
             "RUNWELD_TASK_PATH": str(task_ref.task_dir),
-            "RUNWELD_WORKTREE": str(task_worktree_path(task_ref, st)),
+            "RUNWELD_WORKTREE": str(effective_tree),
         }
         if alloc.get("port") is not None and runtime.get("port"):
             env["RUNWELD_PORT"] = str(alloc["port"])
@@ -189,8 +255,9 @@ class AttemptMixin:
         cancel_event: asyncio.Event | None = None,
         result_assignment: dict[str, Any],
         prior: dict[str, Any] | None = None,
+        worktree_override: Path | None = None,
     ) -> tuple[dict[str, Any], RunResult]:
-        tree = task_worktree_path(task_ref, st)
+        tree = worktree_override or task_worktree_path(task_ref, st)
         cwd = tree if tree.is_dir() else task_ref.project.checkout
         record = None
         if prior is not None:
@@ -274,7 +341,12 @@ class AttemptMixin:
                 current_revision = (current["plan"].get("approved") or {}).get("revision")
                 if current_revision != latest_revision:
                     raise RunweldError("plan-approval-raced", "Plan approval changed while preparing the worker")
-                req.env = self._runner_env(task_ref, current, run_cfg=current_run)
+                req.env = self._runner_env(
+                    task_ref,
+                    current,
+                    run_cfg=current_run,
+                    worktree_override=tree if worktree_override is not None else None,
+                )
                 return db.insert_attempt(
                     task_ref.pk,
                     stage=stage,
@@ -575,6 +647,8 @@ class AttemptMixin:
         post_check: PostCheckFn | None = None,
         target_head: str | None = None,
         review_target: dict[str, Any] | None = None,
+        worktree_override: Path | None = None,
+        branch_override: str | None = None,
     ) -> tuple[dict[str, Any], RunResult, dict[str, Any] | None]:
         from runweld.engine.status import (
             acknowledge_failed_attempts,
@@ -584,11 +658,13 @@ class AttemptMixin:
         )
         from runweld.engine.supervisor import is_unstarted_dispatch
 
-        tree = task_worktree_path(task_ref, st)
-        require_on_branch(tree, st["branch"])
-        origin_head = head_sha(tree)
-        if target_head is not None and origin_head != target_head:
-            raise RunweldError("attempt-target-changed", f"{subkey} was prepared for {target_head[:12]}, HEAD is {origin_head[:12]}")
+        task_tree = task_worktree_path(task_ref, st)
+        tree = worktree_override or task_tree
+        branch = branch_override or st["branch"]
+        is_isolated = (
+            (worktree_override is not None and worktree_override.resolve() != task_tree.resolve())
+            or (branch_override is not None and branch_override != st["branch"])
+        )
         scope = assignment_scope(task_ref, st, schema_kind, subkey)
         task_attempts = db.list_attempts(task_ref.pk)
         status_record = read_run_status_record(task_ref)
@@ -617,6 +693,21 @@ class AttemptMixin:
             resolved = max((item["id"] for item in attempts if item["applied_at"]), default=0)
             attempts = [item for item in attempts if item["id"] > resolved]
         last = attempts[-1] if attempts else None
+        if last and last["status"] == "done":
+            parsed = _load_done_attempt_result(
+                task_ref,
+                last,
+                tree=tree,
+                branch=branch,
+                is_isolated=is_isolated,
+                registry=self.registry,
+            )
+            return last, RunResult(ok=True, session_id=last["session_id"]), parsed
+
+        require_on_branch(tree, branch)
+        origin_head = head_sha(tree)
+        if target_head is not None and origin_head != target_head:
+            raise RunweldError("attempt-target-changed", f"{subkey} was prepared for {target_head[:12]}, HEAD is {origin_head[:12]}")
         clear_up_to = getattr(self, "_clear_failed_up_to", {}).get(task_ref.full_id, 0)
         if (
             last
@@ -660,9 +751,6 @@ class AttemptMixin:
                 if not dirty_paths(tree):
                     attempts = []
                     last = None
-        if last and last["status"] == "done":
-            parsed = result_payload(task_ref, last, registry=self.registry)
-            return last, RunResult(ok=True, session_id=last["session_id"]), parsed
 
         current_prompt = prompt
         resume_sid = resume_session
@@ -674,6 +762,10 @@ class AttemptMixin:
                 meta = attempt_assignment(prior)
                 if meta["scope"] != scope or meta["schema"] != schema_kind:
                     raise recovery_error(prior, "the assignment or its approved inputs changed")
+                if is_isolated and (
+                    meta.get("worktree") != str(tree.resolve()) or meta.get("branch") != branch
+                ):
+                    raise recovery_error(prior, "the phase worktree or branch changed")
                 if schema_kind == "reviewer":
                     check_result_revision(task_ref, prior, origin_head, registry=self.registry)
                 origin_head = meta["before_head"]
@@ -683,7 +775,15 @@ class AttemptMixin:
                 if not errors or turn == max_repairs:
                     raise recovery_error(prior, prior["error"] or "the worker left no validated result")
                 if prior is last:
-                    check_result_revision(task_ref, prior, prior["result_head"], registry=self.registry)
+                    _check_attempt_revision(
+                        task_ref,
+                        prior,
+                        prior["result_head"],
+                        tree=tree,
+                        branch=branch,
+                        is_isolated=is_isolated,
+                        registry=self.registry,
+                    )
                 attempt = prior
                 res = RunResult(ok=True, session_id=prior["session_id"], text=rejected["text"])
             else:
@@ -723,10 +823,12 @@ class AttemptMixin:
                         "scope": scope,
                         "subkey": subkey,
                         "before_head": origin_head,
+                        **({"worktree": str(tree.resolve()), "branch": branch} if is_isolated else {}),
                         **({"review": review_target} if review_target is not None else {}),
                         **({"repair_of": repair_of} if repair_of is not None else {}),
                     },
                     prior=prior,
+                    worktree_override=tree if is_isolated else None,
                 )
                 if recover_stopped:
                     if cancel_event is not None and cancel_event.is_set():
@@ -758,7 +860,15 @@ class AttemptMixin:
                     return failed, res, None
 
                 try:
-                    check_result_revision(task_ref, attempt, output_head, registry=self.registry)
+                    _check_attempt_revision(
+                        task_ref,
+                        attempt,
+                        output_head,
+                        tree=tree,
+                        branch=branch,
+                        is_isolated=is_isolated,
+                        registry=self.registry,
+                    )
                 except RunweldError as exc:
                     if not recover_stopped:
                         self._reject_revision(task_ref, attempt, res, output_head, exc, validator)
