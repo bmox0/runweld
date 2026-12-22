@@ -718,7 +718,7 @@ def validate_reporter_narrative(
                 continue
             errors.extend(_check_exact_keys(item, ("id", "caption"), path=sp))
             sid = item.get("id")
-            if not _is_nonempty_str(sid):
+            if not isinstance(sid, str) or not _is_nonempty_str(sid):
                 errors.append(f"{sp}.id: must be a non-empty string")
             else:
                 if sid in seen_ids:

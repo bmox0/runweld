@@ -493,11 +493,14 @@ class AttemptMixin:
                 continue
 
             if schema == "planner_turn":
-                validator = lambda data, raw, _s=stage: validate_planner_turn(data, stage=_s, raw_text=raw)
+                def validator(data: dict[str, Any], raw: str, _s: str = stage) -> dict[str, Any]:
+                    return validate_planner_turn(data, stage=_s, raw_text=raw)
             elif schema == "scout":
-                validator = lambda data, raw: validate_scout(data, raw_text=raw)
+                def validator(data: dict[str, Any], raw: str) -> dict[str, Any]:
+                    return validate_scout(data, raw_text=raw)
             else:
-                validator = lambda data, raw: validate_prototyper(data, raw_text=raw)
+                def validator(data: dict[str, Any], raw: str) -> dict[str, Any]:
+                    return validate_prototyper(data, raw_text=raw)
 
             def _scope_superseded(meta_obj: dict[str, Any], att_item: dict[str, Any]) -> RunweldError | None:
                 try:

@@ -62,7 +62,7 @@ from runweld.state.repos import resource_slots
 from runweld.state.store import effective_task_run, executor_selection, load_state, mutate_state, task_worktree_path
 from runweld.workflow.build import start_feedback_round
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
-from runweld.workflow.spec_plan import compute_live_plan_revision, plan_readiness
+from runweld.workflow.spec_plan import plan_readiness
 
 BusListener = Callable[[dict[str, Any]], None]
 

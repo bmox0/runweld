@@ -106,9 +106,9 @@ def _run_setup_process(
             while not cancelled():
                 try:
                     out, _ = proc.communicate(start, timeout=0.1)
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as exc:
                     if deadline is not None and time.monotonic() >= deadline:
-                        raise subprocess.TimeoutExpired(argv, timeout)
+                        raise subprocess.TimeoutExpired(argv, timeout) from exc
                     start = None
                 else:
                     completed = True

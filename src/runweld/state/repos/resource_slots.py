@@ -18,7 +18,8 @@ def _limits() -> dict[str, int | None]:
     from runweld.core.resources import slot_limits
 
     try:
-        return slot_limits()
+        out: dict[str, int | None] = {k: v for k, v in slot_limits().items()}
+        return out
     except RunweldError as exc:
         if exc.code != "resource-config":
             raise

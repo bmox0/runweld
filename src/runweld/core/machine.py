@@ -100,12 +100,12 @@ def cycle_round_number(
     if not isinstance(cycle, dict):
         return None
     raw_round = cycle.get("round")
-    if _is_valid_pos_int(raw_round):
+    if isinstance(raw_round, int) and _is_valid_pos_int(raw_round):
         return int(raw_round)
     if "round" in cycle and raw_round is None:
         return None
     cid = cycle.get("id")
-    if _is_valid_pos_int(cid) and int(cid) > 1:
+    if isinstance(cid, int) and _is_valid_pos_int(cid) and int(cid) > 1:
         target_n = int(cid) - 1
         if any(r["n"] == target_n for r in _valid_rounds(rounds)):
             return target_n
@@ -146,7 +146,7 @@ def display_stage_for_state(state: dict[str, Any]) -> str:
 
 def display_stages_for_state(state: dict[str, Any]) -> list[str]:
     """Return the ordered stage IDs for a task, inserting `round-N` dynamically after `judge` when rounds exist."""
-    stages = list(STAGES)
+    stages: list[str] = list(STAGES)
     rounds = _valid_rounds(state.get("rounds") if isinstance(state, dict) else None)
     if not rounds:
         return stages

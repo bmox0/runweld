@@ -17,8 +17,6 @@ from runweld.core.models import (
 from runweld.core.schema import SCHEMA_VERSION, utc_now
 from runweld.state.connection import (
     SCHEMA_SQL,
-    _decode_state,
-    _write_connection,
     connect,
     db_fingerprint,
     ensure_schema,
@@ -30,14 +28,6 @@ from runweld.state.connection import (
     transaction,
 )
 from runweld.state.process import (
-    _DARWIN_LIBC,
-    _DARWIN_LIBC_LOADED,
-    _DARWIN_SZOMB,
-    _PROC_BSDINFO_SIZE,
-    _PROC_PIDTBSDINFO,
-    _get_darwin_libc,
-    _probe_process_info,
-    _row_field,
     attempt_process_alive,
     pgid_alive,
     pgid_matches,
@@ -69,9 +59,6 @@ from runweld.state.repos.inbox import (
     summarize_inbox_outbox,
 )
 from runweld.state.repos.registry import (
-    _PROJECT_SELECT,
-    _row_to_factory,
-    _row_to_project,
     find_projects_by_slug,
     get_factory,
     get_project_by_checkout,
@@ -84,10 +71,6 @@ from runweld.state.repos.registry import (
     unlink_project,
 )
 from runweld.state.repos.runtime import (
-    _recoverable_reservation,
-    _row_to_attempt,
-    _row_to_lease,
-    _row_to_message,
     acquire_task_lease,
     can_recover_stopped_result,
     finish_attempt,
@@ -105,8 +88,6 @@ from runweld.state.repos.runtime import (
     update_task_lease_worker,
 )
 from runweld.state.repos.tasks import (
-    _TASK_SELECT,
-    _row_to_task,
     allocate_port_db,
     get_task,
     get_task_by_worktree,

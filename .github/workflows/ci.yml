@@ -47,7 +47,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Python static analysis tools
+        run: |
+          python3 -m venv /tmp/runweld-lint
+          /tmp/runweld-lint/bin/pip install --quiet ruff pyright
+          echo "/tmp/runweld-lint/bin" >> "$GITHUB_PATH"
       - run: scripts/check
+      - name: Run Python unit tests
+        run: scripts/test --unit
 
   fixtures:
     name: Fixtures (${{ matrix.group }})

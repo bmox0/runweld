@@ -331,7 +331,7 @@ def validate_factory_inbox_policy(raw: Any) -> dict[str, Any]:
     raw_recipient = raw.get("recipient")
     if raw_recipient is None or raw_recipient == "":
         recipient: str | None = None
-    elif _is_single_line_str(raw_recipient):
+    elif isinstance(raw_recipient, str) and _is_single_line_str(raw_recipient):
         recipient = raw_recipient.strip()
         if len(recipient) > 128:
             raise RunweldError(

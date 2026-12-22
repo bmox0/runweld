@@ -154,7 +154,7 @@ def human_gate_page_write(args: Any) -> WorkflowResult:
         require_clean_tree(tree)
         cur_head = head_sha(tree)
         if cur_head != land_v["head"]:
-            raise RunweldError("land-stale", "HEAD moved after land verify", f"re-verify land or start a round")
+            raise RunweldError("land-stale", "HEAD moved after land verify", "re-verify land or start a round")
         fin_how = (st["run"].get("finish") or {}).get("how", "ff-only")
         if fin_how in ("no-ff", "merge-request") and not (args.message and args.message.strip()):
             raise RunweldError("no-message", f"finish mode `{fin_how}` requires `--message TEXT` on the human-gate page")
@@ -316,7 +316,7 @@ def human_gate_note_drop(args: Any) -> WorkflowResult:
         if not note:
             raise RunweldError("no-note", f"note #{args.n} does not exist")
         if note["status"] != "open" or note["author"] != "human":
-            raise RunweldError("note-locked", f"only open human notes can be dropped")
+            raise RunweldError("note-locked", "only open human notes can be dropped")
         note["status"] = "dropped"
         _write_notes_md(tdir, st)
         record_history(st, "human-gate.note.drop", f"#{args.n}")

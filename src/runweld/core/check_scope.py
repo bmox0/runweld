@@ -31,10 +31,10 @@ def repo_path(root: Path, cwd: Path, value: str) -> Path | None:
 
 
 def read_repo_text(root: Path, path: Path) -> str:
-    path = repo_path(root, root, path.relative_to(root).as_posix())
+    resolved = repo_path(root, root, path.relative_to(root).as_posix())
     try:
-        if path and path.is_file() and path.stat().st_size <= _LIMIT:
-            with path.open(encoding="utf-8") as file:
+        if resolved and resolved.is_file() and resolved.stat().st_size <= _LIMIT:
+            with resolved.open(encoding="utf-8") as file:
                 return file.read(_LIMIT)
     except (OSError, UnicodeError):
         pass

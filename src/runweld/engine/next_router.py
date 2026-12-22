@@ -50,7 +50,7 @@ from runweld.workflow.review import (
     open_defects_and_failures,
     review_evidence_records,
 )
-from runweld.workflow.spec_plan import _is_placeholder_plan, compute_live_plan_revision, plan_readiness
+from runweld.workflow.spec_plan import _is_placeholder_plan, plan_readiness
 
 
 def _act(kind: str, summary: str, *, command: str | None = None, role: str | None = None, checkpoint: str | None = None) -> dict[str, Any]:
@@ -142,7 +142,6 @@ def _build_durable_context(
     live_proc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     tdir = task_ref.task_dir
-    tid = st["id"]
     handoff_file = tdir / "handoff.md"
     handoff_path: str | None = str(handoff_file) if handoff_file.is_file() else None
     handoff_md: str | None = None

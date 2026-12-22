@@ -640,6 +640,7 @@ def validate_baseline_verifier(
     if not isinstance(raw_steps, list):
         errors.append("'steps' must be a list of baseline step verification objects")
         _raise_if_errors(errors, raw_text)
+        return {}
 
     expected_set = set(expected_steps)
     seen: set[str] = set()
@@ -1128,7 +1129,7 @@ def _validate_runweld_tokens(
                     errors.append(
                         f"guide cites `runweld human-gate note add` missing required flag(s): {', '.join(missing)}"
                     )
-                elif not _is_cli_placeholder(cause_val) and cause_val not in NOTE_CAUSES:
+                elif cause_val and not _is_cli_placeholder(cause_val) and cause_val not in NOTE_CAUSES:
                     errors.append(
                         f"guide cites `runweld human-gate note add` with invalid `--cause` {cause_val!r} "
                         f"(expected one of {', '.join(NOTE_CAUSES)})"

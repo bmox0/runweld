@@ -135,7 +135,7 @@ def cmd_tools_models(args: Any) -> int:
             f"Models for {provider_name} (source: {source}):",
             f"  {'MODEL':<{id_w}}  {'NAME':<{name_w}}  {'EFFORTS':<{eff_w}}  DEFAULT",
         ]
-        for m, eff_str in zip(models, eff_strs):
+        for m, eff_str in zip(models, eff_strs, strict=True):
             mid = str(m.get("id") or "")
             mname = str(m.get("name") or mid)
             marker = "*" if (default_model and mid == default_model) else ""

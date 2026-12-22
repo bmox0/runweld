@@ -747,10 +747,8 @@ class DraftingStageMixin:
             )
 
         tree = task_worktree_path(task_ref, st)
-        cwd = tree if tree.is_dir() else task_ref.project.checkout
         tdir = task_ref.task_dir
         tid = task_ref.task_id
-        env = self._runner_env(task_ref, st)
         uid = task_ref.full_id
 
         scout_rounds = 0
@@ -991,8 +989,8 @@ class DraftingStageMixin:
                     content = path.read_text(encoding="utf-8", errors="replace")
                     return bool(content.strip()) and not _is_placeholder_plan(content)
 
-                def draft_commands(parsed_obj: dict[str, Any]) -> list[list[str]]:
-                    if cur_stage != "plan":
+                def draft_commands(parsed_obj: dict[str, Any], _cur_stage: str = cur_stage) -> list[list[str]]:
+                    if _cur_stage != "plan":
                         return []
                     path = tdir / "plan.md"
                     if not path.is_file():
@@ -1001,16 +999,22 @@ class DraftingStageMixin:
                         return [["plan", "compile", tid]]
                     return []
 
-                def _ensure_no_spec_file(parsed_obj: dict[str, Any]) -> None:
+                def _ensure_no_spec_file(parsed_obj: dict[str, Any], _st: dict[str, Any] = st) -> None:
                     if not parsed_obj.get("no_spec_changes"):
                         return
                     spec_path = tdir / "spec.md"
                     spec_text = spec_path.read_text(encoding="utf-8", errors="replace") if spec_path.is_file() else ""
                     if not spec_text.strip() or _is_placeholder_spec(spec_text):
                         reason = (parsed_obj.get("settled") or "No lasting product rules change.").strip()
-                        atomic_write_text(spec_path, f"# {st['goal']}\n\n## Why\n{reason}\n\n## Spec\nnone\n")
+                        atomic_write_text(spec_path, f"# {_st['goal']}\n\n## Why\n{reason}\n\n## Spec\nnone\n")
 
-                def _post_check(parsed_obj: dict[str, Any], _before_head: str, _output_head: str) -> list[str]:
+                def _post_check(
+                    parsed_obj: dict[str, Any],
+                    _before_head: str,
+                    _output_head: str,
+                    _cur_stage: str = cur_stage,
+                    _st: dict[str, Any] = st,
+                ) -> list[str]:
                     errors: list[str] = []
                     if parsed_obj.get("artifact"):
                         resolved = self._resolve_optional_artifact(task_ref, tree, parsed_obj["artifact"])
@@ -1027,19 +1031,19 @@ class DraftingStageMixin:
 
                     if act == "ready_for_plan_gate" or parsed_obj["stage_action"] == "ready":
                         # m2: Never silently wipe unanswered open questions in clarify/prototype/plan!
-                        if cur_stage in ("clarify", "prototype"):
+                        if _cur_stage in ("clarify", "prototype"):
                             active_bucket = (
-                                st["discovery"]["bug"]
-                                if (cur_stage == "clarify" and st["bug"])
-                                else (st["discovery"]["clarify"] if cur_stage == "clarify" else st["discovery"]["prototype"])
+                                _st["discovery"]["bug"]
+                                if (_cur_stage == "clarify" and _st["bug"])
+                                else (_st["discovery"]["clarify"] if _cur_stage == "clarify" else _st["discovery"]["prototype"])
                             )
                             if has_open_questions(active_bucket):
                                 errors.append(
-                                    f"cannot advance to `ready_for_plan_gate` while open `{cur_stage}` questions "
+                                    f"cannot advance to `ready_for_plan_gate` while open `{_cur_stage}` questions "
                                     "remain unanswered; wait for the human's reply via `ask_human`"
                                 )
                                 return errors
-                        elif cur_stage == "plan" and has_open_questions(st["plan"]):
+                        elif _cur_stage == "plan" and has_open_questions(_st["plan"]):
                             errors.append(
                                 "cannot advance to `ready_for_plan_gate` while open `plan` questions "
                                 "remain unanswered; wait for the human's reply via `ask_human`"
@@ -1047,9 +1051,9 @@ class DraftingStageMixin:
                             return errors
 
                         # Bug safety invariant: NEVER advance past clarify without verified repro_command + existing red-test artifact.
-                        if st["bug"] and cur_stage == "clarify":
-                            eff_cmd = parsed_obj.get("repro_command") or st["discovery"]["bug"].get("command")
-                            eff_art = parsed_obj.get("artifact") or st["discovery"]["bug"].get("artifact")
+                        if _st["bug"] and _cur_stage == "clarify":
+                            eff_cmd = parsed_obj.get("repro_command") or _st["discovery"]["bug"].get("command")
+                            eff_art = parsed_obj.get("artifact") or _st["discovery"]["bug"].get("artifact")
                             if not eff_cmd or not eff_art or not Path(str(eff_art)).is_file():
                                 errors.append(
                                     "bug task cannot advance past `clarify` without both a non-empty "
@@ -1058,7 +1062,7 @@ class DraftingStageMixin:
                                 return errors
 
                         _ensure_no_spec_file(parsed_obj)
-                        if cur_stage == "plan":
+                        if _cur_stage == "plan":
                             commands = draft_commands(parsed_obj)
                             if not commands:
                                 errors.append(f"stage_action is 'ready' but `{tdir / 'plan.md'}` does not exist")
@@ -1081,7 +1085,7 @@ class DraftingStageMixin:
                         elif _has_real_plan_file():
                             # Planner drafted plan.md directly from clarify/prototype — validate spec, plan, and summary now.
                             try:
-                                _validate_task_spec(tree, tdir / "spec.md", st["base"])
+                                _validate_task_spec(tree, tdir / "spec.md", _st["base"])
                             except RunweldError as exc:
                                 errors.append(f"spec validation failed: {exc.message}")
                             try:
@@ -1092,18 +1096,18 @@ class DraftingStageMixin:
                                 _validate_summary(tdir / "summary.md")
                             except RunweldError as exc:
                                 errors.append(exc.message)
-                        if not errors and (cur_stage == "plan" or _has_real_plan_file()):
+                        if not errors and (_cur_stage == "plan" or _has_real_plan_file()):
                             try:
-                                draft_run, _ = read_task_run_toml(tdir, fallback=st["run"], allow_pending=False)
-                                require_task_workspace(st, draft_run)
+                                draft_run, _ = read_task_run_toml(tdir, fallback=_st["run"], allow_pending=False)
+                                require_task_workspace(_st, draft_run)
                                 draft_plan = parse_plan_markdown((tdir / "plan.md").read_text(encoding="utf-8"))
-                                errors.extend(run_contract_problems(tree, st, draft_run, draft_plan))
+                                errors.extend(run_contract_problems(tree, _st, draft_run, draft_plan))
                             except RunweldError as exc:
                                 errors.append(exc.message)
                         return errors
 
                     # ask_human in `plan`: still compile non-placeholder plan.md if present.
-                    if cur_stage == "plan":
+                    if _cur_stage == "plan":
                         _ensure_no_spec_file(parsed_obj)
                         commands = draft_commands(parsed_obj)
                         if commands:
@@ -1156,8 +1160,13 @@ class DraftingStageMixin:
                     err_text = res.error or "planner runner failed"
                     return _fail_turn(err_text, attempt_obj=attempt, stage_name=cur_stage)
 
-                def _record_planner_session(target_stage: str | None = None, *, mark_completed: bool = False) -> None:
-                    sid = str(attempt.get("session_id") or "")
+                def _record_planner_session(
+                    target_stage: str | None = None,
+                    *,
+                    mark_completed: bool = False,
+                    _attempt: dict[str, Any] = attempt,
+                ) -> None:
+                    sid = str(_attempt.get("session_id") or "")
                     with mutate_state(task_ref) as mst:
                         ps = self._planner_session(mst)
                         ps["stage"] = target_stage or mst["stage"]
@@ -1189,29 +1198,36 @@ class DraftingStageMixin:
                     scout_exec = _fmt_exec(resolve_role_executor(run_cfg, "scout"))
                     scout_role_guide = load_role_guide("scout")
 
-                    async def _run_one_scout(scout_spec: dict[str, str]) -> tuple[dict[str, str], dict[str, Any], Any, dict[str, Any] | None]:
+                    async def _run_one_scout(
+                        scout_spec: dict[str, str],
+                        _turn_seq: int = turn_seq,
+                        _scout_exec: str = scout_exec,
+                        _st_now: dict[str, Any] = st_now,
+                        _scout_role_guide: str = scout_role_guide,
+                        _cur_stage: str = cur_stage,
+                    ) -> tuple[dict[str, str], dict[str, Any], Any, dict[str, Any] | None]:
                         s_label = scout_spec["label"]
-                        s_subkey = f"scout-{turn_seq}-{s_label}"
+                        s_subkey = f"scout-{_turn_seq}-{s_label}"
                         s_prompt = render_prompt(
                             "scout",
                             task_id=tid,
                             label=s_label,
-                            executor=scout_exec,
-                            goal=st_now["goal"],
+                            executor=_scout_exec,
+                            goal=_st_now["goal"],
                             focus=scout_spec["focus"],
                             worktree=str(tree),
-                            branch=st_now["branch"],
+                            branch=_st_now["branch"],
                             knowledge_block=knowledge_block,
                             scout_prompt=scout_spec["prompt"],
                             output_instructions=format_output_schema("scout"),
-                            role_guide=scout_role_guide,
+                            role_guide=_scout_role_guide,
                         )
                         s_brief_path = tdir / "briefs" / f"brief-{s_subkey}.md"
                         atomic_write_text(s_brief_path, s_prompt)
                         s_att, s_res, s_parsed = await self._run_structured_attempt(
                             task_ref,
-                            st_now,
-                            stage=cur_stage,
+                            _st_now,
+                            stage=_cur_stage,
                             subkey=s_subkey,
                             role="scout",
                             schema_kind="scout",
@@ -1374,17 +1390,17 @@ class DraftingStageMixin:
                     else:
                         save_cmds = draft_commands(parsed)
 
-                    def _mutate_ask() -> None:
+                    def _mutate_ask(_cur_stage: str = cur_stage, _parsed: dict[str, Any] = parsed) -> None:
                         _record_planner_session(mark_completed=True)
                         with mutate_state(task_ref) as mst:
-                            if cur_stage == "clarify" and mst["bug"]:
-                                if parsed.get("repro_command"):
-                                    mst["discovery"]["bug"]["command"] = parsed["repro_command"]
-                                if parsed.get("artifact"):
-                                    mst["discovery"]["bug"]["artifact"] = parsed["artifact"]
-                            if parsed.get("no_spec_changes") and parsed.get("settled"):
-                                mst["spec"]["none_reason"] = parsed["settled"]
-                            if cur_stage == "plan":
+                            if _cur_stage == "clarify" and mst["bug"]:
+                                if _parsed.get("repro_command"):
+                                    mst["discovery"]["bug"]["command"] = _parsed["repro_command"]
+                                if _parsed.get("artifact"):
+                                    mst["discovery"]["bug"]["artifact"] = _parsed["artifact"]
+                            if _parsed.get("no_spec_changes") and _parsed.get("settled"):
+                                mst["spec"]["none_reason"] = _parsed["settled"]
+                            if _cur_stage == "plan":
                                 mst["plan"].setdefault("qa", [])
                                 mst["plan"]["questions"] = [
                                     {
@@ -1392,7 +1408,7 @@ class DraftingStageMixin:
                                         **({"context": qi["context"]} if qi.get("context") else {}),
                                         **({"options": list(qi["options"])} if qi.get("options") else {}),
                                     }
-                                    for qi in (parsed.get("question_items") or [])
+                                    for qi in (_parsed.get("question_items") or [])
                                     if isinstance(qi, dict) and qi.get("question")
                                 ]
                                 mst["plan"]["ready_for_approval"] = False
@@ -1424,18 +1440,18 @@ class DraftingStageMixin:
                 # Action 4: ready_for_plan_gate (validate, run baseline preflight, & park at Iron Gate #1)
                 # ----------------------------------------------------------
                 if cur_stage == "plan":
-                    def _mutate_plan_ready() -> None:
+                    def _mutate_plan_ready(_parsed: dict[str, Any] = parsed) -> None:
                         _record_planner_session("plan", mark_completed=False)
                         with mutate_state(task_ref) as mst:
-                            if parsed.get("no_spec_changes") and parsed.get("settled"):
-                                mst["spec"]["none_reason"] = parsed["settled"]
+                            if _parsed.get("no_spec_changes") and _parsed.get("settled"):
+                                mst["spec"]["none_reason"] = _parsed["settled"]
                             mst["plan"]["questions"] = []
                             if isinstance(mst["plan"].get("imported"), dict):
                                 mst["plan"]["imported"]["processed"] = True
                                 clarify = mst["discovery"]["clarify"]
                                 if not mst["bug"] and clarify["status"] != "done":
                                     clarify["status"] = "done"
-                                    clarify["result"] = (parsed.get("settled") or parsed["reply"]).strip()
+                                    clarify["result"] = (_parsed.get("settled") or _parsed["reply"]).strip()
                             mst["plan"]["ready_for_approval"] = True
 
                     apply_result(task_ref, attempt, draft_commands(parsed), mutate=_mutate_plan_ready)
@@ -1483,14 +1499,19 @@ class DraftingStageMixin:
                 # Transitioning from `clarify` or `prototype` into `plan` (NEVER self-approving Iron Gate #1!)
                 has_ready_plan_on_disk = _has_real_plan_file() and (tdir / "summary.md").is_file()
 
-                def _transition_prep_to_plan() -> None:
+                def _transition_prep_to_plan(
+                    _cur_stage: str = cur_stage,
+                    _parsed: dict[str, Any] = parsed,
+                    _has_ready_plan: bool = has_ready_plan_on_disk,
+                    _attempt: dict[str, Any] = attempt,
+                ) -> None:
                     with mutate_state(task_ref) as mst:
-                        settled_text = (parsed.get("settled") or parsed["reply"]).strip()
-                        if cur_stage == "clarify":
+                        settled_text = (_parsed.get("settled") or _parsed["reply"]).strip()
+                        if _cur_stage == "clarify":
                             if mst["bug"]:
                                 bug = mst["discovery"]["bug"]
-                                bug["command"] = parsed.get("repro_command") or bug.get("command")
-                                bug["artifact"] = parsed.get("artifact") or bug.get("artifact")
+                                bug["command"] = _parsed.get("repro_command") or bug.get("command")
+                                bug["artifact"] = _parsed.get("artifact") or bug.get("artifact")
                                 bug["result"] = settled_text
                                 bug["questions"] = []
                                 bug["status"] = "done"
@@ -1508,10 +1529,10 @@ class DraftingStageMixin:
                                         pr["reason"] = "proceeding directly to plan"
                                         pr["skipped_by"] = "planner"
                                         pr["skipped_words"] = "proceeding directly to plan"
-                        elif cur_stage == "prototype":
+                        elif _cur_stage == "prototype":
                             pr = mst["discovery"]["prototype"]
-                            if parsed.get("artifact"):
-                                pr["artifact"] = parsed["artifact"]
+                            if _parsed.get("artifact"):
+                                pr["artifact"] = _parsed["artifact"]
                             pr["questions"] = []
                             if pr.get("artifact"):
                                 pr["result"] = settled_text
@@ -1521,17 +1542,17 @@ class DraftingStageMixin:
                                 pr["reason"] = settled_text
                                 pr["skipped_by"] = "planner"
                                 pr["skipped_words"] = "proceeding to plan"
-                        transition(mst, "plan", action="prep.ready", detail=f"{cur_stage} -> plan")
-                        if parsed.get("no_spec_changes") and parsed.get("settled"):
-                            mst["spec"]["none_reason"] = parsed["settled"]
+                        transition(mst, "plan", action="prep.ready", detail=f"{_cur_stage} -> plan")
+                        if _parsed.get("no_spec_changes") and _parsed.get("settled"):
+                            mst["spec"]["none_reason"] = _parsed["settled"]
                         mst["plan"]["questions"] = []
-                        mst["plan"]["ready_for_approval"] = bool(has_ready_plan_on_disk)
+                        mst["plan"]["ready_for_approval"] = bool(_has_ready_plan)
                         ps = self._planner_session(mst)
                         ps["stage"] = "plan"
-                        if attempt.get("session_id"):
-                            ps["session_id"] = str(attempt["session_id"])
+                        if _attempt.get("session_id"):
+                            ps["session_id"] = str(_attempt["session_id"])
                         mst["planner_session"] = ps
-                    if has_ready_plan_on_disk:
+                    if _has_ready_plan:
                         run_commands(task_ref, [["plan", "compile", tid]])
                     else:
                         run_commands(task_ref, [["plan", "start", tid]])

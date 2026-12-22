@@ -19,7 +19,6 @@ from runweld.core.structured import (
 from runweld.engine.handoff import _fmt_exec, _knowledge_block
 from runweld.engine.results import apply_result
 from runweld.engine.stages.build import _infer_commits
-from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge
 from runweld.git_ops.verify import (
     dirty_paths,

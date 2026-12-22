@@ -90,7 +90,8 @@ def _command_step_id(prefix: str, cmd: str) -> str:
 
 
 def normalize_setup_inputs(run_cfg: dict[str, Any]) -> dict[str, Any]:
-    runtime = run_cfg.get("runtime") if isinstance(run_cfg.get("runtime"), dict) else {}
+    raw_runtime = run_cfg.get("runtime")
+    runtime: dict[str, Any] = raw_runtime if isinstance(raw_runtime, dict) else {}
     return {
         "setup": str(runtime.get("setup") or "").strip(),
         "port": bool(runtime.get("port", False)),
@@ -337,10 +338,14 @@ def build_baseline_plan(
     """Build the deterministic ordered list of expected baseline preflight steps."""
     steps: list[dict[str, Any]] = []
     setup_inputs = normalize_setup_inputs(run_cfg)
-    runtime = run_cfg.get("runtime") if isinstance(run_cfg.get("runtime"), dict) else {}
-    checks = run_cfg.get("checks") if isinstance(run_cfg.get("checks"), dict) else {}
-    requirements = run_cfg.get("requirements") if isinstance(run_cfg.get("requirements"), dict) else {}
-    verification = run_cfg.get("verification") if isinstance(run_cfg.get("verification"), dict) else {}
+    raw_runtime = run_cfg.get("runtime")
+    runtime: dict[str, Any] = raw_runtime if isinstance(raw_runtime, dict) else {}
+    raw_checks = run_cfg.get("checks")
+    checks: dict[str, Any] = raw_checks if isinstance(raw_checks, dict) else {}
+    raw_requirements = run_cfg.get("requirements")
+    requirements: dict[str, Any] = raw_requirements if isinstance(raw_requirements, dict) else {}
+    raw_verification = run_cfg.get("verification")
+    verification: dict[str, Any] = raw_verification if isinstance(raw_verification, dict) else {}
 
     # 1. Task setup step (when setup command, port, or data_dir is configured)
     if setup_inputs["setup"] or setup_inputs["port"] or setup_inputs["data_dir"]:
@@ -399,7 +404,8 @@ def build_baseline_plan(
         )
 
     # 3. Phase-local checks from [checks.phases]
-    phase_checks_map = checks.get("phases") if isinstance(checks.get("phases"), dict) else {}
+    raw_phase_checks = checks.get("phases")
+    phase_checks_map: dict[str, Any] = raw_phase_checks if isinstance(raw_phase_checks, dict) else {}
     phases_by_n = {int(ph["n"]): ph for ph in phases if isinstance(ph, dict) and "n" in ph}
     for n in sorted(phases_by_n):
         ph = phases_by_n[n]
@@ -541,10 +547,17 @@ def evaluate_baseline(
     env_fingerprint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate persisted baseline records against expected steps, current base SHA, and environment."""
-    bl = baseline if isinstance(baseline, dict) else {}
-    recorded_steps = bl.get("steps") if isinstance(bl.get("steps"), dict) else {}
-    accepted_map = bl.get("accepted_failures") if isinstance(bl.get("accepted_failures"), dict) else {}
-    env_info = env_fingerprint if isinstance(env_fingerprint, dict) else (bl.get("env") if isinstance(bl.get("env"), dict) else {})
+    bl: dict[str, Any] = baseline if isinstance(baseline, dict) else {}
+    raw_steps = bl.get("steps")
+    recorded_steps: dict[str, Any] = raw_steps if isinstance(raw_steps, dict) else {}
+    raw_accepted = bl.get("accepted_failures")
+    accepted_map: dict[str, Any] = raw_accepted if isinstance(raw_accepted, dict) else {}
+    raw_env = bl.get("env")
+    env_info: dict[str, Any] = (
+        env_fingerprint
+        if isinstance(env_fingerprint, dict)
+        else (raw_env if isinstance(raw_env, dict) else {})
+    )
     env_digest = str(env_info.get("digest") or "")
 
     evaluated_steps: list[dict[str, Any]] = []

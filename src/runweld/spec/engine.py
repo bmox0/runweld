@@ -197,15 +197,15 @@ def parse_spec_draft(text: str) -> dict[str, Any]:
     problems: list[str] = []
     if not title:
         problems.append("missing `# Title` heading")
-    why_lines = [l for l in sections.get("why", []) if l.strip()]
+    why_lines = [line for line in sections.get("why", []) if line.strip()]
     if not why_lines:
         problems.append("missing non-empty `## Why` section explaining why this change/system exists")
     if "spec" not in sections:
         problems.append("missing `## Spec` section")
         return {"title": title, "why": "\n".join(why_lines), "none": False, "entries": [], "problems": problems}
 
-    spec_lines = [l for l in sections["spec"]]
-    nonempty = [l.strip() for l in spec_lines if l.strip()]
+    spec_lines = list(sections["spec"])
+    nonempty = [line.strip() for line in spec_lines if line.strip()]
     if not nonempty:
         problems.append("`## Spec` is empty (write `none` or `+`/`~`/`-` entries)")
         return {"title": title, "why": "\n".join(why_lines), "none": False, "entries": [], "problems": problems}
@@ -254,7 +254,7 @@ def parse_spec_draft(text: str) -> dict[str, Any]:
             problems.append(f"{fid}: missing non-empty `Why:` line")
         if e["op"] == "+" and not e["done"]:
             problems.append(f"{fid}: added rule (`+`) requires at least one `Done:` scenario")
-        if e["op"] in ("+", "~") and not any(l.strip() for l in e["body"]):
+        if e["op"] in ("+", "~") and not any(line.strip() for line in e["body"]):
             problems.append(f"{fid}: missing rule description")
 
     return {"title": title, "why": "\n".join(why_lines), "none": False, "entries": entries, "problems": problems}

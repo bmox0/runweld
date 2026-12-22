@@ -10,15 +10,9 @@ from typing import Any, Iterator
 
 from runweld import __version__
 from runweld.core.io import (
-    _open_direct_file,
-    atomic_write_bytes,
-    atomic_write_json,
     atomic_write_text,
-    file_lock,
-    read_direct_bytes,
     read_task_text,
     sha256_json,
-    sha256_text,
     toml_str as _toml_str,
     toml_val as _toml_val,
 )
@@ -201,9 +195,10 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> 
             "; ".join(problems),
             "fix the task's `run.toml` before proceeding",
         )
+    assert isinstance(finish, dict) and isinstance(checks, dict) and isinstance(runtime, dict)
 
-    workspace_mode = validate_workspace_mode(runtime.get("workspace")) if isinstance(runtime, dict) else "worktree"
-    env_files = validate_env_files(runtime.get("env_files")) if isinstance(runtime, dict) else []
+    workspace_mode = validate_workspace_mode(runtime.get("workspace"))
+    env_files = validate_env_files(runtime.get("env_files"))
     out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "release": str(data.get("release") or __version__),
@@ -411,7 +406,7 @@ def resolve_project_ref(
                 "pass `--factory <name>` or `--project <factory>/<slug>`",
             )
         if required:
-            hint = f"run `runweld project list` or `runweld project onboard`"
+            hint = "run `runweld project list` or `runweld project onboard`"
             raise RunweldError("no-project", f"project {project_slug!r} is not linked on this machine", hint)
         return None
 

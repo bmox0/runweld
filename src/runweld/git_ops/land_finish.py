@@ -109,7 +109,7 @@ def local_merge(
     with file_lock(lock_file):
         # Verify target branch exists
         if git("show-ref", "--verify", "--quiet", f"refs/heads/{target}", cwd=project, check=False).returncode != 0:
-            raise RunweldError("no-target-branch", f"target branch {target!r} does not exist", f"create or specify an existing target branch")
+            raise RunweldError("no-target-branch", f"target branch {target!r} does not exist", "create or specify an existing target branch")
         require_clean_tree(project)
         prev_branch = current_branch(project)
         if prev_branch != target:

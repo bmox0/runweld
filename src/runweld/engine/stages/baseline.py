@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 import re
 from typing import Any
 
@@ -81,10 +80,10 @@ def _format_baseline_runtime_block(live_run: dict[str, Any], st: dict[str, Any])
             lines.append(f"- `{key}`: `{val}`")
     if runtime.get("port"):
         port = alloc.get("port")
-        lines.append(f"- `port`: enabled" + (f" (`RUNWELD_PORT={port}`)" if port is not None else ""))
+        lines.append("- `port`: enabled" + (f" (`RUNWELD_PORT={port}`)" if port is not None else ""))
     if runtime.get("data_dir"):
         data_dir = alloc.get("data_dir")
-        lines.append(f"- `data_dir`: enabled" + (f" (`RUNWELD_DATA_DIR={data_dir}`)" if data_dir else ""))
+        lines.append("- `data_dir`: enabled" + (f" (`RUNWELD_DATA_DIR={data_dir}`)" if data_dir else ""))
     env_files = list(runtime.get("env_files") or [])
     if env_files:
         lines.append(f"- `env_files`: {', '.join(f'`{f}`' for f in env_files)}")

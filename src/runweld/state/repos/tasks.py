@@ -89,6 +89,7 @@ def insert_task(
                 now,
             ),
         )
+        assert cur.lastrowid is not None
         pk = int(cur.lastrowid)
         for ev in state.get("history") or []:
             conn.execute(

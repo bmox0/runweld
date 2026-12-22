@@ -13,7 +13,6 @@ import pwd
 from typing import Any
 
 from runweld.core.final_report import (
-    FINAL_REPORT_FILENAME,
     assemble_final_report,
     sanitize_text,
     validate_final_report,
@@ -23,7 +22,7 @@ from runweld.core.io import atomic_write_text, read_direct_bytes, read_task_text
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import resolve_role_executor, utc_now
 from runweld.core.structured import extract_json_object
-from runweld.engine.herdr import ensure_hc_running, hc_status
+from runweld.engine.herdr import ensure_hc_running
 from runweld.engine.worker import run_worker, worker_result_path
 from runweld.errors import RunweldError
 from runweld.guides.loader import package_repo_root, read_guide_file
@@ -559,22 +558,28 @@ async def _drive_final_report_async(
             from runweld.engine.slots import reserve_slot
             from runweld.engine.supervisor import DaemonPaused, report_dispatch_permit
 
-            def reserve() -> dict[str, Any]:
+            def reserve(
+                _subkey: str = subkey,
+                _runner: Any = runner,
+                _model: str = model,
+                _effort: str = effort,
+                _assignment: dict[str, Any] = assignment,
+            ) -> dict[str, Any]:
                 current = db.get_final_report_meta(task_ref.pk) or {}
                 if current.get("generation_id") != generation_id or current.get("status") not in ("pending", "running"):
                     raise RunweldError("report-generation-changed", "The report generation changed before Reporter admission")
                 return db.insert_attempt(
                     task_ref.pk,
                     stage="finish",
-                    subkey=subkey,
+                    subkey=_subkey,
                     role="reporter",
-                    provider=runner.name,
-                    model=model,
-                    effort=effort,
+                    provider=_runner.name,
+                    model=_model,
+                    effort=_effort,
                     status="running",
                     session_id="",
                     owner_pid=os.getpid(),
-                    assignment=assignment,
+                    assignment=_assignment,
                 )
             try:
                 attempt = await reserve_slot(
@@ -608,7 +613,7 @@ async def _drive_final_report_async(
 
         req.on_spawn = on_spawn
 
-        def on_event(ev: RunEvent) -> None:
+        def on_event(ev: RunEvent, _log_handle: Any = log_handle) -> None:
             line = ""
             if ev.kind == "text":
                 line = ev.text if ev.delta else (ev.text + "\n")
@@ -617,8 +622,8 @@ async def _drive_final_report_async(
             elif ev.kind == "status" and ev.text:
                 line = f"{ev.text}\n"
             if line:
-                log_handle.write(line)
-                log_handle.flush()
+                _log_handle.write(line)
+                _log_handle.flush()
 
         from runweld.engine.supervisor import DaemonPaused, defer_unstarted_dispatch
         from runweld.engine.task_terminal import append_task_timeline

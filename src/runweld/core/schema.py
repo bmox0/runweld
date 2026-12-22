@@ -195,9 +195,9 @@ def resolve_executor_assignment(
     if reviewer_scope not in ("full", "delta"):
         raise ValueError(f"unknown reviewer scope {reviewer_scope!r}")
     tiers = (run_cfg or {}).get("tiers")
-    tier = _tier_for_role(role, reviewer_scope) if tiers and role in NAMED_AGENT_ROLES else None
+    tier = _tier_for_role(role, reviewer_scope) if isinstance(tiers, dict) and tiers and role in NAMED_AGENT_ROLES else None
     override = (run_cfg.get("executors") or {}).get(role) if tier else None
-    base = dict(tiers[tier]) if tier else {}
+    base = dict(tiers[tier]) if (tier and isinstance(tiers, dict)) else {}
     return {
         **_resolve_executor_override(base, override),
         "role": role,

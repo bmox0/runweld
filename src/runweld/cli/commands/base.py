@@ -31,7 +31,6 @@ from runweld.engine.supervisor import run_supervised, stop_supervised, wait_for_
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     _merge_executors,
-    factory_retention_days,
     load_effective_project_config,
 )
 from runweld.factory.detect import audit_project_checks, check_audit_lines
@@ -48,12 +47,10 @@ from runweld.state.schema import (
     require_single_line,
     resolve_role_executor,
     today_utc,
-    utc_now,
     validate_task_id,
     validate_workspace_mode,
 )
 from runweld.state.store import (
-    TASK_RUN_FILENAME,
     effective_task_run,
     executor_selection,
     infer_task_from_cwd,

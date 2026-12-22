@@ -96,7 +96,7 @@ def normalize_steps(
     steps = []
     captures = set()
     evidence_details: dict[str, set[str]] = {}
-    for step, item in zip(expected, raw):
+    for step, item in zip(expected, raw, strict=True):
         outcome, capture, detail, mock = (item.get(f) for f in ("outcome", "capture", "detail", "mock"))
         if item.keys() - {"step", "outcome", "capture", "detail", "mock", "sha256"}:
             raise RunweldError("bad-steps", f"{step}: unrecognized outcome fields")

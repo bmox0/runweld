@@ -1,9 +1,78 @@
 #!/usr/bin/env python3
-"""Validate the Runweld command documentation."""
+"""Validate Runweld documentation, Python lint (ruff), and core/state typecheck (pyright)."""
+from __future__ import annotations
+
 import argparse
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
-argparse.ArgumentParser(description=__doc__).parse_args()
-os.execv(sys.executable, [sys.executable, "-B", str(Path(__file__).with_name("check-links.py"))])
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _resolve_tool(name: str) -> list[str] | None:
+    direct = shutil.which(name)
+    if direct:
+        return [direct]
+    uvx = shutil.which("uvx")
+    if uvx:
+        return [uvx, name]
+    return None
+
+
+def _run_step(label: str, cmd: list[str]) -> bool:
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
+    if proc.returncode != 0:
+        print(f"scripts/check: {label} failed (exit {proc.returncode})", file=sys.stderr)
+        return False
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--links-only", action="store_true", help="Run only documentation/link checks.")
+    args = parser.parse_args()
+
+    if not _run_step("check-links", [sys.executable, "-B", str(Path(__file__).with_name("check-links.py"))]):
+        return 1
+    if args.links_only:
+        return 0
+
+    require_static = os.environ.get("CI") == "true" or os.environ.get("RUNWELD_REQUIRE_STATIC_ANALYSIS") == "1"
+    failed = False
+
+    ruff_cmd = _resolve_tool("ruff")
+    if ruff_cmd is None:
+        msg = "scripts/check: ruff not found (install ruff or uv to run Python lint)"
+        if require_static:
+            print(msg, file=sys.stderr)
+            failed = True
+        else:
+            print(f"warning: {msg}", file=sys.stderr)
+    else:
+        targets = ["src", "scripts"]
+        if (REPO_ROOT / "test" / "unit").is_dir():
+            targets.append("test/unit")
+        if not _run_step("ruff", [*ruff_cmd, "check", *targets]):
+            failed = True
+
+    pyright_cmd = _resolve_tool("pyright")
+    if pyright_cmd is None:
+        msg = "scripts/check: pyright not found (install pyright or uv to run Python typecheck)"
+        if require_static:
+            print(msg, file=sys.stderr)
+            failed = True
+        else:
+            print(f"warning: {msg}", file=sys.stderr)
+    else:
+        if not _run_step("pyright", pyright_cmd):
+            failed = True
+
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
