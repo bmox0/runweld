@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
+import tempfile
 from typing import Any
 
 from runweld.core.io import atomic_write_text
@@ -36,7 +38,7 @@ class JudgeStageMixin:
     """Mixin for Stage 6 (`judge` + `land`) orchestration."""
 
     async def _drive_judge_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute Stage 6 (RO `judge` + hybrid `land` with `lander`) and stop cleanly at `human-gate`."""
+        """Execute Stage 6 (workspace-write `judge` + hybrid `land` with `lander`) and stop cleanly at `human-gate`."""
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id
@@ -137,6 +139,12 @@ class JudgeStageMixin:
                     )
                 return errs
 
+            # Use workspace-write sandbox (not danger-full-access) so judge can run
+            # diagnostic commands and write temp/untracked fixtures inside the worktree,
+            # task dir, and temp dir without unrestricted host filesystem access.
+            # tracked_worktree_fingerprint above enforces strict immutability of tracked
+            # repository files and HEAD as defense-in-depth.
+            tmp_dir = tempfile.gettempdir()
             attempt, res, parsed = await self._run_structured_attempt(
                 task_ref,
                 st,
@@ -149,7 +157,8 @@ class JudgeStageMixin:
                 validator=lambda d, r: validate_judge(d, is_first=is_first, open_item_ids=open_item_ids, raw_text=r),
                 post_check=_check_judge_post,
                 read_only=False,
-                full_access=True,
+                full_access=False,
+                extra_add_dirs=[tmp_dir, str(Path(tmp_dir).resolve())],
                 cycle_id=cycle["id"],
                 cancel_event=cancel,
                 target_head=cur_head,

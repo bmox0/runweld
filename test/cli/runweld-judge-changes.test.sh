@@ -1078,7 +1078,7 @@ def emit(obj, sid):
     print(json.dumps({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": text}}), flush=True)
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 10}}), flush=True)
 
-assert sandbox == "danger-full-access", f"expected danger-full-access, got {sandbox!r}"
+assert sandbox == "workspace-write", f"expected workspace-write, got {sandbox!r}"
 if "Reviewer Brief" in prompt or (tdir / ".in-reviewer-repair").is_file():
     if not (tdir / ".rev-mutated-once").is_file():
         (tdir / ".rev-mutated-once").write_text("1", encoding="utf-8")

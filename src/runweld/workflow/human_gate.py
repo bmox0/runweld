@@ -214,6 +214,15 @@ def human_gate_page_write(args: Any) -> WorkflowResult:
             unplanned_section = "\n".join(["## Unplanned changes noted by Judge", "", *unplanned_lines])
             if unplanned_section not in guide_text:
                 guide_text += "\n\n" + unplanned_section
+        advisory_lines = [
+            f"- {note.strip()}"
+            for note in (verdict.get("advisory_notes") or [])
+            if isinstance(note, str) and note.strip()
+        ]
+        if advisory_lines:
+            advisory_section = "\n".join(["## Judge diff coverage advisory", "", *advisory_lines])
+            if advisory_section not in guide_text:
+                guide_text += "\n\n" + advisory_section
         if diff_note := land_v.get("diff_accepted_note"):
             exception = f"## Accepted landing difference\n\n{diff_note}"
             if exception not in guide_text:

@@ -31,8 +31,10 @@ from runweld.git_ops.land_finish import (
     verify_land_tree,
 )
 from runweld.git_ops.verify import (
+    changed_files_range,
     git,
     head_sha,
+    norm_rel,
     require_clean_tree,
     require_on_branch,
     resolve_commit,
@@ -197,6 +199,177 @@ def validate_judge_plan_refs(
                 "Round N, Note #N, or Decision ID (or null if unplanned)"
             )
     return errors
+
+
+DEFAULT_UNCOVERED_FILES_LIMIT = 10
+
+_PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.~@+\\/*:-]+(?:#L\d+(?:-L?\d+)?)?")
+_LINE_LOCATOR_RE = re.compile(r"(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$")
+_EXPLICIT_PATH_KEYS = ("files", "file", "path", "paths")
+_CHANGE_TEXT_KEYS = ("behavior", "change", "summary", "why")
+
+
+def _normalize_path_ref(raw: str) -> tuple[str, bool]:
+    """Normalize a candidate file/dir reference and report whether it explicitly denotes a directory/glob."""
+    s = raw.strip().strip("`\"'()[]{}<>,;!?")
+    if not s:
+        return "", False
+    # Strip trailing sentence punctuation (keep leading dot for dotfiles like `.gitignore`).
+    s = s.rstrip(".:")
+    if not s:
+        return "", False
+    s = _LINE_LOCATOR_RE.sub("", s).rstrip(":")
+    s = s.replace("\\", "/")
+    is_dir = s.endswith("/") or s.endswith("/*") or s.endswith("/**")
+    while s.endswith("/**") or s.endswith("/*"):
+        s = s.removesuffix("/**").removesuffix("/*")
+    cleaned = norm_rel(s)
+    if not cleaned or cleaned == ".":
+        return "", False
+    return cleaned, is_dir
+
+
+def _looks_like_filename(name: str) -> bool:
+    """Return True if a bare basename looks like a filename with an extension or dotfile (not plain prose)."""
+    if not name or "/" in name or name.endswith(".") or name.startswith(".."):
+        return False
+    if name.startswith("."):
+        return len(name) > 1 and any(ch.isalnum() for ch in name[1:])
+    return "." in name[1:-1]
+
+
+def _extract_change_path_refs(
+    changes: list[dict[str, Any]] | None,
+) -> tuple[set[str], set[str], set[str], str]:
+    """Extract explicit paths, text path tokens, explicit directory tokens, and combined text from `changes[]`."""
+    explicit_paths: set[str] = set()
+    text_tokens: set[str] = set()
+    text_dir_tokens: set[str] = set()
+    text_parts: list[str] = []
+
+    for item in changes or []:
+        if not isinstance(item, dict):
+            continue
+        for key in _EXPLICIT_PATH_KEYS:
+            val = item.get(key)
+            raw_items: list[str] = []
+            if isinstance(val, str):
+                raw_items.append(val)
+            elif isinstance(val, (list, tuple, set)):
+                raw_items.extend(x for x in val if isinstance(x, str))
+            for raw in raw_items:
+                cleaned, _is_dir = _normalize_path_ref(raw)
+                if cleaned:
+                    explicit_paths.add(cleaned)
+
+        for key in _CHANGE_TEXT_KEYS:
+            val = item.get(key)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            text_parts.append(val)
+            # Treat arrow notation like `old/a.py->new/b.py` as separate tokens.
+            scan_text = val.replace("->", " ")
+            for m in _PATH_TOKEN_RE.finditer(scan_text):
+                cleaned, is_dir = _normalize_path_ref(m.group(0))
+                if not cleaned:
+                    continue
+                if is_dir:
+                    text_dir_tokens.add(cleaned)
+                else:
+                    text_tokens.add(cleaned)
+
+    return explicit_paths, text_tokens, text_dir_tokens, "\n".join(text_parts)
+
+
+def _is_diff_file_covered(
+    diff_file: str,
+    *,
+    explicit_paths: set[str],
+    text_tokens: set[str],
+    text_dir_tokens: set[str],
+    combined_text: str,
+) -> bool:
+    f = norm_rel(diff_file)
+    if not f:
+        return True
+    fname = f.rsplit("/", 1)[-1]
+
+    for p in explicit_paths:
+        if p == f or f.endswith("/" + p) or f.startswith(p + "/"):
+            return True
+
+    for d in text_dir_tokens:
+        if f.startswith(d + "/"):
+            return True
+
+    if f in text_tokens:
+        return True
+
+    for tok in text_tokens:
+        if "/" in tok and (f.endswith("/" + tok) or f.startswith(tok + "/")):
+            return True
+
+    if _looks_like_filename(fname) and fname in text_tokens:
+        return True
+
+    if " " in f and combined_text:
+        pattern = r"(?<![A-Za-z0-9_./-])" + re.escape(f) + r"(?![A-Za-z0-9_./-])"
+        if re.search(pattern, combined_text):
+            return True
+
+    return False
+
+
+def find_uncovered_diff_files(
+    changes: list[dict[str, Any]] | None,
+    *,
+    base: str,
+    head: str = "HEAD",
+    tree: Path,
+) -> list[str]:
+    """Return tracked files modified in `base..head` that are not referenced in Judge `changes[]`.
+
+    Purely advisory: callers must NEVER fail validation or downgrade a verdict based on this list.
+    """
+    base_ref = str(base or "").strip()
+    head_ref = str(head or "").strip()
+    if not base_ref or not head_ref or not tree.is_dir():
+        return []
+    try:
+        diff_files = changed_files_range(tree, base_ref, head_ref)
+    except (RunweldError, OSError):
+        return []
+    if not diff_files:
+        return []
+
+    explicit_paths, text_tokens, text_dir_tokens, combined_text = _extract_change_path_refs(changes)
+    return [
+        f
+        for f in diff_files
+        if not _is_diff_file_covered(
+            f,
+            explicit_paths=explicit_paths,
+            text_tokens=text_tokens,
+            text_dir_tokens=text_dir_tokens,
+            combined_text=combined_text,
+        )
+    ]
+
+
+def format_uncovered_diff_advisory(
+    uncovered_files: list[str],
+    *,
+    limit: int = DEFAULT_UNCOVERED_FILES_LIMIT,
+) -> str | None:
+    """Format a concise soft advisory note listing diff files unmentioned in Judge `changes[]`."""
+    cleaned = [norm_rel(p) for p in uncovered_files if isinstance(p, str) and norm_rel(p)]
+    if not cleaned:
+        return None
+    cap = max(1, int(limit))
+    shown = ", ".join(f"`{p}`" for p in cleaned[:cap])
+    extra = len(cleaned) - cap
+    suffix = f" (+{extra} more)" if extra > 0 else ""
+    return f"Diff file coverage advisory: {len(cleaned)} modified file(s) not mentioned in Judge changes[]: {shown}{suffix}"
 
 
 def _current_cycle(st: dict[str, Any]) -> dict[str, Any]:
@@ -538,6 +711,14 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                     [*stored_changes, *unplanned_accepted_changes(prior_changes)]
                 )
 
+        uncovered_diff_files = find_uncovered_diff_files(
+            stored_changes,
+            base=str(st.get("base") or ""),
+            head=cur_head,
+            tree=tree,
+        )
+        advisory_note = format_uncovered_diff_advisory(uncovered_diff_files)
+
         verdict = {
             "cycle": cycle["id"],
             "head": cur_head,
@@ -553,6 +734,9 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
             "stop_reason": stop_reason,
             "at": utc_now(),
         }
+        if uncovered_diff_files and advisory_note:
+            verdict["uncovered_diff_files"] = uncovered_diff_files
+            verdict["advisory_notes"] = [advisory_note]
         if kind == "pass":
             st["judge"]["judge_rounds_streak"] = 0
         if round_override:
@@ -574,6 +758,8 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
         transition(st, "judge", action=f"judge.verdict.{kind}", detail=stop_reason or kind)
 
     lines = [f"Recorded judge verdict `{kind}` for `{tid}`."]
+    if advisory_note:
+        lines.append(advisory_note)
     if stopped:
         next_step = "fix the mandatory checks and obtain a fresh verdict" if failed_req else "escalate to land / human-gate"
         lines.append(f"Round cap reached ({stop_reason}) — {next_step}.")

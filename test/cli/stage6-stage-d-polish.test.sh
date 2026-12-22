@@ -265,7 +265,7 @@ elif "# Round " in prompt and "Brief" in prompt:
     payload = {"status": "done", "became": f"Applied round {n}", "commits": [sha], "note_sources": {str(n): "P1"}}
 elif "Reviewer Brief" in prompt:
     assert not resuming, args
-    assert sandbox == "danger-full-access", f"reviewer runs with danger-full-access, got {sandbox!r}"
+    assert sandbox == "workspace-write", f"reviewer runs with workspace-write, got {sandbox!r}"
     payload = {"summary": "Clean review", "findings": []}
 elif "Verify Brief" in prompt:
     assert sandbox == "danger-full-access", f"verifier must be danger-full-access, got {sandbox!r}"
@@ -278,7 +278,7 @@ elif "Verify Brief" in prompt:
     payload = {"summary": "Verified", "results": [{"case": 1, "outcome": "passed", "steps": steps, "width": 1200}]}
 elif "Judge Brief" in prompt:
     assert not resuming, args
-    assert sandbox == "danger-full-access", f"judge runs with danger-full-access, got {sandbox!r}"
+    assert sandbox == "workspace-write", f"judge runs with workspace-write, got {sandbox!r}"
     j_file = tdir / ".judge-counter"
     j = int(j_file.read_text()) + 1 if j_file.is_file() else 1
     j_file.write_text(str(j))

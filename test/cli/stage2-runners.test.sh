@@ -283,8 +283,8 @@ else:
 print(json.dumps({"type": "thread.started", "thread_id": session_id}), flush=True)
 
 if "Reviewer Brief" in prompt:
-    # Fresh ephemeral session with full diagnostic tool access and worker blindness!
-    assert sandbox == "danger-full-access", f"Reviewer runs with danger-full-access, got {sandbox!r}"
+    # Fresh ephemeral session with workspace-write sandbox and worker blindness!
+    assert sandbox == "workspace-write", f"Reviewer runs with workspace-write, got {sandbox!r}"
     assert "--ephemeral" in sys.argv, "Reviewer must run in a fresh ephemeral session"
     assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
     marker = Path(os.environ["RUNWELD_TASK_PATH"]) / ".reviewer-count"

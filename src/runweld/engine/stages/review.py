@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
+import tempfile
 from typing import Any, Awaitable
 
 from runweld.core.io import atomic_write_text
@@ -50,7 +52,7 @@ class ReviewStageMixin:
     """Mixin for Stage 5 (`review`) orchestration."""
 
     async def _drive_review_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
-        """Execute one autonomous step in Stage 5 (`review`): shell checks, then full-access reviewer, fix loop, and deferred verifier."""
+        """Execute one autonomous step in Stage 5 (`review`): shell checks, then workspace-write reviewer, fix loop, and deferred verifier."""
         tree = task_worktree_path(task_ref, st)
         tdir = task_ref.task_dir
         tid = task_ref.task_id
@@ -164,7 +166,7 @@ class ReviewStageMixin:
                     raise item
             return "continue"
 
-        # Phase A2: run full-access reviewer once shell checks are recorded on this HEAD;
+        # Phase A2: run workspace-write reviewer once shell checks are recorded on this HEAD;
         # defer heavy E2E verifier until checks + reviewer are clean (or fix budget is exhausted).
         if not reviewed:
             ec = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
@@ -198,6 +200,12 @@ class ReviewStageMixin:
                     ]
                 return []
 
+            # Use workspace-write sandbox (not danger-full-access) so reviewer can run
+            # diagnostic commands and write temp/untracked fixtures inside the worktree,
+            # task dir, and temp dir without unrestricted host filesystem access.
+            # tracked_worktree_fingerprint above enforces strict immutability of tracked
+            # repository files and HEAD as defense-in-depth.
+            tmp_dir = tempfile.gettempdir()
             attempt, r_res, r_parsed = await self._run_structured_attempt(
                 task_ref,
                 st,
@@ -210,7 +218,8 @@ class ReviewStageMixin:
                 validator=lambda d, r: validate_reviewer(d, raw_text=r),
                 post_check=_check_reviewer_post,
                 read_only=False,
-                full_access=True,
+                full_access=False,
+                extra_add_dirs=[tmp_dir, str(Path(tmp_dir).resolve())],
                 cycle_id=cycle["id"],
                 cancel_event=cancel,
                 target_head=cur_head,

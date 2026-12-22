@@ -156,7 +156,7 @@ if "--version" in sys.argv:
 prompt = sys.stdin.read()
 last_file = Path(sys.argv[sys.argv.index("-o") + 1]) if "-o" in sys.argv else None
 sandbox = sys.argv[sys.argv.index("-s") + 1] if "-s" in sys.argv else ""
-assert sandbox == "danger-full-access", f"Reviewer runs with danger-full-access, got {sandbox!r}"
+assert sandbox == "workspace-write", f"Reviewer runs with workspace-write, got {sandbox!r}"
 assert "--ephemeral" in sys.argv, "Reviewer must run fresh/ephemeral"
 assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
 
