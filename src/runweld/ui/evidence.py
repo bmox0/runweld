@@ -391,6 +391,27 @@ def capture_id(task_dir: Path, path: Path) -> str:
     return f"review:{path.relative_to(task_dir).as_posix()}"
 
 
+def baseline_log_evidence_id(task_dir: Path, raw_log_path: Any) -> str | None:
+    """Return the symlink-safe `plan:logs/baseline-*.log` evidence ID if available, else None."""
+    if not isinstance(raw_log_path, str) or not raw_log_path or "\0" in raw_log_path:
+        return None
+    logs_dir = task_dir / "logs"
+    if not _available_dir(logs_dir):
+        return None
+    candidate = Path(raw_log_path)
+    if ".." in candidate.parts:
+        return None
+    if not candidate.is_absolute():
+        candidate = task_dir / candidate
+    if candidate.parent != logs_dir:
+        return None
+    if not (candidate.name.startswith("baseline-") and candidate.name.endswith(".log")):
+        return None
+    if not _available(candidate):
+        return None
+    return f"plan:{candidate.relative_to(task_dir).as_posix()}"
+
+
 def _file_stamp(path: Path) -> tuple[int, int, int, int, int] | None:
     try:
         st = path.lstat()
@@ -527,6 +548,20 @@ def index_evidence(task_ref: TaskRef, state: dict[str, Any]) -> EvidenceIndex:
                 watch(snap_path)
                 if _available(snap_path):
                     add("plan", snap_path)
+
+    logs_dir = task_dir / "logs"
+    watch(logs_dir)
+    if _available_dir(logs_dir):
+        try:
+            log_entries = sorted(logs_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            log_entries = []
+        for entry in log_entries:
+            if not (entry.name.startswith("baseline-") and entry.name.endswith(".log")):
+                continue
+            watch(entry)
+            if _available(entry):
+                add("plan", entry)
 
     discovery = state.get("discovery") or {}
     prototype = _recorded_file(task_dir, (discovery.get("prototype") or {}).get("artifact"), external=True, watch=watch_record)

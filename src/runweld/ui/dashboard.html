@@ -1523,6 +1523,75 @@
     /* Shared Prototype 4 Card & Row Grammar */
     .fr-card.stage-running { border-color: color-mix(in oklch, var(--bl) 40%, var(--line)); }
     .fr-card.stage-merged { border-color: color-mix(in oklch, var(--ok) 38%, var(--line)); }
+    .baseline-card.baseline-state-passed { border-color: color-mix(in oklch, var(--ok) 34%, var(--line)); }
+    .baseline-card.baseline-state-passed_with_accepted_failures { border-color: color-mix(in oklch, var(--wn) 42%, var(--line)); }
+    .baseline-card.baseline-state-failed { border-color: color-mix(in oklch, var(--del) 44%, var(--line)); }
+    .baseline-card.baseline-state-stale { border-style: dashed; border-color: color-mix(in oklch, var(--wn) 46%, var(--line)); }
+    .baseline-card.baseline-state-running { border-color: color-mix(in oklch, var(--bl) 40%, var(--line)); }
+    .baseline-meta-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+      padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--b2);
+      font-size: 12px; color: var(--muted);
+    }
+    .baseline-meta-item { display: inline-flex; align-items: center; gap: 5px; }
+    .baseline-meta-item code { color: var(--c); font-size: 11.5px; }
+    .baseline-env-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .baseline-env-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--b2);
+      font-size: 11.3px; color: var(--muted); max-width: 100%;
+    }
+    .baseline-env-chip strong { color: var(--c); font-weight: 600; }
+    .baseline-env-chip code { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 32ch; }
+    .baseline-error-callout {
+      margin-top: 9px; padding: 8px 11px; border-radius: 10px; font-size: 12px; color: var(--del);
+      border: 1px solid color-mix(in srgb, var(--del) 34%, var(--line));
+      background: color-mix(in srgb, var(--del) 7%, var(--b1));
+      overflow-wrap: anywhere;
+    }
+    .baseline-step-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }
+    .baseline-step-row {
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--b2);
+    }
+    .baseline-step-row.step-passed { border-color: color-mix(in oklch, var(--ok) 26%, var(--line)); }
+    .baseline-step-row.step-failed {
+      border-color: color-mix(in oklch, var(--del) 38%, var(--line));
+      background: color-mix(in srgb, var(--del) 5%, var(--b2));
+    }
+    .baseline-step-row.step-accepted {
+      border-color: color-mix(in oklch, var(--wn) 38%, var(--line));
+      background: color-mix(in srgb, var(--wn) 5%, var(--b2));
+    }
+    .baseline-step-row.step-stale {
+      border-style: dashed;
+      border-color: color-mix(in oklch, var(--wn) 42%, var(--line));
+    }
+    .baseline-step-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .baseline-step-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; flex: 1; }
+    .baseline-step-title { font-size: 12.6px; font-weight: 600; color: var(--c); overflow-wrap: anywhere; }
+    .baseline-step-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+    .baseline-step-detail { font-size: 11.8px; color: var(--muted); overflow-wrap: anywhere; }
+    .baseline-step-cmd { font-size: 11.4px; color: var(--muted); overflow-wrap: anywhere; }
+    .baseline-accepted-box {
+      margin-top: 14px; padding: 11px 13px;
+      border-radius: 0 10px 10px 0;
+      border: 1px solid color-mix(in oklch, var(--wn) 40%, var(--line));
+      border-left: 3px solid var(--wn);
+      background: color-mix(in srgb, var(--wn) 7%, var(--b1));
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .baseline-accepted-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .baseline-accepted-title {
+      font-size: 12px; font-weight: 700; letter-spacing: .02em; color: var(--wn);
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .baseline-accepted-item {
+      padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in oklch, var(--wn) 28%, var(--line));
+      background: var(--b1); display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+    }
+    .baseline-accepted-item.stale { border-style: dashed; opacity: .82; }
+    .tag-dashed { border-style: dashed; }
     .fr-sec-count {
       padding-left: 6px;
       border-left: 1px solid color-mix(in oklch, var(--ac) 30%, transparent);
@@ -4303,6 +4372,141 @@
                       </div>
                     </div>
                     <p class="fr-sub">Staged under <code>imported/plan.md</code>. Planner will verify paths against the repository, adapt into Runweld format, check <code>spec.md</code>, and draft <code>summary.md</code> before Iron Gate #1 opens.</p>
+                  </section>
+
+                  <!-- Baseline Preflight Card -->
+                  <section v-if="planBaseline" class="fr-card baseline-card" :class="'baseline-state-' + planBaseline.status">
+                    <div class="fr-sec-head">
+                      <div class="rw-row">
+                        <span class="fr-sec-tag">Baseline Preflight</span>
+                        <span class="tag" :class="baselineAggregateBadge.cls">
+                          <span v-if="planBaseline.status === 'running'" class="status-dot dot-bl pulse"></span>
+                          {{ baselineAggregateBadge.label }}
+                        </span>
+                        <span v-if="planBaseline.blocks_approval && !task.plan?.approved" class="tag" :class="planBaseline.status === 'failed' ? 'tag-del' : 'tag-ac'">Blocks Gate #1</span>
+                      </div>
+                      <div v-if="!task.plan?.approved" class="rw-row">
+                        <span class="cmd-pill">
+                          <code>{{ planBaselineRunCommand }}</code>
+                          <button type="button" class="btn btn-xs" :class="planBaseline.blocks_approval ? 'btn-ac' : ''" @click="copyCommand(planBaselineRunCommand, 'Baseline run command')">{{ copyLabel(planBaselineRunCommand) }}</button>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div class="baseline-meta-bar">
+                      <span class="baseline-meta-item">
+                        <span>Base</span>
+                        <code>{{ planBaseline.base_short || task.base || '—' }}</code>
+                      </span>
+                      <span v-if="planBaseline.recorded_base_short && planBaseline.recorded_base_short !== planBaseline.base_short" class="baseline-meta-item" style="color:var(--wn);">
+                        <span>Recorded</span>
+                        <code>{{ planBaseline.recorded_base_short }}</code>
+                      </span>
+                      <span v-if="planBaseline.env?.digest" class="baseline-meta-item">
+                        <span>Env</span>
+                        <code>{{ planBaseline.env.digest }}</code>
+                      </span>
+                      <span v-if="planBaseline.summary?.total" class="baseline-meta-item">
+                        <span>Steps</span>
+                        <code>{{ planBaseline.summary.passed || 0 }} passed<template v-if="planBaseline.summary.not_applicable"> · {{ planBaseline.summary.not_applicable }} N/A</template><template v-if="(planBaseline.summary.failed || 0) + (planBaseline.summary.unavailable || 0)"> · {{ (planBaseline.summary.failed || 0) + (planBaseline.summary.unavailable || 0) }} failed</template><template v-if="planBaseline.summary.accepted"> · {{ planBaseline.summary.accepted }} accepted</template><template v-if="planBaseline.summary.stale"> · {{ planBaseline.summary.stale }} stale</template></code>
+                      </span>
+                    </div>
+
+                    <div v-if="planBaselineEnvTools.length || planBaselineEnvLockfiles.length" class="baseline-env-list">
+                      <span v-for="tool in planBaselineEnvTools" :key="'blt-' + tool.name" class="baseline-env-chip" :title="tool.name + ': ' + tool.version">
+                        <strong>{{ tool.name }}</strong>
+                        <code>{{ tool.version }}</code>
+                      </span>
+                      <span v-for="lf in planBaselineEnvLockfiles" :key="'bll-' + lf.name" class="baseline-env-chip" :title="lf.name + ' SHA-256 prefix: ' + lf.digest">
+                        <strong>{{ lf.name }}</strong>
+                        <code>{{ lf.digest }}</code>
+                      </span>
+                    </div>
+
+                    <div v-if="planBaseline.last_error && planBaseline.status === 'failed'" class="baseline-error-callout">
+                      {{ planBaseline.last_error }}
+                    </div>
+
+                    <div v-if="planBaselineSteps.length" class="baseline-step-list">
+                      <div v-for="step in planBaselineSteps" :key="'bls-' + step.id" class="baseline-step-row"
+                        :class="{
+                          'step-passed': step.fresh && step.status === 'passed',
+                          'step-failed': step.blocking_failure,
+                          'step-accepted': step.accepted,
+                          'step-stale': step.stale,
+                        }">
+                        <div class="baseline-step-head">
+                          <div class="baseline-step-left">
+                            <span class="tag" :class="baselineStepBadge(step).cls">{{ baselineStepBadge(step).label }}</span>
+                            <span class="tag tag-muted">{{ baselineKindLabel(step.kind) }}</span>
+                            <span v-if="step.fault_category" class="tag tag-del">{{ baselineFaultLabel(step.fault_category) }}</span>
+                            <span class="baseline-step-title">{{ step.label }}</span>
+                          </div>
+                          <div class="baseline-step-actions">
+                            <button v-if="baselineLogFile(step)" type="button" class="btn btn-xs"
+                              @click="openEvidenceModal(baselineLogFile(step), 'Baseline log · ' + step.id)">View log ↗</button>
+                            <span v-else-if="step.log_path" class="ink-faint mono" style="font-size:11px;">{{ step.log_path }}</span>
+                          </div>
+                        </div>
+                        <div v-if="step.command && step.command !== step.label" class="baseline-step-cmd">
+                          <code>{{ step.command }}</code>
+                        </div>
+                        <div v-if="step.status === 'not_applicable' && step.not_applicable_reason" class="baseline-step-detail">
+                          {{ step.not_applicable_reason }}
+                        </div>
+                        <div v-else-if="step.detail" class="baseline-step-detail">
+                          {{ step.detail }}
+                        </div>
+                        <div v-if="step.blocking_failure && !task.plan?.approved" class="rw-row" style="margin-top:2px;">
+                          <span class="cmd-pill">
+                            <code>{{ baselineAcceptCommand(step.id) }}</code>
+                            <button type="button" class="btn btn-xs btn-ac" @click="copyCommand(baselineAcceptCommand(step.id), 'Accept known failure command')">{{ copyLabel(baselineAcceptCommand(step.id)) }}</button>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <p v-else class="ink-muted" style="font-size:12.4px;margin-top:8px;">No baseline preflight steps configured for this plan.</p>
+
+                    <!-- Distinct Accepted Known Failures Section (separated from Passed steps) -->
+                    <div v-if="planBaselineAccepted.length || planBaselineStaleAccepted.length" class="baseline-accepted-box">
+                      <div class="baseline-accepted-head">
+                        <span class="baseline-accepted-title">
+                          Accepted Known Failures
+                          <span class="tag tag-wn">{{ planBaselineAccepted.length }}</span>
+                        </span>
+                        <span class="ink-muted" style="font-size:11.5px;">Recorded separately from passed checks · bound to exact base &amp; environment fingerprint</span>
+                      </div>
+                      <div v-for="acc in planBaselineAccepted" :key="'bla-' + acc.step" class="baseline-accepted-item">
+                        <div class="rw-between" style="flex-wrap:wrap;gap:6px;">
+                          <div class="rw-row">
+                            <span class="tag tag-del">{{ acc.step_status === 'unavailable' ? 'Unavailable' : 'Failed' }}</span>
+                            <span class="tag tag-wn">Accepted</span>
+                            <strong style="font-size:12.4px;">{{ acc.label || acc.step }}</strong>
+                            <code class="ink-faint" style="font-size:11px;">{{ acc.step }}</code>
+                          </div>
+                          <span class="ink-faint mono" style="font-size:11px;">fp {{ (acc.scope_fingerprint || '').slice(0, 8) }}</span>
+                        </div>
+                        <div class="ink-muted" style="font-size:12px;">
+                          <strong>Reason:</strong> {{ acc.reason }}
+                        </div>
+                        <div class="ink-muted" style="font-size:11.6px;">
+                          Accepted by <strong>{{ acc.by }}</strong><template v-if="acc.words"> — “{{ acc.words }}”</template>
+                        </div>
+                      </div>
+                      <div v-for="acc in planBaselineStaleAccepted" :key="'blas-' + acc.step + '-' + (acc.scope_fingerprint || '')" class="baseline-accepted-item stale">
+                        <div class="rw-between" style="flex-wrap:wrap;gap:6px;">
+                          <div class="rw-row">
+                            <span class="tag tag-wn tag-dashed">Stale acceptance</span>
+                            <strong style="font-size:12.4px;">{{ acc.label || acc.step }}</strong>
+                            <code class="ink-faint" style="font-size:11px;">{{ acc.step }}</code>
+                          </div>
+                          <span class="ink-faint" style="font-size:11px;">Re-verification required</span>
+                        </div>
+                        <div class="ink-muted" style="font-size:11.8px;">
+                          Previously accepted by {{ acc.by }}: {{ acc.reason }}
+                        </div>
+                      </div>
+                    </div>
                   </section>
 
                   <!-- 1. Phases Graph + Clickable Phase Description Rows (No territories) -->
@@ -7320,6 +7524,7 @@
       'prototype-choice': 'Choose a prototype',
       'plan-questions': 'Plan questions',
       'plan-import': 'Review imported plan',
+      'baseline-preflight': 'Baseline preflight',
       'plan-approval': 'Approve spec & plan',
       'build-blocker': 'Build blocked',
       'max-auto-rounds': 'Auto-round limit reached',
@@ -8814,6 +9019,7 @@
             normalizeStageId(t?.stage) === 'plan'
             && t.plan?.review_revision
             && t.plan?.ready_for_approval !== false
+            && !t.plan?.baseline?.blocks_approval
             && !t.plan?.contract_problems?.length
             && !(Array.isArray(t.plan?.questions) && t.plan.questions.length > 0)
             && !(t.plan?.imported && t.plan.imported.processed === false)
@@ -9280,6 +9486,13 @@
             if (t.plan?.imported && !t.plan.imported.processed) {
               return `External plan staged (${t.plan.imported.source_name || 'plan.md'}) — run Planner to verify and summarize`;
             }
+            if (t.plan?.baseline?.blocks_approval && !t.plan?.approved) {
+              const bStatus = t.plan.baseline.status;
+              if (bStatus === 'failed') return 'Baseline preflight failed on base — inspect logs, repair, or accept known failure in terminal';
+              if (bStatus === 'stale') return 'Baseline preflight is stale — re-run baseline preflight before approving';
+              if (bStatus === 'running') return 'Baseline preflight is running on clean base';
+              return 'Baseline preflight has not completed yet — run baseline preflight before approving';
+            }
           }
           return t.human_prompt || t.state_reason || 'Waiting for your decision in terminal.';
         });
@@ -9349,11 +9562,113 @@
           if (planOpenQuestions.value.length > 0) {
             return { label: 'Open questions', cls: 'tag-wn' };
           }
+          if (p.readiness === 'draft') {
+            return { label: 'Draft', cls: 'tag-muted' };
+          }
+          if (p.baseline?.blocks_approval) {
+            if (p.baseline.status === 'failed') return { label: 'Baseline failed', cls: 'tag-del' };
+            if (p.baseline.status === 'stale') return { label: 'Baseline stale', cls: 'tag-wn tag-dashed' };
+            if (p.baseline.status === 'running') return { label: 'Baseline running', cls: 'tag-bl' };
+            return { label: 'Baseline pending', cls: 'tag-wn' };
+          }
           if (p.ready_for_approval === true || p.readiness === 'ready_for_approval') {
             return { label: 'Ready for approval', cls: 'tag-ac' };
           }
           return { label: 'Draft', cls: 'tag-muted' };
         });
+        const planBaseline = computed(() => {
+          const bl = task.value?.plan?.baseline;
+          if (!bl || typeof bl !== 'object') return null;
+          return bl;
+        });
+        const planBaselineSteps = computed(() =>
+          Array.isArray(planBaseline.value?.steps) ? planBaseline.value.steps : []
+        );
+        const planBaselineAccepted = computed(() =>
+          Array.isArray(planBaseline.value?.accepted_failures) ? planBaseline.value.accepted_failures : []
+        );
+        const planBaselineStaleAccepted = computed(() =>
+          Array.isArray(planBaseline.value?.stale_accepted_failures) ? planBaseline.value.stale_accepted_failures : []
+        );
+        const planBaselineEnvTools = computed(() => {
+          const tools = planBaseline.value?.env?.tools;
+          if (!tools || typeof tools !== 'object') return [];
+          return Object.keys(tools).sort().map(name => ({ name, version: String(tools[name] || '') }));
+        });
+        const planBaselineEnvLockfiles = computed(() => {
+          const lfs = planBaseline.value?.env?.lockfiles;
+          if (!lfs || typeof lfs !== 'object') return [];
+          return Object.keys(lfs).sort().map(name => ({ name, digest: String(lfs[name] || '') }));
+        });
+        const planBaselineRunCommand = computed(() =>
+          task.value ? ('runweld plan baseline run ' + task.value.id) : ''
+        );
+        function baselineAcceptCommand(stepId) {
+          if (!task.value || !stepId) return '';
+          return `runweld plan baseline accept ${task.value.id} --step ${shellQuote(stepId)} --reason "<why>" --by <your-name> --words "<acceptance>"`;
+        }
+        function baselineLogFile(step) {
+          if (!step || !step.log_evidence_id || !step.log_available) return null;
+          const files = task.value?.evidence?.plan || [];
+          const found = files.find(f => f && f.id === step.log_evidence_id && f.available !== false);
+          if (found) return found;
+          const name = String(step.log_path || step.log_evidence_id).split('/').pop() || 'baseline.log';
+          return {
+            id: step.log_evidence_id,
+            stage: 'plan',
+            name,
+            path: step.log_path || null,
+            type: 'text',
+            available: true,
+          };
+        }
+        const baselineAggregateBadge = computed(() => {
+          const st = planBaseline.value?.status || 'pending';
+          if (st === 'passed') return { label: 'Passed', cls: 'tag-ok' };
+          if (st === 'passed_with_accepted_failures') return { label: 'Passed with accepted failures', cls: 'tag-wn' };
+          if (st === 'failed') return { label: 'Failed', cls: 'tag-del' };
+          if (st === 'stale') return { label: 'Stale', cls: 'tag-wn tag-dashed' };
+          if (st === 'running') return { label: 'Running', cls: 'tag-bl' };
+          return { label: 'Pending', cls: 'tag-muted' };
+        });
+        function baselineStepBadge(step) {
+          if (!step) return { label: 'Pending', cls: 'tag-muted' };
+          if (step.stale) return { label: 'Stale', cls: 'tag-wn tag-dashed' };
+          if (step.running || step.status === 'running') return { label: 'Running', cls: 'tag-bl' };
+          if (step.status === 'passed') return { label: 'Passed', cls: 'tag-ok' };
+          if (step.status === 'not_applicable') return { label: 'Not applicable', cls: 'tag-muted' };
+          if (step.status === 'failed') {
+            return step.accepted
+              ? { label: 'Failed · Accepted', cls: 'tag-wn' }
+              : { label: 'Failed', cls: 'tag-del' };
+          }
+          if (step.status === 'unavailable') {
+            return step.accepted
+              ? { label: 'Unavailable · Accepted', cls: 'tag-wn' }
+              : { label: 'Unavailable', cls: 'tag-del' };
+          }
+          return { label: 'Pending', cls: 'tag-muted' };
+        }
+        function baselineKindLabel(kind) {
+          const labels = {
+            setup: 'Setup',
+            check: 'Check',
+            phase_check: 'Phase check',
+            requirement: 'Requirement',
+            verification: 'Verification',
+            e2e: 'E2E',
+          };
+          return labels[kind] || String(kind || 'Step');
+        }
+        function baselineFaultLabel(fault) {
+          const labels = {
+            config_error: 'Config error',
+            base_failure: 'Base failure',
+            environment_error: 'Environment error',
+            unavailable: 'Unavailable',
+          };
+          return labels[fault] || String(fault || '');
+        }
         const planPrepCommand = computed(() => task.value ? ('runweld run ' + task.value.id + ' --prep') : '');
         const planReplyCommand = computed(() => task.value ? ('runweld run ' + task.value.id + ' --message "<your reply>"') : '');
         const activePlanFile = computed(() => {
@@ -12088,6 +12403,9 @@
           specFile, planFullFile, planSummaryFile, planImportedFile, handoffFile, scoutReportFiles,
           planOpenQuestions, planQaItems, planDiscussionItems, planRevisions, planRevisionFile, planRevisionLabel, planReadinessInfo,
           planPrepCommand, planReplyCommand, activePlanFile, planDocMode, prototypeFiles, activePrototypeFile, selectedPrototypeId,
+          planBaseline, planBaselineSteps, planBaselineAccepted, planBaselineStaleAccepted,
+          planBaselineEnvTools, planBaselineEnvLockfiles, planBaselineRunCommand,
+          baselineAcceptCommand, baselineLogFile, baselineAggregateBadge, baselineStepBadge, baselineKindLabel, baselineFaultLabel,
           judgeReportFile, gateGuide, evidenceRefresh, evidenceUrl,
           selectedPhase, selectedRound, activePhaseObj, activePhaseDagNode, activeRoundObj, activeRoundDagNode, phaseDecisions, taskGeneralDecisions, phaseIds, compactDag,
           popoverNode, popoverPinned, popoverStyle, onDagNodeEnter, onDagNodeClick, schedulePopoverHide, cancelPopoverHide, hidePhasePopover, isDagNodeSelected,

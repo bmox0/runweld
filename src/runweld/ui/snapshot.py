@@ -48,6 +48,7 @@ from runweld.state.store import effective_task_run, executor_selection, task_wor
 from runweld.ui.evidence import (
     DOCUMENTS,
     EVIDENCE_STAGES,
+    baseline_log_evidence_id,
     capture_id,
     recorded_capture_paths,
     is_direct_path,
@@ -405,6 +406,132 @@ def _sanitize_plan_revisions(raw_revisions: Any) -> list[dict[str, Any]]:
     return revisions
 
 
+def _sanitize_baseline_acceptance(
+    task_ref: TaskRef,
+    raw: Any,
+    *,
+    step_labels: dict[str, str],
+) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    step_id = str(raw.get("step") or "").strip()
+    if not step_id:
+        return None
+    reason = _redact_worker_text(task_ref, str(raw.get("reason") or "")) if raw.get("reason") else ""
+    words = _redact_worker_text(task_ref, str(raw.get("words") or "")) if raw.get("words") else ""
+    return {
+        "step": step_id,
+        "label": step_labels.get(step_id, step_id),
+        "step_status": str(raw.get("step_status") or "failed"),
+        "fault_category": raw.get("fault_category"),
+        "scope_fingerprint": str(raw.get("scope_fingerprint") or ""),
+        "base_sha": str(raw.get("base_sha") or ""),
+        "reason": reason,
+        "by": str(raw.get("by") or ""),
+        "words": words,
+        "at": raw.get("at"),
+        "stale": bool(raw.get("stale", False)),
+    }
+
+
+def _sanitize_plan_baseline(task_ref: TaskRef, raw_baseline: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_baseline, dict):
+        return None
+    task_dir = task_ref.task_dir
+    raw_steps = raw_baseline.get("steps") if isinstance(raw_baseline.get("steps"), list) else []
+    step_labels: dict[str, str] = {}
+    for step in raw_steps:
+        if isinstance(step, dict) and isinstance(step.get("id"), str):
+            step_labels[step["id"]] = str(step.get("label") or step["id"])
+
+    steps: list[dict[str, Any]] = []
+    for step in raw_steps:
+        if not isinstance(step, dict):
+            continue
+        log_eid = baseline_log_evidence_id(task_dir, step.get("log_path"))
+        safe_log_path = log_eid.split(":", 1)[1] if log_eid else None
+        raw_detail = step.get("detail")
+        detail = _redact_worker_text(task_ref, str(raw_detail)) if isinstance(raw_detail, str) and raw_detail else None
+        acceptance = _sanitize_baseline_acceptance(task_ref, step.get("acceptance"), step_labels=step_labels)
+        steps.append(
+            {
+                "id": str(step.get("id") or ""),
+                "kind": str(step.get("kind") or ""),
+                "label": str(step.get("label") or step.get("id") or ""),
+                "executor": str(step.get("executor") or ""),
+                "command": step.get("command"),
+                "phase": step.get("phase"),
+                "requirement": step.get("requirement"),
+                "case": step.get("case"),
+                "applicable": bool(step.get("applicable", True)),
+                "not_applicable_reason": step.get("not_applicable_reason"),
+                "required": bool(step.get("required", True)),
+                "scope_fingerprint": str(step.get("scope_fingerprint") or ""),
+                "status": str(step.get("status") or "pending"),
+                "fresh": bool(step.get("fresh", False)),
+                "stale": bool(step.get("stale", False)),
+                "pending": bool(step.get("pending", False)),
+                "running": bool(step.get("running", False)),
+                "reusable": bool(step.get("reusable", False)),
+                "needs_run": bool(step.get("needs_run", False)),
+                "blocking_failure": bool(step.get("blocking_failure", False)),
+                "accepted": bool(step.get("accepted", False)),
+                "acceptance": acceptance,
+                "stale_acceptance": bool(step.get("stale_acceptance", False)),
+                "fault_category": step.get("fault_category"),
+                "exit_code": step.get("exit_code"),
+                "detail": detail,
+                "log_path": safe_log_path,
+                "log_evidence_id": log_eid,
+                "log_available": bool(log_eid),
+                "recorded_at": step.get("recorded_at"),
+            }
+        )
+
+    accepted_failures = [
+        item
+        for raw_acc in (raw_baseline.get("accepted_failures") or [])
+        if (item := _sanitize_baseline_acceptance(task_ref, raw_acc, step_labels=step_labels)) is not None
+    ]
+    stale_accepted_failures = [
+        item
+        for raw_acc in (raw_baseline.get("stale_accepted_failures") or [])
+        if (item := _sanitize_baseline_acceptance(task_ref, raw_acc, step_labels=step_labels)) is not None
+    ]
+    raw_env = raw_baseline.get("env") if isinstance(raw_baseline.get("env"), dict) else {}
+    raw_tools = raw_env.get("tools") if isinstance(raw_env.get("tools"), dict) else {}
+    raw_lockfiles = raw_env.get("lockfiles") if isinstance(raw_env.get("lockfiles"), dict) else {}
+    base_sha = str(raw_baseline.get("base_sha") or "")
+    rec_base = raw_baseline.get("recorded_base_sha")
+    raw_err = raw_baseline.get("last_error")
+    last_error = _redact_worker_text(task_ref, str(raw_err)) if isinstance(raw_err, str) and raw_err else None
+    raw_summary = raw_baseline.get("summary") if isinstance(raw_baseline.get("summary"), dict) else {}
+    return {
+        "status": str(raw_baseline.get("status") or "pending"),
+        "blocks_approval": bool(raw_baseline.get("blocks_approval", True)),
+        "base_sha": base_sha,
+        "base_short": base_sha[:12],
+        "recorded_base_sha": str(rec_base) if isinstance(rec_base, str) and rec_base else None,
+        "recorded_base_short": str(rec_base)[:12] if isinstance(rec_base, str) and rec_base else None,
+        "env": {
+            "digest": str(raw_env.get("digest") or ""),
+            "tools": {str(k): str(v) for k, v in raw_tools.items()},
+            "lockfiles": {str(k): str(v) for k, v in raw_lockfiles.items()},
+            "probed_tools": bool(raw_env.get("probed_tools", False)),
+        },
+        "steps": steps,
+        "accepted_failures": accepted_failures,
+        "stale_accepted_failures": stale_accepted_failures,
+        "failed_steps": list(raw_baseline.get("failed_steps") or []),
+        "stale_steps": list(raw_baseline.get("stale_steps") or []),
+        "pending_steps": list(raw_baseline.get("pending_steps") or []),
+        "updated_at": raw_baseline.get("updated_at"),
+        "repair_attempts": int(raw_baseline.get("repair_attempts") or 0),
+        "last_error": last_error,
+        "summary": dict(raw_summary),
+    }
+
+
 def _normalize_string_list(raw: Any) -> list[str]:
     if isinstance(raw, list):
         return [item.strip() for item in raw if isinstance(item, str) and item.strip()]
@@ -753,6 +880,7 @@ def _summarize_task(
     plan_qa = raw_plan_qa if isinstance(raw_plan_qa, list) else []
     plan_state = plan_readiness(task_dir, st, direct=True)
     plan_review_rev = plan_state["revision"]
+    plan_baseline = _sanitize_plan_baseline(task_ref, plan_state.get("baseline"))
     phase_descriptions = _parse_plan_phase_descriptions(artifacts.get("plan_md"))
     enriched_phases = [
         {
@@ -851,6 +979,7 @@ def _summarize_task(
             "readiness": plan_state["state"],
             "ready_for_approval": bool(plan_state["ready_for_approval"]),
             "contract_problems": plan_state["contract_problems"],
+            "baseline": plan_baseline,
             "questions": plan_raw.get("questions") or [],
             "qa": plan_qa,
             "imported": _sanitize_plan_imported(plan_raw.get("imported")),
