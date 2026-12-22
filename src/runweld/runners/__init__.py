@@ -1,4 +1,4 @@
-"""Pluggable CLI agent runners (built-in: agy, codex, opencode; extensible registry)."""
+"""Pluggable CLI agent runners (built-in: agy, claude, codex, opencode; extensible registry)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from runweld.runners.base import (
     RunnerRegistry,
     ToolProbe,
 )
+from runweld.runners.claude import ClaudeRunner
 from runweld.runners.codex import CodexRunner
 from runweld.runners.opencode import OpencodeRunner
 
@@ -26,6 +27,7 @@ from runweld.runners.opencode import OpencodeRunner
 def build_default_registry() -> RunnerRegistry:
     reg = RunnerRegistry()
     reg.register(AgyRunner(), aliases=("antigravity",))
+    reg.register(ClaudeRunner(), aliases=("claude-code",))
     reg.register(CodexRunner(), aliases=("openai",))
     reg.register(OpencodeRunner())
     return reg
@@ -78,6 +80,7 @@ __all__ = [
     "AgentRunner",
     "AgyRunner",
     "BaseRunner",
+    "ClaudeRunner",
     "CodexRunner",
     "DEFAULT_REGISTRY",
     "EventCallback",

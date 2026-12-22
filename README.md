@@ -27,7 +27,7 @@
 
 ## What is Runweld?
 
-Runweld is a terminal-first **Agent Factory Management System (AFMS)**. It coordinates coding agents across Git repositories, from agreeing on a feature to merging reviewed commits. It supports **Codex**, **OpenCode**, and **Antigravity**.
+Runweld is a terminal-first **Agent Factory Management System (AFMS)**. It coordinates coding agents across Git repositories, from agreeing on a feature to merging reviewed commits. It supports **Claude Code**, **Codex**, **OpenCode**, and **Antigravity**.
 
 Start with `/runweld` (or `$runweld` in clients that use `$`) in your AI terminal and speak naturally — onboard a repository, start or resume a task without memorizing IDs, ask where work is stuck, switch models or profiles, or inspect all projects. Runweld is built around **Two Iron Gates**:
 

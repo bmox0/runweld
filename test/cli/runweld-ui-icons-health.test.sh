@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as td:
     # 6. api_get_tools returns strictly read-only tools, runners, herdr, and health payload
     tools = api_get_tools()
     assert isinstance(tools["tools"], list) and tools["tools"]
-    assert [r["name"] for r in tools["runners"]] == ["agy", "codex", "opencode"]
+    assert [r["name"] for r in tools["runners"]] == ["agy", "claude", "codex", "opencode"]
     assert isinstance(tools["herdr"], dict)
     assert "health" in tools
     assert tools["health"]["api"]["connected"] is True

@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as td:
     # 1. Read-only tools probe (no runtime argument)
     tools = api_get_tools()
     assert isinstance(tools["tools"], list) and tools["tools"]
-    assert [r["name"] for r in tools["runners"]] == ["agy", "codex", "opencode"]
+    assert [r["name"] for r in tools["runners"]] == ["agy", "claude", "codex", "opencode"]
     assert isinstance(tools["herdr"], dict)
     assert tools["health"]["checked_at"]
     assert tools["health"]["git"]["available"] is True

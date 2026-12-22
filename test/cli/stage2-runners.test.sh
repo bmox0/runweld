@@ -562,7 +562,7 @@ async def main() -> None:
         # 2. `runweld tools check --json` works cleanly
         tools_out = json.loads(run_cli(["tools", "check", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
         runner_names = [r["name"] for r in tools_out["runners"]]
-        assert runner_names == ["agy", "codex", "opencode"], runner_names
+        assert runner_names == ["agy", "claude", "codex", "opencode"], runner_names
 
         # 3. Full Pure-IoC E2E: parallel 2-phase DAG (with auto-repair + commit inference) ->
         #    Review (checks + RO codex defect + agy E2E screenshot) -> auto-Fix -> clean Re-review ->
