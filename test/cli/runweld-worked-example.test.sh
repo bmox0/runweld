@@ -10,7 +10,7 @@ import tomllib
 
 sys.path[:0] = ["test/cli", "src"]
 from runweld.state.store import format_task_run_toml, read_task_run_toml
-from v9_helpers import complete_clarify, git_run, init_factory, init_state_env, make_repo, run_cli
+from v9_helpers import complete_clarify, git_run, init_factory, init_state_env, make_repo, run_cli, satisfy_baseline
 
 workflow = Path("resources/workflow").resolve()
 with tempfile.TemporaryDirectory() as tmp:
@@ -53,6 +53,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # The exact shipped plan, summary and run file form an approvable draft. [planning#complete-run-contract]
     data("plan", "compile", "shortcuts")
     data("task", "config", "check", "shortcuts")
+    satisfy_baseline("shortcuts", cwd=repo, state_dir=state)
     review = data("plan", "review", "shortcuts")
     assert not review["contract_problems"], review["contract_problems"]
     assert [item["phase"] for item in review["phase_bindings"]] == [1, 2, 3], review["phase_bindings"]

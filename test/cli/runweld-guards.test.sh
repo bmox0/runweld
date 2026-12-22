@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path("src").resolve()))
 sys.path.insert(0, str(Path("test/cli").resolve()))
 from runweld.cli.parser import build_parser
 from runweld.state.schema import NOTE_CAUSES, STAGES
-from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify, write_run_contract
+from v9_helpers import REPO_ROOT, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify, satisfy_baseline, write_run_contract
 
 # 1. Exact command tree and zero removed/legacy commands
 parser = build_parser()
@@ -176,6 +176,7 @@ with tempfile.TemporaryDirectory() as td:
     assert ex_live["tiers"]["secondary"]["model"] == "gpt-5-custom"
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
     assert rev != rev1
+    satisfy_baseline(cwd=tree, state_dir=sdir)
     run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
     # Post-approval edits to run.toml do NOT silently alter frozen executors and are flagged as drifted
     run_toml.write_text(run_toml.read_text(encoding="utf-8").replace('model = "gpt-5-custom"', 'model = "gpt-5-drifted"'), encoding="utf-8")
@@ -255,6 +256,7 @@ with tempfile.TemporaryDirectory() as td:
     run_cli(["plan", "compile"], cwd=tree_b, state_dir=sdir, check=True)
     rev_b = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)["revision"]
     assert rev_b != rev_b1
+    satisfy_baseline(cwd=tree_b, state_dir=sdir)
     run_cli(["plan", "approve", "--revision", rev_b, "--by", "Oleg", "--words", "Go"], cwd=tree_b, state_dir=sdir, check=True)
 
     run_cli(["build", "phase", "start", "1"], cwd=tree_b, state_dir=sdir, check=True)

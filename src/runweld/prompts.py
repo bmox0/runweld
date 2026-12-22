@@ -52,7 +52,7 @@ def render_prompt(
         return re.sub(r"\n{3,}", "\n\n", _VAR_RE.sub(_replace, part))
 
     raw = read_prompt_template(name)
-    if name.removesuffix(".md") in ("planner", "verifier", "lander"):
+    if name.removesuffix(".md") in ("planner", "verifier", "baseline-verifier", "lander"):
         raw = f"{raw.rstrip()}\n\n{read_guide_file('references/RUNTIME.md')}"
     if verbatim_block is None:
         return _render(raw).strip() + "\n"

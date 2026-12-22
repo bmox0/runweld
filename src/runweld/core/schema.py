@@ -362,6 +362,7 @@ def initial_task_state(
             "qa": [],
             "ready_for_approval": None,
             "imported": None,
+            "baseline": None,
             "revisions": [],
             "approved": None,
         },

@@ -41,7 +41,11 @@ _STEP_PROGRESS = {
     "clarify": {"clarify.start", "clarify.save", "clarify.bug.start", "clarify.bug.save", "prototype.save"},
     "prototype": {"prototype.start", "prototype.save"},
     "spec": {"spec.start", "spec.check"},
-    "plan": {"plan.start", "plan.compile", "plan.migrate", "plan.import", "spec.start", "spec.check", "prototype.save"},
+    "plan": {
+        "plan.start", "plan.compile", "plan.migrate", "plan.import",
+        "plan.baseline.run", "plan.baseline.record", "plan.baseline.accept",
+        "spec.start", "spec.check", "prototype.save",
+    },
     "build": {"build.start", "build.phase.start", "build.phase.report", "build.phase.done",
               "build.grant", "build.decision", "build.blocked", "build.round.report"},
     "review": {"review.checks.record", "review.finding", "review.complete", "review.verify.result",
@@ -148,6 +152,8 @@ def inspection_command(task_ref: TaskRef) -> str:
 
 def default_resume_command(task_id: str, stage: str, *, step: str = "") -> str:
     step_norm = step.strip().lower()
+    if stage == "plan" and "baseline" in step_norm:
+        return f"runweld plan baseline run {task_id}"
     is_prep_step = (
         step_norm.startswith("prep")
         or "/prep" in step_norm
@@ -697,6 +703,7 @@ def classify_task_status(
         "idle",
         reason,
         outcome="idle",
+        checkpoint=first_any.get("checkpoint"),
         next_action=str(
             first_any.get("command")
             or (default_resume_command(tid, stage) if stage in ("build", "review", "judge") else f"runweld next {tid}")

@@ -175,6 +175,7 @@ def _build_durable_context(
         "plan_revision": plan_revision,
         "plan_readiness": plan_state["state"] if isinstance(plan_state, dict) else None,
         "plan_ready_for_approval": bool(plan_state["ready_for_approval"]) if isinstance(plan_state, dict) else None,
+        "plan_baseline": plan_state.get("baseline") if isinstance(plan_state, dict) else None,
         "plan_questions": list((st.get("plan") or {}).get("questions") or []),
         "plan_qa": list((st.get("plan") or {}).get("qa") or []),
         "human_gate_revision": human_gate_revision,
@@ -484,9 +485,51 @@ def _route_task(
                 actions.append(_act("run", "Auto-draft missing `summary.md` via Runweld engine", command=f"runweld run {tid} --detach"))
                 actions.append(_act("work", f"Write structured plan summary (<= 350 words) to `{summary_file}`", role="planner"))
             elif not pl_state["ready_for_approval"]:
-                actions.append(_act("run", "Continue plan preparation with Planner before Iron Gate #1", command=f"runweld run {tid} --prep --detach"))
-                actions.append(_act("run", "Or send feedback to Planner", command=f'runweld run {tid} --message "<feedback>" --detach'))
-                actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
+                bl_eval = pl_state.get("baseline") if isinstance(pl_state.get("baseline"), dict) else {}
+                explicit_hold = pl.get("ready_for_approval") is False
+                if (
+                    not explicit_hold
+                    and pl_state.get("technically_valid")
+                    and not pl_state.get("contract_problems")
+                    and bl_eval.get("blocks_approval")
+                ):
+                    bl_status = str(bl_eval.get("status") or "pending")
+                    failed_ids = list(bl_eval.get("failed_steps") or [])
+                    if bl_status == "failed":
+                        failed_summary = ", ".join(failed_ids[:3]) or "baseline step(s)"
+                        actions.append(
+                            _act(
+                                "ask",
+                                f"Baseline preflight failed on base ({failed_summary}) — repair environment/base and retry, or explicitly accept known failure",
+                                command=f"runweld plan baseline run {tid}",
+                                checkpoint="baseline-preflight",
+                            )
+                        )
+                        for sid in failed_ids[:3]:
+                            actions.append(
+                                _act(
+                                    "run",
+                                    f"Or accept known baseline failure for `{sid}`",
+                                    command=f'runweld plan baseline accept {tid} --step {sid} --reason "<why>" --by "<Human>" --words "<acceptance>"',
+                                )
+                            )
+                        actions.append(_act("run", "Inspect baseline preflight status and logs", command=f"runweld plan baseline status {tid}"))
+                    elif bl_status == "running":
+                        actions.append(_act("run", "Baseline preflight is running on clean base", command=f"runweld plan baseline status {tid}"))
+                    else:
+                        actions.append(
+                            _act(
+                                "run",
+                                f"Run baseline preflight ({bl_status}) on clean base before Iron Gate #1",
+                                command=f"runweld plan baseline run {tid}",
+                                checkpoint="baseline-preflight",
+                            )
+                        )
+                        actions.append(_act("run", "Inspect baseline preflight status", command=f"runweld plan baseline status {tid}"))
+                else:
+                    actions.append(_act("run", "Continue plan preparation with Planner before Iron Gate #1", command=f"runweld run {tid} --prep --detach"))
+                    actions.append(_act("run", "Or send feedback to Planner", command=f'runweld run {tid} --message "<feedback>" --detach'))
+                    actions.append(_act("run", "Or stage an external plan for Planner adaptation", command=f"runweld plan import {tid} --plan <path>"))
             else:
                 rev_arg = plan_revision or "<REV>"
                 actions.append(_act("run", f"Render spec, plan & run.toml review (`{tdir / TASK_RUN_FILENAME}`) and revision hash", command=f"runweld plan review {tid}"))

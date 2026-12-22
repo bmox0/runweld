@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from v9_helpers import git_run, init_state_env, make_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import git_run, init_state_env, make_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 
 from runweld.cli.commands.build_review import open_defects_and_failures
 from runweld.engine.herdr import herdr_terminal_name
@@ -501,6 +501,7 @@ else:
         (td_path / "summary.md").write_text("One phase.\n", encoding="utf-8")
         write_run_contract(td_path, phase_checks={1: ["test -f src/conv.py" if tid == "feat-conv" else "test -f src/greet.py"]})
         run_cli(["plan", "compile"], cwd=tw, state_dir=sdir, check=True)
+        satisfy_baseline(cwd=tw, state_dir=sdir)
         rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tw, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tw, state_dir=sdir, check=True)
         return resolve_task_ref(task_id=tid, cwd=tw), tw
@@ -771,6 +772,7 @@ else:
         "needs": [], "mocks": [],
     }})
     run_cli(["plan", "compile"], cwd=tree_c2, state_dir=sdir, check=True)
+    satisfy_baseline(cwd=tree_c2, state_dir=sdir)
     rev_c2 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_c2, state_dir=sdir, check=True).stdout)["revision"]
     run_cli(["plan", "approve", "--revision", rev_c2, "--by", "Oleg", "--words", "go"], cwd=tree_c2, state_dir=sdir, check=True)
 

@@ -16,7 +16,7 @@ import urllib.request
 sys.path.insert(0, str(Path("test/cli").resolve()))
 from v9_helpers import (
     BIN_RUNWELD, clean_env, complete_clarify, git_run, init_factory, init_state_env, make_repo,
-    onboard_repo, run_cli, stop_test_runtime, write_run_contract,
+    onboard_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract,
 )
 
 
@@ -194,6 +194,7 @@ with tempfile.TemporaryDirectory() as td:
         write_run_contract(tdir_a, phase_checks={"1": [local_check]})
         run_cli(["plan", "compile", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
         (tdir_a / "summary.md").write_text("Plan awaiting approval.\n", encoding="utf-8")
+        satisfy_baseline("feat-spec", cwd=repo, state_dir=sdir)
 
         b = json.loads(
             run_cli(
@@ -214,6 +215,7 @@ with tempfile.TemporaryDirectory() as td:
         write_run_contract(tdir_b, phase_checks={"1": [local_check]})
         run_cli(["plan", "compile", "feat-build"], cwd=repo, state_dir=sdir, check=True)
         (tdir_b / "summary.md").write_text("One phase.\n", encoding="utf-8")
+        satisfy_baseline("feat-build", cwd=repo, state_dir=sdir)
         rev = json.loads(run_cli(["plan", "review", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "feat-build", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=repo, state_dir=sdir, check=True)
         run_cli(["build", "phase", "start", "1", "feat-build"], cwd=repo, state_dir=sdir, check=True)

@@ -11,7 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path("test/cli").resolve()))
 sys.path.insert(0, str(Path("src").resolve()))
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.engine.report import render_task_report
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import (
@@ -208,6 +208,7 @@ async def main() -> None:
             "needs": [], "mocks": [],
         }})
         run_cli(["plan", "compile"], cwd=tree_k, state_dir=sdir, check=True)
+        satisfy_baseline(cwd=tree_k, state_dir=sdir)
         rev_k = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev_k, "--by", "Oleg", "--words", "plan ok"], cwd=tree_k, state_dir=sdir, check=True)
 

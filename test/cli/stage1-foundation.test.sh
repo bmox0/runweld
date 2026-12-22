@@ -9,7 +9,7 @@ import os
 import stat
 import tempfile
 
-from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime, write_run_contract
+from v9_helpers import git_run, make_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract
 
 from runweld.factory.config import (
     read_project_file,
@@ -328,6 +328,7 @@ with tempfile.TemporaryDirectory() as td:
     write_run_contract(leg_spec_dir, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile", "legacy-spec"], cwd=leg_spec_tree, state_dir=sdir, check=True)
     assert load_state(leg_spec_ref)["stage"] == "plan"
+    satisfy_baseline("legacy-spec", cwd=leg_spec_tree, state_dir=sdir)
     rev_leg = json.loads(run_cli(["plan", "review", "legacy-spec", "--json"], cwd=leg_spec_tree, state_dir=sdir, check=True).stdout)["revision"]
     with mutate_state(leg_spec_ref) as lst:
         lst["stage"] = "spec"

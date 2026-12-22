@@ -6,7 +6,7 @@ PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 from pathlib import Path
 import tempfile
 
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.engine.sessions import prior_session, save_session_record, session_record
 from runweld.runners import RunRequest
 from runweld.state import db
@@ -138,6 +138,7 @@ with tempfile.TemporaryDirectory(prefix="runweld-sessions-test-") as tmp:
     (prep_ref.task_dir / "summary.md").write_text("One phase plan.\n", encoding="utf-8")
     write_run_contract(prep_ref.task_dir, phase_checks={1: ["test -f src/a.py"]})
     run_cli(["plan", "compile", "planner-hot-test"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)
+    satisfy_baseline("planner-hot-test", cwd=prep_ref.worktree, state_dir=state_dir)
     import json as _json
     rev = _json.loads(run_cli(["plan", "review", "planner-hot-test", "--json"], cwd=prep_ref.worktree, state_dir=state_dir, check=True).stdout)["revision"]
     run_cli(["plan", "approve", "planner-hot-test", "--revision", rev, "--by", "Tester", "--words", "go"], cwd=prep_ref.worktree, state_dir=state_dir, check=True)

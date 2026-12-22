@@ -68,6 +68,7 @@ from runweld.state.store import (
     task_worktree_path,
     write_task_run_toml,
 )
+from runweld.workflow.baseline import evaluate_task_baseline
 from runweld.workflow.spec_plan import executor_selection_lines, run_contract_problems
 from runweld.workflow.workspace import create_task_workspace, run_task_setup, task_setup_lock
 
@@ -427,6 +428,32 @@ def cmd_task_status(args: Any) -> int:
             lines.append(f"  #{w['attempt_id']} {label} [{w['role']}]{model}{term}")
     if disp.get("log_path"):
         lines.append(f"Run log: {disp['log_path']}")
+    baseline_eval: dict[str, Any] | None = None
+    if st["plan"].get("baseline") or (st["stage"] in ("plan", "spec") and st["plan"].get("compiled_digest")):
+        live_run, _, _ = effective_task_run(tref.task_dir, st)
+        baseline_eval = evaluate_task_baseline(st, live_run, probe_tools=False)
+        b_steps = baseline_eval.get("steps") or []
+        b_counts: list[str] = []
+        passed_n = sum(1 for s in b_steps if s.get("status") in ("passed", "not_applicable") and not s.get("stale"))
+        failed_n = sum(1 for s in b_steps if s.get("status") in ("failed", "unavailable") and not s.get("accepted") and not s.get("stale"))
+        accepted_n = len(baseline_eval.get("accepted_failures") or [])
+        stale_n = sum(1 for s in b_steps if s.get("stale"))
+        b_counts.append(f"{passed_n}/{len(b_steps)} ok")
+        if failed_n:
+            b_counts.append(f"{failed_n} failed")
+        if accepted_n:
+            b_counts.append(f"{accepted_n} accepted")
+        if stale_n:
+            b_counts.append(f"{stale_n} stale")
+        b_base = (baseline_eval.get("base_sha") or st["base"])[:12]
+        lines.append(f"Baseline: {baseline_eval['status']} (base {b_base}, {', '.join(b_counts)})")
+        for s in b_steps:
+            if s.get("log_path"):
+                s_tag = "stale" if s.get("stale") else (f"{s['status']} (accepted)" if s.get("accepted") else s["status"])
+                lines.append(f"  baseline log [{s_tag}] {s['id']}: {s['log_path']}")
+        if baseline_eval.get("accepted_failures"):
+            acc_ids = ", ".join(item["step"] for item in baseline_eval["accepted_failures"])
+            lines.append(f"  accepted known failures: {acc_ids}")
     if disp.get("next_action"):
         lines.append(f"Next: {disp['next_action']}")
     if st.get("outcome"):
@@ -444,6 +471,7 @@ def cmd_task_status(args: Any) -> int:
         "dashboard_url": dashboard_url,
         "active_workers": active_workers,
         "last_worker_result": last_worker_result(tref, attempts),
+        **({"baseline": baseline_eval} if baseline_eval is not None else {}),
     }
     if payload["last_worker_result"]:
         lines.append("Last worker: " + json.dumps(payload["last_worker_result"], ensure_ascii=False))

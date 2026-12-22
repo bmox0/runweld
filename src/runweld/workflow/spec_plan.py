@@ -50,6 +50,7 @@ from runweld.state.store import (
     resolve_project_ref,
     task_worktree_path,
 )
+from runweld.workflow.baseline import evaluate_task_baseline, format_baseline_lines
 from runweld.workflow.common import WorkflowResult, resolve_task
 from runweld.workflow.guards import (
     record_history,
@@ -511,11 +512,11 @@ def run_contract_problems(
 
 def _live_plan_revision(
     task_dir: Path, state: dict[str, Any], *, direct: bool = False,
-) -> tuple[str | None, list[str]]:
-    """Compute the technical revision and report gaps in its execution contract."""
+) -> tuple[str | None, list[str], dict[str, Any] | None]:
+    """Compute the technical revision, report gaps in its execution contract, and return live run config."""
     compiled = (state.get("plan") or {}).get("compiled_digest")
     if not compiled:
-        return None, []
+        return None, [], None
     spec_file = task_dir / "spec.md"
     plan_file = task_dir / "plan.md"
     summary_file = task_dir / "summary.md"
@@ -526,22 +527,22 @@ def _live_plan_revision(
             spec_text: str | None = read_direct_bytes(spec_file).decode("utf-8") if spec_file.exists() else None
         else:
             if not plan_file.is_file() or not summary_file.is_file():
-                return None, []
+                return None, [], None
             plan_text = plan_file.read_text(encoding="utf-8")
             summary_text = summary_file.read_text(encoding="utf-8").strip()
             spec_text = spec_file.read_text(encoding="utf-8") if spec_file.is_file() else None
     except (OSError, UnicodeError):
-        return None, []
+        return None, [], None
     if _is_placeholder_plan(plan_text) or sha256_text(plan_text) != compiled:
-        return None, []
+        return None, [], None
     if not summary_text or len(summary_text.split()) > SUMMARY_MAX_WORDS:
-        return None, []
+        return None, [], None
     if spec_text is None:
         spec_digest = "none"
     else:
         if not _is_placeholder_spec(spec_text) and spec_text.strip().lower() != "none":
             if parse_spec_draft(spec_text)["problems"]:
-                return None, []
+                return None, [], None
         spec_digest = sha256_text(spec_text)
     try:
         live_run, _run_path = read_task_run_toml(
@@ -552,22 +553,28 @@ def _live_plan_revision(
         )
         require_task_workspace(state, live_run)
     except RunweldError as exc:
-        return None, [exc.message]
+        return None, [exc.message], None
     except (OSError, UnicodeError):
-        return None, []
+        return None, [], None
     problems = [] if state["plan"].get("approved") else run_contract_problems(
         Path(state["worktree"]), state, live_run, state["plan"],
     )
-    return _compute_revision(spec_digest, plan_text, summary_text, run_cfg=live_run), problems
+    return _compute_revision(spec_digest, plan_text, summary_text, run_cfg=live_run), problems, live_run
 
 
-def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = False) -> dict[str, Any]:
+def plan_readiness(
+    task_dir: Path,
+    state: dict[str, Any],
+    *,
+    direct: bool = False,
+    probe_env: bool | None = None,
+) -> dict[str, Any]:
     """Classify the plan into conceptual readiness states: `draft`, `valid`, `ready_for_approval`, `approved`."""
     pl = state.get("plan") if isinstance(state.get("plan"), dict) else {}
     approved = bool(pl.get("approved"))
     open_qs = has_open_questions(pl)
     imported_pending = _has_unprocessed_import(pl)
-    raw_rev, problems = _live_plan_revision(task_dir, state, direct=direct)
+    raw_rev, problems, live_run = _live_plan_revision(task_dir, state, direct=direct)
 
     compiled_valid = False
     compiled = pl.get("compiled_digest")
@@ -581,7 +588,17 @@ def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = Fals
         except (OSError, UnicodeError):
             compiled_valid = False
 
+    do_probe = (not direct) if probe_env is None else bool(probe_env)
+    eval_run = live_run
+    if eval_run is None:
+        try:
+            eval_run, _ = read_task_run_toml(task_dir, fallback=state.get("run"), direct=direct, allow_pending=True)
+        except (RunweldError, OSError, UnicodeError):
+            eval_run = state.get("run") if isinstance(state.get("run"), dict) else {}
+    baseline_eval = evaluate_task_baseline(state, eval_run or {}, probe_tools=do_probe)
+
     explicit_hold = (pl.get("ready_for_approval") is False) and not approved
+    baseline_blocked = bool(baseline_eval["blocks_approval"]) and not approved
     ready_for_approval = (
         not approved
         and raw_rev is not None
@@ -589,6 +606,7 @@ def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = Fals
         and not imported_pending
         and not explicit_hold
         and not problems
+        and not baseline_blocked
     )
     if approved:
         readiness_state = "approved"
@@ -610,6 +628,7 @@ def plan_readiness(task_dir: Path, state: dict[str, Any], *, direct: bool = Fals
         "revision": raw_rev if (approved or ready_for_approval) else None,
         "raw_revision": raw_rev,
         "contract_problems": problems,
+        "baseline": baseline_eval,
     }
 
 
@@ -665,6 +684,7 @@ def _write_approved_revision_snapshot(
     approved: dict[str, Any],
     spec_state: dict[str, Any],
     saved_at: str,
+    baseline_eval: dict[str, Any] | None = None,
 ) -> Path:
     """Persist an immutable historical snapshot of approved Iron Gate #1 materials under `<task>/revisions/<rev>/`."""
     rev_dir = tdir / "revisions" / revision
@@ -681,6 +701,27 @@ def _write_approved_revision_snapshot(
         atomic_write_text(rev_dir / TASK_RUN_FILENAME, run_toml_path.read_text(encoding="utf-8"))
         run_saved = TASK_RUN_FILENAME
     planner_exec = resolve_role_executor(live_run, "planner")
+    baseline_meta: dict[str, Any] | None = None
+    if isinstance(baseline_eval, dict):
+        baseline_meta = {
+            "status": baseline_eval.get("status"),
+            "base_sha": baseline_eval.get("base_sha"),
+            "env": baseline_eval.get("env"),
+            "summary": baseline_eval.get("summary"),
+            "accepted_failures": baseline_eval.get("accepted_failures") or [],
+            "steps": [
+                {
+                    "id": s["id"],
+                    "kind": s["kind"],
+                    "status": s["status"],
+                    "fault_category": s.get("fault_category"),
+                    "log_path": s.get("log_path"),
+                    "scope_fingerprint": s["scope_fingerprint"],
+                    "accepted": bool(s.get("accepted")),
+                }
+                for s in baseline_eval.get("steps") or []
+            ],
+        }
     meta = {
         "revision": revision,
         "saved_at": saved_at,
@@ -692,6 +733,7 @@ def _write_approved_revision_snapshot(
             "entry_count": int(spec_info.get("entry_count") or 0),
             "none_reason": spec_state.get("none_reason"),
         },
+        "baseline": baseline_meta,
         "run": live_run,
         "files": {
             "spec": spec_saved,
@@ -884,6 +926,8 @@ def plan_review(args: Any) -> WorkflowResult:
     require_task_workspace(st, live_run)
     rev = _compute_revision(spec_info["digest"], plan_text, summary_text, run_cfg=live_run)
     problems = run_contract_problems(tree, st, live_run, st["plan"])
+    baseline_eval = evaluate_task_baseline(st, live_run, probe_tools=True)
+    baseline_blocks = bool(baseline_eval["blocks_approval"]) and st["stage"] != "build"
     fin = live_run["finish"]
     spec_label = "none" if spec_info["none"] else f"{spec_info['entry_count']} rule change(s) ({spec_info['digest'][:12]})"
     selection = executor_selection(st, live_run)
@@ -945,9 +989,11 @@ def plan_review(args: Any) -> WorkflowResult:
     ])
     if changes:
         execution.extend(["Draft settings changes", *executor_change_lines(changes)])
+    execution.extend(format_baseline_lines(tid, baseline_eval))
     if problems:
         execution.extend(["Resolve before approval", *(f"  - {problem}" for problem in problems)])
 
+    can_approve = bool(assignments and not problems and not baseline_blocks)
     payload = {
         "id": tid,
         "revision": rev,
@@ -970,12 +1016,13 @@ def plan_review(args: Any) -> WorkflowResult:
         "verification": verification,
         "settings_changes": changes,
         "contract_problems": problems,
+        "baseline": baseline_eval,
         "execution_summary": "\n".join(execution),
         "runtime": live_run["runtime"],
         "finish": fin,
         "phases": len(st["plan"]["phases"]),
         "done_cases": len(st["plan"]["done_cases"]),
-        **({"approve_command": approve_command} if assignments and not problems else {}),
+        **({"approve_command": approve_command} if can_approve else {}),
     }
     return WorkflowResult(
         data=payload,
@@ -988,7 +1035,12 @@ def plan_review(args: Any) -> WorkflowResult:
             "---",
             *execution,
             *([f"Choose executors via `runweld next {tid}` before approving the plan."] if not assignments else []),
-            *([f"Approve spec+plan and open Build: {approve_command}"] if assignments and not problems else []),
+            *(
+                [f"Satisfy baseline preflight (`{baseline_eval['status']}`) via `runweld plan baseline run {tid}` before approving."]
+                if assignments and not problems and baseline_blocks
+                else []
+            ),
+            *([f"Approve spec+plan and open Build: {approve_command}"] if can_approve else []),
         ],
     )
 
@@ -1037,6 +1089,27 @@ def plan_approve(args: Any) -> WorkflowResult:
                 "resolve the run settings before approval:\n  - " + "\n  - ".join(problems),
                 f"update run.toml and rerun `runweld plan review {tid}`",
             )
+        baseline_eval = evaluate_task_baseline(st, live_run, probe_tools=True)
+        if st["stage"] != "build" and baseline_eval["blocks_approval"]:
+            blocking_ids = (
+                baseline_eval["failed_steps"]
+                or baseline_eval["stale_steps"]
+                or baseline_eval["pending_steps"]
+            )
+            detail_steps = f" ({', '.join(blocking_ids[:5])})" if blocking_ids else ""
+            fix_cmd = f"run `runweld plan baseline run {tid}`"
+            if baseline_eval["failed_steps"]:
+                first_fail = baseline_eval["failed_steps"][0]
+                fix_cmd += (
+                    f' or accept the known failure via `runweld plan baseline accept {tid} '
+                    f'--step {first_fail} --reason "<why>" --by "<Human>" --words "<acceptance>"`'
+                )
+            raise RunweldError(
+                "baseline-required",
+                f"baseline preflight is `{baseline_eval['status']}` on base {st['base'][:12]}{detail_steps} "
+                "and must pass (or have failing steps explicitly accepted) before Iron Gate #1 approval",
+                fix_cmd,
+            )
 
         now = utc_now()
         # Atomically approve spec alongside plan at Iron Gate #1
@@ -1057,6 +1130,7 @@ def plan_approve(args: Any) -> WorkflowResult:
             "revision": expected_rev,
             "plan_digest": st["plan"]["compiled_digest"],
             "run_digest": sha256_json(live_run)[:16],
+            "baseline_status": baseline_eval["status"],
             "by": by,
             "words": words,
             "acceptor": require_single_line(acceptor, "--acceptor") if acceptor else by,
@@ -1074,6 +1148,7 @@ def plan_approve(args: Any) -> WorkflowResult:
             approved=approved_record,
             spec_state=st["spec"],
             saved_at=now,
+            baseline_eval=baseline_eval,
         )
         st["alloc"]["setup_done"] = task_setup_complete(st, live_run)
         if not live_run["runtime"]["port"]:

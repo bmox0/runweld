@@ -76,6 +76,56 @@ def complete_clarify(
              "--by", "Fixture", "--words", "Confirmed task intent"], **options)
 
 
+def satisfy_baseline(
+    task_id: str | None = None,
+    *,
+    cwd: Path,
+    state_dir: Path | None = None,
+    binary: Path = BIN_RUNWELD,
+    env: dict[str, str] | None = None,
+    project: str | None = None,
+) -> dict:
+    """Record every pending baseline step as passed (or not_applicable) for tests exercising Iron Gate #1."""
+    selector = [task_id] if task_id else []
+    if project:
+        selector.extend(["-p", project])
+    status_proc = run_cli(
+        ["plan", "baseline", "status", *selector, "--json"],
+        cwd=cwd,
+        binary=binary,
+        state_dir=state_dir,
+        env=env,
+        check=True,
+    )
+    bl = json.loads(status_proc.stdout)["baseline"]
+    env_json = json.dumps(bl["env"])
+    base_sha = bl.get("base_sha") or ""
+    for step in bl.get("steps") or []:
+        if not step.get("needs_run"):
+            continue
+        st_val = "not_applicable" if not step.get("applicable", True) else "passed"
+        cmd = [
+            "plan", "baseline", "record", *selector,
+            "--step", step["id"],
+            "--status", st_val,
+            "--env-json", env_json,
+            "--json",
+        ]
+        if base_sha:
+            cmd.extend(["--base", base_sha])
+        run_cli(cmd, cwd=cwd, binary=binary, state_dir=state_dir, env=env, check=True)
+    return json.loads(
+        run_cli(
+            ["plan", "baseline", "status", *selector, "--json"],
+            cwd=cwd,
+            binary=binary,
+            state_dir=state_dir,
+            env=env,
+            check=True,
+        ).stdout
+    )["baseline"]
+
+
 def write_run_contract(task_dir: Path, *, phase_checks: dict, verification: dict | None = None,
                        rationales: dict | None = None) -> None:
     path = task_dir / "run.toml"

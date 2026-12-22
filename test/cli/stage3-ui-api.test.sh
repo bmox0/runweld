@@ -14,7 +14,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from v9_helpers import complete_clarify, git_run, make_repo, run_cli, write_run_contract
+from v9_helpers import complete_clarify, git_run, make_repo, run_cli, satisfy_baseline, write_run_contract
 
 from runweld.factory.config import read_project_file, write_local_secrets, write_project_file
 from runweld.factory.detect import ensure_agents_symlink
@@ -241,6 +241,7 @@ with tempfile.TemporaryDirectory() as td:
         "mocks": [],
     }
     write_run_contract(tdir_u, phase_checks=bindings, rationales=rationale, verification={"1": scenario})
+    satisfy_baseline("ui-demo", cwd=tree_u, state_dir=sdir)
 
     # Seed scout fallback brief + symlinked scout brief (must be ignored)
     (tdir_u / "briefs").mkdir(parents=True, exist_ok=True)
@@ -597,6 +598,7 @@ with tempfile.TemporaryDirectory() as td:
         ))
         write_run_contract(tier_dir, phase_checks=bindings, rationales=rationale, verification={"1": scenario})
         tier_cli("plan", "compile")
+        satisfy_baseline("ui-tiers", cwd=tier_tree, state_dir=sdir)
         preview = tier_cli("plan", "review")
         draft = tier_snapshot()
         routed = tier_cli("next")
@@ -662,6 +664,7 @@ with tempfile.TemporaryDirectory() as td:
         ] == [("new-primary", False), ("new-secondary", False)]
         implementer = next(row for row in reset["assignments"] if row["role"] == "implementer")
         assert (implementer["model"], implementer["tier"], implementer["override"]) == ("gpt-5.4", "secondary", True)
+        satisfy_baseline("ui-tiers", cwd=repo, state_dir=sdir)
         tier_cli("plan", "approve", "--revision", preview["revision"], "--by", "Test", "--words", "approved")
         approved = tier_snapshot()
         assert approved["run_source"] == "approved" and approved["run_drifted"] is False

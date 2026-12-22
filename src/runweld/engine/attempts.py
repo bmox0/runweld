@@ -957,3 +957,142 @@ class AttemptMixin:
                 task_ref, finished, cwd=tree, cycle_id=cycle_id, cmd=cmd_str, head=cur_head, log_path=log_path,
             )
         return {"kind": "check", "cmd": cmd_str, "exit": code}
+
+    async def _run_baseline_shell_check(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        *,
+        step_id: str,
+        cmd_str: str,
+        base_sha: str,
+        live_run: dict[str, Any],
+        cancel_event: asyncio.Event,
+    ) -> dict[str, Any]:
+        """Run one baseline preflight shell check through the FIFO checks slot (isolated from review cycles)."""
+        from runweld.engine.supervisor import (
+            LOST_CHECK,
+            DaemonPaused,
+            is_unstarted_dispatch,
+            run_shell_check,
+            shell_check_result,
+        )
+        from runweld.factory.config import redact_secret_text
+        from runweld.git_ops.verify import tracked_dirty_paths
+        from runweld.workflow.baseline import write_baseline_log
+
+        if cancel_event.is_set():
+            raise asyncio.CancelledError
+        tree = task_worktree_path(task_ref, st)
+        if head_sha(tree) != base_sha or tracked_dirty_paths(tree):
+            raise RunweldError(
+                "baseline-dirty-base",
+                f"baseline check `{step_id}` requires clean tracked worktree at base {base_sha[:12]}",
+            )
+        digest = sha256_text(f"{base_sha}\0{step_id}\0{cmd_str}")[:16]
+        assignment = f"check-v11-baseline-{step_id}-{digest}"
+        attempts = [
+            a
+            for a in db.list_attempts(task_ref.pk)
+            if a["provider"] == "shell" and a["stage"] == "plan" and a["subkey"] == assignment
+        ]
+        attempt = attempts[-1] if attempts else None
+        lost = sum(a["status"] == "stopped" and a["error"] == LOST_CHECK for a in attempts)
+        if attempt is not None and attempt["error"] == LOST_CHECK and lost > 1:
+            raise RunweldError("check-outcome-unknown", f"Baseline check #{attempt['id']} was lost after one retry")
+        if attempt is not None and (
+            is_unstarted_dispatch(attempt)
+            or (attempt["status"] == "stopped" and attempt["error"] in (LOST_CHECK, "stopped by user"))
+            or attempt.get("applied_at")
+        ):
+            attempt = None
+        if attempt is not None and attempt["status"] in ("done", "failed"):
+            result = shell_check_result(attempt, cmd=cmd_str, head=base_sha)
+            if result.get("invalidated") is True or type(result.get("exit_code")) is not int:
+                attempt = None
+        new_attempt = attempt is None
+        if attempt is None:
+            from runweld.engine.slots import reserve_slot
+
+            def reserve() -> dict[str, Any]:
+                current = load_state(task_ref)
+                if current["status"] != "active" or current["stage"] not in ("plan", "spec"):
+                    raise RunweldError("check-stage-changed", "The workflow stage changed before baseline check admission")
+                return db.insert_attempt(
+                    task_ref.pk,
+                    stage="plan",
+                    subkey=assignment,
+                    role="checks",
+                    provider="shell",
+                    model=cmd_str[:80],
+                    status="running",
+                    owner_pid=os.getpid(),
+                )
+
+            attempt = await reserve_slot(
+                task_ref,
+                kind="checks",
+                stage="plan",
+                role="checks",
+                subkey=assignment,
+                permit=lambda: self._dispatch_permit(task_ref),
+                reserve=reserve,
+                cancel=cancel_event,
+            )
+        logs_dir = task_ref.task_dir / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        raw_log_path = logs_dir / f"attempt-{attempt['id']}.log"
+        if new_attempt:
+            with db.transaction() as conn:
+                conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(raw_log_path), attempt["id"]))
+            attempt["log_path"] = str(raw_log_path)
+            self._emit("attempt.started", {"task_uid": task_ref.full_id, "attempt": attempt})
+
+        try:
+            finished = await run_shell_check(
+                task_ref,
+                attempt,
+                cwd=tree,
+                env=clean_subprocess_env(self._runner_env(task_ref, st, run_cfg=live_run)),
+                log_path=raw_log_path,
+                cmd=cmd_str,
+                head=base_sha,
+                launch=new_attempt,
+                cancel=cancel_event,
+                supervised=self.owner_kind == "supervisor",
+            )
+        except DaemonPaused:
+            self._paused_dispatch.add(task_ref.full_id)
+            raise
+        except RunweldError as exc:
+            if exc.code != "check-lost" or lost:
+                raise
+            return await self._run_baseline_shell_check(
+                task_ref,
+                st,
+                step_id=step_id,
+                cmd_str=cmd_str,
+                base_sha=base_sha,
+                live_run=live_run,
+                cancel_event=cancel_event,
+            )
+        code = int(shell_check_result(finished, cmd=cmd_str, head=base_sha)["exit_code"])
+        raw_text = raw_log_path.read_text(encoding="utf-8", errors="replace") if raw_log_path.is_file() else ""
+        redacted_text = redact_secret_text(task_ref.project, raw_text)
+        if raw_log_path.is_file() and redacted_text != raw_text:
+            atomic_write_text(raw_log_path, redacted_text, mode=0o644)
+        baseline_log = write_baseline_log(
+            task_ref,
+            step_id,
+            f"$ {cmd_str}\nexit: {code}\n\n{redacted_text}",
+        )
+        self._emit("attempt.finished", {"task_uid": task_ref.full_id, "attempt": finished})
+        return {
+            "kind": "baseline_check",
+            "step_id": step_id,
+            "cmd": cmd_str,
+            "exit_code": code,
+            "output": redacted_text,
+            "log_path": str(baseline_log),
+            "attempt": finished,
+        }

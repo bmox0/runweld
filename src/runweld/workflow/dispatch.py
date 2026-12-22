@@ -7,10 +7,11 @@ from contextlib import redirect_stderr
 from io import StringIO
 from typing import Any, Callable
 
+from runweld.core.baseline import FAULT_CATEGORIES
 from runweld.core.models import TaskRef
 from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
 from runweld.errors import RunweldError
-from runweld.workflow import build, discovery, finish, human_gate, judge, review, spec_plan
+from runweld.workflow import baseline, build, discovery, finish, human_gate, judge, review, spec_plan
 from runweld.workflow.common import WorkflowResult
 
 
@@ -234,6 +235,46 @@ def register_stage_subparsers(
     p_pl_bs.add_argument("--note", help="reason for updating base")
     _add_json(p_pl_bs)
     p_pl_bs.set_defaults(handler=_bind("plan.base", spec_plan.plan_base))
+
+    p_pl_bl = s_pl.add_parser("baseline", help="inspect, run, record, or accept baseline preflight on clean base")
+    s_pl_bl = p_pl_bl.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_bl_st = s_pl_bl.add_parser("status", help="show baseline preflight status, environment versions, and step outcomes")
+    _add_opt_id(p_bl_st)
+    _add_json(p_bl_st)
+    p_bl_st.set_defaults(handler=_bind("plan.baseline.status", baseline.baseline_status))
+
+    p_bl_rn = s_pl_bl.add_parser("run", help="run baseline preflight on the clean task base revision")
+    _add_opt_id(p_bl_rn)
+    p_bl_rn.add_argument("--detach", action="store_true", help="return after a confirmed start or immediate outcome (requires local hc)")
+    p_bl_rn.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
+    _add_json(p_bl_rn)
+    p_bl_rn.set_defaults(handler=_bind("plan.baseline.run", baseline.baseline_run))
+
+    p_bl_rc = s_pl_bl.add_parser("record", help="record one baseline preflight step result bound to clean base")
+    _add_opt_id(p_bl_rc)
+    p_bl_rc.add_argument("--step", required=True, help="baseline step ID")
+    p_bl_rc.add_argument("--status", required=True, choices=("passed", "failed", "not_applicable", "unavailable", "running"))
+    p_bl_rc.add_argument("--base", help="base commit SHA tested (default: task base)")
+    p_bl_rc.add_argument("--fault", choices=FAULT_CATEGORIES, help="failure category for failed/unavailable steps")
+    p_bl_rc.add_argument("--exit-code", type=int, help="process exit code if applicable")
+    p_bl_rc.add_argument("--detail", help="concise result detail or failure reason")
+    p_bl_rc.add_argument("--log", help="path to existing baseline log under <task>/logs/")
+    p_bl_rc.add_argument("--log-text", help="log output to redact and persist under <task>/logs/")
+    p_bl_rc.add_argument("--env-json", help="optional JSON environment fingerprint override")
+    p_bl_rc.add_argument("--repair-attempts", type=int, help="optional planner repair attempt count")
+    p_bl_rc.add_argument("--keep-running", action="store_true", help="preserve aggregate running status while preflight continues")
+    _add_json(p_bl_rc)
+    p_bl_rc.set_defaults(handler=_bind("plan.baseline.record", baseline.baseline_record))
+
+    p_bl_ac = s_pl_bl.add_parser("accept", help="explicitly accept a failing baseline step as a known failure")
+    _add_opt_id(p_bl_ac)
+    p_bl_ac.add_argument("--step", required=True, help="failing baseline step ID to accept")
+    p_bl_ac.add_argument("--reason", required=True, help="explanation for accepting this known baseline failure")
+    p_bl_ac.add_argument("--by", required=True, help="operator accepting the known failure")
+    p_bl_ac.add_argument("--words", required=True, help="operator's exact confirmation words")
+    _add_json(p_bl_ac)
+    p_bl_ac.set_defaults(handler=_bind("plan.baseline.accept", baseline.baseline_accept))
 
     p_pl_gd = s_pl.add_parser("guide", help="print plan guide")
     p_pl_gd.set_defaults(handler=_bind("plan.guide", spec_plan.plan_guide))

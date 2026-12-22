@@ -8,7 +8,7 @@ import tempfile
 import tomllib
 
 sys.path[:0] = [str(Path("test/cli").resolve()), str(Path("src").resolve())]
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.state import db
 from runweld.state.schema import NAMED_AGENT_ROLES, resolve_role_executor
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
@@ -228,6 +228,7 @@ with tempfile.TemporaryDirectory() as td:
                         .replace("port = true", "port = false").replace("data_dir = true", "data_dir = false"))
     candidate = data("plan", "review", cwd=tree)
     assert candidate["runtime"]["setup"] == revised_setup
+    satisfy_baseline(cwd=tree, state_dir=sdir)
     approved = data(*approve, candidate["revision"], cwd=tree)
     preview = data(*setup, "--preview", cwd=tree)
     assert preview["setup_command"] == revised_setup and not preview["already_done"], preview

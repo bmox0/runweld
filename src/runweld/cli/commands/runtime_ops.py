@@ -42,6 +42,7 @@ from runweld.state.store import (
     resolve_task_ref,
     write_task_run_toml,
 )
+from runweld.workflow.baseline import format_baseline_lines
 from runweld.workflow.spec_plan import executor_change_lines, executor_selection_lines
 
 
@@ -210,6 +211,32 @@ def cmd_run(args: Any) -> int:
         *(["  dashboard: " + res["dashboard_url"]] if res.get("dashboard_url") else []),
         *(["  log: " + res["log_path"]] if res.get("log_path") else []),
         *(["  revision: " + res["revision"]] if res.get("revision") else []),
+        *(["  next: " + res["next_action"]] if res.get("next_action") else []),
+    ]
+    _emit(res, as_json=args.json, lines=lines)
+    return (130 if res["outcome"] == "client_disconnected" else 1) if not res["ok"] else 0
+
+
+def cmd_plan_baseline_run(args: Any) -> int:
+    tref = _resolve_task(args)
+    res = run_supervised(
+        tref,
+        **_run_options(args),
+        baseline_only=True,
+    )
+    bl_lines = (
+        format_baseline_lines(tref.task_id, res["baseline"])
+        if isinstance(res.get("baseline"), dict)
+        else []
+    )
+    lines = [
+        *(["Error: " + res["error"]] if res.get("error") else []),
+        f"Baseline preflight for `{tref.task_id}`: outcome={res['outcome']} · state={res.get('state') or res['status']} · stage={res['stage']}",
+        *(["  reason: " + res["reason"]] if res.get("reason") and not res.get("error") else []),
+        *bl_lines,
+        *_fmt_run_lines(res),
+        *(["  dashboard: " + res["dashboard_url"]] if res.get("dashboard_url") else []),
+        *(["  log: " + res["log_path"]] if res.get("log_path") else []),
         *(["  next: " + res["next_action"]] if res.get("next_action") else []),
     ]
     _emit(res, as_json=args.json, lines=lines)

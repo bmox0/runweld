@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import complete_clarify, git_run, init_state_env, make_repo, onboard_repo, run_cli, verification_steps, write_run_contract
+from v9_helpers import complete_clarify, git_run, init_state_env, make_repo, onboard_repo, run_cli, satisfy_baseline, verification_steps, write_run_contract
 os.environ.pop("RUNWELD_DISABLE_FINAL_REPORT_WAKE", None)
 from runweld.factory.config import write_local_secrets
 from runweld.state import db, store
@@ -274,6 +274,7 @@ class FinalReportEngineTests(unittest.TestCase):
         (tref.task_dir / "summary.md").write_text(f"Summary for {task_id}\n", encoding="utf-8")
         write_run_contract(tref.task_dir, phase_checks={1: [f"test -s src/{task_id}.txt"]}, verification={1: SCENARIO})
         self.cli("plan", "compile", task_id)
+        satisfy_baseline(task_id, cwd=self.repo, state_dir=self.state)
         rev = json.loads(self.cli("plan", "review", task_id, "--json").stdout)["revision"]
         self.cli("plan", "approve", task_id, "--revision", rev, "--by", "Tester", "--words", "Proceed")
 
@@ -527,6 +528,7 @@ class FinalReportEngineTests(unittest.TestCase):
         (tref.task_dir / "summary.md").write_text("Summary for t-mr\n", encoding="utf-8")
         write_run_contract(tref.task_dir, phase_checks={1: ["test -s src/mr.txt"]}, verification={1: SCENARIO})
         self.cli("plan", "compile", "t-mr")
+        satisfy_baseline("t-mr", cwd=self.repo, state_dir=self.state)
         rev = json.loads(self.cli("plan", "review", "t-mr", "--json").stdout)["revision"]
         self.cli("plan", "approve", "t-mr", "--revision", rev, "--by", "Tester", "--words", "Proceed")
 

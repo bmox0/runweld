@@ -72,11 +72,15 @@ The single local process that coordinates authorized runs in a state directory. 
 
 **Session**
 
-The conversation an agent can continue across compatible attempts. `planner` keeps a hot session across preparation until handoff, `plan import`, or `plan approve`. Each phase has its own session, and sequential fixes and feedback rounds can share a separate session within the task. `scout`, `prototyper`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter` start fresh (`reviewer` and `judge` are verified not to alter tracked repository files or `HEAD`).
+The conversation an agent can continue across compatible attempts. `planner` keeps a hot session across preparation until handoff, `plan import`, or `plan approve`. Each phase has its own session, and sequential fixes and feedback rounds can share a separate session within the task. `scout`, `prototyper`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter` start fresh (`reviewer`, `judge`, and `verifier` in baseline mode are verified not to alter tracked repository files or `HEAD`).
+
+**Baseline check**
+
+Verification of task setup, mandatory and full checks, applicable phase checks, and selected requirements/E2E readiness on the clean task `base` revision before Iron Gate #1. Valid step results are reused on resume; changes to `base`, environment versions, or `run.toml` invalidate only affected steps. Failing steps can be retried (`plan baseline run`) or explicitly accepted as known failures (`plan baseline accept`) stored separately from `passed`. Baseline results never satisfy post-build Build or Review checks.
 
 **Iron Gates**
 
-Runweld's two human alignment stops: **Iron Gate #1 (`plan approve`)** confirms shared understanding of what to build (atomically approving optional `spec.md`, `plan.md`, `summary.md`, and `run.toml`, and saving an immutable `<task>/revisions/<rev>/` snapshot); **Iron Gate #2 (`human-gate`)** confirms the factory built what was agreed on. Between them the factory runs autonomously.
+Runweld's two human alignment stops: **Iron Gate #1 (`plan approve`)** confirms shared understanding of what to build (requiring a passing or owner-accepted baseline check on clean `base`, atomically approving optional `spec.md`, `plan.md`, `summary.md`, and `run.toml`, and saving an immutable `<task>/revisions/<rev>/` snapshot); **Iron Gate #2 (`human-gate`)** confirms the factory built what was agreed on. Between them the factory runs autonomously.
 
 ### Review and acceptance
 

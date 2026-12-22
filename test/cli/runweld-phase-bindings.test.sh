@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path("test/cli").resolve()), str(Path("src").resolve())]
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, satisfy_baseline
 from runweld.engine.runner import TaskOrchestrator
 from runweld.runners import RunResult, RunnerRegistry
 from runweld.runners.base import RunnerCapabilities
@@ -135,6 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fails(bad["contract_problems"][0], "task", "config", "check", "phases")
     fails("incomplete-run-contract", *approval, bad["revision"])
     run_path.write_text(local)
+    satisfy_baseline("phases", cwd=repo, state_dir=sdir)
     approved = data("plan", "review", "phases")
     assert not approved["contract_problems"] and "approve_command" in approved, approved
     assert approved["phase_bindings"][2]["waits"] == [1, 2], approved
@@ -284,6 +285,7 @@ needs = ["protocol"]
 mocks = []
 """
         other_run.write_text(integrated_run)
+        satisfy_baseline("autonomous", cwd=repo, state_dir=sdir)
         prepared = asyncio.run(orchestrator._draft_stage_turn(other_task, "The check assignments are now in the draft."))
         assert prepared["ready_for_approval"], prepared
         display = data("plan", "review", "autonomous")["execution_summary"]

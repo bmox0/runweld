@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 sys.path[:0] = [str(Path("test/cli").resolve()), str(Path("src").resolve())]
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.state.store import load_state, resolve_task_ref
 
 with tempfile.TemporaryDirectory() as td:
@@ -117,6 +117,7 @@ with tempfile.TemporaryDirectory() as td:
     fails("without setting model", "task", "config", "select", "choice", "--revision", current["revision"])
 
     run_file.write_text(draft.replace("scripts/e2e", "scripts/e2e-current"))
+    satisfy_baseline("choice", cwd=repo, state_dir=sdir)
     fails("review-stale", *approval, reviewed["revision"])
     refreshed = data("plan", "review", "choice")
     accepted = data(*approval, refreshed["revision"])

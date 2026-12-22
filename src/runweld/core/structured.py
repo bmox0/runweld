@@ -9,6 +9,7 @@ import re
 import shlex
 from typing import Any
 
+from runweld.core.baseline import FAULT_CATEGORIES
 from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
 from runweld.core.verification import case_outcome, normalize_steps
 from runweld.errors import RunweldError
@@ -134,6 +135,7 @@ SCHEMA_KINDS = (
     "implementer_round",
     "reviewer",
     "verifier",
+    "baseline_verifier",
     "judge",
     "lander",
     "scout",
@@ -611,6 +613,111 @@ def validate_verifier(
         errors.append(f"results missing expected Done case(s): {', '.join(missing)}")
     _raise_if_errors(errors, raw_text)
     return {"summary": summary, "results": results}
+
+
+BASELINE_VERIFIER_STATUSES = ("passed", "failed", "unavailable", "not_applicable")
+
+
+def validate_baseline_verifier(
+    data: Any,
+    *,
+    expected_steps: list[str],
+    secrets: tuple[str, ...] = (),
+    raw_text: str = "",
+) -> dict[str, Any]:
+    """Validate and normalize structured output from a fresh `verifier` in `baseline` mode."""
+    if not isinstance(data, dict):
+        raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
+
+    errors: list[str] = []
+    summary = _check_nonempty_str(data.get("summary"), "summary", errors)
+    secret_list = [s for s in secrets if isinstance(s, str) and s]
+
+    if summary and any(sec in summary for sec in secret_list):
+        errors.append("'summary' contains a machine-local secret; remove secret values before returning")
+
+    raw_steps = data.get("steps")
+    if not isinstance(raw_steps, list):
+        errors.append("'steps' must be a list of baseline step verification objects")
+        _raise_if_errors(errors, raw_text)
+
+    expected_set = set(expected_steps)
+    seen: set[str] = set()
+    by_id: dict[str, dict[str, Any]] = {}
+
+    for idx, item in enumerate(raw_steps):
+        if not isinstance(item, dict):
+            errors.append(f"steps[{idx}] must be an object")
+            continue
+        extra_keys = set(item.keys()) - {"id", "status", "fault_category", "detail", "log"}
+        if extra_keys:
+            errors.append(f"steps[{idx}] has unrecognized field(s): {', '.join(sorted(extra_keys))}")
+        step_id = _check_nonempty_str(item.get("id"), f"steps[{idx}].id", errors, single_line=True)
+        if not step_id:
+            continue
+        if step_id not in expected_set:
+            errors.append(f"steps[{idx}].id {step_id!r} is not in expected baseline steps ({', '.join(expected_steps)})")
+            continue
+        if step_id in seen:
+            errors.append(f"duplicate baseline step result for {step_id!r}")
+            continue
+        seen.add(step_id)
+
+        raw_status = item.get("status")
+        if not isinstance(raw_status, str) or raw_status.strip() not in BASELINE_VERIFIER_STATUSES:
+            errors.append(
+                f"steps[{idx}].status must be one of {', '.join(BASELINE_VERIFIER_STATUSES)} (got {raw_status!r})"
+            )
+            status = ""
+        else:
+            status = raw_status.strip()
+
+        raw_fault = item.get("fault_category")
+        fault_category: str | None = None
+        if raw_fault is not None and raw_fault != "":
+            if not isinstance(raw_fault, str) or raw_fault.strip() not in FAULT_CATEGORIES:
+                errors.append(
+                    f"steps[{idx}].fault_category must be one of {', '.join(FAULT_CATEGORIES)} or null (got {raw_fault!r})"
+                )
+            else:
+                fault_category = raw_fault.strip()
+
+        if status in ("passed", "not_applicable") and fault_category is not None:
+            errors.append(f"steps[{idx}].fault_category must be null when status is {status!r}")
+        elif status == "failed" and fault_category is None:
+            errors.append(
+                f"steps[{idx}].fault_category is required when status is 'failed' "
+                f"(one of {', '.join(FAULT_CATEGORIES)})"
+            )
+        elif status == "unavailable" and fault_category is None:
+            fault_category = "unavailable"
+
+        detail = _check_optional_str(item.get("detail"), f"steps[{idx}].detail", errors)
+        if status and status != "passed" and not detail:
+            errors.append(f"steps[{idx}].detail is required when status is {status!r}")
+        log = _check_optional_str(item.get("log"), f"steps[{idx}].log", errors)
+
+        for field_name, text_val in (("detail", detail), ("log", log)):
+            if text_val and any(sec in text_val for sec in secret_list):
+                errors.append(
+                    f"steps[{idx}].{field_name} contains a machine-local secret; remove secret values before returning"
+                )
+
+        by_id[step_id] = {
+            "id": step_id,
+            "status": status,
+            "fault_category": fault_category,
+            "detail": detail,
+            "log": log,
+        }
+
+    missing = [sid for sid in expected_steps if sid not in seen]
+    if missing:
+        errors.append(f"steps missing expected baseline step(s): {', '.join(missing)}")
+
+    _raise_if_errors(errors, raw_text)
+    ordered = [by_id[sid] for sid in expected_steps if sid in by_id]
+    return {"summary": summary, "steps": ordered}
 
 
 def _has_plan_ref(change: dict[str, Any]) -> bool:
@@ -1670,6 +1777,40 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "The case outcome is derived from the step outcomes.\n"
             "- Save a fresh capture for every passed or failed step. "
             "Explain every failed or not-reached step. Continue independent checks and cleanup."
+        )
+
+    if kind == "baseline_verifier":
+        expected_steps = list(context.get("expected_steps") or [])
+        statuses_str = " | ".join(BASELINE_VERIFIER_STATUSES)
+        faults_str = " | ".join(FAULT_CATEGORIES)
+        steps_req = (
+            f"Cover EVERY expected baseline step ID exactly once: {', '.join(f'`{s}`' for s in expected_steps)}."
+            if expected_steps
+            else "Report each verified baseline step in `steps`."
+        )
+        example_id = expected_steps[0] if expected_steps else "requirement:db"
+        return (
+            "```json\n"
+            "{\n"
+            '  "summary": "<concise baseline readiness summary>",\n'
+            '  "steps": [\n'
+            "    {\n"
+            f'      "id": "{example_id}",\n'
+            f'      "status": "{statuses_str}",\n'
+            f'      "fault_category": "{faults_str} | null",\n'
+            '      "detail": "<factual observation or failure reason>",\n'
+            '      "log": "<optional concise secret-free command or probe output excerpt, or null>"\n'
+            "    }\n"
+            "  ]\n"
+            "}\n"
+            "```\n"
+            f"- {steps_req}\n"
+            "- Set `fault_category` to `null` when `status` is `\"passed\"` or `\"not_applicable\"`.\n"
+            "- Set `fault_category` to `\"config_error\"` for broken `run.toml` commands or planner-authored requirement/verification instructions; "
+            "`\"base_failure\"` for pre-existing failures on `base`; `\"environment_error\"` for missing local tools, dependencies, or services; "
+            "and `\"unavailable\"` when an external target or device cannot be reached.\n"
+            "- Provide a non-empty `detail` whenever `status` is not `\"passed\"`.\n"
+            "- **Read-only on clean base:** do NOT modify tracked repository files or create Git commits, and NEVER include machine-local secret values in `summary`, `detail`, or `log`."
         )
 
     if kind == "judge":

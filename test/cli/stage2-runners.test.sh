@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from v9_helpers import git_run, make_repo, run_cli, stop_test_runtime, complete_clarify, write_run_contract
+from v9_helpers import git_run, make_repo, run_cli, satisfy_baseline, stop_test_runtime, complete_clarify, write_run_contract
 
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import read_project_file, write_project_file
@@ -580,6 +580,7 @@ async def main() -> None:
             "needs": [], "mocks": [],
         }})
         run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
+        satisfy_baseline(cwd=tree, state_dir=sdir)
         rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
 
@@ -644,6 +645,7 @@ async def main() -> None:
         (b_tdir / "summary.md").write_text("One phase needing grant.\n", encoding="utf-8")
         write_run_contract(b_tdir, phase_checks={1: ["test -f src/c.py"]})
         run_cli(["plan", "compile"], cwd=b_tree, state_dir=sdir, check=True)
+        satisfy_baseline(cwd=b_tree, state_dir=sdir)
         b_rev = json.loads(run_cli(["plan", "review", "--json"], cwd=b_tree, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", b_rev, "--by", "Oleg", "--words", "go"], cwd=b_tree, state_dir=sdir, check=True)
 
@@ -676,6 +678,7 @@ async def main() -> None:
         (q_tdir / "summary.md").write_text("One phase with product question.\n", encoding="utf-8")
         write_run_contract(q_tdir, phase_checks={1: ["test -f src/q.py"]})
         run_cli(["plan", "compile"], cwd=q_tree, state_dir=sdir, check=True)
+        satisfy_baseline(cwd=q_tree, state_dir=sdir)
         q_rev = json.loads(run_cli(["plan", "review", "--json"], cwd=q_tree, state_dir=sdir, check=True).stdout)["revision"]
         run_cli(["plan", "approve", "--revision", q_rev, "--by", "Oleg", "--words", "go"], cwd=q_tree, state_dir=sdir, check=True)
 

@@ -29,6 +29,10 @@ from runweld.engine.handoff import (
     write_durable_handoff,
 )
 from runweld.engine.results import apply_result, attempt_assignment, run_commands
+from runweld.engine.stages.baseline import (
+    MAX_BASELINE_PLANNER_REPAIRS,
+    format_baseline_planner_repair_prompt,
+)
 from runweld.errors import RunweldError
 from runweld.factory.config import load_project_knowledge
 from runweld.guides.loader import load_role_guide, load_stage_guide
@@ -368,6 +372,8 @@ class DraftingStageMixin:
                     if not (qa and isinstance(qa[-1], dict) and qa[-1].get("answer") == raw_message):
                         qa.append({"question": "Human input", "answer": raw_message, "at": now})
                 pl["ready_for_approval"] = False
+                if isinstance(pl.get("baseline"), dict):
+                    pl["baseline"]["repair_attempts"] = 0
                 if request_id:
                     ps = self._planner_session(mst)
                     ps["last_message_request_id"] = request_id
@@ -722,6 +728,7 @@ class DraftingStageMixin:
         stage: str | None = None,
         request_id: str | None = None,
         cancel_event: asyncio.Event | None = None,
+        internal_prompt: bool = False,
     ) -> dict[str, Any]:
         """Drive the reactive preparation loop (hot Planner + parallel RO Scouts + optional Prototyper)."""
         _ = prep
@@ -819,10 +826,14 @@ class DraftingStageMixin:
         already_recorded_msg = False
         try:
             raw_message = (user_text or "").strip()
-            is_human_message = bool(raw_message) and raw_message not in (
-                AUTO_PLAN_PROMPT,
-                AUTO_IMPORT_PLAN_PROMPT,
-                AUTO_PREP_PROMPT,
+            is_human_message = (
+                not internal_prompt
+                and bool(raw_message)
+                and raw_message not in (
+                    AUTO_PLAN_PROMPT,
+                    AUTO_IMPORT_PLAN_PROMPT,
+                    AUTO_PREP_PROMPT,
+                )
             )
             st = self._ensure_stage_started(task_ref, st, cur_stage)
             cur_stage = st["stage"]
@@ -855,7 +866,7 @@ class DraftingStageMixin:
                 cur_stage = st["stage"]
 
             if rec_parts:
-                if is_human_message:
+                if is_human_message or (internal_prompt and raw_message):
                     followup_prompt = f"{raw_message}\n\n" + "\n\n".join(rec_parts)
                 else:
                     followup_prompt = "\n\n".join(rec_parts)
@@ -1410,11 +1421,11 @@ class DraftingStageMixin:
                     }
 
                 # ----------------------------------------------------------
-                # Action 4: ready_for_plan_gate (validate & park at Iron Gate #1)
+                # Action 4: ready_for_plan_gate (validate, run baseline preflight, & park at Iron Gate #1)
                 # ----------------------------------------------------------
                 if cur_stage == "plan":
                     def _mutate_plan_ready() -> None:
-                        _record_planner_session("plan", mark_completed=True)
+                        _record_planner_session("plan", mark_completed=False)
                         with mutate_state(task_ref) as mst:
                             if parsed.get("no_spec_changes") and parsed.get("settled"):
                                 mst["spec"]["none_reason"] = parsed["settled"]
@@ -1428,6 +1439,26 @@ class DraftingStageMixin:
                             mst["plan"]["ready_for_approval"] = True
 
                     apply_result(task_ref, attempt, draft_commands(parsed), mutate=_mutate_plan_ready)
+                    bl_res = await self._run_baseline_preflight(task_ref, cancel_event=cancel_event)
+                    if bl_res.get("stopped") or (cancel_event is not None and cancel_event.is_set()):
+                        return _fail_turn("Stopped", attempt_obj=attempt, stopped=True, stage_name="plan")
+                    if bl_res["outcome"] == "config_error":
+                        st_bl = load_state(task_ref)
+                        repairs = int((st_bl["plan"].get("baseline") or {}).get("repair_attempts") or 0)
+                        if repairs < MAX_BASELINE_PLANNER_REPAIRS:
+                            with mutate_state(task_ref) as mst:
+                                bl_obj = mst["plan"].get("baseline")
+                                if isinstance(bl_obj, dict):
+                                    bl_obj["repair_attempts"] = repairs + 1
+                            followup_prompt = format_baseline_planner_repair_prompt(
+                                task_ref, bl_res["config_error_steps"]
+                            )
+                            continue
+                        self._notify_baseline_failure(task_ref, bl_res["baseline"], repairs_exhausted=True)
+                    elif bl_res["outcome"] != "passed":
+                        self._notify_baseline_failure(task_ref, bl_res["baseline"], repairs_exhausted=False)
+
+                    _record_planner_session("plan", mark_completed=True)
                     st_after = load_state(task_ref)
                     revision = compute_live_plan_revision(tdir, st_after)
                     ready_for_approval = bool(revision)
@@ -1444,6 +1475,7 @@ class DraftingStageMixin:
                         "scout_reports": scout_reports_collected,
                         "prototype_artifact": prototype_artifact or st_after["discovery"]["prototype"].get("artifact"),
                         "revision": revision,
+                        "baseline": bl_res["baseline"],
                         "attempt": attempt,
                         "error": None,
                     }
@@ -1498,8 +1530,6 @@ class DraftingStageMixin:
                         ps["stage"] = "plan"
                         if attempt.get("session_id"):
                             ps["session_id"] = str(attempt["session_id"])
-                        if has_ready_plan_on_disk and eff_request_id:
-                            ps["last_completed_request_id"] = eff_request_id
                         mst["planner_session"] = ps
                     if has_ready_plan_on_disk:
                         run_commands(task_ref, [["plan", "compile", tid]])
@@ -1509,6 +1539,26 @@ class DraftingStageMixin:
                 apply_result(task_ref, attempt, [], mutate=_transition_prep_to_plan)
 
                 if has_ready_plan_on_disk:
+                    bl_res = await self._run_baseline_preflight(task_ref, cancel_event=cancel_event)
+                    if bl_res.get("stopped") or (cancel_event is not None and cancel_event.is_set()):
+                        return _fail_turn("Stopped", attempt_obj=attempt, stopped=True, stage_name="plan")
+                    if bl_res["outcome"] == "config_error":
+                        st_bl = load_state(task_ref)
+                        repairs = int((st_bl["plan"].get("baseline") or {}).get("repair_attempts") or 0)
+                        if repairs < MAX_BASELINE_PLANNER_REPAIRS:
+                            with mutate_state(task_ref) as mst:
+                                bl_obj = mst["plan"].get("baseline")
+                                if isinstance(bl_obj, dict):
+                                    bl_obj["repair_attempts"] = repairs + 1
+                            followup_prompt = format_baseline_planner_repair_prompt(
+                                task_ref, bl_res["config_error_steps"]
+                            )
+                            continue
+                        self._notify_baseline_failure(task_ref, bl_res["baseline"], repairs_exhausted=True)
+                    elif bl_res["outcome"] != "passed":
+                        self._notify_baseline_failure(task_ref, bl_res["baseline"], repairs_exhausted=False)
+
+                    _record_planner_session("plan", mark_completed=True)
                     st_after = load_state(task_ref)
                     revision = compute_live_plan_revision(tdir, st_after)
                     self._emit("task.updated", {"task_uid": uid, "task_id": tid})
@@ -1524,6 +1574,7 @@ class DraftingStageMixin:
                         "scout_reports": scout_reports_collected,
                         "prototype_artifact": prototype_artifact or st_after["discovery"]["prototype"].get("artifact"),
                         "revision": revision,
+                        "baseline": bl_res["baseline"],
                         "attempt": attempt,
                         "error": None,
                     }

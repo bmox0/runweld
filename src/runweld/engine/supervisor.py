@@ -38,7 +38,7 @@ from runweld.engine.status import (
     worker_result, write_run_status,
 )
 from runweld.errors import RunweldError
-from runweld.git_ops.verify import GIT_REPO_ENV_VARS, head_sha, require_clean_tree, require_on_branch
+from runweld.git_ops.verify import GIT_REPO_ENV_VARS, head_sha, require_clean_tree, require_on_branch, tracked_dirty_paths
 from runweld.runners import DEFAULT_REGISTRY
 from runweld.runners.base import resolve_binary, terminate_process_group
 from runweld.state import db
@@ -502,7 +502,17 @@ def _submit(task_ref: TaskRef, request: dict[str, Any], forwarded: dict[tuple[in
             _save_daemon_binaries()
         options = {
             k: request.get(k)
-            for k in ("id", "runner_bins", "max_parallel", "hc_bin", "grant_round", "clear_blocker", "prep", "message")
+            for k in (
+                "id",
+                "runner_bins",
+                "max_parallel",
+                "hc_bin",
+                "grant_round",
+                "clear_blocker",
+                "prep",
+                "message",
+                "baseline_only",
+            )
         }
         if commented_grant:
             # Older daemons recover queued intents using only the bare-grant flag.
@@ -541,6 +551,7 @@ def run_supervised(
     clear_blocker: bool = False,
     prep: bool = False,
     message: str | None = None,
+    baseline_only: bool = False,
     wait_seconds: float = 12.0,
     hc_bin: str | None = None,
 ) -> dict[str, Any]:
@@ -556,6 +567,12 @@ def run_supervised(
             **_base_result(task_ref, detach=False),
             "ok": False, "outcome": st["status"], "error": f"task is `{st['status']}`",
         }
+    if baseline_only and st["stage"] not in ("plan", "spec"):
+        raise RunweldError(
+            "invalid-baseline-stage",
+            f"baseline preflight can only run in stage `plan` (current stage: `{st['stage']}`)",
+            f"inspect `runweld next {task_ref.task_id}` for the current stage",
+        )
     prep_message = message.strip() if isinstance(message, str) and message.strip() else None
     if (prep or prep_message) and st["stage"] not in ("clarify", "prototype", "plan", "spec"):
         raise RunweldError(
@@ -570,6 +587,13 @@ def run_supervised(
     if needs_hc:
         run_cfg, _, _ = effective_task_run(task_ref.task_dir, st)
         needs_hc = executor_selection(st, run_cfg)["state"] == "selected"
+        if baseline_only and needs_hc:
+            from runweld.workflow.baseline import evaluate_task_baseline
+
+            bl_eval = evaluate_task_baseline(st, run_cfg, probe_tools=True)
+            needs_hc = any(
+                s["needs_run"] and s["executor"] == "verifier" for s in bl_eval.get("steps") or []
+            )
     host = (
         require_hc(hc_bin, allow_autostart=not has_unresolved_hc_worker(task_ref))
         if needs_hc
@@ -593,7 +617,7 @@ def run_supervised(
         "hc_bin": str(Path(host).absolute()) if host else None,
         "herdr_bin": str(Path(notifier).absolute()) if notifier else None,
         "grant_round": grant_round, "clear_blocker": clear_blocker,
-        "prep": bool(prep), "message": prep_message,
+        "prep": bool(prep), "message": prep_message, "baseline_only": bool(baseline_only),
         "env": dict(os.environ),
         **commented_grant,
     }
@@ -790,6 +814,7 @@ def launch_detached_run(
     clear_blocker: bool = False,
     prep: bool = False,
     message: str | None = None,
+    baseline_only: bool = False,
     wait_seconds: float = 8.0,
     hc_bin: str | None = None,
     herdr_bin: str | None = None,
@@ -799,7 +824,7 @@ def launch_detached_run(
     return run_supervised(
         task_ref, detach=True, max_parallel=max_parallel, runner_bins=runner_bins,
         grant_round=grant_round, clear_blocker=clear_blocker, prep=prep, message=message,
-        wait_seconds=wait_seconds, hc_bin=hc_bin,
+        baseline_only=baseline_only, wait_seconds=wait_seconds, hc_bin=hc_bin,
     )
 
 
@@ -1857,7 +1882,7 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
     token = db.process_start_token(pid)
     with db.transaction() as conn:
         reserved = conn.execute(
-            """SELECT a.task_pk FROM task_attempts a JOIN task_leases l ON l.task_pk = a.task_pk
+            """SELECT a.task_pk, a.stage FROM task_attempts a JOIN task_leases l ON l.task_pk = a.task_pk
                WHERE a.id = ? AND a.status = 'running' AND a.provider = 'shell'
                AND a.worker_pid IS NULL AND a.owner_pid = l.owner_pid AND a.owner_start_token = l.owner_start_token""",
             (attempt_id,),
@@ -1869,13 +1894,22 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
             (pid, os.getpgrp(), token, attempt_id),
         )
     timed_out = False
+    is_baseline = reserved["stage"] == "plan"
     try:
         cwd = Path.cwd()
         state = db.load_task_state(reserved["task_pk"])
-        required = cmd in (state["run"]["checks"].get("required") or [])
         require_on_branch(cwd, state["branch"])
-        require_shell_check_head(cwd, head, required=required)
-        before = _check_input_stamp(cwd) if required else None
+        if is_baseline:
+            if head_sha(cwd) != head:
+                raise RunweldError("check-head-changed", f"Worktree HEAD no longer matches baseline base {head[:12]}")
+            if tracked_dirty_paths(cwd):
+                raise RunweldError("dirty-tree", "Tracked worktree files are dirty before baseline check")
+            required = False
+            before = None
+        else:
+            required = cmd in (state["run"]["checks"].get("required") or [])
+            require_shell_check_head(cwd, head, required=required)
+            before = _check_input_stamp(cwd) if required else None
         with dispatch_permit(task_ref) if task_ref is not None else nullcontext():
             process = subprocess.Popen(cmd, shell=True)
         with process:
@@ -1886,12 +1920,20 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
                 code, timed_out = 124, True
                 print("Check timed out", flush=True)
         require_on_branch(cwd, state["branch"])
-        require_shell_check_head(cwd, head, required=required)
-        if required and before is not None and not _check_inputs_unchanged(before, _check_input_stamp(cwd)):
-            raise RunweldError("check-input-changed", "Worktree inputs changed while the required check was running")
+        if is_baseline:
+            if head_sha(cwd) != head:
+                raise RunweldError("check-head-changed", f"Worktree HEAD changed during baseline check (expected {head[:12]})")
+            if tracked_dirty_paths(cwd):
+                raise RunweldError("dirty-tree", "Tracked worktree files changed during baseline check")
+            clean_flag = True
+        else:
+            require_shell_check_head(cwd, head, required=required)
+            if required and before is not None and not _check_inputs_unchanged(before, _check_input_stamp(cwd)):
+                raise RunweldError("check-input-changed", "Worktree inputs changed while the required check was running")
+            clean_flag = required
         db.finish_attempt(
             attempt_id, status="done" if code == 0 else "failed", summary=f"exit {code}: {cmd}",
-            result_json={"cmd": cmd, "head": head, "exit_code": code, "clean": required},
+            result_json={"cmd": cmd, "head": head, "exit_code": code, "clean": clean_flag},
         )
     except DaemonPaused:
         defer_unstarted_dispatch(attempt_id)
@@ -1927,6 +1969,12 @@ async def _drive(task_ref: TaskRef, request: dict[str, Any]) -> dict[str, Any]:
                   f"[{att['status']}] {att.get('error') or att.get('summary') or ''}", flush=True)
 
     orch.subscribe(log_event)
+    if request.get("baseline_only"):
+        return await orch.drive_baseline(
+            task_ref,
+            cancel_event=cancel,
+            request_id=request.get("id"),
+        )
     return await orch.drive_task(
         task_ref,
         cancel_event=cancel,

@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify, write_run_contract, verification_steps
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify, satisfy_baseline, write_run_contract, verification_steps
 sys.path.insert(0, str(Path("src").resolve()))
 from runweld.state.store import load_state, read_task_run_toml, resolve_task_ref
 
@@ -67,6 +67,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     }})
     run_cli(["plan", "compile"], cwd=tree_a, state_dir=sdir, check=True)
     (tdir_a / "summary.md").write_text("Implement search in `src/search.py`.\n", encoding="utf-8")
+    satisfy_baseline(cwd=tree_a, state_dir=sdir)
     result = run_cli(["next", "--json"], cwd=tree_a, state_dir=sdir)
     assert result.returncode == 0 and any(act.get("checkpoint") == "plan-approval" for act in json.loads(result.stdout)["actions"]), (
         "D12: a compiled linked plan still routes to approval", result.stderr, result.stdout)
@@ -261,6 +262,7 @@ with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
     run_cli(["plan", "compile"], cwd=tree_b, state_dir=sdir, check=True)
     (tdir_b / "summary.md").write_text("Fix greet in src/app.py.\n", encoding="utf-8")
     rev_b = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_b, state_dir=sdir, check=True).stdout)["revision"]
+    satisfy_baseline(cwd=tree_b, state_dir=sdir)
     run_cli(["plan", "approve", "--revision", rev_b, "--by", "Oleg", "--words", "ok"], cwd=tree_b, state_dir=sdir, check=True)
     run_cli(["build", "phase", "start", "1"], cwd=tree_b, state_dir=sdir, check=True)
     (tree_b / "src" / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")

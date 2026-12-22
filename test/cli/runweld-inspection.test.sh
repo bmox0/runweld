@@ -286,10 +286,12 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 1, "outp
     assert [a["id"] for a in db.list_attempts(draft.pk)] == [attempt["id"]]
     resumed = run(draft, "--clear-blocker", *flags)
     assert (resumed["stage"], resumed["checkpoint"]) == ("plan", "plan-approval"), resumed
-    assert [a["status"] for a in db.list_attempts(draft.pk)] == ["stopped", "done"]
+    attempts_after_resume = db.list_attempts(draft.pk)
+    planner_attempts = [a for a in attempts_after_resume if a["role"] == "planner"]
+    assert [a["status"] for a in planner_attempts] == ["stopped", "done"]
     cli("daemon", "stop")
     assert run(draft, *flags)["checkpoint"] == "plan-approval"
-    assert len(db.list_attempts(draft.pk)) == 2
+    assert len(db.list_attempts(draft.pk)) == len(attempts_after_resume)
 
 print("ok")
 PY

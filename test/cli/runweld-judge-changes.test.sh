@@ -13,7 +13,7 @@ import tempfile
 sys.path.insert(0, str(Path("test/cli").resolve()))
 sys.path.insert(0, str(Path("src").resolve()))
 
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.core.structured import (
     StructuredValidationError,
     dedupe_judge_changes,
@@ -80,6 +80,7 @@ def setup_approved_task(repo: Path, sdir: Path, task_id: str, goal: str) -> tupl
     (tdir / "summary.md").write_text("One phase updating src/app.py.\n", encoding="utf-8")
     write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
+    satisfy_baseline(cwd=tree, state_dir=sdir)
     rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
     run_cli(
         ["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "approved"],

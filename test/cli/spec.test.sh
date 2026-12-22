@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path("test/cli").resolve()))
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory() as td:
     assert stale_app.returncode != 0 and "review-stale" in stale_app.stderr, stale_app.stderr
 
     # Re-review & atomically approve spec + plan at Iron Gate #1
+    satisfy_baseline(cwd=tree1, state_dir=sdir)
     rev2 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree1, state_dir=sdir, check=True).stdout)["revision"]
     approved = json.loads(run_cli(["plan", "approve", "--revision", rev2, "--by", "Oleg", "--words", "go", "--json"], cwd=tree1, state_dir=sdir, check=True).stdout)
     assert approved["stage"] == "build" and approved["spec"]["none"] is False and approved["spec"]["status"] == "approved"
@@ -93,6 +94,7 @@ with tempfile.TemporaryDirectory() as td:
     (tdir2 / "plan.md").write_text("# Refactor\n\nGate: small\n\n## Phases\n\n### Phase 1: Helper\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Greeting works — you check\n", encoding="utf-8")
     (tdir2 / "summary.md").write_text("Refactor src/app.py.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree2, state_dir=sdir, check=True)
+    satisfy_baseline(cwd=tree2, state_dir=sdir)
     rev_t2 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree2, state_dir=sdir, check=True).stdout)["revision"]
     app_t2 = json.loads(run_cli(["plan", "approve", "--revision", rev_t2, "--by", "Oleg", "--words", "go", "--json"], cwd=tree2, state_dir=sdir, check=True).stdout)
     assert app_t2["spec"]["none"] is True and app_t2["spec"]["status"] == "approved" and app_t2["stage"] == "build"
@@ -116,6 +118,7 @@ with tempfile.TemporaryDirectory() as td:
     (tdir3 / "plan.md").write_text("# Docs tweak\n\n## Phases\n\n### Phase 1: Docs\nTerritory: README.md\nWaits: none\n\n## Done\n\n1. README updated — you check\n", encoding="utf-8")
     (tdir3 / "summary.md").write_text("Update README.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree3, state_dir=sdir, check=True)
+    satisfy_baseline(cwd=tree3, state_dir=sdir)
     rev_t3 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree3, state_dir=sdir, check=True).stdout)["revision"]
     app_t3 = json.loads(run_cli(["plan", "approve", "--revision", rev_t3, "--by", "Oleg", "--words", "go", "--json"], cwd=tree3, state_dir=sdir, check=True).stdout)
     assert app_t3["spec"]["none"] is True and app_t3["spec"]["status"] == "approved" and app_t3["stage"] == "build"
@@ -132,6 +135,7 @@ with tempfile.TemporaryDirectory() as td:
     (tdir4 / "plan.md").write_text("# Template\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Ok — you check\n", encoding="utf-8")
     (tdir4 / "summary.md").write_text("Template summary.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree4, state_dir=sdir, check=True)
+    satisfy_baseline(cwd=tree4, state_dir=sdir)
     rev_t4 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree4, state_dir=sdir, check=True).stdout)["revision"]
     app_t4 = json.loads(run_cli(["plan", "approve", "--revision", rev_t4, "--by", "Oleg", "--words", "go", "--json"], cwd=tree4, state_dir=sdir, check=True).stdout)
     assert app_t4["spec"]["none"] is True and app_t4["stage"] == "build"
@@ -156,6 +160,7 @@ with tempfile.TemporaryDirectory() as td:
     (tdir5 / "plan.md").write_text("# Bare None\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Ok — you check\n", encoding="utf-8")
     (tdir5 / "summary.md").write_text("Bare none summary.\n", encoding="utf-8")
     run_cli(["plan", "compile"], cwd=tree5, state_dir=sdir, check=True)
+    satisfy_baseline(cwd=tree5, state_dir=sdir)
     rev_t5 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree5, state_dir=sdir, check=True).stdout)["revision"]
     app_t5 = json.loads(run_cli(["plan", "approve", "--revision", rev_t5, "--by", "Oleg", "--words", "go", "--json"], cwd=tree5, state_dir=sdir, check=True).stdout)
     assert app_t5["spec"]["none"] is True and app_t5["stage"] == "build"

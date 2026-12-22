@@ -32,7 +32,7 @@ from runweld.core.final_report import (
 from runweld.state import db, store
 from runweld.workflow.final_report import build_recorded_facts, refresh_final_report_cleanup
 from runweld.workflow.report import DURABLE_TASK_FILES, prune_expired_ephemeral_files
-from v9_helpers import BIN_RUNWELD, clean_env, complete_clarify, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, verification_steps, write_run_contract
+from v9_helpers import BIN_RUNWELD, clean_env, complete_clarify, git_run, init_factory, init_state_env, make_repo, onboard_repo, run_cli, satisfy_baseline, stop_test_runtime, verification_steps, write_run_contract
 
 PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n"
@@ -132,6 +132,7 @@ Waits: none
     (tref.task_dir / "summary.md").write_text("# Summary\n\nFixture summary.\n", encoding="utf-8")
     write_run_contract(tref.task_dir, phase_checks={1: ["test -s app.txt"]}, verification={1: SCENARIO, 2: SCENARIO})
     run_cli(["plan", "compile", task_id], cwd=repo, state_dir=sdir, check=True)
+    satisfy_baseline(task_id, cwd=repo, state_dir=sdir)
     rev = json.loads(run_cli(["plan", "review", task_id, "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
     run_cli(["plan", "approve", task_id, "--revision", rev, "--by", "alice", "--words", "approved"], cwd=repo, state_dir=sdir, check=True)
     run_cli(["build", "start", task_id], cwd=repo, state_dir=sdir, check=True)

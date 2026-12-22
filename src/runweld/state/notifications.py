@@ -23,6 +23,9 @@ NOTIFICATION_RESOLUTION_ACTIONS = frozenset(
         "prototype.save",
         "plan.message",
         "plan.import",
+        "plan.baseline.run",
+        "plan.baseline.record",
+        "plan.baseline.accept",
         "finish.link",
     }
 )

@@ -133,17 +133,10 @@ effort for each assignment, including Reviewer Full and Delta and any role
 exceptions. Group roles with identical assignments. Show any changes to the
 settings being approved.
 
-Present the saved summary with `execution_summary` from `runweld plan review --json` in chat. Link the task files and attach the evidence. Record the human's unchanged words.
+Present the saved summary with `execution_summary` and baseline status from `runweld plan review --json` in chat. Baseline checks run on clean `base` (`runweld plan baseline run` / `accept`) before Iron Gate #1 opens. Link the task files and attach evidence. Record the human's unchanged words:
 `runweld plan approve [TASK_ID] --revision <revision> --by <name> --words "<unchanged approval>"`.
-The approver is the acceptor unless the human explicitly delegates. Record
-that grant with `--acceptor <name> --authority "<unchanged grant>"`.
-Material edits to `spec.md`, `plan.md`, `summary.md`, or `run.toml` require human
-approval of the new revision. Recompile plan edits with `runweld plan compile`
-before recording consent.
+The approver is the acceptor unless delegated via `--acceptor <name> --authority "<unchanged grant>"`.
+Material edits to `spec.md`, `plan.md`, `summary.md`, or `run.toml` require re-review and approval (recompile plan edits with `runweld plan compile`).
 
-`runweld plan approve` (Iron Gate #1) atomically approves `<task>/spec.md` and
-`<task>/plan.md`, freezes `<task>/run.toml`, and opens Stage 4 (`build`).
-Start execution with `runweld run [TASK_ID] --detach`. To approve and start
-together, use `runweld approve [TASK_ID] --revision <revision> --by <name> --words "<approval>" --detach`
-in the terminal in place of `plan approve`. Inspect progress with `runweld next` or `runweld ui`. See
-[SESSIONS.md](../../references/SESSIONS.md).
+`runweld plan approve` (Iron Gate #1) atomically approves `spec.md` and `plan.md`, freezes `run.toml`, and opens Stage 4 (`build`).
+Start execution with `runweld run [TASK_ID] --detach`, or approve and start together with `runweld approve [TASK_ID] --revision <revision> --by <name> --words "<approval>" --detach`. Inspect progress with `runweld next` or `runweld ui`. See [SESSIONS.md](../../references/SESSIONS.md).

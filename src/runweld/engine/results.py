@@ -21,7 +21,7 @@ from runweld.workflow.dispatch import run_workflow_commands
 from runweld.workflow.review import _open_fix, _review_assignment
 
 
-_ASSESSED_SCHEMAS = {"reviewer", "verifier", "judge", "planner_turn", "scout", "prototyper"}
+_ASSESSED_SCHEMAS = {"reviewer", "verifier", "baseline_verifier", "judge", "planner_turn", "scout", "prototyper"}
 
 
 def _file_digest(path: Path) -> str | None:
@@ -51,7 +51,7 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
     plan = st["plan"]
     spec = st["spec"]
     # A new executor selection leaves previously reserved preparation work recoverable.
-    draft = not plan["approved"] and schema in ("planner_turn", "scout", "prototyper")
+    draft = not plan["approved"] and schema in ("planner_turn", "scout", "prototyper", "baseline_verifier")
     inputs: list[Any] = [
         st["status"], st["stage"], st["branch"], st["base"],
         _non_executor_run(st["run"]) if draft else st["run"], st["worktree"],
@@ -95,6 +95,8 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
             inputs.append(plan)
     elif schema in {"scout", "prototyper"}:
         inputs.extend([st["goal"], st["discovery"], plan.get("compiled_digest"), subkey])
+    elif schema == "baseline_verifier":
+        inputs.extend([plan.get("compiled_digest"), plan.get("done_cases"), subkey])
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

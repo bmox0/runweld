@@ -29,10 +29,15 @@ from runweld.engine.handoff import (
     write_durable_handoff,
 )
 from runweld.engine.stages import (
+    BaselineStageMixin,
     BuildStageMixin,
     DraftingStageMixin,
     JudgeStageMixin,
     ReviewStageMixin,
+)
+from runweld.engine.stages.baseline import (
+    MAX_BASELINE_PLANNER_REPAIRS,
+    format_baseline_planner_repair_prompt,
 )
 from runweld.engine.stages.build import (
     MAX_AUTO_GRANT_PATHS_PER_PHASE,
@@ -53,7 +58,7 @@ from runweld.errors import RunweldError
 from runweld.runners import DEFAULT_REGISTRY, RunnerRegistry
 from runweld.state import db
 from runweld.state.repos import resource_slots
-from runweld.state.store import effective_task_run, executor_selection, load_state, task_worktree_path
+from runweld.state.store import effective_task_run, executor_selection, load_state, mutate_state, task_worktree_path
 from runweld.workflow.build import start_feedback_round
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
 from runweld.workflow.spec_plan import compute_live_plan_revision, plan_readiness
@@ -65,6 +70,7 @@ __all__ = [
     "AUTO_PREP_PROMPT",
     "MAX_AUTO_GRANTS_PER_PHASE",
     "MAX_AUTO_GRANT_PATHS_PER_PHASE",
+    "MAX_BASELINE_PLANNER_REPAIRS",
     "MAX_PROTOTYPE_SPAWNS_PER_TURN",
     "MAX_SCOUT_ROUNDS_PER_TURN",
     "BusListener",
@@ -87,6 +93,7 @@ __all__ = [
 
 class TaskOrchestrator(
     AttemptMixin,
+    BaselineStageMixin,
     DraftingStageMixin,
     BuildStageMixin,
     ReviewStageMixin,
@@ -174,6 +181,21 @@ class TaskOrchestrator(
     def _extract_json_object(self, text: str) -> dict[str, Any] | None:
         return extract_json_object(text)
 
+    async def drive_baseline(
+        self,
+        task_ref: TaskRef,
+        *,
+        cancel_event: asyncio.Event | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run baseline preflight on the clean task base revision without drafting or advancing stages."""
+        return await self.drive_task(
+            task_ref,
+            cancel_event=cancel_event,
+            baseline_only=True,
+            request_id=request_id,
+        )
+
     async def drive_task(
         self,
         task_ref: TaskRef,
@@ -185,6 +207,7 @@ class TaskOrchestrator(
         clear_blocker: bool = False,
         prep: bool = False,
         message: str | None = None,
+        baseline_only: bool = False,
         request_id: str | None = None,
     ) -> dict[str, Any]:
         """Drive a task autonomously across the full lifecycle until the next human gate, stop, or completion.
@@ -222,6 +245,12 @@ class TaskOrchestrator(
         eff_request_id = (request_id or os.environ.get("RUNWELD_SUPERVISOR_REQUEST") or "").strip() or None
         st0 = load_state(task_ref)
         recover_unlaunched_agents(task_ref.pk)
+        if st0["status"] == "active" and baseline_only and st0["stage"] not in ("plan", "spec"):
+            raise RunweldError(
+                "invalid-baseline-stage",
+                f"baseline preflight can only run in stage `plan` (current stage: `{st0['stage']}`)",
+                f"inspect `runweld next {task_ref.task_id}` for the current stage",
+            )
         if st0["status"] == "active" and prep_requested and st0["stage"] not in ("clarify", "prototype", "plan", "spec"):
             raise RunweldError(
                 "invalid-prep-stage",
@@ -234,7 +263,16 @@ class TaskOrchestrator(
         ):
             run_cfg, _, _ = effective_task_run(task_ref.task_dir, st0)
             if executor_selection(st0, run_cfg)["state"] == "selected":
-                require_hc(allow_autostart=not has_unresolved_hc_worker(task_ref))
+                needs_hc = True
+                if baseline_only:
+                    from runweld.workflow.baseline import evaluate_task_baseline
+
+                    bl_eval0 = evaluate_task_baseline(st0, run_cfg, probe_tools=True)
+                    needs_hc = any(
+                        s["needs_run"] and s["executor"] == "verifier" for s in bl_eval0.get("steps") or []
+                    )
+                if needs_hc:
+                    require_hc(allow_autostart=not has_unresolved_hc_worker(task_ref))
         pending_clear = bool(clear_blocker)
         with db.transaction():
             st0 = load_state(task_ref)
@@ -296,6 +334,7 @@ class TaskOrchestrator(
         outcome = "waiting_human"
         error = ""
         last_turn: dict[str, Any] | None = None
+        last_baseline: dict[str, Any] | None = None
         commented_grant = owner_comment is not None or round_decision is not None
         pending_grant = bool(grant_round) and not commented_grant
         stage = st0["stage"]
@@ -401,15 +440,76 @@ class TaskOrchestrator(
                             outcome = "waiting_human"
                         break
 
+                    if baseline_only:
+                        if stage not in ("plan", "spec"):
+                            raise RunweldError(
+                                "invalid-baseline-stage",
+                                f"baseline preflight can only run in stage `plan` (current stage: `{stage}`)",
+                            )
+                        start_step("baseline preflight", st)
+                        bl_res = await self._run_baseline_preflight(task_ref, cancel_event=cancel)
+                        last_baseline = bl_res.get("baseline")
+                        if bl_res.get("stopped") or cancel.is_set():
+                            outcome = "stopped"
+                        else:
+                            if bl_res["outcome"] != "passed":
+                                self._notify_baseline_failure(task_ref, bl_res["baseline"], repairs_exhausted=False)
+                            outcome = "waiting_human"
+                        break
+
                     if stage in ("plan", "spec"):
                         ps_now = self._planner_session(st)
                         completed_req = bool(eff_request_id and ps_now.get("last_completed_request_id") == eff_request_id)
                         readiness = plan_readiness(task_ref.task_dir, st) if stage == "plan" else None
                         has_plan_qs = bool(readiness and readiness["open_questions"])
+                        is_internal_repair = False
                         if stage == "plan" and not pending_assignment() and (not prep_message or completed_req):
                             if (readiness and readiness["ready_for_approval"]) or (has_plan_qs and not prep):
                                 outcome = "waiting_human"
                                 break
+                            # Plan is already compiled and contract-valid, but baseline is pending/stale/failed:
+                            # run selective baseline preflight directly (routing config_error back to hot Planner).
+                            if (
+                                readiness is not None
+                                and readiness["technically_valid"]
+                                and not readiness["contract_problems"]
+                                and not readiness["imported_pending"]
+                                and st["plan"].get("ready_for_approval") is not False
+                                and readiness["baseline"]["blocks_approval"]
+                            ):
+                                start_step("baseline preflight", st)
+                                bl_res = await self._run_baseline_preflight(task_ref, cancel_event=cancel)
+                                last_baseline = bl_res.get("baseline")
+                                if bl_res.get("stopped") or cancel.is_set():
+                                    outcome = "stopped"
+                                    break
+                                if bl_res["outcome"] == "passed":
+                                    outcome = "waiting_human"
+                                    break
+                                if bl_res["outcome"] == "config_error":
+                                    st_bl = load_state(task_ref)
+                                    repairs = int((st_bl["plan"].get("baseline") or {}).get("repair_attempts") or 0)
+                                    if repairs < MAX_BASELINE_PLANNER_REPAIRS:
+                                        with mutate_state(task_ref) as mst:
+                                            bl_obj = mst["plan"].get("baseline")
+                                            if isinstance(bl_obj, dict):
+                                                bl_obj["repair_attempts"] = repairs + 1
+                                        prep_message = format_baseline_planner_repair_prompt(
+                                            task_ref, bl_res["config_error_steps"]
+                                        )
+                                        is_internal_repair = True
+                                    else:
+                                        self._notify_baseline_failure(
+                                            task_ref, bl_res["baseline"], repairs_exhausted=True
+                                        )
+                                        outcome = "waiting_human"
+                                        break
+                                else:
+                                    self._notify_baseline_failure(
+                                        task_ref, bl_res["baseline"], repairs_exhausted=False
+                                    )
+                                    outcome = "waiting_human"
+                                    break
                         imp = (st.get("plan") or {}).get("imported")
                         default_plan_prompt = (
                             AUTO_IMPORT_PLAN_PROMPT
@@ -424,7 +524,10 @@ class TaskOrchestrator(
                             stage="plan",
                             request_id=eff_request_id,
                             cancel_event=cancel,
+                            internal_prompt=is_internal_repair,
                         )
+                        if last_turn.get("baseline") is not None:
+                            last_baseline = last_turn["baseline"]
                         if last_turn.get("stopped") or cancel.is_set():
                             outcome = "stopped"
                         elif not last_turn.get("ok"):
@@ -597,6 +700,10 @@ class TaskOrchestrator(
             result["ready_for_approval"] = bool(final_plan_readiness["ready_for_approval"])
             if final_plan_readiness["open_questions"]:
                 result["questions"] = [_redact(task_ref, str(q)) for q in final_plan_readiness["open_questions"]]
+        if last_baseline is not None:
+            result["baseline"] = last_baseline
+        elif final_plan_readiness is not None and final_plan_readiness.get("baseline") is not None:
+            result["baseline"] = final_plan_readiness["baseline"]
         self._emit("run.finished", result)
         self._emit("task.updated", {"task_uid": uid, "task_id": task_ref.task_id})
         if outcome != "paused":

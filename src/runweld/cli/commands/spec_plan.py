@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from runweld.cli.commands.runtime_ops import cmd_plan_baseline_run
 from runweld.cli.common import cli_handler
+from runweld.workflow.baseline import (
+    baseline_accept,
+    baseline_record,
+    baseline_status,
+)
 from runweld.workflow.spec_plan import (
     _validate_summary,
     compute_live_plan_revision,
@@ -36,11 +42,18 @@ cmd_plan_compile = cli_handler(plan_compile)
 cmd_plan_review = cli_handler(plan_review)
 cmd_plan_approve = cli_handler(plan_approve)
 cmd_plan_base = cli_handler(plan_base)
+cmd_plan_baseline_status = cli_handler(baseline_status)
+cmd_plan_baseline_record = cli_handler(baseline_record)
+cmd_plan_baseline_accept = cli_handler(baseline_accept)
 
 __all__ = [
     "_validate_summary",
     "cmd_plan_approve",
     "cmd_plan_base",
+    "cmd_plan_baseline_accept",
+    "cmd_plan_baseline_record",
+    "cmd_plan_baseline_run",
+    "cmd_plan_baseline_status",
     "cmd_plan_compile",
     "cmd_plan_guide",
     "cmd_plan_import",

@@ -530,6 +530,17 @@ class ShellWork(unittest.TestCase):
         return cli
 
     def approval(self, cli):
+        bl = json.loads(cli("plan", "baseline", "status", "--json"))["baseline"]
+        env_json = json.dumps(bl["env"])
+        base_sha = bl.get("base_sha") or ""
+        for step in bl.get("steps") or []:
+            if not step.get("needs_run"):
+                continue
+            st_val = "not_applicable" if not step.get("applicable", True) else "passed"
+            cmd = ["plan", "baseline", "record", "--step", step["id"], "--status", st_val, "--env-json", env_json, "--json"]
+            if base_sha:
+                cmd.extend(["--base", base_sha])
+            cli(*cmd)
         review = json.loads(cli("plan", "review", "--json"))
         return ["plan", "approve", "--revision", review["revision"], "--by", "Fixture", "--words", "approve"]
 

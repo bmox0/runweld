@@ -21,7 +21,7 @@ from urllib.parse import urlencode, urlsplit
 
 from runweld.state import db
 from runweld.state.repos.resource_slots import slot_snapshot
-from v9_helpers import BIN_RUNWELD, clean_env, complete_clarify, init_state_env, make_repo, stop_test_runtime, write_run_contract
+from v9_helpers import BIN_RUNWELD, clean_env, complete_clarify, init_state_env, make_repo, satisfy_baseline, stop_test_runtime, write_run_contract
 
 
 def cli(cwd, *args, check=True):
@@ -54,6 +54,7 @@ def prepare(repo, number, phases, check_commands):
     contract.write_text(draft.replace("required = []", f"required = {json.dumps(check_commands)}", 1))
     write_run_contract(task_dir, phase_checks={n: [f"test -f src/phase-{n}.txt"] for n in range(1, phases + 1)})
     cli(repo, "plan", "compile", task_id)
+    satisfy_baseline(task_id, cwd=repo)
     revision = cli_json(repo, "plan", "review", task_id)["revision"]
     cli(repo, "plan", "approve", task_id, "--revision", revision, "--by", "Fixture", "--words", "Proceed")
     project = db.get_project_by_checkout(repo)

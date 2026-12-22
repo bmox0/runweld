@@ -474,6 +474,52 @@ def env_value_is_secret(key: str, value: str, *, local: bool) -> bool:
     ))
 
 
+def project_secret_values(project: ProjectRef) -> tuple[str, ...]:
+    """Return unique machine-local and environment secret strings for a project (longest-first)."""
+    values: set[str] = set()
+    for key, value in os.environ.items():
+        if isinstance(value, str) and len(value) >= 4 and env_value_is_secret(key, value, local=False):
+            values.add(value)
+    try:
+        local = read_local_secrets(project)
+    except (OSError, RunweldError, ValueError):
+        local = {}
+    env = local.get("env")
+    if isinstance(env, dict):
+        for key, value in env.items():
+            if isinstance(value, str) and value and env_value_is_secret(str(key), value, local=True):
+                values.add(value)
+    accounts = local.get("accounts")
+    if isinstance(accounts, dict):
+        for value in accounts.values():
+            if isinstance(value, str) and value.strip():
+                cleaned = value.strip()
+                values.add(cleaned)
+                if " / " in cleaned:
+                    for part in cleaned.split(" / "):
+                        part_clean = part.strip()
+                        if len(part_clean) >= 3:
+                            values.add(part_clean)
+    try:
+        inbox_token = read_factory_inbox_secret(project.factory)
+    except (OSError, RunweldError, ValueError):
+        inbox_token = None
+    if inbox_token:
+        values.add(inbox_token)
+    return tuple(sorted(values, key=len, reverse=True))
+
+
+def redact_secret_text(project: ProjectRef, text: str) -> str:
+    """Replace any project machine-local or secret environment values in `text` with `[redacted]`."""
+    if not text:
+        return text
+    redacted = text
+    for secret in project_secret_values(project):
+        if secret in redacted:
+            redacted = redacted.replace(secret, "[redacted]")
+    return redacted
+
+
 def ensure_local_secrets_file(project: ProjectRef) -> Path:
     path = project.local_secrets_path
     if not path.exists():

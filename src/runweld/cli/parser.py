@@ -720,6 +720,7 @@ Examples:
         top,
         wrap=cli_handler,
         overrides={
+            "plan.baseline.run": runtime_ops.cmd_plan_baseline_run,
             "build.round.start": build_review.cmd_build_round_start,
             "judge.answer": judge_finish.cmd_judge_answer,
             "finish.apply": judge_finish.cmd_finish_apply,

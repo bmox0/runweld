@@ -17,7 +17,7 @@ import time
 import tomllib
 import urllib.request
 
-from v9_helpers import REPO_ROOT, git_run, make_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import REPO_ROOT, git_run, make_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 
 from runweld.cli.commands.build_review import checks_satisfied
 from runweld.engine.runner import TaskOrchestrator
@@ -84,6 +84,7 @@ def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | N
     (tdir / "summary.md").write_text("Single phase plan.\n", encoding="utf-8")
     write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]}, verification=verification)
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
+    satisfy_baseline(cwd=tree, state_dir=sdir)
     pref = db.get_project_by_key("f", "app")
     tref, _ = db.get_task(pref.id, task_id)
     return tref, tree, tdir
@@ -616,6 +617,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
     write_run_contract(tdir9, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile"], cwd=tree9, state_dir=sdir9, check=True)
     (tdir9 / "summary.md").write_text("Update src/app.py.\n", encoding="utf-8")
+    satisfy_baseline(cwd=tree9, state_dir=sdir9)
     rev9 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree9, state_dir=sdir9, check=True).stdout)["revision"]
     run_cli(["plan", "approve", "--revision", rev9, "--by", "Oleg", "--words", "go"], cwd=tree9, state_dir=sdir9, check=True)
     run_cli(["build", "phase", "start", "1"], cwd=tree9, state_dir=sdir9, check=True)

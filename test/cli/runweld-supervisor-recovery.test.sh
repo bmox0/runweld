@@ -19,7 +19,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
+from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.engine import supervisor
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import queue_run_notice, read_run_status_record, record_run_waiting, write_run_status
@@ -90,6 +90,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
         (self.task.task_dir / "summary.md").write_text("Write the file.\n")
         write_run_contract(self.task.task_dir, phase_checks={1: ["test -f src/1.txt"]})
         self.cli("plan", "compile", "recover")
+        satisfy_baseline("recover", cwd=self.repo, state_dir=self.state)
         return result["request_id"]
 
     def finish_draft(self, stage, request, *, rejected=False):
@@ -183,6 +184,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
         (self.task.task_dir / "summary.md").write_text("Write the files in order.\n")
         self.cli("plan", "compile", "recover")
         write_run_contract(self.task.task_dir, phase_checks={1: ["test -f src/1.txt"], 2: ["test -f src/2.txt"], 3: ["test -f src/3.txt"]})
+        satisfy_baseline("recover", cwd=self.repo, state_dir=self.state)
         rev = json.loads(self.cli("plan", "review", "recover", "--json").stdout)["revision"]
         self.cli("plan", "approve", "recover", "--revision", rev, "--by", "Tester", "--words", "Proceed")
         self.runner = self.root / "fake-codex"
