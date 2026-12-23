@@ -8,6 +8,7 @@ from io import StringIO
 from typing import Any, Callable
 
 from runweld.core.baseline import FAULT_CATEGORIES
+from runweld.core.fault_classifier import CHECK_CLASSIFICATIONS
 from runweld.core.models import TaskRef
 from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
 from runweld.errors import RunweldError
@@ -398,6 +399,18 @@ def register_stage_subparsers(
     p_rv_ckr.add_argument("--exit", dest="exit_code", type=int, required=True, help="process exit code")
     p_rv_ckr.add_argument("--head", help="commit SHA tested (default: current HEAD)")
     p_rv_ckr.add_argument("--log", help="optional path to saved check output log")
+    p_rv_ckr.add_argument(
+        "--classification",
+        choices=CHECK_CLASSIFICATIONS,
+        default=None,
+        help="optional fault classification override for non-zero exit",
+    )
+    p_rv_ckr.add_argument("--reason", default=None, help="optional concise failure reason")
+    p_rv_ckr.add_argument("--evidence", default=None, help="optional short redacted evidence excerpt")
+    p_rv_ckr.add_argument("--baseline-match", dest="baseline_match", default=None, help="optional matched baseline step id")
+    p_rv_ckr.add_argument("--uncertainty", default=None, help="optional explicit uncertainty note")
+    p_rv_ckr.add_argument("--next-step", dest="next_step", default=None, help="optional recovery or next step")
+    p_rv_ckr.add_argument("--retry-count", dest="retry_count", type=int, default=None, help="optional bounded retry count")
     _add_json(p_rv_ckr)
     p_rv_ckr.set_defaults(handler=_bind("review.checks.record", review.review_checks_record))
 

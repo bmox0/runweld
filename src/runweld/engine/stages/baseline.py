@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from runweld.core.baseline import build_baseline_plan, evaluate_baseline
+from runweld.core.fault_classifier import classify_baseline_shell_failure
 from runweld.core.io import atomic_write_text, sha256_json
 from runweld.core.machine import record_history
 from runweld.core.models import TaskRef
@@ -32,34 +33,6 @@ from runweld.workflow.review import verify_secret_values
 from runweld.workflow.workspace import run_task_setup, task_setup_lock
 
 MAX_BASELINE_PLANNER_REPAIRS = 2
-
-_SHELL_CONFIG_ERROR_RE = re.compile(
-    r"(?:^|\n)(?:/bin/sh|sh|bash|zsh):\s*.*(?:"
-    r"syntax error|not found|no such file|permission denied|unexpected|bad substitution"
-    r")",
-    re.I,
-)
-_CLI_FLAG_ERROR_RE = re.compile(
-    r"(?:unrecognized arguments:|unknown option:|invalid option|no such option:)",
-    re.I,
-)
-
-
-def classify_baseline_shell_failure(
-    exit_code: int,
-    output: str,
-    *,
-    is_setup: bool = False,
-) -> str:
-    """Classify a non-zero baseline shell exit into a fault category."""
-    if exit_code in (126, 127):
-        return "config_error"
-    text = output or ""
-    if _SHELL_CONFIG_ERROR_RE.search(text) or _CLI_FLAG_ERROR_RE.search(text):
-        return "config_error"
-    if is_setup:
-        return "environment_error"
-    return "base_failure"
 
 
 def _first_detail_line(text: str, fallback: str, *, max_len: int = 240) -> str:

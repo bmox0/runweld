@@ -8,7 +8,14 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from runweld.core.io import atomic_write_text
+from runweld.core.fault_classifier import (
+    CHECK_CLASSIFICATIONS,
+    REVIEW_CHECK_BLOCKER_REASONS,
+    check_failure_blocks_review,
+    check_failure_routes_to_fix,
+    classify_check_failure,
+)
+from runweld.core.io import atomic_write_text, read_direct_bytes_bounded
 from runweld.core.models import TaskRef
 from runweld.core.schema import (
     FINDING_KINDS,
@@ -18,7 +25,7 @@ from runweld.core.schema import (
 )
 from runweld.core.verification import case_outcome, normalize_steps, scenario_steps, verification_problems
 from runweld.errors import RunweldError
-from runweld.factory.config import env_value_is_secret, load_project_knowledge, read_local_secrets
+from runweld.factory.config import env_value_is_secret, load_project_knowledge, read_local_secrets, redact_secret_text
 from runweld.git_ops.verify import (
     git,
     head_sha,
@@ -133,19 +140,133 @@ def prior_cycle_review_notes(st: dict[str, Any], cycle: dict[str, Any]) -> list[
     ]
 
 
+def is_empty_commit_range(commit_range: str) -> bool:
+    """Return True when a commit range is empty (`X..X`)."""
+    parts = str(commit_range or "").split("..", 1)
+    return len(parts) == 2 and bool(parts[0].strip()) and parts[0].strip() == parts[1].strip()
+
+
+def should_skip_empty_diff_review(cycle: dict[str, Any], head: str, commit_range: str) -> bool:
+    """Return True when `commit_range` is empty (`X..X`) after check recovery on the same HEAD."""
+    if not is_empty_commit_range(commit_range):
+        return False
+    return any(
+        rec.get("head") == head and rec.get("cleared_at")
+        for rec in (cycle.get("checks") or [])
+    )
+
+
+def review_coverage_satisfied(
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    head: str,
+    exp_assign: str,
+    exp_range: str,
+) -> bool:
+    """Return True when the active review assignment is already satisfied on `head`."""
+    reviews = review_evidence_records(st, cycle, head, "reviewer")
+    return any(r["assignment"] == exp_assign and r["range"] == exp_range for r in reviews)
+
+
+def latest_head_checks(cycle: dict[str, Any], head: str) -> dict[str, dict[str, Any]]:
+    """Return the latest active (non-cleared) check record per command for exact HEAD."""
+    recorded: dict[str, dict[str, Any]] = {}
+    for rec in cycle.get("checks", []):
+        if rec.get("head") == head and not rec.get("cleared_at"):
+            recorded[rec["cmd"]] = rec
+    return recorded
+
+
+def blocking_check_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
+    """Return failing check records on HEAD that must block Review instead of invoking Reviewer or Fix."""
+    baseline = (st.get("plan") or {}).get("baseline")
+    out: list[dict[str, Any]] = []
+    for cmd, rec in latest_head_checks(cycle, head).items():
+        if rec.get("exit_code", 0) != 0 and check_failure_blocks_review(
+            rec.get("classification"), baseline=baseline, cmd=cmd
+        ):
+            out.append(rec)
+    return out
+
+
+def known_baseline_check_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
+    """Return failing check records on HEAD matched to an already-accepted baseline failure."""
+    del st
+    return [
+        rec
+        for rec in latest_head_checks(cycle, head).values()
+        if rec.get("exit_code", 0) != 0 and rec.get("classification") == "known_baseline_failure"
+    ]
+
+
+def unavailable_baseline_requirements(st: dict[str, Any]) -> dict[str, str]:
+    """Return `{requirement_name: detail}` for baseline requirement steps recorded as unavailable."""
+    bl = (st.get("plan") or {}).get("baseline")
+    if not isinstance(bl, dict):
+        return {}
+    steps = bl.get("steps")
+    if not isinstance(steps, dict):
+        return {}
+    out: dict[str, str] = {}
+    for step_id, rec in steps.items():
+        if not isinstance(rec, dict) or rec.get("kind") != "requirement" or rec.get("status") != "unavailable":
+            continue
+        req_name = str(rec.get("requirement") or "").strip()
+        if not req_name:
+            label = str(rec.get("label") or "")
+            if label.startswith("Requirement: "):
+                req_name = label.removeprefix("Requirement: ").strip()
+            elif str(step_id).startswith("requirement:"):
+                req_name = str(step_id).removeprefix("requirement:")
+        if req_name:
+            out[req_name] = str(rec.get("detail") or "Unavailable during baseline preflight")
+    return out
+
+
+def review_check_notes(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[str]:
+    """Format separate check notes (accepted baseline failures and unknown uncertainty) for Reviewer/Judge."""
+    lines: list[str] = []
+    known = known_baseline_check_failures(st, cycle, head)
+    if known:
+        lines.append("- **Known accepted baseline failures (surfaced separately; not new regressions):**")
+        for rec in known:
+            match_id = rec.get("baseline_match") or "baseline"
+            reason = rec.get("reason") or "matches accepted baseline failure"
+            lines.append(
+                f"  - `{rec['cmd']}` (exit {rec['exit_code']}, classification=`known_baseline_failure`, "
+                f"baseline_match=`{match_id}`): {reason}"
+            )
+    uncertain = [
+        rec
+        for rec in latest_head_checks(cycle, head).values()
+        if rec.get("exit_code", 0) != 0 and rec.get("classification") == "unknown"
+    ]
+    if uncertain:
+        lines.append("- **Check failures with explicit classification uncertainty:**")
+        for rec in uncertain:
+            note = rec.get("uncertainty") or "failure signature is ambiguous"
+            lines.append(
+                f"  - `{rec['cmd']}` (exit {rec['exit_code']}, classification=`unknown`): {note}"
+            )
+    return lines
+
+
 def checks_satisfied(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tuple[bool, list[str], list[str]]:
     """Return (all_recorded, missing_cmds, failed_required_cmds) for exact HEAD."""
     full_cmds = list((st["run"].get("checks") or {}).get("full") or [])
     req_list = list((st["run"].get("checks") or {}).get("required") or [])
     req_cmds = set(req_list)
     expected_cmds = list(dict.fromkeys([*full_cmds, *req_list]))
-    recorded = {
-        rec["cmd"]: rec
-        for rec in cycle.get("checks", [])
-        if rec.get("head") == head
-    }
+    recorded = latest_head_checks(cycle, head)
     missing = [c for c in expected_cmds if c not in recorded]
-    failed_req = [c for c in expected_cmds if c in recorded and recorded[c]["exit_code"] != 0 and c in req_cmds]
+    failed_req = [
+        c
+        for c in expected_cmds
+        if c in recorded
+        and recorded[c]["exit_code"] != 0
+        and c in req_cmds
+        and recorded[c].get("classification") != "known_baseline_failure"
+    ]
     return len(missing) == 0, missing, failed_req
 
 
@@ -171,12 +292,17 @@ def verify_brief_lines(st: dict[str, Any], cases: list[dict[str, Any]]) -> tuple
         for key, label in (("dev", "Dev command"), ("url", "App URL"), ("e2e", "E2E verification"))
         if runtime.get(key)
     ]
+    unavail_reqs = unavailable_baseline_requirements(st)
     lines = []
     for case in cases:
         scenario = run["verification"][str(case["n"])]
         lines.append(f"### Done #{case['n']} — {case['text']}")
         lines.extend(f"- `{step}` — {instruction}" for step, instruction in scenario_steps(scenario).items())
-        lines.extend(f"- **Required {need}** — {run['requirements'][need]}" for need in scenario["needs"])
+        for need in scenario["needs"]:
+            req_line = f"- **Required {need}** — {run['requirements'][need]}"
+            if need in unavail_reqs:
+                req_line += f" *(baseline noted unavailable: {unavail_reqs[need]}; record `not-reached` if still unavailable without affecting unrelated cases)*"
+            lines.append(req_line)
         lines.append("- **Permitted mocks** — " + (", ".join(scenario["mocks"]) or "none"))
     return context, lines or ["- No automated Done cases."]
 
@@ -208,7 +334,7 @@ def current_verify_results(
         records = cycle["results"]
     latest = {
         r["case"]: r for r in records
-        if r.get("head") == head and r.get("cycle") == cycle["id"]
+        if r.get("head") == head and r.get("cycle") == cycle["id"] and not r.get("cleared_at")
     }
     if verification_problems(st["run"], st["plan"]["done_cases"]):
         return {}
@@ -344,16 +470,28 @@ def require_verifier_ready(st: dict[str, Any], tree: Path, artifacts: Path) -> t
 
 
 def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
-    """Return the unified open fix list: failed checks, open defects/conventions, failed verify cases."""
+    """Return the unified open fix list: fixable failed checks, open defects/conventions, failed verify cases."""
     items: list[dict[str, Any]] = []
-    # Failed full checks on current HEAD
-    latest_checks: dict[str, dict[str, Any]] = {}
-    for rec in cycle.get("checks", []):
-        if rec.get("head") == head:
-            latest_checks[rec["cmd"]] = rec
+    baseline = (st.get("plan") or {}).get("baseline")
+    # Failed checks on current HEAD eligible for Fix (excludes env, transient, known_baseline, unbaselined unknown)
+    latest_checks = latest_head_checks(cycle, head)
     for idx, (cmd, rec) in enumerate(latest_checks.items(), start=1):
-        if rec["exit_code"] != 0:
-            items.append({"id": f"check-{idx}", "kind": "check", "summary": f"`{cmd}` exited {rec['exit_code']}"})
+        if rec["exit_code"] == 0:
+            continue
+        cls = rec.get("classification")
+        if not check_failure_routes_to_fix(cls, baseline=baseline, cmd=cmd):
+            continue
+        summary = f"`{cmd}` exited {rec['exit_code']}"
+        item: dict[str, Any] = {"id": f"check-{idx}", "kind": "check", "summary": summary}
+        if cls:
+            item["classification"] = cls
+        if cls == "unknown":
+            uncertainty = str(rec.get("uncertainty") or "failure signature is ambiguous")
+            item["uncertainty"] = uncertainty
+            item["summary"] = f"{summary} [classification=unknown; uncertainty: {uncertainty}]"
+        if rec.get("evidence"):
+            item["evidence"] = rec["evidence"]
+        items.append(item)
     # Open defects and convention violations not closed by a later fix
     for f in cycle.get("findings", []):
         if f["kind"] in ("defect", "convention") and f.get("status", "open") == "open":
@@ -361,7 +499,7 @@ def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: s
     # Latest verify outcome per case
     latest_res: dict[int, dict[str, Any]] = {}
     for r in cycle.get("results", []):
-        if r.get("head") == head:
+        if r.get("head") == head and not r.get("cleared_at"):
             latest_res[r["case"]] = r
     for case_n, r in sorted(latest_res.items()):
         if r["outcome"] == "failed":
@@ -434,12 +572,49 @@ def review_start(args: Any) -> WorkflowResult:
     return WorkflowResult(data=cycle, lines=lines)
 
 
+def _read_check_log_tail(log_path: str | None, *, max_bytes: int = 256 * 1024) -> str:
+    if not log_path:
+        return ""
+    p = Path(log_path)
+    try:
+        raw = read_direct_bytes_bounded(p, max_bytes=max_bytes)
+    except (OSError, ValueError):
+        try:
+            with p.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - max_bytes))
+                raw = fh.read(max_bytes)
+        except OSError:
+            return ""
+    return raw.decode("utf-8", errors="replace")
+
+
 def review_checks_record(args: Any) -> WorkflowResult:
     """Record a project check run performed by the agent, strictly bound to exact HEAD."""
     task_ref = resolve_task(args)
     require_registered(task_ref)
     tid = task_ref.task_id
     cmd_str = require_nonempty(args.cmd, "--cmd")
+    exit_code = int(args.exit_code)
+    explicit_cls = getattr(args, "classification", None)
+    if explicit_cls is not None:
+        if explicit_cls not in CHECK_CLASSIFICATIONS:
+            raise RunweldError(
+                "bad-check-classification",
+                f"invalid check classification {explicit_cls!r}",
+                f"pass one of: {', '.join(CHECK_CLASSIFICATIONS)}",
+            )
+        if exit_code == 0:
+            raise RunweldError(
+                "bad-check-classification",
+                "--classification cannot be set when --exit is 0",
+                "omit --classification for passing checks",
+            )
+    retry_count = getattr(args, "retry_count", None)
+    if retry_count is not None and int(retry_count) < 0:
+        raise RunweldError("bad-value", "--retry-count must be non-negative")
+
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
         cycle = _current_cycle(st)
@@ -463,19 +638,77 @@ def review_checks_record(args: Any) -> WorkflowResult:
         if args.log and not Path(args.log).is_file():
             raise RunweldError("missing-log", f"check log file {args.log!r} does not exist")
 
-        rec = {
+        rec: dict[str, Any] = {
             "cmd": cmd_str,
-            "exit_code": int(args.exit_code),
+            "exit_code": exit_code,
             "head": cur_head,
             "log": args.log,
             "at": utc_now(),
         }
+        if retry_count is not None:
+            rec["retry_count"] = int(retry_count)
+
+        if exit_code != 0:
+            raw_log_text = _read_check_log_tail(args.log) if args.log else ""
+            raw_ev = getattr(args, "evidence", None)
+            combined = raw_log_text or (str(raw_ev) if isinstance(raw_ev, str) else "")
+            redacted_out = redact_secret_text(task_ref.project, combined)
+            cls_meta = classify_check_failure(
+                cmd=cmd_str,
+                exit_code=exit_code,
+                output=redacted_out,
+                log_path=args.log,
+                baseline=(st.get("plan") or {}).get("baseline"),
+            )
+            if explicit_cls is not None:
+                cls_meta["classification"] = explicit_cls
+                if explicit_cls != "unknown" and getattr(args, "uncertainty", None) is None:
+                    cls_meta["uncertainty"] = None
+            raw_reason = getattr(args, "reason", None)
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                cls_meta["reason"] = redact_secret_text(task_ref.project, raw_reason.strip())
+            if isinstance(raw_ev, str) and raw_ev.strip():
+                cls_meta["evidence"] = {
+                    "excerpt": redact_secret_text(task_ref.project, raw_ev.strip()),
+                    "log_path": args.log,
+                }
+            raw_bl_match = getattr(args, "baseline_match", None)
+            if isinstance(raw_bl_match, str) and raw_bl_match.strip():
+                cls_meta["baseline_match"] = raw_bl_match.strip()
+            raw_unc = getattr(args, "uncertainty", None)
+            if isinstance(raw_unc, str) and raw_unc.strip():
+                cls_meta["uncertainty"] = redact_secret_text(task_ref.project, raw_unc.strip())
+            raw_next = getattr(args, "next_step", None)
+            if isinstance(raw_next, str) and raw_next.strip():
+                cls_meta["next_step"] = redact_secret_text(task_ref.project, raw_next.strip())
+            rec.update(cls_meta)
+
         cycle["checks"].append(rec)
         cycle["head"] = cur_head
-        record_history(st, "review.checks.record", f"{cmd_str} -> exit {rec['exit_code']}")
+
+        if exit_code == 0:
+            blocker = st.get("build_blocker")
+            if (
+                isinstance(blocker, dict)
+                and blocker.get("stage") == "review"
+                and blocker.get("reason") in REVIEW_CHECK_BLOCKER_REASONS
+                and not blocking_check_failures(st, cycle, cur_head)
+            ):
+                st["build_blocker"] = None
+
+        cls_tag = f" [{rec['classification']}]" if rec.get("classification") else ""
+        record_history(st, "review.checks.record", f"{cmd_str} -> exit {rec['exit_code']}{cls_tag}")
+
+    lines = [f"Recorded check `{cmd_str}` (exit {rec['exit_code']}) at {cur_head[:12]}."]
+    if rec.get("classification"):
+        lines.append(f"  classification: {rec['classification']} — {rec.get('reason') or ''}".rstrip())
+        if rec.get("uncertainty"):
+            lines.append(f"  uncertainty: {rec['uncertainty']}")
+        if rec.get("next_step"):
+            lines.append(f"  next: {rec['next_step']}")
     return WorkflowResult(
         data=rec,
-        lines=[f"Recorded check `{cmd_str}` (exit {rec['exit_code']}) at {cur_head[:12]}."],
+        lines=lines,
     )
 
 
@@ -492,7 +725,11 @@ def review_brief(args: Any) -> WorkflowResult:
     assignment, commit_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
     ec = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
     knowledge = load_project_knowledge(task_ref.project)
-    knowledge_lines = [*project_knowledge_lines(knowledge), *prior_cycle_review_notes(st, cycle)]
+    knowledge_lines = [
+        *project_knowledge_lines(knowledge),
+        *prior_cycle_review_notes(st, cycle),
+        *review_check_notes(st, cycle, cur_head),
+    ]
     brief_path = tdir / "briefs" / f"reviewer-{assignment}.md"
     content = render_prompt(
         "reviewer",
@@ -760,6 +997,17 @@ def review_fix_start(args: Any) -> WorkflowResult:
         # Allow starting a code/check fix before running expensive E2E verification;
         # judge still strictly requires complete verify evidence before verdict.
         cycle, cur_head = require_cycle_evidence_ready(st, tree, task_ref.task_dir / "artifacts", allow_e2e_exception=True)
+        blocked_checks = blocking_check_failures(st, cycle, cur_head)
+        if blocked_checks:
+            details = "; ".join(
+                f"`{c['cmd']}` ({c.get('classification')}: {c.get('reason') or 'blocked'})"
+                for c in blocked_checks
+            )
+            raise RunweldError(
+                "check-blocked",
+                f"cannot open a Fix while check(s) are blocked on non-code failures: {details}",
+                "resolve the environment/transient/unknown check blocker and rerun checks first",
+            )
         if len(cycle["fixes"]) >= MAX_FIXES_PER_CYCLE:
             raise RunweldError(
                 "fixes-spent",

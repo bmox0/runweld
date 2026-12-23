@@ -32,7 +32,7 @@ from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.build import judge_round_count
 from runweld.workflow.judge import _current_land_backup, _require_judge_passed, validate_judge_plan_refs
-from runweld.workflow.review import judge_verify_lines, open_defects_and_failures
+from runweld.workflow.review import judge_verify_lines, open_defects_and_failures, review_check_notes
 
 
 class JudgeStageMixin:
@@ -95,6 +95,7 @@ class JudgeStageMixin:
             verdict_seq = len(verdicts) + 1
             j_subkey = f"judge-c{cycle['id']}" if verdict_seq == 1 else f"judge-c{cycle['id']}-v{verdict_seq}"
             j_brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
+            j_kn_lines = ([kn_block] if kn_block else []) + review_check_notes(st, cycle, cur_head)
             j_prompt = render_prompt(
                 "judge",
                 task_id=tid,
@@ -105,7 +106,7 @@ class JudgeStageMixin:
                 head=cur_head,
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
-                knowledge_block=kn_block,
+                knowledge_block="\n".join(j_kn_lines),
                 question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
                 note_block="",
                 items_block="\n".join([

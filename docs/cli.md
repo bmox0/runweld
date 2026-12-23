@@ -335,7 +335,7 @@ Optional product rule changes (`<task>/spec.md`) are drafted alongside `<task>/p
 ### 5. `review` (Checks, code review, E2E verification, fixes)
 
 - `runweld review start [TASK_ID] [--note TEXT]` — once all phases close, apply approved spec rules (when present) and open a review cycle. `--note` records context.
-- `runweld review checks record [TASK_ID] --cmd CMD --exit CODE [--head SHA] [--log PATH]` — record a check command outcome bound to HEAD
+- `runweld review checks record [TASK_ID] --cmd CMD --exit CODE [--head SHA] [--log PATH] [--classification environment_error|transient_error|known_baseline_failure|code_failure|unknown] [--reason TEXT] [--evidence TEXT] [--baseline-match STEP_ID] [--uncertainty TEXT] [--next-step TEXT] [--retry-count N]` — record a check command outcome bound to HEAD with persisted fault classification metadata
 - `runweld review brief [TASK_ID]` — write reviewer brief with assigned commit range
 - `runweld review finding [TASK_ID] --assignment A --range R --kind defect|convention|observation|unjudged --text TEXT [--where FILE:LINE] [--source SRC] [--again ID]`
 - `runweld review complete [TASK_ID] --assignment A --range R` — attest review coverage for the exact range

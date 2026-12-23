@@ -20,9 +20,10 @@ from runweld.core.structured import (
 )
 from runweld.engine.attempts import guard_branch_divergence
 from runweld.engine.handoff import _fmt_exec, _knowledge_block
-from runweld.engine.results import apply_result
+from runweld.engine.results import apply_result, run_commands
 from runweld.engine.stages.build import _infer_commits
-from runweld.factory.config import load_project_knowledge
+from runweld.engine.status import queue_run_notice
+from runweld.factory.config import load_project_knowledge, redact_secret_text
 from runweld.git_ops.verify import (
     dirty_paths,
     head_sha,
@@ -31,18 +32,21 @@ from runweld.git_ops.verify import (
 )
 from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
-from runweld.state.store import task_worktree_path
+from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.review import (
     MAX_FIXES_PER_CYCLE,
     _open_fix,
     _review_assignment,
+    blocking_check_failures,
     checks_satisfied,
     current_verify_results,
     earlier_capture_paths,
     missing_verify_cases,
     open_defects_and_failures,
     prior_cycle_review_notes,
-    review_evidence_records,
+    review_check_notes,
+    review_coverage_satisfied,
+    should_skip_empty_diff_review,
     verification_history,
     verify_brief_lines,
     verify_secret_values,
@@ -51,6 +55,117 @@ from runweld.workflow.review import (
 
 class ReviewStageMixin:
     """Mixin for Stage 5 (`review`) orchestration."""
+
+    def _block_review_checks(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        cycle: dict[str, Any],
+        cur_head: str,
+        blocked_checks: list[dict[str, Any]],
+    ) -> str:
+        tid = task_ref.task_id
+        classes = [str(c.get("classification") or "unknown") for c in blocked_checks]
+        if "environment_error" in classes:
+            blocker_reason = "environment_error"
+            header = "Review check blocked on environment error (no Fix or Judge round created)"
+        elif "transient_error" in classes:
+            blocker_reason = "transient_error"
+            header = "Review check failed again after bounded transient retry (no Fix or Judge round created)"
+        else:
+            blocker_reason = "unknown_check_failure"
+            header = "Review check failed with ambiguous signature and no passing baseline (no Fix created)"
+
+        lines = [header]
+        evidence_entries: list[dict[str, Any]] = []
+        for rec in blocked_checks[:5]:
+            cls = str(rec.get("classification") or "unknown")
+            reason = redact_secret_text(task_ref.project, str(rec.get("reason") or f"exit {rec.get('exit_code')}"))
+            ev = rec.get("evidence") if isinstance(rec.get("evidence"), dict) else {}
+            excerpt = redact_secret_text(task_ref.project, str(ev.get("excerpt") or ""))
+            log_path = ev.get("log_path") or rec.get("log")
+            unc = redact_secret_text(task_ref.project, str(rec.get("uncertainty") or ""))
+            entry = f"- `{rec['cmd']}` [{cls}]: {reason}"
+            if excerpt:
+                first_line = excerpt.splitlines()[0][:180]
+                entry += f" | {first_line}"
+            if unc:
+                entry += f" | uncertainty: {unc}"
+            if log_path:
+                entry += f" (log: {log_path})"
+            lines.append(entry)
+            evidence_entries.append({
+                "cmd": rec["cmd"],
+                "classification": cls,
+                "reason": reason,
+                "excerpt": excerpt,
+                "log_path": log_path,
+                "uncertainty": unc or None,
+                "next_step": rec.get("next_step"),
+            })
+
+        cause = "\n".join(lines)
+        first_next = str(blocked_checks[0].get("next_step") or "").replace("<task>", tid).strip()
+        resume_cmd = f"runweld run {tid} --clear-blocker"
+        next_step = f"{first_next} | Resume: {resume_cmd}" if first_next and resume_cmd not in first_next else (first_next or f"Repair the issue and resume with `{resume_cmd}`.")
+
+        self._record_blocker(
+            task_ref,
+            stage="review",
+            subkey=f"check-c{cycle['id']}",
+            parsed={
+                "reason": blocker_reason,
+                "question": cause,
+                "checks": [str(c["cmd"]) for c in blocked_checks],
+                "classifications": classes,
+                "evidence": evidence_entries,
+                "next_step": next_step,
+                "head": cur_head,
+            },
+        )
+        queue_run_notice(task_ref, "blocked", cause, next_step, state=load_state(task_ref))
+        return "waiting_human"
+
+    def _block_unavailable_requirements(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        cycle: dict[str, Any],
+        cur_head: str,
+        not_reached: list[dict[str, Any]],
+    ) -> str:
+        tid = task_ref.task_id
+        verification_cfg = (st.get("run") or {}).get("verification") or {}
+        case_nums = sorted(int(r["case"]) for r in not_reached)
+        reqs: list[str] = []
+        lines = ["Verification blocked on unavailable requirement(s) for dependent Done case(s):"]
+        for rec in sorted(not_reached, key=lambda item: int(item["case"])):
+            case_n = int(rec["case"])
+            scenario = verification_cfg.get(str(case_n)) if isinstance(verification_cfg, dict) else None
+            needs = list(scenario.get("needs") or []) if isinstance(scenario, dict) else []
+            for need in needs:
+                if need not in reqs:
+                    reqs.append(need)
+            detail = redact_secret_text(task_ref.project, str(rec.get("detail") or "requirement unavailable"))
+            needs_str = f" (needs: {', '.join(needs)})" if needs else ""
+            lines.append(f"- Done #{case_n}{needs_str}: {detail}")
+        cause = "\n".join(lines)
+        next_step = f"Restore the unavailable requirement(s) and re-verify affected Done case(s) with `runweld run {tid} --clear-blocker`."
+        self._record_blocker(
+            task_ref,
+            stage="review",
+            subkey=f"verify-req-c{cycle['id']}",
+            parsed={
+                "reason": "requirement_unavailable",
+                "question": cause,
+                "cases": case_nums,
+                "requirements": reqs,
+                "next_step": next_step,
+                "head": cur_head,
+            },
+        )
+        queue_run_notice(task_ref, "blocked", cause, next_step, state=load_state(task_ref))
+        return "waiting_human"
 
     async def _drive_review_step(self, task_ref: TaskRef, st: dict[str, Any], cancel: asyncio.Event) -> str:
         """Execute one autonomous step in Stage 5 (`review`): shell checks, then workspace-write reviewer, fix loop, and deferred verifier."""
@@ -134,8 +249,7 @@ class ReviewStageMixin:
 
         all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
         exp_assign, exp_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
-        reviews = review_evidence_records(st, cycle, cur_head, "reviewer")
-        reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in reviews)
+        reviewed = review_coverage_satisfied(st, cycle, cur_head, exp_assign, exp_range)
 
         artifacts_dir = tdir / "artifacts"
         rec_cases = current_verify_results(st, cycle, cur_head, artifacts_dir)
@@ -169,7 +283,17 @@ class ReviewStageMixin:
             for item in settled:
                 if isinstance(item, BaseException):
                     raise item
+            st_after = load_state(task_ref)
+            cycle_after = st_after["review"]["cycles"][-1]
+            blocked_after = blocking_check_failures(st_after, cycle_after, cur_head)
+            if blocked_after:
+                return self._block_review_checks(task_ref, st_after, cycle_after, cur_head, blocked_after)
             return "continue"
+
+        # Never invoke Reviewer or open a Fix when checks are blocked on environment/transient/unbaselined unknown faults.
+        blocked_checks = blocking_check_failures(st, cycle, cur_head)
+        if blocked_checks:
+            return self._block_review_checks(task_ref, st, cycle, cur_head, blocked_checks)
 
         # Phase A2: run workspace-write reviewer once shell checks are recorded on this HEAD;
         # defer heavy E2E verifier until checks + reviewer are clean (or fix budget is exhausted).
@@ -178,9 +302,28 @@ class ReviewStageMixin:
                 self, task_ref, st, stage="review", subkey=f"review-c{cycle['id']}-divergence", tree=tree
             ):
                 return "waiting_human"
+            if should_skip_empty_diff_review(cycle, cur_head, exp_range):
+                from runweld.engine.task_terminal import append_task_timeline
+
+                run_commands(task_ref, [["review", "complete", tid, "--assignment", exp_assign, "--range", exp_range]])
+                append_task_timeline(
+                    task_ref,
+                    {
+                        "kind": "review.skipped",
+                        "stage": "review",
+                        "assignment": exp_assign,
+                        "range": exp_range,
+                        "msg": f"Skipped reviewer on empty commit range {exp_range}",
+                    },
+                )
+                return "continue"
             ec = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
             r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
-            r_kn_lines = ([kn_block] if kn_block else []) + prior_cycle_review_notes(st, cycle)
+            r_kn_lines = (
+                ([kn_block] if kn_block else [])
+                + prior_cycle_review_notes(st, cycle)
+                + review_check_notes(st, cycle, cur_head)
+            )
             r_prompt = render_prompt(
                 "reviewer",
                 task_id=tid,
@@ -356,6 +499,10 @@ class ReviewStageMixin:
                 commands.append(v_args)
             apply_result(task_ref, attempt, commands)
             return "continue"
+
+        not_reached_cases = [r for r in rec_cases.values() if r.get("outcome") == "not-reached"]
+        if not_reached_cases:
+            return self._block_unavailable_requirements(task_ref, st, cycle, cur_head, not_reached_cases)
 
         pq = st["judge"].get("pending_question")
         if pq and not pq.get("answer"):

@@ -13,7 +13,8 @@ import re
 import sys
 from typing import Any, Callable
 
-from runweld.core.io import atomic_write_text, read_task_text, sha256_text
+from runweld.core.fault_classifier import REVIEW_CHECK_BLOCKER_REASONS, classify_check_failure
+from runweld.core.io import atomic_write_text, read_direct_bytes_bounded, read_task_text, sha256_text
 from runweld.core.machine import attempt_round_number, record_history
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor, utc_now
@@ -35,7 +36,7 @@ from runweld.engine.results import (
 )
 from runweld.engine.sessions import prior_session, save_session_record, session_record
 from runweld.errors import RunweldError
-from runweld.factory.config import read_local_secrets
+from runweld.factory.config import read_local_secrets, redact_secret_text
 from runweld.git_ops.land_finish import check_branch_divergence
 from runweld.git_ops.verify import (
     dirty_paths,
@@ -1045,6 +1046,9 @@ class AttemptMixin:
             blocker["verdict_index"] = parsed["verdict_index"]
         if "divergence" in parsed:
             blocker["divergence"] = parsed["divergence"]
+        for extra_key in ("checks", "cases", "requirements", "evidence", "next_step", "head", "classifications"):
+            if extra_key in parsed and parsed[extra_key] is not None:
+                blocker[extra_key] = parsed[extra_key]
 
         def record() -> None:
             with mutate_state(task_ref) as mst:
@@ -1123,6 +1127,33 @@ class AttemptMixin:
             return cur
         if clear_blocker:
             with mutate_state(task_ref) as mst:
+                now = utc_now()
+                cur_bl = mst.get("build_blocker")
+                if isinstance(cur_bl, dict) and cur_bl.get("stage") == "review":
+                    cycles = (mst.get("review") or {}).get("cycles") or []
+                    if cycles:
+                        cycle = cycles[-1]
+                        bl_head = cur_bl.get("head")
+                        if cur_bl.get("reason") in REVIEW_CHECK_BLOCKER_REASONS:
+                            blocked_cmds = set(cur_bl.get("checks") or [])
+                            for rec in cycle.get("checks") or []:
+                                if (
+                                    not rec.get("cleared_at")
+                                    and rec.get("exit_code", 0) != 0
+                                    and (not bl_head or rec.get("head") == bl_head)
+                                    and (not blocked_cmds or rec.get("cmd") in blocked_cmds)
+                                ):
+                                    rec["cleared_at"] = now
+                        elif cur_bl.get("reason") == "requirement_unavailable":
+                            blocked_cases = set(cur_bl.get("cases") or [])
+                            for rec in cycle.get("results") or []:
+                                if (
+                                    not rec.get("cleared_at")
+                                    and rec.get("outcome") == "not-reached"
+                                    and (not bl_head or rec.get("head") == bl_head)
+                                    and (not blocked_cases or rec.get("case") in blocked_cases)
+                                ):
+                                    rec["cleared_at"] = now
                 mst["build_blocker"] = None
                 record_history(mst, "build.unblocked", "blocker cleared by human")
             return None
@@ -1139,6 +1170,22 @@ class AttemptMixin:
     ) -> bool:
         return guard_branch_divergence(self, task_ref, st, stage=stage, subkey=subkey, tree=tree)
 
+    def _read_redacted_check_log(self, task_ref: TaskRef, log_path: Path, *, max_bytes: int = 256 * 1024) -> str:
+        if not log_path.is_file():
+            return ""
+        try:
+            raw = read_direct_bytes_bounded(log_path, max_bytes=max_bytes)
+        except (OSError, ValueError):
+            try:
+                with log_path.open("rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    size = fh.tell()
+                    fh.seek(max(0, size - max_bytes))
+                    raw = fh.read(max_bytes)
+            except OSError:
+                return ""
+        return redact_secret_text(task_ref.project, raw.decode("utf-8", errors="replace"))
+
     async def _run_shell_check(
         self,
         task_ref: TaskRef,
@@ -1148,11 +1195,13 @@ class AttemptMixin:
         cmd_str: str,
         cur_head: str,
         cancel_event: asyncio.Event,
+        transient_retry: int = 0,
     ) -> dict[str, Any]:
         from runweld.engine.supervisor import (
             LOST_CHECK, DaemonPaused, apply_shell_check, is_unstarted_dispatch, require_shell_check_head, run_shell_check,
             shell_check_result,
         )
+        from runweld.engine.task_terminal import append_task_timeline
 
         if cancel_event.is_set():
             raise asyncio.CancelledError
@@ -1160,7 +1209,15 @@ class AttemptMixin:
         required = cmd_str in (st["run"]["checks"].get("required") or [])
         require_shell_check_head(tree, cur_head, required=required)
         digest = sha256_text(f"{cur_head}\0{cmd_str}")
-        assignment = f"check-v11-{cycle_id}-{digest}"
+        cycles = (st.get("review") or {}).get("cycles") or []
+        cur_cycle = next((c for c in reversed(cycles) if c.get("id") == cycle_id), None)
+        rerun_n = sum(
+            1
+            for rec in ((cur_cycle or {}).get("checks") or [])
+            if rec.get("head") == cur_head and rec.get("cmd") == cmd_str and rec.get("cleared_at")
+        )
+        base_assignment = f"check-v11-{cycle_id}-{digest}" + (f"-r{rerun_n}" if rerun_n else "")
+        assignment = f"{base_assignment}-transient-{transient_retry}" if transient_retry else base_assignment
         attempts = [
             a for a in db.list_attempts(task_ref.pk) if a["provider"] == "shell" and a["subkey"] == assignment
         ]
@@ -1217,15 +1274,62 @@ class AttemptMixin:
             if exc.code != "check-lost" or lost:
                 raise
             return await self._run_shell_check(
-                task_ref, st, cycle_id=cycle_id, cmd_str=cmd_str, cur_head=cur_head, cancel_event=cancel_event,
+                task_ref, st, cycle_id=cycle_id, cmd_str=cmd_str, cur_head=cur_head,
+                cancel_event=cancel_event, transient_retry=transient_retry,
             )
-        code = shell_check_result(finished, cmd=cmd_str, head=cur_head)["exit_code"]
+        code = int(shell_check_result(finished, cmd=cmd_str, head=cur_head)["exit_code"])
         self._emit("attempt.finished", {"task_uid": task_ref.full_id, "attempt": finished})
+
+        cls_meta: dict[str, Any] | None = None
+        if code != 0 and not cancel_event.is_set():
+            redacted_out = self._read_redacted_check_log(task_ref, log_path)
+            cls_meta = classify_check_failure(
+                cmd=cmd_str,
+                exit_code=code,
+                output=redacted_out,
+                log_path=str(log_path),
+                baseline=(st.get("plan") or {}).get("baseline"),
+            )
+            if cls_meta["classification"] == "transient_error" and transient_retry == 0:
+                with db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE task_attempts SET applied_at = ? WHERE id = ? AND applied_at IS NULL",
+                        (utc_now(), finished["id"]),
+                    )
+                append_task_timeline(
+                    task_ref,
+                    {
+                        "kind": "check.retrying",
+                        "attempt_id": finished["id"],
+                        "cmd": cmd_str,
+                        "head": cur_head[:12],
+                        "classification": "transient_error",
+                        "reason": cls_meta["reason"],
+                        "msg": f"Transient check error ({cls_meta['reason']}); retrying once: {cmd_str}",
+                    },
+                )
+                return await self._run_shell_check(
+                    task_ref,
+                    st,
+                    cycle_id=cycle_id,
+                    cmd_str=cmd_str,
+                    cur_head=cur_head,
+                    cancel_event=cancel_event,
+                    transient_retry=1,
+                )
+
         if not cancel_event.is_set():
             apply_shell_check(
-                task_ref, finished, cwd=tree, cycle_id=cycle_id, cmd=cmd_str, head=cur_head, log_path=log_path,
+                task_ref, finished, cwd=tree, cycle_id=cycle_id, cmd=cmd_str, head=cur_head,
+                log_path=log_path, retry_count=transient_retry,
             )
-        return {"kind": "check", "cmd": cmd_str, "exit": code}
+        return {
+            "kind": "check",
+            "cmd": cmd_str,
+            "exit": code,
+            "classification": cls_meta["classification"] if cls_meta is not None else None,
+            "retry_count": transient_retry,
+        }
 
     async def _run_baseline_shell_check(
         self,

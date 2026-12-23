@@ -18,7 +18,8 @@ from runweld.core.baseline import (
     evaluate_baseline,
     step_scope_fingerprint,
 )
-from runweld.core.io import atomic_write_text, read_direct_bytes, sha256_json
+from runweld.core.fault_classifier import normalize_error_signature
+from runweld.core.io import atomic_write_text, read_direct_bytes, read_direct_bytes_bounded, sha256_json
 from runweld.core.models import TaskRef
 from runweld.core.schema import require_nonempty, require_single_line, utc_now
 from runweld.errors import RunweldError
@@ -509,14 +510,31 @@ def baseline_record(args: Any) -> WorkflowResult:
         if repair_attempts is not None:
             bl["repair_attempts"] = max(0, int(repair_attempts))
 
+        error_signature: str | None = None
+        if status in ("failed", "unavailable"):
+            sig_source = ""
+            if raw_log_text is not None:
+                sig_source = redact_secret_text(task_ref.project, str(raw_log_text))
+            elif log_path_str:
+                try:
+                    raw_bytes = read_direct_bytes_bounded(Path(log_path_str), max_bytes=65536)
+                    sig_source = redact_secret_text(task_ref.project, raw_bytes.decode("utf-8", errors="replace"))
+                except (OSError, ValueError):
+                    sig_source = ""
+            if not sig_source and detail:
+                sig_source = detail
+            error_signature = normalize_error_signature(sig_source) or None
+
         bl["steps"][step_id] = {
             "id": step_id,
             "kind": exp["kind"],
             "label": exp["label"],
+            "command": exp["command"],
             "status": status,
             "fault_category": fault,
             "exit_code": exit_code,
             "detail": detail,
+            "error_signature": error_signature,
             "log_path": log_path_str,
             "not_applicable_reason": exp["not_applicable_reason"] if status == "not_applicable" else None,
             "base_sha": base_sha,

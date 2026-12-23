@@ -1746,7 +1746,7 @@ def _check_inputs_unchanged(before: _CheckInputStamp, after: _CheckInputStamp) -
 
 def apply_shell_check(
     task_ref: TaskRef, attempt: dict[str, Any], *, cwd: Path, cycle_id: int,
-    cmd: str, head: str, log_path: Path,
+    cmd: str, head: str, log_path: Path, retry_count: int = 0,
 ) -> None:
     from runweld.engine.results import recovery_error, run_commands
 
@@ -1774,10 +1774,13 @@ def apply_shell_check(
         require_shell_check_head(cwd, head, required=required)
         if saved["applied_at"]:
             return
-        run_commands(task_ref, [[
+        record_cmd = [
             "review", "checks", "record", task_ref.task_id, "--cmd", cmd,
             "--exit", str(result["exit_code"]), "--head", head, "--log", str(log_path),
-        ]])
+        ]
+        if retry_count > 0:
+            record_cmd.extend(["--retry-count", str(retry_count)])
+        run_commands(task_ref, [record_cmd])
         require_shell_check_head(cwd, head, required=required)
         conn.execute("UPDATE task_attempts SET applied_at = ? WHERE id = ?", (utc_now(), saved["id"]))
 

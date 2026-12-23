@@ -54,6 +54,7 @@ from runweld.workflow.review import (
     open_defects_and_failures,
     require_cycle_evidence_ready,
     require_passing_verification,
+    review_check_notes,
 )
 
 MAX_CONSECUTIVE_JUDGE_ROUNDS = 3
@@ -428,7 +429,7 @@ def judge_brief(args: Any) -> WorkflowResult:
     ec = resolve_role_executor(st["run"], "judge")
     ec_label = " / ".join(p for p in (ec.get("provider"), ec.get("model"), ec.get("effort")) if p)
     knowledge = load_project_knowledge(task_ref.project)
-    knowledge_lines = project_knowledge_lines(knowledge)
+    knowledge_lines = [*project_knowledge_lines(knowledge), *review_check_notes(st, cycle, cur_head)]
     open_items = open_defects_and_failures(st, cycle, cur_head)
     brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
     content = render_prompt(

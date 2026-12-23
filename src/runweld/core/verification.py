@@ -167,3 +167,26 @@ def case_outcome(steps: list[dict[str, Any]]) -> str:
     if "not-reached" in outcomes:
         return "not-reached"
     return "passed"
+
+
+def cases_requiring(
+    run_cfg: dict[str, Any],
+    done_cases: list[dict[str, Any]],
+    unavailable_requirements: set[str] | list[str] | tuple[str, ...],
+) -> tuple[list[int], list[int]]:
+    """Partition automated Done case numbers into (blocked_by_unavailable_requirements, unaffected)."""
+    unavail = {str(r).strip() for r in unavailable_requirements if str(r).strip()}
+    scenarios = run_cfg.get("verification") if isinstance(run_cfg.get("verification"), dict) else {}
+    blocked: list[int] = []
+    unaffected: list[int] = []
+    for case in done_cases:
+        if not isinstance(case, dict) or case.get("manual") or "n" not in case:
+            continue
+        case_n = int(case["n"])
+        scenario = scenarios.get(str(case_n)) if isinstance(scenarios, dict) else None
+        needs = set(scenario.get("needs") or []) if isinstance(scenario, dict) else set()
+        if unavail and (needs & unavail):
+            blocked.append(case_n)
+        else:
+            unaffected.append(case_n)
+    return sorted(blocked), sorted(unaffected)

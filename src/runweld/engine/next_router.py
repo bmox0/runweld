@@ -40,15 +40,19 @@ from runweld.workflow.build import (
 )
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
 from runweld.workflow.judge import _current_land_backup, landing_record_matches
+from runweld.core.fault_classifier import REVIEW_CHECK_BLOCKER_REASONS
 from runweld.workflow.review import (
     MAX_FIXES_PER_CYCLE,
     _open_fix,
     _review_assignment,
+    blocking_check_failures,
     checks_satisfied,
     current_verify_results,
+    known_baseline_check_failures,
     missing_verify_cases,
     open_defects_and_failures,
-    review_evidence_records,
+    review_coverage_satisfied,
+    should_skip_empty_diff_review,
 )
 from runweld.workflow.spec_plan import _is_placeholder_plan, plan_readiness
 
@@ -610,12 +614,58 @@ def _route_task(
         cur_head = review_head = head_sha(tree)
         pq = st["judge"].get("pending_question")
         blocker = st.get("build_blocker")
-        if isinstance(blocker, dict) and blocker:
+        known_bl = known_baseline_check_failures(st, cycle, cur_head)
+        if known_bl:
+            context["known_baseline_failures"] = [
+                {
+                    "cmd": c["cmd"],
+                    "exit_code": c["exit_code"],
+                    "baseline_match": c.get("baseline_match"),
+                    "reason": c.get("reason"),
+                    "evidence": c.get("evidence"),
+                }
+                for c in known_bl
+            ]
+        blocked_checks = blocking_check_failures(st, cycle, cur_head)
+        if blocked_checks:
+            context["blocking_check_failures"] = [
+                {
+                    "cmd": c["cmd"],
+                    "exit_code": c["exit_code"],
+                    "classification": c.get("classification"),
+                    "reason": c.get("reason"),
+                    "evidence": c.get("evidence"),
+                    "uncertainty": c.get("uncertainty"),
+                    "next_step": c.get("next_step"),
+                }
+                for c in blocked_checks
+            ]
+        review_block_reasons = set(REVIEW_CHECK_BLOCKER_REASONS) | {"requirement_unavailable"}
+        is_review_check_blocker = isinstance(blocker, dict) and blocker.get("reason") in review_block_reasons
+        if is_review_check_blocker:
+            assert isinstance(blocker, dict)
+            actions.append(_act(
+                "wait",
+                str(blocker.get("question") or "Review is blocked on environment or check diagnostics"),
+                command=f"runweld run {tid} --clear-blocker",
+                checkpoint=str(blocker.get("reason") or "build-blocker"),
+            ))
+        elif isinstance(blocker, dict) and blocker:
             actions.append(_act(
                 "ask",
                 str(blocker.get("question") or "Review is blocked and requires human input"),
                 command=f"runweld run {tid} --clear-blocker",
                 checkpoint="branch-divergence" if blocker.get("reason") == "branch_diverged" else "build-blocker",
+            ))
+        elif blocked_checks:
+            first_blk = blocked_checks[0]
+            blk_reason = first_blk.get("reason") or f"exit {first_blk.get('exit_code')}"
+            summary = f"Check `{first_blk['cmd']}` blocked ({first_blk.get('classification')}): {blk_reason}"
+            actions.append(_act(
+                "wait",
+                summary,
+                command=f"runweld run {tid} --clear-blocker",
+                checkpoint=str(first_blk.get("classification") or "check-blocked"),
             ))
         elif not (pq and not pq.get("answer")):
             actions.append(
@@ -632,12 +682,12 @@ def _route_task(
                 actions.append(_act("work", "Fix open items and report", command=f"runweld review fix report {tid} --became \"...\" --commit <sha>", role="implementer"))
             else:
                 actions.append(_act("run", f"Close Fix {fix['n']}", command=f"runweld review fix done {tid}"))
-        else:
+        elif not is_review_check_blocker and not blocked_checks:
             all_chk, missing_chk, failed_req = checks_satisfied(st, cycle, cur_head)
             exp_assign, exp_range, scope = _review_assignment(st, cycle, cur_head, tree=tree)
             exec_summary["reviewer"] = _fmt_exec(resolve_role_executor(eff_run, "reviewer", reviewer_scope=scope))
-            reviews = review_evidence_records(st, cycle, cur_head, "reviewer")
-            reviewed = any(r["assignment"] == exp_assign and r["range"] == exp_range for r in reviews)
+            reviewed = review_coverage_satisfied(st, cycle, cur_head, exp_assign, exp_range)
+            skip_empty_review = should_skip_empty_diff_review(cycle, cur_head, exp_range)
             artifacts = tdir / "artifacts"
             rec_cases = current_verify_results(st, cycle, cur_head, artifacts)
             missing_cases = sorted(missing_verify_cases(st, cycle, cur_head, artifacts, rec_cases))
@@ -651,10 +701,10 @@ def _route_task(
                         role="coordinator",
                     )
                 )
-            if not reviewed:
+            if not reviewed and not skip_empty_review:
                 actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="reviewer"))
                 actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="reviewer"))
-            if all_chk and reviewed:
+            if all_chk and (reviewed or skip_empty_review):
                 open_items = open_defects_and_failures(st, cycle, cur_head)
                 if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
                     actions.append(_act("run", f"Open Fix {len(cycle['fixes']) + 1} for {len(open_items)} open item(s)", command=f"runweld review fix start {tid}"))
