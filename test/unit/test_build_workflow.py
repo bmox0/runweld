@@ -19,7 +19,6 @@ from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.stages.build import (
     MAX_AUTO_GRANT_PATHS_PER_PHASE,
     MAX_AUTO_GRANTS_PER_PHASE,
-    _validate_auto_grant_paths,
 )
 from runweld.errors import RunweldError
 from runweld.factory.config import write_factory_config, write_project_file
@@ -448,26 +447,61 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         p2 = next(p for p in st_after["plan"]["phases"] if p["n"] == 2)
         self.assertIn("src/shared/two.py", p2["grants"])
 
-    def test_validate_auto_grant_paths_safety_rules(self) -> None:
-        self.assertEqual(
-            _validate_auto_grant_paths(["src/a.py", "./src/a.py", "src/sub/b.py"]),
-            ["src/a.py", "src/sub/b.py"],
+    def test_auto_grant_normalizes_and_deduplicates_safe_paths_and_rejects_unsafe_paths(self) -> None:
+        # Safe relative paths with ./ prefixes and duplicates are normalized and deduplicated.
+        phases_norm = [
+            {"n": 1, "title": "Core", "territory": ["src/a/"], "waits": [], "status": "in progress", "grants": [], "report": None},
+        ]
+        ref_norm, _, _ = self._create_build_task("t-auto-norm", phases_norm)
+        outcome_norm = self._run_build_step_with_blocked_results(
+            ref_norm,
+            {
+                "phase-1": {
+                    "status": "blocked",
+                    "reason": "needs_grant",
+                    "question": "Need shared helpers",
+                    "paths": ["src/c.py", "./src/c.py", "src/sub/b.py"],
+                }
+            },
         )
-        for bad in (
-            [],
-            None,
-            [""],
-            ["   "],
-            ["/etc/passwd"],
-            ["../secret.py"],
-            ["src/../../escape.py"],
-            ["."],
-            [".git/config"],
-            ["src/.git/hooks/pre-commit"],
-            ["src/bad\nname.py"],
-            ["src/bad\x00name.py"],
-        ):
-            self.assertIsNone(_validate_auto_grant_paths(bad), f"expected unsafe path {bad!r} to be rejected")
+        self.assertEqual(outcome_norm, "continue")
+        self.assertEqual(
+            db.load_task_state(ref_norm.pk)["plan"]["phases"][0]["grants"],
+            ["src/c.py", "src/sub/b.py"],
+        )
+
+        # Unsafe paths escalate to human without granting anything.
+        unsafe_cases = [
+            ("empty", []),
+            ("blank", ["   "]),
+            ("abs", ["/etc/passwd"]),
+            ("dotdot", ["../secret.py"]),
+            ("nested-dotdot", ["src/../../escape.py"]),
+            ("dot", ["."]),
+            ("git-root", [".git/config"]),
+            ("git-nested", ["src/.git/hooks/pre-commit"]),
+            ("newline", ["src/bad\nname.py"]),
+            ("nul", ["src/bad\x00name.py"]),
+        ]
+        for slug, bad_paths in unsafe_cases:
+            with self.subTest(case=slug, paths=bad_paths):
+                phases_bad = [
+                    {"n": 1, "title": "Core", "territory": ["src/a/"], "waits": [], "status": "in progress", "grants": [], "report": None},
+                ]
+                ref_bad, _, _ = self._create_build_task(f"t-unsafe-{slug}", phases_bad)
+                outcome = self._run_build_step_with_blocked_results(
+                    ref_bad,
+                    {
+                        "phase-1": {
+                            "status": "blocked",
+                            "reason": "needs_grant",
+                            "question": f"Unsafe case {slug}",
+                            "paths": bad_paths,
+                        }
+                    },
+                )
+                self.assertEqual(outcome, "waiting_human", f"expected unsafe path {bad_paths!r} to escalate")
+                self.assertEqual(db.load_task_state(ref_bad.pk)["plan"]["phases"][0]["grants"], [])
 
     def _run_build_step_with_blocked_results(
         self,

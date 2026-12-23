@@ -38,25 +38,25 @@ declared with no test and no path to it is a Defect too.
 
 ## Conventions
 
-A cited departure from a written project rule. Conventions are blocking: like
-Defects, open Conventions enter the automatic fix loop and block Judge `pass`
-until fixed.
+A cited departure from a written project rule. Conventions block Judge `pass`
+and enter the fix loop like Defects.
 
-A test for a Done item that a spec rule cites, without that rule's ID in its
-name or title, is one (see `runweld help guide tdd`).
+Blocking test Conventions (source: `runweld help guide tdd`):
+
+- Missing `area#rule` ID on a test for a spec-cited Done item.
+- Implementation-coupled test widening private visibility, asserting internal
+  call graphs, or checking language/type guarantees so refactors break it.
 
 ## Observations
 
-True and worth knowing, but not a finding: outside the range, a smell no rule
-names, a design worry, a risk for a later plan. Listed, never counted, never
-blocking.
+True and worth knowing, never counted or blocking: outside the range, unnamed
+smells, design worries, or risks for a later plan.
 
 ## The smells
 
-Fowler's (*Refactoring*, ch. 3). Each is a judgement call: "possible Feature
-Envy", never a violation. The project's rules override them, and anything
-tooling enforces is skipped. A smell is a Convention only when a project rule
-names it; otherwise it is an Observation.
+Fowler's (*Refactoring*, ch. 3). Judgement calls, never automatic violations;
+project rules override them and tool-enforced items are skipped. A smell is a
+Convention only when a project rule names it; otherwise an Observation.
 
 - **Mysterious Name** — a name that does not say what it does or holds.
 - **Primitive Obsession** — a primitive standing in for a domain concept.

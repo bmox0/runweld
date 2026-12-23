@@ -53,5 +53,6 @@ resources/workflow/run-file/references/run-contract.md 510
 resources/workflow/spec/GUIDE.md 353
 resources/workflow/spec/references/FORMAT.md 1233
 resources/workflow/tdd/GUIDE.md 315
+resources/workflow/tdd/references/BEHAVIOR.md 270
 resources/workflow/verify/GUIDE.md 420
 resources/workflow/writing-guides/GUIDE.md 240
