@@ -24,6 +24,13 @@ STAGES = (
 
 FINISH_MODES = ("ff-only", "no-ff", "merge-request")
 FINDING_KINDS = ("defect", "convention", "observation", "unjudged")
+REVIEW_COVERAGE_STATUSES = (
+    "verified",
+    "missing",
+    "deferred_to_verifier",
+    "deferred_to_human",
+    "unverified",
+)
 VERIFY_OUTCOMES = ("passed", "failed", "not-reached")
 NOTE_CAUSES = (
     "bug",

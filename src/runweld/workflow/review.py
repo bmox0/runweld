@@ -23,6 +23,7 @@ from runweld.core.schema import (
     resolve_role_executor,
     utc_now,
 )
+from runweld.core.structured import normalize_reviewer_coverage
 from runweld.core.verification import case_outcome, normalize_steps, scenario_steps, verification_problems
 from runweld.errors import RunweldError
 from runweld.factory.config import env_value_is_secret, load_project_knowledge, read_local_secrets, redact_secret_text
@@ -37,7 +38,7 @@ from runweld.git_ops.verify import (
 )
 from runweld.guides.loader import browser_tab_script, load_role_guide, load_stage_guide
 from runweld.prompts import render_prompt
-from runweld.spec.engine import apply_spec_draft, verify_approved_spec_digest
+from runweld.spec.engine import apply_spec_draft, parse_spec_draft, verify_approved_spec_digest
 from runweld.state.store import load_state, mutate_state, task_worktree_path
 from runweld.workflow.build import (
     _all_phases_done,
@@ -249,6 +250,191 @@ def review_check_notes(st: dict[str, Any], cycle: dict[str, Any], head: str) -> 
                 f"  - `{rec['cmd']}` (exit {rec['exit_code']}, classification=`unknown`): {note}"
             )
     return lines
+
+
+def expected_review_requirements(st: dict[str, Any], task_dir: Path) -> list[dict[str, Any]]:
+    """Return deterministic planned requirements (`done:<n>` and `spec:<area>#<rule>`) for a Full review."""
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    plan = st.get("plan") or {}
+    for case in plan.get("done_cases") or []:
+        if not isinstance(case, dict) or not isinstance(case.get("n"), int):
+            continue
+        req_id = f"done:{case['n']}"
+        if req_id in seen:
+            continue
+        seen.add(req_id)
+        manual = bool(case.get("manual"))
+        text = str(case.get("text") or "").strip()
+        items.append(
+            {
+                "id": req_id,
+                "kind": "done",
+                "manual": manual,
+                "label": f"Done #{case['n']}" + (" (manual)" if manual else ""),
+                "text": text,
+            }
+        )
+
+    spec_state = st.get("spec") or {}
+    spec_file = task_dir / "spec.md"
+    if not spec_state.get("none") and spec_file.is_file():
+        try:
+            parsed = parse_spec_draft(spec_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError):
+            parsed = None
+        if parsed and not parsed.get("none"):
+            for entry in parsed.get("entries") or []:
+                area = str(entry.get("area") or "").strip()
+                rule = str(entry.get("rule") or "").strip()
+                if not area or not rule:
+                    continue
+                fid = f"{area}#{rule}"
+                if fid == "example-area#rule-name":
+                    continue
+                req_id = f"spec:{fid}"
+                if req_id in seen:
+                    continue
+                seen.add(req_id)
+                op = str(entry.get("op") or "+")
+                body = [line.strip() for line in (entry.get("body") or []) if isinstance(line, str) and line.strip()]
+                summary = body[0] if body else str(entry.get("why") or "").strip()
+                items.append(
+                    {
+                        "id": req_id,
+                        "kind": "spec",
+                        "op": op,
+                        "label": f"Spec ({op}) {fid}",
+                        "text": summary,
+                    }
+                )
+    return items
+
+
+def latest_review_coverage(st: dict[str, Any], cycle: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return merged reviewer coverage from the latest Full review forward through the active cycle."""
+    cycles = (st.get("review") or {}).get("cycles") or []
+    target_id = cycle.get("id")
+    reviews: list[dict[str, Any]] = []
+    for c in cycles:
+        if not isinstance(c, dict):
+            continue
+        for r in c.get("reviews") or []:
+            if isinstance(r, dict):
+                reviews.append(r)
+        if c.get("id") == target_id:
+            break
+    if not reviews:
+        reviews = [r for r in (cycle.get("reviews") or []) if isinstance(r, dict)]
+
+    start_idx = 0
+    for idx, rev in enumerate(reviews):
+        if rev.get("scope") == "full" and rev.get("coverage"):
+            start_idx = idx
+
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for rev in reviews[start_idx:]:
+        assignment = str(rev.get("assignment") or "")
+        for entry in rev.get("coverage") or []:
+            if not isinstance(entry, dict):
+                continue
+            req = str(entry.get("req") or "").strip()
+            status = str(entry.get("status") or "").strip()
+            evidence = str(entry.get("evidence") or "").strip()
+            if not req or not status:
+                continue
+            if req not in merged:
+                order.append(req)
+            merged[req] = {
+                "req": req,
+                "status": status,
+                "evidence": evidence,
+                "assignment": assignment,
+            }
+    return [merged[req] for req in order]
+
+
+def reviewer_scope_block(
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    task_dir: Path,
+    *,
+    scope: str,
+    commit_range: str,
+    reqs: list[dict[str, Any]] | None = None,
+) -> str:
+    """Render concise Full vs Delta review scope instructions and requirement/gap context."""
+    if scope == "full":
+        req_items = expected_review_requirements(st, task_dir) if reqs is None else reqs
+        lines = [
+            "## Full Review Scope",
+            "",
+            f"- Inspect the full build diff (`{commit_range}`) against `plan.md` (`## Done`) and `<task>/spec.md` delta (if any) in **one complete pass**.",
+            "- Do **not** audit unrelated repository files or untouched `docs/spec/` files outside the diff.",
+            "- Do **not** stop after the first finding: finish the pass and report all independent findings together, deduplicated, with `where`, impact, requirement `source`, and reproduction details (mark recurring defects with `again`).",
+            "- If a planned item is absent from the diff, mark it `missing` in `coverage` and record a `defect` referencing that requirement ID.",
+            "- Mark runtime/E2E/UI/manual checks `deferred_to_verifier` or `deferred_to_human` (never `verified`; do not duplicate E2E verification).",
+        ]
+        if req_items:
+            lines.extend(["", "### Expected Requirements (`coverage[]`)", ""])
+            for item in req_items:
+                detail = f" — {item['text']}" if item.get("text") else ""
+                lines.append(f"- `{item['id']}` ({item['label']}){detail}")
+        return "\n".join(lines)
+
+    # Delta scope: strictly inspect what changed in this fix/round plus addressed items & open gaps.
+    lines = [
+        "## Delta Review Scope",
+        "",
+        f"- Inspect **strictly** what changed in the delta diff (`{commit_range}`), verifying addressed findings/notes and any open gaps touched by this round.",
+        "- Do **not** re-audit untouched parts of the build or emit full-plan `coverage[]`; `coverage` is optional and scoped only to items touched by this delta.",
+        "- Report all independent findings found in the delta together (mark recurring defects with `again`).",
+    ]
+    focus_items: list[str] = []
+    finished_fixes = [f for f in (cycle.get("fixes") or []) if f.get("status") == "done"]
+    if finished_fixes:
+        for item in finished_fixes[-1].get("items") or []:
+            focus_items.append(f"- Addressed item `{item.get('id', '')}` ({item.get('kind', '')}): {item.get('summary', '')}")
+    open_gaps = [
+        e for e in latest_review_coverage(st, cycle)
+        if e.get("status") in ("missing", "unverified")
+    ]
+    for gap in open_gaps:
+        focus_items.append(f"- Open coverage gap `{gap['req']}` ({gap['status']}): {gap['evidence']}")
+    if focus_items:
+        lines.extend(["", "### Delta Focus (Addressed Items & Open Gaps)", "", *focus_items])
+    return "\n".join(lines)
+
+
+_COVERAGE_STATUS_NOTES = {
+    "verified": "verified by reviewer",
+    "missing": "MISSING from diff",
+    "deferred_to_verifier": "deferred to verifier (NOT verified by reviewer)",
+    "deferred_to_human": "deferred to human (NOT verified by reviewer)",
+    "unverified": "unverified (NOT verified by reviewer)",
+}
+
+
+def judge_coverage_lines(st: dict[str, Any], cycle: dict[str, Any]) -> list[str]:
+    """Render reviewer requirement coverage summary for the Judge brief."""
+    entries = latest_review_coverage(st, cycle)
+    if not entries:
+        return []
+    verified_count = sum(1 for e in entries if e["status"] == "verified")
+    attention = [e for e in entries if e["status"] != "verified"]
+    summary = f"Summary: {verified_count}/{len(entries)} verified by reviewer"
+    if attention:
+        counts: dict[str, int] = {}
+        for e in attention:
+            counts[e["status"]] = counts.get(e["status"], 0) + 1
+        summary += "; non-verified: " + ", ".join(f"{n} {status}" for status, n in counts.items())
+    lines = [summary]
+    for e in entries:
+        note = _COVERAGE_STATUS_NOTES.get(e["status"], e["status"])
+        src = f" [{e['assignment']}]" if e.get("assignment") else ""
+        lines.append(f"- `{e['req']}` — `{e['status']}` ({note}){src}: {e['evidence']}")
+    return ["", "## Reviewer coverage", "", *lines]
 
 
 def checks_satisfied(st: dict[str, Any], cycle: dict[str, Any], head: str) -> tuple[bool, list[str], list[str]]:
@@ -730,6 +916,21 @@ def review_brief(args: Any) -> WorkflowResult:
         *prior_cycle_review_notes(st, cycle),
         *review_check_notes(st, cycle, cur_head),
     ]
+    expected_reqs = expected_review_requirements(st, tdir) if scope == "full" else []
+    expected_req_ids = [item["id"] for item in expected_reqs]
+    scope_block = reviewer_scope_block(
+        st,
+        cycle,
+        tdir,
+        scope=scope,
+        commit_range=commit_range,
+        reqs=expected_reqs,
+    )
+    complete_cmd = f"runweld review complete {tid} --assignment {assignment} --range {commit_range}"
+    if scope == "full" and expected_req_ids:
+        complete_cmd += (
+            ' --coverage-json \'[{"req":"' + expected_req_ids[0] + '","status":"verified","evidence":"..."}]\''
+        )
     brief_path = tdir / "briefs" / f"reviewer-{assignment}.md"
     content = render_prompt(
         "reviewer",
@@ -743,10 +944,11 @@ def review_brief(args: Any) -> WorkflowResult:
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
+        scope_block=scope_block,
         output_instructions=(
             f'- **Record finding:** `runweld review finding {tid} --assignment {assignment} --range {commit_range} '
             f'--kind defect|convention|observation --where FILE:LINE --text "..."`\n'
-            f"- **Complete review:** `runweld review complete {tid} --assignment {assignment} --range {commit_range}`"
+            f"- **Complete review:** `{complete_cmd}`"
         ),
         role_guide=load_role_guide("reviewer").strip(),
     )
@@ -757,6 +959,7 @@ def review_brief(args: Any) -> WorkflowResult:
             "assignment": assignment,
             "range": commit_range,
             "scope": scope,
+            "expected_reqs": expected_req_ids,
             "executor": ec,
             "brief": str(brief_path),
             "project_knowledge": project_knowledge_summary(knowledge),
@@ -829,9 +1032,54 @@ def review_complete(args: Any) -> WorkflowResult:
                 f"got ({args.assignment}, {args.range}), expected ({exp_assign}, {exp_range})",
                 "complete the exact active review assignment and range",
             )
+        raw_coverage_json = getattr(args, "coverage_json", None)
+        coverage: list[dict[str, str]] = []
+        if raw_coverage_json is not None:
+            try:
+                parsed_cov = json.loads(raw_coverage_json)
+            except json.JSONDecodeError as exc:
+                raise RunweldError(
+                    "bad-coverage",
+                    f"--coverage-json must be valid JSON: {exc.msg}",
+                    "pass a JSON list of {req, status, evidence} objects",
+                ) from exc
+            if not isinstance(parsed_cov, list):
+                raise RunweldError(
+                    "bad-coverage",
+                    "--coverage-json must be a JSON list of {req, status, evidence} objects",
+                    "pass a JSON list of {req, status, evidence} objects",
+                )
+            exp_reqs = (
+                [item["id"] for item in expected_review_requirements(st, task_ref.task_dir)]
+                if scope == "full"
+                else []
+            )
+            assignment_findings = [
+                f for f in cycle.get("findings") or []
+                if f.get("assignment") == exp_assign and f.get("range") == exp_range
+            ]
+            cov_errors: list[str] = []
+            coverage = normalize_reviewer_coverage(
+                parsed_cov,
+                expected_reqs=exp_reqs,
+                scope=scope,
+                findings=assignment_findings,
+                errors=cov_errors,
+            )
+            if cov_errors:
+                raise RunweldError(
+                    "bad-coverage",
+                    f"invalid --coverage-json: {'; '.join(cov_errors)}",
+                    "fix the coverage entries in --coverage-json",
+                )
         entry = {
-            "assignment": exp_assign, "range": exp_range, "head": cur_head, "at": utc_now(),
-            "scope": scope, "executor": resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope),
+            "assignment": exp_assign,
+            "range": exp_range,
+            "head": cur_head,
+            "at": utc_now(),
+            "scope": scope,
+            "executor": resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope),
+            "coverage": coverage,
         }
         cycle["reviews"].append(entry)
         record_history(st, "review.complete", f"{exp_assign} ({exp_range})")

@@ -77,7 +77,14 @@ with calls_log.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps({"role": role, "prompt": prompt}) + "\n")
 
 if role == "reviewer":
-    emit({"summary": "No code defects found.", "findings": []}, "01rev0000-0000-7000-8000-000000000001")
+    import re as _re
+    reqs = _re.findall(r"`((?:done:\d+|spec:[^`]+))`", prompt)
+    seen = []
+    for r in reqs:
+        if r not in seen:
+            seen.append(r)
+    cov = [{"req": r, "status": "verified", "evidence": "Verified in diff"} for r in seen]
+    emit({"summary": "No code defects found.", "findings": [], "coverage": cov}, "01rev0000-0000-7000-8000-000000000001")
 elif role == "judge":
     emit(
         {

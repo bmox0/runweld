@@ -195,7 +195,9 @@ if "Implementer Brief" in prompt:
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
     payload = {"status": "done", "became": "Updated VALUE to 2", "commits": [sha], "checks": {"test -f src/app.py": "passed"}}
 elif "Reviewer Brief" in prompt:
-    payload = {"findings": [], "summary": "Clean"}
+    import re as _re
+    cov = [{"req": r, "status": "verified", "evidence": "Checked in fixture"} for r in _re.findall(r"^- `((?:done|spec):[^`]+)`", prompt, _re.M)]
+    payload = {"findings": [], "summary": "Clean", "coverage": cov}
 elif "Judge Brief" in prompt:
     payload = {
         "verdict": "pass",
@@ -522,7 +524,9 @@ for i, a in enumerate(sys.argv):
 calls_file = Path({str(judge_calls_file)!r})
 
 if "Reviewer Brief" in prompt:
-    payload = {{"findings": [], "summary": "Clean"}}
+    import re as _re
+    cov = [{{"req": r, "status": "verified", "evidence": "Checked in fixture"}} for r in _re.findall(r"^- `((?:done|spec):[^`]+)`", prompt, _re.M)]
+    payload = {{"findings": [], "summary": "Clean", "coverage": cov}}
 elif "Judge Brief" in prompt:
     n = int(calls_file.read_text(encoding="utf-8")) + 1
     calls_file.write_text(str(n), encoding="utf-8")

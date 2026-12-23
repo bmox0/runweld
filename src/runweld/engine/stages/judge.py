@@ -32,7 +32,12 @@ from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.build import judge_round_count
 from runweld.workflow.judge import _current_land_backup, _require_judge_passed, validate_judge_plan_refs
-from runweld.workflow.review import judge_verify_lines, open_defects_and_failures, review_check_notes
+from runweld.workflow.review import (
+    judge_coverage_lines,
+    judge_verify_lines,
+    open_defects_and_failures,
+    review_check_notes,
+)
 
 
 class JudgeStageMixin:
@@ -111,6 +116,7 @@ class JudgeStageMixin:
                 note_block="",
                 items_block="\n".join([
                     *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+                    *judge_coverage_lines(st, cycle),
                     *judge_verify_lines(st, cycle, cur_head, tdir / "artifacts"),
                 ]),
                 output_instructions=format_output_schema("judge", is_first=is_first, open_item_ids=open_item_ids),

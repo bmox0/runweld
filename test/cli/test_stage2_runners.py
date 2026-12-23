@@ -283,6 +283,8 @@ if "Reviewer Brief" in prompt:
     marker = Path(os.environ["RUNWELD_TASK_PATH"]) / ".reviewer-count"
     count = int(marker.read_text()) if marker.is_file() else 0
     marker.write_text(str(count + 1))
+    import re as _re
+    cov = [{"req": r, "status": "verified", "evidence": "Checked in fixture"} for r in _re.findall(r"^- `((?:done|spec):[^`]+)`", prompt, _re.M)]
     if count == 0 and os.environ.get("RUNWELD_TASK_ID") == "parallel-demo":
         # First review finds a defect to exercise the full IoC fix loop!
         payload = {
@@ -294,11 +296,13 @@ if "Reviewer Brief" in prompt:
                     "text": "Export FIXED_FLAG in src/a.py",
                 }
             ],
+            "coverage": cov,
         }
     else:
         payload = {
             "summary": "Clean review: 0 defects.",
             "findings": [],
+            "coverage": cov,
         }
     reply = "Review complete.\n```json\n" + json.dumps(payload) + "\n```"
 else:

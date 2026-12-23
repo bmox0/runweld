@@ -158,7 +158,9 @@ assert sandbox == "workspace-write", f"Reviewer runs with workspace-write, got {
 assert "--ephemeral" in sys.argv, "Reviewer must run fresh/ephemeral"
 assert "Required Output Format" in prompt and "runweld cli" not in prompt.lower() and "orchestrator" not in prompt.lower()
 
-payload = {"summary": "Clean review: 0 defects.", "findings": []}
+import re as _re
+cov = [{"req": r, "status": "verified", "evidence": "Checked in fixture"} for r in _re.findall(r"^- `((?:done|spec):[^`]+)`", prompt, _re.M)]
+payload = {"summary": "Clean review: 0 defects.", "findings": [], "coverage": cov}
 reply = "```json\n" + json.dumps(payload) + "\n```"
 print(json.dumps({"type": "thread.started", "thread_id": "c-1"}), flush=True)
 print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": reply}}), flush=True)

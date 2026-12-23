@@ -60,7 +60,12 @@ def codex(root):
             result = {"status": "done", "became": f"Wrote {path}", "commits": [commit],
                       "checks": {f"test -f {path}": "passed"}}
         elif prompt.startswith("# Reviewer Brief"):
-            result = {"summary": "Fixture review complete.", "findings": []}
+            reqs = re.findall(r"^- `((?:done|spec):[^`]+)`", prompt, re.M)
+            result = {
+                "summary": "Fixture review complete.",
+                "findings": [],
+                "coverage": [{"req": r, "status": "verified", "evidence": "Checked in fixture"} for r in reqs],
+            }
         elif prompt.startswith("# Judge Brief"):
             result = {"verdict": "question", "predicted": "pass", "report": "Owner decision.",
                       "question": "Accept the fixture?"}

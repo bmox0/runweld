@@ -41,11 +41,13 @@ from runweld.workflow.review import (
     checks_satisfied,
     current_verify_results,
     earlier_capture_paths,
+    expected_review_requirements,
     missing_verify_cases,
     open_defects_and_failures,
     prior_cycle_review_notes,
     review_check_notes,
     review_coverage_satisfied,
+    reviewer_scope_block,
     should_skip_empty_diff_review,
     verification_history,
     verify_brief_lines,
@@ -324,6 +326,16 @@ class ReviewStageMixin:
                 + prior_cycle_review_notes(st, cycle)
                 + review_check_notes(st, cycle, cur_head)
             )
+            expected_req_items = expected_review_requirements(st, tdir) if scope == "full" else []
+            expected_req_ids = [item["id"] for item in expected_req_items]
+            scope_block = reviewer_scope_block(
+                st,
+                cycle,
+                tdir,
+                scope=scope,
+                commit_range=exp_range,
+                reqs=expected_req_items,
+            )
             r_prompt = render_prompt(
                 "reviewer",
                 task_id=tid,
@@ -336,7 +348,8 @@ class ReviewStageMixin:
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
                 knowledge_block="\n".join(r_kn_lines),
-                output_instructions=format_output_schema("reviewer"),
+                scope_block=scope_block,
+                output_instructions=format_output_schema("reviewer", scope=scope, expected_reqs=expected_req_ids),
                 role_guide=load_role_guide("reviewer").strip(),
             )
             before_tracked_fp = tracked_worktree_fingerprint(tree)
@@ -367,7 +380,12 @@ class ReviewStageMixin:
                 schema_kind="reviewer",
                 prompt=r_prompt,
                 brief_path=r_brief_path,
-                validator=lambda d, r: validate_reviewer(d, raw_text=r),
+                validator=lambda d, r: validate_reviewer(
+                    d,
+                    expected_reqs=expected_req_ids,
+                    scope=scope,
+                    raw_text=r,
+                ),
                 post_check=_check_reviewer_post,
                 read_only=False,
                 full_access=False,
@@ -405,7 +423,10 @@ class ReviewStageMixin:
                 if f.get("again"):
                     f_args.extend(["--again", f["again"]])
                 commands.append(f_args)
-            commands.append(["review", "complete", tid, "--assignment", exp_assign, "--range", exp_range])
+            complete_args = ["review", "complete", tid, "--assignment", exp_assign, "--range", exp_range]
+            if r_parsed.get("coverage"):
+                complete_args.extend(["--coverage-json", json.dumps(r_parsed["coverage"], ensure_ascii=False)])
+            commands.append(complete_args)
             apply_result(task_ref, attempt, commands, registry=self.registry)
             return "continue"
 

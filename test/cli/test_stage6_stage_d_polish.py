@@ -273,7 +273,9 @@ elif "# Round " in prompt and "Brief" in prompt:
 elif "Reviewer Brief" in prompt:
     assert not resuming, args
     assert sandbox == "workspace-write", f"reviewer runs with workspace-write, got {sandbox!r}"
-    payload = {"summary": "Clean review", "findings": []}
+    import re as _re
+    cov = [{"req": r, "status": "verified", "evidence": "Checked in fixture"} for r in _re.findall(r"^- `((?:done|spec):[^`]+)`", prompt, _re.M)]
+    payload = {"summary": "Clean review", "findings": [], "coverage": cov}
 elif "Verify Brief" in prompt:
     assert sandbox == "danger-full-access", f"verifier must be danger-full-access, got {sandbox!r}"
     version = subprocess.check_output([sys.executable, "-B", "-c", "from src.cap import V; assert V > 0; print(V)"], text=True).strip()

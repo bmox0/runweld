@@ -154,8 +154,10 @@ elif "# Fix Brief" in prompt:
     sha = git_run("rev-parse", "HEAD")
     emit({"status": "done", "became": "Handled blank name and satisfied docstring convention", "commits": [sha]})
 elif "# Reviewer Brief" in prompt:
+    import re as _re
+    cov = [{"req": r, "status": "verified", "evidence": "Checked in fixture"} for r in _re.findall(r"^- `((?:done|spec):[^`]+)`", prompt, _re.M)]
     if "feat-cycle2" in prompt:
-        emit({"summary": "Clean cycle review", "findings": []})
+        emit({"summary": "Clean cycle review", "findings": [], "coverage": cov})
     else:
         content = (cwd / "src" / "greet.py").read_text(encoding="utf-8")
         if "not name.strip()" not in content or "Greet user." not in content:
@@ -165,9 +167,10 @@ elif "# Reviewer Brief" in prompt:
                     {"kind": "defect", "text": "Handle empty name", "where": "src/greet.py:1"},
                     {"kind": "convention", "text": "Public helper must have docstring per AGENTS.md", "where": "src/greet.py:1", "source": "AGENTS.md"},
                 ],
+                "coverage": cov,
             })
         else:
-            emit({"summary": "Clean review", "findings": []})
+            emit({"summary": "Clean review", "findings": [], "coverage": cov})
 elif "# Verify Brief" in prompt and tdir is not None:
     vlog = pathlib.Path(__file__).with_name("verifier-runs.log")
     with vlog.open("a", encoding="utf-8") as fh:

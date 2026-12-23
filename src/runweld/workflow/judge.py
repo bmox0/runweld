@@ -50,6 +50,7 @@ from runweld.workflow.guards import record_history, require_registered, require_
 from runweld.workflow.human_gate import _write_notes_md
 from runweld.workflow.review import (
     checks_satisfied,
+    judge_coverage_lines,
     judge_verify_lines,
     open_defects_and_failures,
     require_cycle_evidence_ready,
@@ -447,6 +448,7 @@ def judge_brief(args: Any) -> WorkflowResult:
         note_block=(f"- **Evidence note:** {note}" if note else ""),
         items_block="\n".join([
             *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+            *judge_coverage_lines(st, cycle),
             *judge_verify_lines(st, cycle, cur_head, tdir / "artifacts"),
         ]),
         output_instructions=(

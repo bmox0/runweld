@@ -606,15 +606,17 @@ elif "# Reviewer Brief" in prompt:
     rctr = tdir / ".rcount"
     rn = int(rctr.read_text()) + 1 if rctr.is_file() else 1
     rctr.write_text(str(rn))
+    cov = [{"req": "done:1", "status": "verified", "evidence": "Checked src/app.py"}]
     if rn == 1:
         payload = {
             "summary": "Minor observation noted.",
             "findings": [
                 {"kind": "observation", "text": "Consider a docstring on greet()", "where": "src/app.py:1", "source": None, "again": None}
             ],
+            "coverage": cov,
         }
     else:
-        payload = {"summary": "Clean review", "findings": []}
+        payload = {"summary": "Clean review", "findings": [], "coverage": cov}
 elif "# Judge Brief" in prompt:
     ctr = tdir / ".jcount"
     n = int(ctr.read_text()) + 1 if ctr.is_file() else 1
@@ -706,7 +708,7 @@ if "# Implementer Brief" in prompt:
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
     payload = {"status": "done", "became": "Updated greet()", "commits": [sha], "checks": {"test -f src/app.py": "passed"}}
 elif "# Reviewer Brief" in prompt:
-    payload = {"summary": "Clean review", "findings": []}
+    payload = {"summary": "Clean review", "findings": [], "coverage": [{"req": "done:1", "status": "verified", "evidence": "Checked src/app.py"}]}
 elif "# Judge Brief" in prompt:
     payload = {
         "verdict": "pass",
@@ -797,7 +799,7 @@ if "# Implementer Brief" in prompt:
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
     payload = {"status": "done", "became": "Updated greet() + debug flag", "commits": [sha], "checks": {"test -f src/app.py": "passed"}}
 elif "# Reviewer Brief" in prompt:
-    payload = {"summary": "Clean review", "findings": []}
+    payload = {"summary": "Clean review", "findings": [], "coverage": [{"req": "done:1", "status": "verified", "evidence": "Checked src/app.py"}]}
 elif "# Judge Brief" in prompt:
     payload = {
         "verdict": "pass",
@@ -1150,13 +1152,13 @@ if "Reviewer Brief" in prompt or (tdir / ".in-reviewer-repair").is_file():
         (tdir / ".in-reviewer-repair").write_text("1", encoding="utf-8")
         # Turn 1: reviewer illegally edits a tracked repo file -> MUST be rejected by post_check!
         (cwd / "src" / "app.py").write_text("def greet():\n    return 'hijacked'\n", encoding="utf-8")
-        emit({"summary": "Clean review", "findings": []}, sid="01rev000-0000-7000-8000-000000000001")
+        emit({"summary": "Clean review", "findings": [], "coverage": [{"req": "done:1", "status": "verified", "evidence": "Checked"}]}, sid="01rev000-0000-7000-8000-000000000001")
     else:
         (tdir / ".in-reviewer-repair").unlink(missing_ok=True)
         # Turn 2 (repair): restore tracked file, create an untracked diagnostic fixture -> MUST SUCCEED!
         subprocess.run(["git", "checkout", "--", "src/app.py"], cwd=cwd, check=True)
         (cwd / ".diag-fixture.tmp").write_text("diagnostic ok\n", encoding="utf-8")
-        emit({"summary": "Clean review after restoring tracked file", "findings": []}, sid="01rev000-0000-7000-8000-000000000002")
+        emit({"summary": "Clean review after restoring tracked file", "findings": [], "coverage": [{"req": "done:1", "status": "verified", "evidence": "Checked"}]}, sid="01rev000-0000-7000-8000-000000000002")
 elif "Judge Brief" in prompt or "nonexistent Phase 99999" in prompt or "failed validation" in prompt:
     if not (tdir / ".judge-badref-once").is_file():
         (tdir / ".judge-badref-once").write_text("1", encoding="utf-8")
@@ -1263,13 +1265,13 @@ if not (tdir / ".rev-turn1-done").is_file():
     with order_log.open("a", encoding="utf-8") as fh:
         fh.write("reviewer-t1\n")
     (cwd / "src" / "app.py").write_text("def greet():\n    return 'mutated'\n", encoding="utf-8")
-    emit({"summary": "Clean review", "findings": []}, sid="01ser000-0000-7000-8000-000000000001")
+    emit({"summary": "Clean review", "findings": [], "coverage": [{"req": "done:1", "status": "verified", "evidence": "Checked"}]}, sid="01ser000-0000-7000-8000-000000000001")
 else:
     with order_log.open("a", encoding="utf-8") as fh:
         fh.write("reviewer-t2\n")
     subprocess.run(["git", "checkout", "--", "src/app.py"], cwd=cwd, check=True)
     (cwd / ".diag-fixture.tmp").write_text("diagnostic ok\n", encoding="utf-8")
-    emit({"summary": "Clean review after restoring tracked file", "findings": []}, sid="01ser000-0000-7000-8000-000000000002")
+    emit({"summary": "Clean review after restoring tracked file", "findings": [], "coverage": [{"req": "done:1", "status": "verified", "evidence": "Checked"}]}, sid="01ser000-0000-7000-8000-000000000002")
 ''',
         )
         orch_ser = TaskOrchestrator(binary_overrides={"codex": str(fake_codex_serial)})
@@ -1343,6 +1345,7 @@ payload = {
             "again": None,
         }
     ],
+    "coverage": [{"req": "done:1", "status": "verified", "evidence": "Inspected src/app.py:2"}],
 }
 text = "```json\n" + json.dumps(payload) + "\n```"
 if out_file:

@@ -10,7 +10,7 @@ import shlex
 from typing import Any
 
 from runweld.core.baseline import FAULT_CATEGORIES
-from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
+from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, REVIEW_COVERAGE_STATUSES, VERIFY_OUTCOMES
 from runweld.core.verification import case_outcome, normalize_steps
 from runweld.errors import RunweldError
 
@@ -508,7 +508,117 @@ def validate_implementer_round(
     }
 
 
-def validate_reviewer(data: Any, *, raw_text: str = "") -> dict[str, Any]:
+def _finding_references_req(finding: dict[str, Any], req_id: str) -> bool:
+    """Return True when a `defect` finding references `req_id` in its `source` or `text`."""
+    if finding.get("kind") != "defect":
+        return False
+    haystack = " ".join(
+        part.strip().lower()
+        for part in (finding.get("source"), finding.get("text"))
+        if isinstance(part, str) and part.strip()
+    )
+    if not haystack:
+        return False
+    req_low = req_id.strip().lower()
+    if not req_low:
+        return False
+
+    def _matches_token(tok: str) -> bool:
+        return bool(re.search(r"(?<![a-z0-9_#:-])" + re.escape(tok) + r"(?![a-z0-9_#:-])", haystack))
+
+    if _matches_token(req_low):
+        return True
+    if req_low.startswith("done:"):
+        suffix = req_low.removeprefix("done:").strip()
+        if suffix.isdigit():
+            if re.search(rf"\bdone(?:\s+case)?\s*#?\s*{re.escape(suffix)}\b", haystack):
+                return True
+    elif req_low.startswith("spec:"):
+        rule_ref = req_low.removeprefix("spec:").strip()
+        if rule_ref and _matches_token(rule_ref):
+            return True
+    return False
+
+
+def normalize_reviewer_coverage(
+    raw_coverage: Any,
+    *,
+    expected_reqs: list[str] | None = None,
+    scope: str = "full",
+    findings: list[dict[str, Any]] | None = None,
+    errors: list[str],
+) -> list[dict[str, str]]:
+    """Validate and normalize reviewer `coverage[]` entries according to Full vs Delta scope."""
+    if scope not in ("full", "delta"):
+        raise ValueError(f"unknown reviewer scope {scope!r}")
+
+    expected = list(
+        dict.fromkeys(
+            r.strip() for r in (expected_reqs or []) if isinstance(r, str) and r.strip()
+        )
+    )
+    require_full_coverage = scope == "full" and bool(expected)
+
+    if raw_coverage is None:
+        if require_full_coverage:
+            errors.append(
+                f"'coverage' is required on full reviews and must account for every expected requirement: "
+                f"{', '.join(expected)}"
+            )
+        return []
+    if not isinstance(raw_coverage, list):
+        errors.append("'coverage' must be a list of {req, status, evidence} objects")
+        return []
+
+    normalized: list[dict[str, str]] = []
+    seen_reqs: set[str] = set()
+    for idx, item in enumerate(raw_coverage):
+        if not isinstance(item, dict):
+            errors.append(f"coverage[{idx}] must be an object")
+            continue
+        req = _check_nonempty_str(item.get("req"), f"coverage[{idx}].req", errors, single_line=True)
+        if req:
+            if req in seen_reqs:
+                errors.append(f"duplicate coverage entry for requirement {req!r}")
+                continue
+            seen_reqs.add(req)
+
+        raw_status = item.get("status")
+        if not isinstance(raw_status, str) or raw_status.strip() not in REVIEW_COVERAGE_STATUSES:
+            errors.append(
+                f"coverage[{idx}].status must be one of {', '.join(REVIEW_COVERAGE_STATUSES)} (got {raw_status!r})"
+            )
+            status_norm = ""
+        else:
+            status_norm = raw_status.strip()
+
+        evidence = _check_nonempty_str(item.get("evidence"), f"coverage[{idx}].evidence", errors)
+        normalized.append({"req": req, "status": status_norm, "evidence": evidence})
+
+    if require_full_coverage:
+        missing_expected = [req_id for req_id in expected if req_id not in seen_reqs]
+        if missing_expected:
+            errors.append(f"'coverage' missing expected requirement(s): {', '.join(missing_expected)}")
+
+    if findings is not None:
+        for entry in normalized:
+            if entry["status"] == "missing" and entry["req"]:
+                if not any(_finding_references_req(f, entry["req"]) for f in findings):
+                    errors.append(
+                        f"coverage entry {entry['req']!r} has status 'missing' without a corresponding "
+                        f"'defect' in findings referencing {entry['req']!r}"
+                    )
+
+    return normalized
+
+
+def validate_reviewer(
+    data: Any,
+    *,
+    expected_reqs: list[str] | None = None,
+    scope: str = "full",
+    raw_text: str = "",
+) -> dict[str, Any]:
     """Validate and normalize code reviewer output."""
     if not isinstance(data, dict):
         raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
@@ -558,10 +668,19 @@ def validate_reviewer(data: Any, *, raw_text: str = "") -> dict[str, Any]:
                     }
                 )
 
+    normalized_coverage = normalize_reviewer_coverage(
+        data.get("coverage"),
+        expected_reqs=expected_reqs,
+        scope=scope,
+        findings=normalized_findings,
+        errors=errors,
+    )
+
     _raise_if_errors(errors, raw_text)
     return {
         "summary": summary,
         "findings": normalized_findings,
+        "coverage": normalized_coverage,
     }
 
 
@@ -1726,6 +1845,29 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
 
     if kind == "reviewer":
         kinds_str = " | ".join(FINDING_KINDS)
+        statuses_str = " | ".join(REVIEW_COVERAGE_STATUSES)
+        scope = str(context.get("scope") or "full")
+        expected_reqs = list(context.get("expected_reqs") or [])
+        if scope == "full" and expected_reqs:
+            example_req = expected_reqs[0]
+            coverage_req = (
+                f"- `coverage` is REQUIRED on this Full review and MUST include every expected requirement ID "
+                f"exactly once: {', '.join(f'`{r}`' for r in expected_reqs)}.\n"
+                "- Mark items requiring runtime/E2E/UI/manual verification as `\"deferred_to_verifier\"` or "
+                "`\"deferred_to_human\"` (never `\"verified\"`).\n"
+                "- Any `\"missing\"` entry MUST have a corresponding `\"defect\"` in `findings` referencing that requirement ID.\n"
+                "- Finish one complete pass over the diff and report all independent findings together (do not stop after the first finding)."
+            )
+        else:
+            example_req = "done:1"
+            coverage_req = (
+                "- On this Delta review, `coverage` is optional and scoped ONLY to items or open gaps touched by this delta "
+                "(do not re-audit untouched parts of the build).\n"
+                "- Any `\"missing\"` entry in `coverage` MUST have a corresponding `\"defect\"` in `findings` referencing that requirement ID."
+                if scope == "delta"
+                else "- `coverage` is optional (`[]` when no expected requirements apply). "
+                     "Any `\"missing\"` entry MUST have a corresponding `\"defect\"` in `findings` referencing that requirement ID."
+            )
         return (
             "```json\n"
             "{\n"
@@ -1733,16 +1875,24 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "findings": [\n'
             "    {\n"
             f'      "kind": "{kinds_str}",\n'
-            '      "text": "<clear description of the finding>",\n'
+            '      "text": "<clear description of the finding, impact, and reproduction details>",\n'
             '      "where": "path/to/file.py:42",\n'
-            '      "source": "<optional phase or spec reference, or null>",\n'
+            '      "source": "<requirement ID, phase, or written rule reference, or null>",\n'
             '      "again": "<optional prior defect ID if recurring, or null>"\n'
+            "    }\n"
+            "  ],\n"
+            '  "coverage": [\n'
+            "    {\n"
+            f'      "req": "{example_req}",\n'
+            f'      "status": "{statuses_str}",\n'
+            '      "evidence": "<file:line, test/check proof, why deferred, or what is missing>"\n'
             "    }\n"
             "  ]\n"
             "}\n"
             "```\n"
             "- Use `\"findings\": []` when there are no findings.\n"
-            "- `where` is REQUIRED and non-empty whenever `kind` is `\"defect\"`."
+            "- `where` is REQUIRED and non-empty whenever `kind` is `\"defect\"`.\n"
+            f"{coverage_req}"
         )
 
     if kind == "verifier":

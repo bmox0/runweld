@@ -435,6 +435,11 @@ def register_stage_subparsers(
     _add_opt_id(p_rv_c)
     p_rv_c.add_argument("--assignment", required=True)
     p_rv_c.add_argument("--range", required=True)
+    p_rv_c.add_argument(
+        "--coverage-json",
+        default=None,
+        help="optional JSON array of {req, status, evidence} requirement coverage entries",
+    )
     _add_json(p_rv_c)
     p_rv_c.set_defaults(handler=_bind("review.complete", review.review_complete))
 

@@ -6,6 +6,9 @@
 - **Spec file:** `{{spec_file}}`
 - **Plan file:** `{{plan_file}}`
 {{knowledge_block}}
+
+{{scope_block}}
+
 {{output_instructions}}
 
 ---

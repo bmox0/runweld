@@ -7,25 +7,27 @@ description: Inspect a commit range in a fresh session against project rules, sp
 
 Read shared `AGENTS.md`, [SESSIONS.md](../../references/SESSIONS.md), [CRITERIA.md](references/CRITERIA.md), and [gate.md](../build/references/gate.md).
 
-Start each review and recheck in a fresh session. You may run diagnostic or verification scripts, but never modify tracked repository files or create commits (verified by the Engine). Fixes belong to an implementer.
+Start each review fresh. Diagnostic scripts are allowed; never modify tracked files or commits (verified by the Engine). Fixes belong to an implementer.
 
-- Use the Reviewer executor and exact commit range assigned in the brief. Full reviews start at the task base and use Primary. Delta reviews start at the pre-fix commit or the previous cycle's last reviewed commit and use Secondary. When that baseline is missing, is the task base, equals HEAD, or has been rewritten away, the assignment uses Full. A Reviewer override applies to both modes.
-- Read `<task>/spec.md`, `<task>/plan.md`, relevant `docs/spec/` area files, and the assigned diff.
+- Use the brief's executor and range. **Full** reviews start at task base (Primary) and check the full diff against `plan.md` (`## Done`) and `<task>/spec.md` delta in one pass without auditing unrelated files or untouched `docs/spec/`. **Delta** reviews start at the pre-fix or prior reviewed commit (Secondary) and check only the delta diff plus addressed items and open gaps. Missing, base, `HEAD`, or rewritten baselines fall back to Full. Reviewer overrides apply to both.
+- Finish the pass and report all independent findings together, deduplicated, with `where`, impact, `source`, reproduction details, and `again` on repeats.
 
-## Classification
+## Coverage & Classification
 
-Classify every finding as one of four kinds:
+On Full reviews, account for every expected requirement in `coverage[]` (`verified`, `missing`, `deferred_to_verifier`, `deferred_to_human`, `unverified`). Any `missing` item requires a matching `defect`; never mark runtime/E2E/manual checks `verified`. On Delta reviews, `coverage` is optional and delta-scoped.
 
-- **`defect`** — correctness bug, broken behavior, security/data-integrity issue, broken spec rule, unreachable Done case, or tautological test. Always include an exact `path:line` location (`where`).
-- **`convention`** — violation of an explicit written project rule (cite the rule in `source`).
-- **`observation`** — non-blocking note, smell, or risk worth surfacing.
-- **`unjudged`** — item requiring judge or human judgment.
+Classify every finding:
+
+- **`defect`** — correctness, behavior, security/data-integrity bug, broken spec rule, absent planned item, unreachable Done case, or tautological test. Requires `where` (`path:line`).
+- **`convention`** — violation of an explicit written project rule (cite `source`).
+- **`observation`** — non-blocking note, smell, or risk.
+- **`unjudged`** — needs judge or human judgment.
 
 ## Recording output
 
-- **Autonomous engine (`runweld run`):** return the structured JSON object specified in your brief (`findings` list + `summary`); the engine records findings and completion automatically.
-- **Manual CLI mode:**
+- **Autonomous (`runweld run`):** return the brief's JSON (`summary`, `findings`, `coverage`); the engine records it.
+- **Manual CLI:**
   ```sh
   runweld review finding [TASK_ID] --assignment <id> --range <a..b> --kind <kind> --text "..." [--where path:line] [--source "..."]
-  runweld review complete [TASK_ID] --assignment <id> --range <a..b>
+  runweld review complete [TASK_ID] --assignment <id> --range <a..b> [--coverage-json '[...]']
   ```

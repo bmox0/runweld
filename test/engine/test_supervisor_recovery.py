@@ -784,7 +784,13 @@ if prompt.startswith(b"# Round 2"):
         time.sleep(0.025)
     result = {"status": "done", "became": "Round applied", "commits": []}
 elif prompt.startswith(b"# Reviewer Brief"):
-    result = {"summary": "Clean", "findings": []}
+    import re as _re
+    reqs = _re.findall(r"^- `((?:done|spec):[^`]+)`", prompt.decode("utf-8", "replace"), _re.M)
+    result = {
+        "summary": "Clean",
+        "findings": [],
+        "coverage": [{"req": r, "status": "verified", "evidence": "Checked in fixture"} for r in reqs],
+    }
 elif prompt.startswith(b"# Judge Brief"):
     result = {"verdict": "question", "report": "Owner decision", "question": "Continue?"}
 else:
