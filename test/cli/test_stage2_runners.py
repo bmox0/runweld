@@ -17,7 +17,7 @@ from runweld.runners import AgyRunner, CodexRunner, OpencodeRunner, RunRequest
 from runweld.runners.agy import agy_model_id, group_agy_models
 from runweld.runners.opencode import parse_opencode_models_output
 from runweld.state import db
-from v9_helpers import complete_clarify, make_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract
+from cli_helpers import HELPERS_DIR, complete_clarify, make_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract
 
 
 def write_exec(path: Path, code: str) -> Path:
@@ -30,7 +30,7 @@ def write_exec(path: Path, code: str) -> Path:
 FAKE_AGY = r'''
 import json, os, re, subprocess, sys, time, tomllib
 from pathlib import Path
-from v9_helpers import verification_steps
+from cli_helpers import verification_steps
 
 if "--version" in sys.argv:
     print("agy 1.5.15")
@@ -460,8 +460,7 @@ async def _run_stage2_runners() -> None:
 
         bins = tmp / "fake-bins"
         bins.mkdir()
-        cli_test_dir = str(Path(__file__).resolve().parent)
-        agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {cli_test_dir!r})\n" + FAKE_AGY)
+        agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {str(HELPERS_DIR)!r})\n" + FAKE_AGY)
         codex_bin = write_exec(bins / "codex", FAKE_CODEX)
         oc_bin = write_exec(bins / "opencode", FAKE_OPENCODE)
 

@@ -11,7 +11,7 @@ import unittest
 
 from runweld.factory.config import read_project_file, write_project_file
 from runweld.state import db
-from v9_helpers import make_repo, run_cli, stop_test_runtime
+from cli_helpers import HELPERS_DIR, make_repo, run_cli, stop_test_runtime
 
 
 def write_exec(path: Path, code: str) -> Path:
@@ -22,7 +22,7 @@ def write_exec(path: Path, code: str) -> Path:
 
 # Pure IoC fake Agy runner (handles Engine spec/plan drafting + auto-repair + RO judge — ZERO `runweld` CLI calls!)
 FAKE_AGY = r'''
-from v9_helpers import write_run_contract
+from cli_helpers import write_run_contract
 import json, os, re, sys
 from pathlib import Path
 
@@ -228,8 +228,7 @@ class TestStage4SessionIoc(unittest.TestCase):
 
             bins = tmp / "bins"
             bins.mkdir()
-            cli_test_dir = str(Path(__file__).resolve().parent)
-            agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {cli_test_dir!r})\n" + FAKE_AGY)
+            agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {str(HELPERS_DIR)!r})\n" + FAKE_AGY)
             codex_bin = write_exec(bins / "codex", FAKE_CODEX)
             oc_bin = write_exec(bins / "opencode", FAKE_OPENCODE)
             rbins = [

@@ -36,7 +36,7 @@ from runweld.state.store import (
 )
 from runweld.ui.snapshot import build_global_snapshot
 from runweld.workflow.report import write_task_report
-from v9_helpers import git_run, make_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract
+from cli_helpers import git_run, make_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract
 
 
 class TestStage1Foundation(unittest.TestCase):

@@ -134,9 +134,9 @@ def run(path):
             p = Path(path)
             env = os.environ.copy()
             extra_paths = [str((Path.cwd() / "src").resolve())]
-            cli_dir = (Path.cwd() / "test" / "cli").resolve()
-            if cli_dir.is_dir():
-                extra_paths.append(str(cli_dir))
+            helpers_dir = (Path.cwd() / "test" / "helpers").resolve()
+            if helpers_dir.is_dir():
+                extra_paths.append(str(helpers_dir))
             if env.get("PYTHONPATH"):
                 extra_paths.append(env["PYTHONPATH"])
             env["PYTHONPATH"] = os.pathsep.join(extra_paths)

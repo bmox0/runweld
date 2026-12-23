@@ -54,9 +54,8 @@ def main() -> int:
             print(f"warning: {msg}", file=sys.stderr)
     else:
         targets = ["src", "scripts"]
-        for test_dir in ("test/unit", "test/cli"):
-            if (REPO_ROOT / test_dir).is_dir():
-                targets.append(test_dir)
+        if (REPO_ROOT / "test").is_dir():
+            targets.append("test")
         if not _run_step("ruff", [*ruff_cmd, "check", *targets]):
             failed = True
 

@@ -79,17 +79,20 @@ jobs:
           fi
 
           # The harness reruns the entire fixture suite by design; test/unit runs in the check job.
-          files=$(find test -type f \( -name '*.test.sh' -o -path 'test/cli/test_*.py' \) ! -path 'test/cli/harness.test.sh' | LC_ALL=C sort)
+          files=$(find test/cli test/engine test/inbox test/ui test/shell -type f \( -name 'test_*.py' -o -name '*.test.sh' \) ! -path 'test/shell/harness.test.sh' | LC_ALL=C sort)
           test -n "$files"
           status=0
           while IFS= read -r file; do
-            case "${file##*/}" in
-              runweld-ui*.test.sh | stage3-ui-api.test.sh | test_runweld_ui*.py | test_stage3_ui_api.py)
+            case "$file" in
+              test/ui/*)
                 group=uix ;;
-              runweld-*.test.sh | test_runweld_*.py)
+              test/engine/* | test/inbox/*)
                 group=e2e ;;
-              *)
+              test/cli/* | test/shell/*)
                 group=functional ;;
+              *)
+                echo "unexpected test file: $file" >&2
+                exit 1 ;;
             esac
             if [[ "$group" == "$FIXTURE_GROUP" ]]; then
               scripts/test "$file" || status=1

@@ -20,7 +20,8 @@ from runweld.state import db
 from runweld.state.schema import NAMED_AGENT_ROLES, resolve_role_executor
 from runweld.state.store import load_state, resolve_task_ref
 from runweld.ui.snapshot import build_global_snapshot
-from v9_helpers import (
+from cli_helpers import (
+    HELPERS_DIR,
     complete_clarify,
     init_state_env,
     make_repo,
@@ -219,11 +220,10 @@ async def _run_stage6_stage_d_polish() -> None:
         run_cli(["plan", "approve", "--revision", rev_k, "--by", "Oleg", "--words", "plan ok"], cwd=tree_k, state_dir=sdir, check=True)
 
         # The Judge requests three rounds, then passes after the second explicit grant.
-        cli_test_dir = str(Path(__file__).resolve().parent)
         cap_codex = write_exec(
             bins / "cap-codex",
-            f"import sys\nsys.path.insert(0, {cli_test_dir!r})\n" + r'''
-from v9_helpers import verification_steps
+            f"import sys\nsys.path.insert(0, {str(HELPERS_DIR)!r})\n" + r'''
+from cli_helpers import verification_steps
 import tomllib
 import json, os, subprocess, sys
 from pathlib import Path

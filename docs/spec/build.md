@@ -55,7 +55,7 @@ Done: Drive a task with automated Done cases through review. Verify full and req
 
 Reviewers record structured findings (`defect`, `convention`, `observation`, `unjudged`) and explicit range completion through `runweld review finding` and `runweld review complete`; verifiers record Done case outcomes (`passed`, `failed`, `not-reached`) through `runweld review verify result` with verified capture paths. Open defects, convention violations, failed checks, and failed Done cases enter a single bounded fix list (`runweld review fix`); an item that survives its fix moves to Open for judge or human decision instead of looping indefinitely. Fix caps and round convergence limits are enforced solely in code and never stated as quotas in agent prose.
 Why: Structured records eliminate free-text parsing ambiguity and prevent infinite fix or round loops.
-Done: Record findings across all valid kinds (confirming invalid kinds are rejected), run a fix cycle where one defect recurs with `--again`, verify the surviving defect moves to Open, and verify `scripts/test test/cli/harness.test.sh` confirms no numeric fix/round quotas appear in agent prose.
+Done: Record findings across all valid kinds (confirming invalid kinds are rejected), run a fix cycle where one defect recurs with `--again`, verify the surviving defect moves to Open, and verify `scripts/test test/shell/harness.test.sh` confirms no numeric fix/round quotas appear in agent prose.
 
 ## fresh-judge
 
