@@ -237,12 +237,40 @@ Primary covers Planner, Judge and Reviewer Full. Secondary covers Scout, Prototy
 
 ## Documentation
 
-- [CLI reference](docs/cli.md) · [Resume a task](docs/cli.md#start-or-resume-a-task) · [Update Runweld](docs/cli.md#update-the-cli)
+- [CLI reference](docs/cli.md) · [Resume a task](docs/cli.md#start-or-resume-a-task) · [Update Runweld](docs/cli.md#update-the-cli) · [Uninstall](docs/cli.md#uninstall)
 - [Factory and project setup](resources/workflow/run-file/references/project-config.md) · [Task settings](resources/workflow/run-file/references/example.run.toml)
 - [Example implementation plan](resources/workflow/plan/references/example.md) · [Example review guide](resources/workflow/build/references/example.guide.md)
 - [Supervised execution and recovery](docs/cli.md#recover-an-interrupted-run) · [Sessions and executors](resources/references/SESSIONS.md) · [Codex runner](resources/references/CODEX.md)
 - [Add a CLI runner](docs/adding-a-runner.md) · [Runweld product specification](docs/spec/README.md)
 - [Regenerate the diagrams and screenshots](scripts/docs/README.md)
+
+## Uninstall
+
+Run the CLI cleanup commands before removing the `runweld` binary:
+
+```sh
+# 1. Check where factories live and whether any tasks are active
+runweld factory list
+runweld task list --all-projects
+
+# 2. Stop background processes (stop active tasks first with `runweld stop <TASK_ID>`)
+runweld ui stop
+runweld daemon stop
+
+# 3. Remove managed `/runweld` skills and optionally disconnect Runweld Inbox
+runweld skills uninstall
+runweld inbox disconnect   # optional, if paired with a Runweld Inbox server
+
+# 4. Remove the installed CLI launcher and release bundle (default prefix: ~/.local)
+rm -f ~/.local/bin/runweld
+rm -rf ~/.local/lib/runweld
+```
+
+- **Live `hc` workers:** `runweld ui stop` and `runweld daemon stop` leave live `herdr-core` (`hc`) workers running. Stop active tasks with `runweld stop <TASK_ID>` beforehand, or inspect running terminals with `hc ls`. If you use multiple `RUNWELD_STATE_DIR` directories, stop the UI and daemon in each one.
+- **Custom install prefix or `PATH`:** if you installed with `--prefix <DIR>`, remove `<DIR>/bin/runweld` and `<DIR>/lib/runweld` instead. You can also remove the `export PATH="$HOME/.local/bin:$PATH"` line from your shell startup file if you added it only for Runweld.
+- **Optional — remove machine-local state:** SQLite state (`runweld.db`), task history (`tasks/`), external worktrees (`trees/`), local secrets (`local/`), and daemon metadata live in `$RUNWELD_STATE_DIR` (default `~/.local/state/runweld`, or `$XDG_STATE_HOME/runweld` when `XDG_STATE_HOME` is set).
+  - **Do not delete your factory repositories or code by accident:** by default, Git-backed factory folders are stored inside `~/.local/state/runweld/factories/` (unless relocated via `runweld factory root <path>` or `$RUNWELD_FACTORIES_DIR`). Push, back up, or move any factory folders you want to keep before running `rm -rf "${RUNWELD_STATE_DIR:-$HOME/.local/state/runweld}"`. Your target project Git repositories live outside Runweld and are never deleted; if you remove `trees/` while task worktrees existed, run `git worktree prune` in those repositories to clean up stale worktree links.
+- **Third-party tools:** uninstalling Runweld does not remove `herdr-core` (`hc`) or your AI coding CLIs.
 
 ## License
 
