@@ -1,6 +1,6 @@
 # Product Specification
 
-- [build](build.md) (22 rules) — Autonomous and guided execution of an approved plan through phases, review, judge, rounds, and human gate.
+- [build](build.md) (23 rules) — Autonomous and guided execution of an approved plan through phases, review, judge, rounds, and human gate.
 - [distribution](distribution.md) (9 rules) — CLI installation, updates, factory repositories, project onboarding, and built-in help.
 - [final-report](final-report.md) (8 rules) — The durable account of a merged, completed or cancelled task, its evidence and how to regenerate it.
 - [finish](finish.md) (5 rules) — Integrating an accepted task branch into the target branch and cleaning up task resources.

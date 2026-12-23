@@ -8,6 +8,10 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
+from runweld.core.check_guard import (
+    analyze_check_integrity,
+    evaluate_check_deviations,
+)
 from runweld.core.fault_classifier import (
     CHECK_CLASSIFICATIONS,
     REVIEW_CHECK_BLOCKER_REASONS,
@@ -20,6 +24,7 @@ from runweld.core.models import TaskRef
 from runweld.core.schema import (
     FINDING_KINDS,
     require_nonempty,
+    require_single_line,
     resolve_role_executor,
     utc_now,
 )
@@ -28,6 +33,8 @@ from runweld.core.verification import case_outcome, normalize_steps, scenario_st
 from runweld.errors import RunweldError
 from runweld.factory.config import env_value_is_secret, load_project_knowledge, read_local_secrets, redact_secret_text
 from runweld.git_ops.verify import (
+    changed_files_range,
+    diff_range,
     git,
     head_sha,
     is_ancestor,
@@ -248,6 +255,116 @@ def review_check_notes(st: dict[str, Any], cycle: dict[str, Any], head: str) -> 
             note = rec.get("uncertainty") or "failure signature is ambiguous"
             lines.append(
                 f"  - `{rec['cmd']}` (exit {rec['exit_code']}, classification=`unknown`): {note}"
+            )
+    return lines
+
+
+def inspect_check_integrity(
+    st: dict[str, Any],
+    task_dir: Path,
+    tree: Path,
+    *,
+    head: str | None = None,
+) -> dict[str, Any]:
+    """Run deterministic diff analysis for unplanned check, guardrail, or baseline weakening."""
+    base = str(st.get("base") or "").strip()
+    cur_head = str(head or "").strip()
+    if not cur_head and tree.is_dir():
+        try:
+            cur_head = head_sha(tree)
+        except RunweldError:
+            cur_head = ""
+    if not base or not cur_head or base == cur_head or not tree.is_dir():
+        return {
+            "head": cur_head,
+            "base": base,
+            "product_changed": False,
+            "findings": [],
+            "unplanned": [],
+            "blocking": [],
+            "approved": [],
+            "planned": [],
+            "stale_deviations": [],
+        }
+
+    try:
+        diff_text = diff_range(tree, base, cur_head)
+        changed_paths = changed_files_range(tree, base, cur_head)
+    except (RunweldError, OSError):
+        diff_text = ""
+        changed_paths = []
+
+    plan_file = task_dir / "plan.md"
+    try:
+        plan_text = plan_file.read_text(encoding="utf-8") if plan_file.is_file() else ""
+    except (OSError, UnicodeError):
+        plan_text = ""
+
+    spec_text = ""
+    spec_file = task_dir / "spec.md"
+    if not (st.get("spec") or {}).get("none") and spec_file.is_file():
+        try:
+            spec_text = spec_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            spec_text = ""
+
+    analysis = analyze_check_integrity(
+        diff_text,
+        plan_text=plan_text,
+        spec_text=spec_text,
+        run_cfg=st.get("run"),
+        changed_paths=changed_paths,
+    )
+    deviations = list((st.get("review") or {}).get("deviations") or [])
+    evaluated = evaluate_check_deviations(analysis["findings"], deviations, head=cur_head)
+    return {
+        "head": cur_head,
+        "base": base,
+        "product_changed": analysis["product_changed"],
+        "findings": analysis["findings"],
+        "unplanned": analysis["unplanned_findings"],
+        "blocking": evaluated["blocking"],
+        "approved": evaluated["approved"],
+        "planned": evaluated["planned"],
+        "stale_deviations": evaluated["stale_deviations"],
+    }
+
+
+def check_integrity_brief_lines(
+    st: dict[str, Any],
+    task_dir: Path,
+    tree: Path,
+    *,
+    head: str | None = None,
+    report: dict[str, Any] | None = None,
+) -> list[str]:
+    """Render check/baseline integrity alerts for Reviewer/Judge briefs (returns [] when clean)."""
+    rep = report if report is not None else inspect_check_integrity(st, task_dir, tree, head=head)
+    blocking = list(rep.get("blocking") or [])
+    approved = list(rep.get("approved") or [])
+    if not blocking and not approved:
+        return []
+    tid = str(st.get("id") or "")
+    lines: list[str] = []
+    if blocking:
+        lines.append("- **Check/baseline integrity alerts (unplanned; blocks `judge verdict pass` until fixed or owner-approved):**")
+        for item in blocking:
+            prod_tag = " [no product code changed]" if item.get("category") == "baseline_modified" and not item.get("product_changed") else ""
+            lines.append(
+                f"  - `{item['id']}` ({item['category']}) `{item['path']}`: "
+                f"`{item['old_value']}` -> `{item['new_value']}` — {item['summary']}{prod_tag}"
+            )
+            lines.append(
+                f'    Owner approval if intentional: `runweld review deviation approve {tid} --item {item["id"]} --by "<name>" --reason "..."`'
+            )
+    if approved:
+        short_head = str(rep.get("head") or "")[:12]
+        lines.append(f"- **Owner-approved check/baseline deviations (scoped to HEAD `{short_head}`):**")
+        for item in approved:
+            dev = item.get("deviation") or {}
+            lines.append(
+                f"  - `{item['id']}` ({item['category']}) `{item['path']}`: "
+                f"`{item['old_value']}` -> `{item['new_value']}` — approved by {dev.get('by', 'owner')}: {dev.get('reason', '')}"
             )
     return lines
 
@@ -737,10 +854,12 @@ def review_start(args: Any) -> WorkflowResult:
             st["spec"]["status"] = "applied"
 
         cycle_id = len(st["review"]["cycles"]) + 1
-        cycle = {
+        cycle_head = head_sha(tree)
+        integrity = inspect_check_integrity(st, tdir, tree, head=cycle_head)
+        cycle: dict[str, Any] = {
             "id": cycle_id,
             "round": None,
-            "head": head_sha(tree),
+            "head": cycle_head,
             "checks": [],
             "reviews": [],
             "findings": [],
@@ -748,6 +867,15 @@ def review_start(args: Any) -> WorkflowResult:
             "fixes": [],
             "at": utc_now(),
         }
+        if integrity["findings"]:
+            cycle["check_integrity"] = {
+                "head": cycle_head,
+                "product_changed": integrity["product_changed"],
+                "blocking": integrity["blocking"],
+                "approved": integrity["approved"],
+                "planned": integrity["planned"],
+                "checked_at": utc_now(),
+            }
         st["review"]["cycles"].append(cycle)
         transition(st, "review", action="review.start", detail=f"cycle={cycle_id}")
 
@@ -755,6 +883,11 @@ def review_start(args: Any) -> WorkflowResult:
         f"Opened review cycle {cycle_id} for `{tid}` (HEAD: {cycle['head'][:12]}).",
         f"Run checks, reviewer, and verify — see `runweld next {tid}`.",
     ]
+    if integrity["blocking"]:
+        lines.append(
+            f"Check/baseline integrity alert: {len(integrity['blocking'])} unplanned weakening item(s) detected — "
+            f"inspect with `runweld review deviation list {tid}`."
+        )
     return WorkflowResult(data=cycle, lines=lines)
 
 
@@ -915,6 +1048,7 @@ def review_brief(args: Any) -> WorkflowResult:
         *project_knowledge_lines(knowledge),
         *prior_cycle_review_notes(st, cycle),
         *review_check_notes(st, cycle, cur_head),
+        *check_integrity_brief_lines(st, tdir, tree, head=cur_head),
     ]
     expected_reqs = expected_review_requirements(st, tdir) if scope == "full" else []
     expected_req_ids = [item["id"] for item in expected_reqs]
@@ -1371,4 +1505,151 @@ def review_fix_done(args: Any) -> WorkflowResult:
     return WorkflowResult(
         data={"id": tid, "fix": fix["n"], "head": cycle["head"]},
         lines=[f"Closed Fix {fix['n']} at {cycle['head'][:12]}. Re-run checks & targeted review/verify (`runweld next {tid}`)."],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 5c: review deviation {list|approve}
+# ---------------------------------------------------------------------------
+
+
+def review_deviation_list(args: Any) -> WorkflowResult:
+    """Inspect current check/baseline integrity findings and owner-approved deviations for exact HEAD."""
+    task_ref = resolve_task(args)
+    require_registered(task_ref)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
+    st = load_state(task_ref)
+    require_stage(st, "build", "review", "judge", "human-gate")
+    tree = task_worktree_path(task_ref, st)
+    require_on_branch(tree, st["branch"])
+    cur_head = head_sha(tree)
+    report = inspect_check_integrity(st, tdir, tree, head=cur_head)
+
+    lines: list[str] = []
+    if not report["blocking"] and not report["approved"]:
+        lines.append(f"Check/baseline integrity is clean for `{tid}` at {cur_head[:12]}.")
+    else:
+        if report["blocking"]:
+            lines.append(
+                f"Blocking unplanned check/baseline deviations for `{tid}` at {cur_head[:12]} ({len(report['blocking'])}):"
+            )
+            for item in report["blocking"]:
+                prod_note = " [no product code changed]" if item["category"] == "baseline_modified" and not item["product_changed"] else ""
+                lines.append(
+                    f"  - `{item['id']}` [{item['category']}] `{item['path']}`: "
+                    f"`{item['old_value']}` -> `{item['new_value']}` ({item['summary']}){prod_note}"
+                )
+        if report["approved"]:
+            lines.append(f"Approved task-scoped deviations at {cur_head[:12]} ({len(report['approved'])}):")
+            for item in report["approved"]:
+                dev = item.get("deviation") or {}
+                lines.append(
+                    f"  - `{item['id']}` [{item['category']}] `{item['path']}`: "
+                    f"`{item['old_value']}` -> `{item['new_value']}` — by {dev.get('by')}: {dev.get('reason')}"
+                )
+    return WorkflowResult(
+        data={
+            "id": tid,
+            "head": cur_head,
+            "product_changed": report["product_changed"],
+            "blocking": report["blocking"],
+            "approved": report["approved"],
+            "planned": report["planned"],
+            "deviations": list((st.get("review") or {}).get("deviations") or []),
+        },
+        lines=lines,
+    )
+
+
+def review_deviation_approve(args: Any) -> WorkflowResult:
+    """Explicitly approve one unplanned check/baseline deviation scoped strictly to this task and exact HEAD."""
+    task_ref = resolve_task(args)
+    require_registered(task_ref)
+    tid = task_ref.task_id
+    tdir = task_ref.task_dir
+    item_id = require_single_line(args.item, "--item")
+    by = require_single_line(args.by, "--by")
+    reason = require_nonempty(args.reason, "--reason")
+
+    with mutate_state(task_ref) as st:
+        require_stage(st, "review", "judge")
+        tree = task_worktree_path(task_ref, st)
+        require_on_branch(tree, st["branch"])
+        cur_head = head_sha(tree)
+        report = inspect_check_integrity(st, tdir, tree, head=cur_head)
+
+        already = next(
+            (item for item in report["approved"] if item["id"] == item_id),
+            None,
+        )
+        if already is not None:
+            raise RunweldError(
+                "already-approved",
+                f"deviation `{item_id}` is already approved for HEAD {cur_head[:12]}",
+            )
+
+        target = next(
+            (item for item in report["blocking"] if item["id"] == item_id),
+            None,
+        )
+        if target is None:
+            active_ids = [item["id"] for item in report["blocking"]]
+            hint = (
+                f"active blocking item(s) at {cur_head[:12]}: {', '.join(active_ids)}"
+                if active_ids
+                else f"no blocking check/baseline deviations exist at {cur_head[:12]}"
+            )
+            raise RunweldError(
+                "unknown-deviation-item",
+                f"no blocking check/baseline deviation `{item_id}` found at HEAD {cur_head[:12]}",
+                hint,
+            )
+
+        record = {
+            "item_id": target["id"],
+            "category": target["category"],
+            "path": target["path"],
+            "summary": target["summary"],
+            "old_value": target["old_value"],
+            "new_value": target["new_value"],
+            "product_changed": target["product_changed"],
+            "reason": reason,
+            "by": by,
+            "at": utc_now(),
+            "head": cur_head,
+        }
+        deviations = st["review"].setdefault("deviations", [])
+        deviations.append(record)
+
+        remaining = [item for item in report["blocking"] if item["id"] != item_id]
+        blocker = st.get("build_blocker")
+        if (
+            isinstance(blocker, dict)
+            and blocker.get("reason") == "check_integrity"
+            and not remaining
+        ):
+            st["build_blocker"] = None
+
+        record_history(
+            st,
+            "review.deviation.approve",
+            f"{item_id} ({target['path']}: {target['old_value']} -> {target['new_value']}) by {by}",
+        )
+
+    lines = [
+        f"Approved check/baseline deviation `{item_id}` for `{tid}` at HEAD {cur_head[:12]} (by {by}).",
+        f"  {target['path']}: `{target['old_value']}` -> `{target['new_value']}` — {reason}",
+    ]
+    if remaining:
+        lines.append(f"  {len(remaining)} blocking deviation(s) still remain: {', '.join(i['id'] for i in remaining)}")
+    else:
+        lines.append(f"  All check/baseline deviations on {cur_head[:12]} are resolved.")
+    return WorkflowResult(
+        data={
+            "id": tid,
+            "deviation": record,
+            "remaining_blocking": [i["id"] for i in remaining],
+        },
+        lines=lines,
     )

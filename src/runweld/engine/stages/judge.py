@@ -21,6 +21,7 @@ from runweld.core.structured import (
 from runweld.engine.attempts import guard_branch_divergence
 from runweld.engine.handoff import _fmt_exec, _knowledge_block, _sanitize_guide_markdown
 from runweld.engine.results import apply_result, result_payload, run_commands
+from runweld.engine.status import queue_run_notice
 from runweld.errors import RunweldError
 from runweld.factory import config as factory_config
 from runweld.factory.config import load_project_knowledge
@@ -33,6 +34,8 @@ from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.build import judge_round_count
 from runweld.workflow.judge import _current_land_backup, _require_judge_passed, validate_judge_plan_refs
 from runweld.workflow.review import (
+    check_integrity_brief_lines,
+    inspect_check_integrity,
     judge_coverage_lines,
     judge_verify_lines,
     open_defects_and_failures,
@@ -100,7 +103,12 @@ class JudgeStageMixin:
             verdict_seq = len(verdicts) + 1
             j_subkey = f"judge-c{cycle['id']}" if verdict_seq == 1 else f"judge-c{cycle['id']}-v{verdict_seq}"
             j_brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
-            j_kn_lines = ([kn_block] if kn_block else []) + review_check_notes(st, cycle, cur_head)
+            j_integrity = inspect_check_integrity(st, tdir, tree, head=cur_head)
+            j_kn_lines = (
+                ([kn_block] if kn_block else [])
+                + review_check_notes(st, cycle, cur_head)
+                + check_integrity_brief_lines(st, tdir, tree, head=cur_head, report=j_integrity)
+            )
             j_prompt = render_prompt(
                 "judge",
                 task_id=tid,
@@ -186,6 +194,41 @@ class JudgeStageMixin:
             changes_list = list(parsed.get("changes") or []) if v_kind != "evidence-owed" else []
             downgraded = False
             if v_kind == "pass":
+                live_integrity = inspect_check_integrity(st, tdir, tree, head=cur_head)
+                if live_integrity["blocking"]:
+                    blk_items = live_integrity["blocking"]
+                    item_lines = [
+                        f"- `{it['id']}` ({it['category']}) `{it['path']}`: `{it['old_value']}` -> `{it['new_value']}` — {it['summary']}"
+                        for it in blk_items
+                    ]
+                    approve_cmds = [
+                        f'runweld review deviation approve {tid} --item {it["id"]} --by "<name>" --reason "..."'
+                        for it in blk_items
+                    ]
+                    cause = (
+                        f"Judge verdict `pass` blocked by {len(blk_items)} unplanned check/baseline weakening item(s) "
+                        f"at HEAD {cur_head[:12]}:\n" + "\n".join(item_lines)
+                    )
+                    next_step = (
+                        "Revert/fix the weakened checks or explicitly approve each item: "
+                        + " ; ".join(approve_cmds)
+                        + f" — then resume with `runweld run {tid}`."
+                    )
+                    self._record_blocker(
+                        task_ref,
+                        stage="judge",
+                        subkey=j_subkey,
+                        parsed={
+                            "reason": "check_integrity",
+                            "question": cause,
+                            "items": blk_items,
+                            "next_step": next_step,
+                            "head": cur_head,
+                        },
+                        attempt_id=attempt["id"],
+                    )
+                    queue_run_notice(task_ref, "blocked", cause, next_step, state=load_state(task_ref))
+                    return "waiting_human"
                 blocking_changes = unplanned_blocking_changes(changes_list)
                 if blocking_changes:
                     downgraded = True

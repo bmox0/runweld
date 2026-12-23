@@ -83,7 +83,13 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
         if schema == "verifier":
             inputs.extend([plan["done_cases"], cycle.get("results")])
     elif schema == "judge":
-        inputs.extend([cycle, judge["verdicts"], judge["pending_question"], st["decisions"]])
+        inputs.extend([
+            cycle,
+            (st.get("review") or {}).get("deviations") or [],
+            judge["verdicts"],
+            judge["pending_question"],
+            st["decisions"],
+        ])
     elif schema == "lander":
         inputs.extend([cycle.get("id"), judge["verdicts"], judge["land"]["backups"], st["decisions"]])
     elif schema == "planner_turn":

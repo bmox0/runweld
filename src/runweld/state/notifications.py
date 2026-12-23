@@ -26,6 +26,7 @@ NOTIFICATION_RESOLUTION_ACTIONS = frozenset(
         "plan.baseline.run",
         "plan.baseline.record",
         "plan.baseline.accept",
+        "review.deviation.approve",
         "finish.link",
     }
 )

@@ -1046,7 +1046,7 @@ class AttemptMixin:
             blocker["verdict_index"] = parsed["verdict_index"]
         if "divergence" in parsed:
             blocker["divergence"] = parsed["divergence"]
-        for extra_key in ("checks", "cases", "requirements", "evidence", "next_step", "head", "classifications"):
+        for extra_key in ("checks", "cases", "requirements", "evidence", "next_step", "head", "classifications", "items"):
             if extra_key in parsed and parsed[extra_key] is not None:
                 blocker[extra_key] = parsed[extra_key]
 
@@ -1123,6 +1123,20 @@ class AttemptMixin:
                 with mutate_state(task_ref) as mst:
                     mst["build_blocker"] = None
                     record_history(mst, "build.unblocked", f"branch synced with `{fin_target}`")
+                return None
+            return cur
+        if reason == "check_integrity":
+            from runweld.workflow.review import inspect_check_integrity
+
+            tree = task_worktree_path(task_ref, st)
+            try:
+                integrity = inspect_check_integrity(st, task_ref.task_dir, tree)
+            except (RunweldError, OSError):
+                return cur
+            if not integrity["blocking"]:
+                with mutate_state(task_ref) as mst:
+                    mst["build_blocker"] = None
+                    record_history(mst, "build.unblocked", "check/baseline integrity resolved")
                 return None
             return cur
         if clear_blocker:

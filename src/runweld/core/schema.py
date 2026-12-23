@@ -378,6 +378,7 @@ def initial_task_state(
         "rounds": [],
         "review": {
             "cycles": [],
+            "deviations": [],
         },
         "judge": {
             "verdicts": [],

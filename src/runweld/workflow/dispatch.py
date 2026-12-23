@@ -493,6 +493,22 @@ def register_stage_subparsers(
     _add_json(p_fx_d)
     p_fx_d.set_defaults(handler=_bind("review.fix.done", review.review_fix_done))
 
+    p_rv_dv = s_rv.add_parser("deviation", help="inspect or approve task-scoped check/baseline deviations")
+    s_rv_dv = p_rv_dv.add_subparsers(dest="l3", metavar="ACTION", required=True)
+
+    p_dv_ls = s_rv_dv.add_parser("list", help="list unplanned check/baseline findings and approved deviations for HEAD")
+    _add_opt_id(p_dv_ls)
+    _add_json(p_dv_ls)
+    p_dv_ls.set_defaults(handler=_bind("review.deviation.list", review.review_deviation_list))
+
+    p_dv_ap = s_rv_dv.add_parser("approve", help="approve a specific check/baseline deviation scoped to this task and HEAD")
+    _add_opt_id(p_dv_ap)
+    p_dv_ap.add_argument("--item", required=True, metavar="ITEM_ID", help="blocking finding ID from `runweld review deviation list`")
+    p_dv_ap.add_argument("--by", required=True, help="owner approving the deviation")
+    p_dv_ap.add_argument("--reason", required=True, help="why this check/baseline deviation is justified for this task")
+    _add_json(p_dv_ap)
+    p_dv_ap.set_defaults(handler=_bind("review.deviation.approve", review.review_deviation_approve))
+
     p_rv_gd = s_rv.add_parser("guide", help="print review & gate guide")
     p_rv_gd.set_defaults(handler=_bind("review.guide", review.review_guide))
 

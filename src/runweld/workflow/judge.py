@@ -49,7 +49,9 @@ from runweld.workflow.common import WorkflowResult, resolve_task
 from runweld.workflow.guards import record_history, require_registered, require_stage, transition
 from runweld.workflow.human_gate import _write_notes_md
 from runweld.workflow.review import (
+    check_integrity_brief_lines,
     checks_satisfied,
+    inspect_check_integrity,
     judge_coverage_lines,
     judge_verify_lines,
     open_defects_and_failures,
@@ -430,7 +432,11 @@ def judge_brief(args: Any) -> WorkflowResult:
     ec = resolve_role_executor(st["run"], "judge")
     ec_label = " / ".join(p for p in (ec.get("provider"), ec.get("model"), ec.get("effort")) if p)
     knowledge = load_project_knowledge(task_ref.project)
-    knowledge_lines = [*project_knowledge_lines(knowledge), *review_check_notes(st, cycle, cur_head)]
+    knowledge_lines = [
+        *project_knowledge_lines(knowledge),
+        *review_check_notes(st, cycle, cur_head),
+        *check_integrity_brief_lines(st, tdir, tree, head=cur_head),
+    ]
     open_items = open_defects_and_failures(st, cycle, cur_head)
     brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
     content = render_prompt(
@@ -605,6 +611,22 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 f"cannot pass while mandatory check(s) failed: {', '.join(failed_req)}",
                 "fix the mandatory check failures and rerun checks",
             )
+        approved_deviations: list[dict[str, Any]] = []
+        if kind == "pass":
+            integrity = inspect_check_integrity(st, tdir, tree, head=cur_head)
+            if integrity["blocking"]:
+                summary_parts = [
+                    f"`{item['id']}` ({item['category']}, `{item['path']}`: `{item['old_value']}` -> `{item['new_value']}`)"
+                    for item in integrity["blocking"]
+                ]
+                first_id = integrity["blocking"][0]["id"]
+                raise RunweldError(
+                    "check-integrity-blocked",
+                    f"cannot pass with unplanned check/baseline weakening ({len(integrity['blocking'])} item(s)): "
+                    + "; ".join(summary_parts),
+                    f'revert/fix the weakened checks or explicitly approve each item via `runweld review deviation approve {tid} --item {first_id} --by "<name>" --reason "..."`',
+                )
+            approved_deviations = [item["deviation"] for item in integrity["approved"]]
         if kind == "pass" and not changes and not round_override:
             raise RunweldError(
                 "bad-changes",
@@ -740,6 +762,8 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
         if uncovered_diff_files and advisory_note:
             verdict["uncovered_diff_files"] = uncovered_diff_files
             verdict["advisory_notes"] = [advisory_note]
+        if approved_deviations:
+            verdict["approved_deviations"] = approved_deviations
         if kind == "pass":
             st["judge"]["judge_rounds_streak"] = 0
         if round_override:

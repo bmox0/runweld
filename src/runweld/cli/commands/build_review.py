@@ -46,6 +46,8 @@ from runweld.workflow.review import (
     review_brief,
     review_checks_record,
     review_complete,
+    review_deviation_approve,
+    review_deviation_list,
     review_finding,
     review_fix_brief,
     review_fix_done,
@@ -123,6 +125,8 @@ cmd_review_fix_start = cli_handler(review_fix_start)
 cmd_review_fix_brief = cli_handler(review_fix_brief)
 cmd_review_fix_report = cli_handler(review_fix_report)
 cmd_review_fix_done = cli_handler(review_fix_done)
+cmd_review_deviation_list = cli_handler(review_deviation_list)
+cmd_review_deviation_approve = cli_handler(review_deviation_approve)
 
 __all__ = [
     "MAX_FIXES_PER_CYCLE",
@@ -150,6 +154,8 @@ __all__ = [
     "cmd_review_brief",
     "cmd_review_checks_record",
     "cmd_review_complete",
+    "cmd_review_deviation_approve",
+    "cmd_review_deviation_list",
     "cmd_review_finding",
     "cmd_review_fix_brief",
     "cmd_review_fix_done",

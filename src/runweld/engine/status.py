@@ -49,8 +49,9 @@ _STEP_PROGRESS = {
     "build": {"build.start", "build.phase.start", "build.phase.report", "build.phase.done",
               "build.grant", "build.decision", "build.blocked", "build.round.report"},
     "review": {"review.checks.record", "review.finding", "review.complete", "review.verify.result",
-               "review.fix.start", "review.fix.report", "review.fix.done"},
-    "judge": {"judge.verdict.pass", "judge.land.backup", "judge.land.record", "judge.land.revert"},
+               "review.fix.start", "review.fix.report", "review.fix.done", "review.deviation.approve"},
+    "judge": {"judge.verdict.pass", "judge.land.backup", "judge.land.record", "judge.land.revert",
+              "review.deviation.approve"},
 }
 
 

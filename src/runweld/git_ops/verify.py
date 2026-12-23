@@ -225,6 +225,11 @@ def changed_files_range(tree: Path, base: str, head: str = "HEAD") -> list[str]:
     return sorted({norm_rel(line) for line in out.splitlines() if line.strip()})
 
 
+def diff_range(tree: Path, base: str, head: str = "HEAD") -> str:
+    """Return the unified diff for `base..head` without color or external diff drivers."""
+    return git("diff", "--no-color", "--no-ext-diff", "-U3", f"{base}..{head}", cwd=tree).stdout
+
+
 def norm_rel(path: str) -> str:
     p = path.strip().replace("\\", "/")
     while p.startswith("./"):

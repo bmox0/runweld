@@ -343,6 +343,8 @@ Optional product rule changes (`<task>/spec.md`) are drafted alongside `<task>/p
 - `runweld review verify result [TASK_ID] --cycle N --head SHA --case N --steps-json JSON` — record all ordered step outcomes and captures. See the [verification guide](../resources/workflow/verify/GUIDE.md).
 - `runweld review verify browser [ARGS...]` — run the [Chromium browser driver](../resources/workflow/browser-test/GUIDE.md). Use `runweld review verify browser help` to list commands
 - `runweld review fix start|brief|report|done [TASK_ID]` — run a bounded fix cycle for open defects, open conventions (written project rule violations), failed checks, and failed Done cases
+- `runweld review deviation list [TASK_ID] [--json]` — inspect unplanned check, guardrail, or baseline weakening findings and owner-approved deviations for the exact current `HEAD`
+- `runweld review deviation approve [TASK_ID] --item ITEM_ID --by WHO --reason TEXT [--json]` — approve one specific check/baseline deviation scoped strictly to this task and exact `HEAD` (records old/new/reason audit trail on task state and surfaces it in `guide.md`)
 - `runweld review guide`
 
 ### 6. `judge` (Fresh verdict & hybrid land)

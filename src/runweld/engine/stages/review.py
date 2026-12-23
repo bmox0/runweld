@@ -38,10 +38,12 @@ from runweld.workflow.review import (
     _open_fix,
     _review_assignment,
     blocking_check_failures,
+    check_integrity_brief_lines,
     checks_satisfied,
     current_verify_results,
     earlier_capture_paths,
     expected_review_requirements,
+    inspect_check_integrity,
     missing_verify_cases,
     open_defects_and_failures,
     prior_cycle_review_notes,
@@ -321,10 +323,28 @@ class ReviewStageMixin:
                 return "continue"
             ec = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
             r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
+            integrity_rep = inspect_check_integrity(st, tdir, tree, head=cur_head)
+            if integrity_rep["blocking"]:
+                from runweld.engine.task_terminal import append_task_timeline
+
+                append_task_timeline(
+                    task_ref,
+                    {
+                        "kind": "review.check_integrity",
+                        "stage": "review",
+                        "head": cur_head,
+                        "count": len(integrity_rep["blocking"]),
+                        "msg": (
+                            f"Pre-review check/baseline integrity detected {len(integrity_rep['blocking'])} "
+                            f"unplanned weakening item(s) at {cur_head[:12]}"
+                        ),
+                    },
+                )
             r_kn_lines = (
                 ([kn_block] if kn_block else [])
                 + prior_cycle_review_notes(st, cycle)
                 + review_check_notes(st, cycle, cur_head)
+                + check_integrity_brief_lines(st, tdir, tree, head=cur_head, report=integrity_rep)
             )
             expected_req_items = expected_review_requirements(st, tdir) if scope == "full" else []
             expected_req_ids = [item["id"] for item in expected_req_items]

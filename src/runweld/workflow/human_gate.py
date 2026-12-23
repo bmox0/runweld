@@ -228,6 +228,32 @@ def human_gate_page_write(args: Any) -> WorkflowResult:
             if exception not in guide_text:
                 guide_text += "\n\n" + exception
 
+        approved_devs: list[dict[str, Any]] = [
+            d for d in (verdict.get("approved_deviations") or []) if isinstance(d, dict)
+        ]
+        if not approved_devs:
+            judged_heads = {h for h in (verdict.get("head"), cur_head) if isinstance(h, str) and h.strip()}
+            approved_devs = [
+                d
+                for d in ((st.get("review") or {}).get("deviations") or [])
+                if isinstance(d, dict) and d.get("head") in judged_heads
+            ]
+        if approved_devs:
+            dev_lines = [
+                f"- `{d['item_id']}` ({d.get('category', 'deviation')}) `{d.get('path', '')}`: "
+                f"`{d.get('old_value', '')}` -> `{d.get('new_value', '')}` "
+                f"— approved by {d.get('by', 'owner')} at `{str(d.get('head', ''))[:12]}`: {d.get('reason', '')}"
+                + (
+                    " *(baseline modified with zero product code changes)*"
+                    if d.get("category") == "baseline_modified" and d.get("product_changed") is False
+                    else ""
+                )
+                for d in approved_devs
+            ]
+            dev_section = "\n".join(["## Approved check & baseline deviations", "", *dev_lines])
+            if dev_section not in guide_text:
+                guide_text += "\n\n" + dev_section
+
         page_at = utc_now()
         page_msg = args.message.strip() if args.message else None
         guide_disk = guide_text + "\n"

@@ -48,6 +48,7 @@ from runweld.workflow.review import (
     blocking_check_failures,
     checks_satisfied,
     current_verify_results,
+    inspect_check_integrity,
     known_baseline_check_failures,
     missing_verify_cases,
     open_defects_and_failures,
@@ -640,6 +641,14 @@ def _route_task(
                 }
                 for c in blocked_checks
             ]
+        integrity = inspect_check_integrity(st, tdir, tree, head=cur_head)
+        if integrity["blocking"] or integrity["approved"]:
+            context["check_integrity"] = {
+                "head": cur_head,
+                "product_changed": integrity["product_changed"],
+                "blocking": integrity["blocking"],
+                "approved": integrity["approved"],
+            }
         review_block_reasons = set(REVIEW_CHECK_BLOCKER_REASONS) | {"requirement_unavailable"}
         is_review_check_blocker = isinstance(blocker, dict) and blocker.get("reason") in review_block_reasons
         if is_review_check_blocker:
@@ -649,6 +658,15 @@ def _route_task(
                 str(blocker.get("question") or "Review is blocked on environment or check diagnostics"),
                 command=f"runweld run {tid} --clear-blocker",
                 checkpoint=str(blocker.get("reason") or "build-blocker"),
+            ))
+        elif isinstance(blocker, dict) and blocker.get("reason") == "check_integrity":
+            blk_items = list(blocker.get("items") or [])
+            first_item = blk_items[0]["id"] if blk_items and isinstance(blk_items[0], dict) and blk_items[0].get("id") else "<ITEM_ID>"
+            actions.append(_act(
+                "ask",
+                str(blocker.get("question") or "Judge pass is blocked by unplanned check/baseline weakening"),
+                command=f'runweld review deviation approve {tid} --item {first_item} --by "<name>" --reason "..."',
+                checkpoint="check-integrity",
             ))
         elif isinstance(blocker, dict) and blocker:
             actions.append(_act(
@@ -733,6 +751,15 @@ def _route_task(
             actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
         elif isinstance(blocker, dict) and blocker.get("reason") == "max_auto_rounds":
             actions.extend(_max_auto_rounds_actions(tid, blocker))
+        elif isinstance(blocker, dict) and blocker.get("reason") == "check_integrity":
+            blk_items = list(blocker.get("items") or [])
+            first_item = blk_items[0]["id"] if blk_items and isinstance(blk_items[0], dict) and blk_items[0].get("id") else "<ITEM_ID>"
+            actions.append(_act(
+                "ask",
+                str(blocker.get("question") or "Judge pass is blocked by unplanned check/baseline weakening"),
+                command=f'runweld review deviation approve {tid} --item {first_item} --by "<name>" --reason "..."',
+                checkpoint="check-integrity",
+            ))
         elif isinstance(blocker, dict) and blocker:
             actions.append(_act(
                 "ask",
