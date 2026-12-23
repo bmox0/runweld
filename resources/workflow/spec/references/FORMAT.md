@@ -1,6 +1,32 @@
 # The spec format
 
-What must stay true about a product, and why, lives in `docs/spec/`, written by `runweld spec apply` from an approved `<task>/spec.md`. This file defines the grammar and commands.
+Write each product rule as an observable guarantee and the problem or invariant behind it (`Why:`). Omit internal implementation mechanics — database columns, internal CLI flags or subcommand plumbing, process labels, and internal helper or module names. Put implementation mechanics in code, architectural structure in ADRs (`docs/adr/`), and shared vocabulary in `CONTEXT.md`; put observable contracts, external constraints, and why each rule exists in `docs/spec/`.
+
+`docs/spec/` is updated by `runweld spec apply` from an approved `<task>/spec.md`. This file defines the boundary, grammar, and commands.
+
+## Good vs. bad rules
+
+**Good** — states the observable product guarantee, the problem it prevents, and a black-box check:
+
+```markdown
+## terminal-cleanup
+
+Remove a finished worker terminal only after its result is recorded, and keep failed or mismatched terminals available for inspection until the failure is superseded or the task closes with no pending work.
+Why: Cleaning up a terminal before its result commits loses work, while erasing an uninspected failure hides the cause.
+Done: Delay result recording while a worker finishes, then apply the result -> the terminal stays available until recording commits and is removed afterward; a failed attempt's terminal remains available until repaired or the task closes.
+```
+
+**Bad** — leaks internal schema columns, process labels, and flag plumbing:
+
+```markdown
+## terminal-cleanup
+
+Call `hc kill` only when `applied_at` is non-null in SQLite, `runweld.worker` matches, and `--parent --no-notify --outlive-parent` was passed without `herdr.space`.
+Why: Keeps worker cleanup safe.
+Done: Check that `applied_at` is set and `runweld.worker` matches before `hc kill`.
+```
+
+The bad rule breaks whenever internal flags, columns, or labels change and fails to explain what observable problem the rule prevents.
 
 ## An area file (`docs/spec/<area>.md`)
 
@@ -17,8 +43,6 @@ An explicit "Save" closes the editor; autosave keeps it open.
 Why: the result shows in the list; the editor is a visit, not a place to stay.
 Done: Edit a card and press Save -> the editor closes and the list shows the new text.
 ```
-
-A rule states what must stay true whoever checks it: observable behavior, an external constraint, or a deliberate design choice. Code structure belongs in an ADR; shared terms belong in `CONTEXT.md`; one-off implementation details belong nowhere here.
 
 A rule is addressed as `area#rule`. Both `area` and `rule` use lowercase ASCII letters, digits, and `-` (`^[a-z0-9][a-z0-9-]*$`). Name the behavior, not where it first appeared (`no-project-row`, not `card-no-project-row`).
 

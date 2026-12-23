@@ -4,71 +4,71 @@ About: The durable account of a merged, completed or cancelled task, its evidenc
 
 ## confirmed-outcomes
 
-Keep the deterministic technical report, frozen facts and screenshots on closure. Only a confirmed local merge or confirmed remote integration requests asynchronous Reporter generation. The command returns without waiting. Entering Finish, linking a request and failed merges cannot trigger generation. Cancellation records the actual stage and reason without a worker.
-Why: An unfinished task must not claim successful delivery.
-Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
+Preserve the deterministic technical report, frozen facts, and screenshots on closure. Only a confirmed local merge or confirmed remote integration schedules asynchronous Reporter generation, returning immediately without blocking. Entering Finish, linking a pull/merge request, or a failed merge never triggers generation. Cancellation records the actual stage and reason deterministically without launching a worker.
+Why: An unfinished or cancelled task must never claim successful delivery or spend model calls on an unmerged change.
+Done: Enter Finish, link a PR, fail a merge, and cancel a task -> none launches Reporter, while cancellation preserves the deterministic report with actual stage and reason; confirm a local merge or remote integration -> Reporter is queued asynchronously without blocking the CLI.
 
 ## independent-retry
 
-An integrated task can retry report generation after cleanup without reapplying integration. Preserve deduplication across retries and daemon recovery, pending, running, ready and failed states, actionable errors, technical report and independent cleanup. Recovery never reopens a task, reruns checks or repeats integration. A cancelled task retains its deterministic report and never launches a Reporter.
-Why: Reporting must not reopen a task or bypass required work.
-Done: Inspect guided and autonomous reports, recovery, dashboard and Judge → same phase obligations and revision-bound per-step evidence. Reject early success, including attempts to skip through a note. Only confirmed integration starts Reporter. Cancellation preserves history without an agent. Optional prototype, spec and rounds remain optional.
+An integrated task can retry Final Report generation after workspace cleanup without reapplying integration. Retries and daemon recovery preserve deduplication, report lifecycle states (`pending`, `running`, `ready`, `failed`), actionable error messages, the technical report, and independent cleanup. Recovery never reopens a task, reruns checks, or repeats integration, and a cancelled task never launches a Reporter.
+Why: Retrying or recovering report generation must never reopen a shipped task or alter its integration record.
+Done: Finish and clean up a task whose report generation fails, then retry report generation and restart the daemon -> integration and checks are not re-run, duplicate jobs are avoided, and the report reaches `ready` from frozen task evidence; verify a cancelled task cannot launch Reporter.
 
 ## read-only-reporter
 
-The reporter reads only durable evidence of completed work supplied from the task records. It returns structured narrative, screenshot selections by candidate ID and captions. It identifies missing evidence in the affected section. It never inspects or edits project code, runs checks or tests, changes task records or writes the published report. Runweld owns all recorded facts, image bytes, validation and publication.
-Why: A generated explanation must remain accountable to the same evidence after the workspace disappears.
-Done: Generate from a task with no verification record and no worktree. Verify the reporter receives durable evidence only, describes the gap and performs no repository operations or verification.
-Done: Return an invented commit, a changed outcome or a screenshot outside the candidate set. Verify none can enter a ready report.
+The reporter reads only durable evidence of completed work supplied from task records. It returns structured narrative, screenshot selections by candidate ID, and captions, noting missing evidence in the affected section. It never inspects or edits project code, runs checks or tests, mutates task records, or writes the published report. Runweld owns all recorded facts, image bytes, validation, and publication.
+Why: A published explanation must stay accountable to frozen evidence even after the workspace is deleted.
+Done: Generate a report for a task with no verification record and no worktree -> the reporter uses durable evidence only, reports the gap, and performs no repository or test commands.
+Done: Supply an invented commit, altered check outcome, or out-of-set screenshot ID -> validation rejects every fabricated claim before publication.
 
 ## portable-contract
 
-The single durable `<task>/final-report.json` identifies the task, schema version and report status. It contains no machine-local paths, including in copied text, captions, errors or evidence references. A ready report is readable offline without companion files, image URLs or access to Runweld. Default generated prose is English. Preserve the recorded goal and other quoted content in their original language with local paths removed.
-The ready report has exactly nine structured sections in this canonical order, independent of screen layout.
-1. `summary` gives the outcome in two to four sentences.
-2. `goal` contains the original goal and an optional note on scope changes.
-3. `changes` describes observable user and system changes alongside recorded phases and commits.
-4. `screenshots` contains selected final images and explicit unavailable entries where appropriate.
-5. `decisions_and_rounds` explains key decisions and follow-up rounds.
-6. `checks` lists configured commands and verification Done cases with their outcomes.
-7. `limitations` includes unreached cases, deferred judge or human items and caveats, or explicitly states there are none.
-8. `integration` records the confirmed merge or early closure.
-9. `stats` records elapsed time, agent time, usage and work counts.
-Why: Readers and future consumers need one predictable, self-contained document across projects and devices.
-Done: Prune expired `briefs/` and `logs/` under the default 30-day policy. Verify both reports survive. Copy only the JSON offline and read all nine sections and images in order without resolving a local path.
-Done: Complete a task with a non-English goal containing a local path and no changes or images. Verify the goal's language survives, generated prose defaults to English, absent evidence is explicit and no host path survives.
+A single durable `<task>/final-report.json` identifies the task, schema version, and report status. It contains no machine-local paths anywhere (including copied text, captions, errors, or evidence references). A ready report is readable offline without companion files, external image URLs, or a running Runweld instance. Default generated prose is English, while recorded goals and quoted content stay in their original language with local paths stripped.
+
+A ready report has exactly nine structured sections in canonical order, independent of screen layout:
+1. `summary` — outcome in two to four sentences.
+2. `goal` — original goal and optional note on scope changes.
+3. `changes` — observable user and system changes alongside recorded phases and commits.
+4. `screenshots` — selected final images and explicit unavailable entries where appropriate.
+5. `decisions_and_rounds` — key decisions and follow-up rounds.
+6. `checks` — configured commands and verification Done cases with their outcomes.
+7. `limitations` — unreached cases, deferred items, and caveats, or an explicit statement that none remain.
+8. `integration` — confirmed merge or early closure details.
+9. `stats` — elapsed time, agent time, token usage, and work counts.
+Why: Readers and external tools need one predictable, self-contained document across projects and devices.
+Done: Prune expired `briefs/` and `logs/` under the default 30-day policy -> both reports survive; copy only `final-report.json` offline -> all nine sections and embedded images read cleanly with zero local paths.
+Done: Close a task with a non-English goal containing a local path and no changes or images -> the goal's language survives, generated prose defaults to English, absent evidence is explicit, and no host path survives.
 
 ## recorded-facts
 
-Runweld derives the original goal, phases, commits, round history, checks, integration and statistics from task records. Use the final applicable revision and verification cycle. Never carry forward a superseded pass or infer success from a merge.
-List the union of full and required commands with their membership and every planned verification Done case. Distinguish `passed`, `failed`, `not_run` and `not_reached` with recorded detail. Flag `attachment_unavailable` separately from the result. Keep the reason for each unreached case visible in limitations.
-For `merged`, include mode, target, merge SHA, PR/MR URL where applicable and actual cleanup status. For `completed` or `cancelled`, include the outcome, actor (`by`), `reason`, timestamp (`at`) and `stage`. Mark unknown facts explicitly.
-Measure wall-clock duration through closure separately from summed agent duration. Include input, cached, output and total tokens, counts of phases, cycles, rounds and attempts, and models used. Report generation and retries do not inflate the completed run's figures.
-Why: Operators need to distinguish a failed check, missing coverage and missing evidence, and compare the work consistently across retries.
-Done: Record a failed command, a required-only command never run, a passed case with a missing capture and an unreachable device case. Verify all four distinctions, the device explanation and the separate attachment flag.
-Done: Follow a passing cycle with a round lacking fresh verification. Verify no stale pass, and compare counts, overlapping agent durations, models and token totals with the task records before and after retry.
-Done: Confirm a PR with no recorded merge SHA and pending cleanup. Verify the URL and cleanup state are shown and no SHA is guessed from the branch.
+Runweld derives the original goal, phases, commits, round history, checks, integration, and statistics from recorded task facts using the final applicable revision and verification cycle, never carrying forward a superseded pass or inferring success from a merge.
+
+Checks list the union of full and required commands and every planned verification Done case, distinguishing `passed`, `failed`, `not_run`, and `not_reached`, flagging missing attachments (`attachment_unavailable`) separately from the case result, and explaining unreached cases in `limitations`. Integration records mode, target, merge SHA, PR/MR URL, and actual cleanup status for `merged` (or outcome, actor, reason, timestamp, and stage for `completed` or `cancelled`), marking unknown facts explicitly. Wall-clock duration through closure is reported separately from summed agent duration alongside token totals, models used, and phase/cycle/round/attempt counts; report generation and retries never inflate the completed run's figures.
+Why: Operators must distinguish failed checks, missing coverage, and missing captures, and see consistent run metrics across report retries.
+Done: Record a failed command, an unrun required-only command, a passed case with a missing capture, and an unreachable device case -> all four distinctions and the separate attachment flag appear accurately.
+Done: Follow a passing cycle with an unverified round -> no stale pass carries forward, and durations, counts, models, and token totals match task records before and after retry; confirm a PR with no merge SHA and pending cleanup -> URL and cleanup state appear without guessing a SHA.
 
 ## inline-screenshots
 
-Only final-version screenshots from the latest applicable verification cycle and final image artifacts qualify. Exclude superseded captures, prototypes including HTML previews and unrelated files. Retain eligible bytes durably before cleanup for selection and later retries, without creating separate attachment files. Publish only selected evidence in the ready report.
-Each entry has `id`, `name`, `caption` (at most 500 characters), `status`, `source_case`, `unavailable_reason`, `mime_type`, `size_bytes`, `sha256` and `data_base64`. An `available` entry embeds a PNG, JPEG or WebP (`image/png`, `image/jpeg`, `image/webp`) up to 3 MiB decoded. Its type, byte count and SHA-256 must match the decoded bytes. An `unavailable` entry explains why and carries no fabricated payload. An absent case reference is valid for a standalone final artifact.
-Why: Evidence must survive workspace deletion without silently substituting old images or relying on local attachment paths.
-Done: Supply a pre-round capture, a prototype, a current worktree capture and a final image artifact. After cleanup and a failed attempt, retry and select the two eligible images. Verify their decoded bytes match the originals.
-Done: Accept a valid 3 MiB image and 500-character caption. Mark missing, unsupported, corrupt or oversized source images unavailable with reasons, preserving the associated case results.
+Only final-version screenshots from the latest applicable verification cycle and final image artifacts qualify; superseded captures, prototypes (including HTML previews), and unrelated files are excluded. Eligible bytes are retained durably before cleanup for selection and later retries without creating separate attachment files, and only selected images are published in the ready report.
+
+Each screenshot entry carries its identity, caption (at most 500 characters), availability status, optional source case, and either a verified inline PNG, JPEG, or WebP payload (up to 3 MiB decoded, matching MIME type, byte count, and SHA-256) or an explicit `unavailable` reason with no fabricated payload.
+Why: Visual evidence must survive workspace deletion without silently substituting stale captures or relying on local file paths.
+Done: Supply a pre-round capture, a prototype, a current worktree capture, and a final image artifact, clean up the workspace, fail once, and retry -> only the two eligible images can be selected and their decoded bytes match the originals.
+Done: Accept a 3 MiB image with a 500-character caption; mark missing, unsupported, corrupt, or oversized source images `unavailable` with reasons while preserving associated case results.
 
 ## contract-validation
 
-`runweld finish report schema --json` describes the versioned contract offline, including section order, status-specific requirements, field types and image limits. `runweld finish report check <id>` validates without changing the task or starting generation and reports specific violations with a nonzero exit on invalid input.
-The reporter uses `runweld finish report check <id>` for a read-only self-check against the contract. Runweld independently validates the assembled candidate before publication using the same strict rules, including agreement with recorded facts and candidate evidence. Runweld automatically requests corrections with specific feedback up to a bounded limit. Exhaustion leaves a failed report. Only validated content can become ready, including deterministic cancellation reports.
-Why: A consumer must be able to trust a ready document and diagnose a rejected one without making another model call.
-Done: With the host offline, inspect the schema and check a ready report. Reject missing, reordered or extra sections, invalid types, local paths, overlong captions, malformed base64, mismatched MIME, size or digest and altered deterministic facts.
-Done: Return an invalid selection then correct it using validation feedback. Verify only the corrected report becomes ready. Repeat with persistently invalid output and verify bounded failure and a usable manual retry.
+`runweld finish report schema --json` describes the versioned contract offline (section order, status rules, field types, and image limits). `runweld finish report check <id>` validates without mutating the task or launching generation, exiting nonzero with specific diagnostics on invalid input.
+
+The reporter self-checks against the contract using `finish report check`, and Runweld independently validates every candidate before publication — including agreement with recorded facts and candidate evidence — requesting bounded corrections on error and marking the report failed when retries are exhausted. Only validated content can become `ready`, including deterministic cancellation reports.
+Why: Consumers must be able to trust every ready report and diagnose rejections offline without another model call.
+Done: Inspect the schema and validate a ready report offline -> missing, reordered, or extra sections, invalid types, local paths, overlong captions, malformed base64, mismatched digests, and altered deterministic facts are all rejected.
+Done: Return an invalid selection, then fix it from validation feedback -> only the corrected report becomes `ready`; repeat with persistently invalid output -> bounded failure leaves a usable manual retry.
 
 ## phase-dependencies
 
-Final Report v1 records the complete direct dependencies described by `inbox#phase-snapshots` at closure. Each phase in `recorded_facts.phases` and the ready `changes` section keeps its existing `id`, `title`, `status`, `summary` and `commits`. Include `waits` on every phase when the graph is known, using the same numeric IDs as Session. Otherwise omit it everywhere. Preserve commit attribution.
-Legacy facts and reports without dependencies remain valid through retry and cleanup refresh. Never infer missing roots or backfill from a later plan. The offline report schema describes both shapes. Validation rejects mixed presence, invalid graphs and deviations from available recorded facts.
-Why: A portable report must preserve the actual plan even when live progress was hidden or the original task is no longer available.
-Done: Close the same four-phase task -> the ready changes and recorded facts match the final Session by phase ID and direct dependencies, including [] on phase 1.
-Done: Check a report with one missing waits list, a cycle or a valid edge changed from frozen facts -> each check fails with a phase diagnostic. Recheck an unchanged legacy report after refresh -> it passes without invented links.
+Final Report v1 records the complete direct phase dependencies described by `inbox#phase-snapshots` at closure. Each phase in `recorded_facts.phases` and `changes` preserves `id`, `title`, `status`, `summary`, `commits`, and includes `waits` (using the same numeric IDs as Session) on every phase when the graph is known, or omits `waits` everywhere when unknown. Legacy facts and reports without dependencies remain valid across retries and cleanup refreshes without inventing links, and validation rejects mixed presence, invalid graphs, or deviations from recorded facts.
+Why: A portable report must preserve the actual execution dependency graph even after live progress or the original task is gone.
+Done: Close a four-phase task with dependencies -> ready `changes` and `recorded_facts` match the final Session phase IDs and direct dependencies (including `[]` on phase 1).
+Done: Check a report with a missing `waits` list, a cycle, or an edge differing from frozen facts -> each check fails with a phase diagnostic; recheck an unchanged legacy report after cleanup refresh -> passes without invented links.
