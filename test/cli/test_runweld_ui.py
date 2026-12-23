@@ -1,21 +1,17 @@
-#!/usr/bin/env bash
-set -euo pipefail
-python3 -B - <<'PY'
 import hashlib
 import json
 from pathlib import Path
 import re
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
+import unittest
 import urllib.request
 
-sys.path.insert(0, str(Path("test/cli").resolve()))
 from v9_helpers import (
-    BIN_RUNWELD, clean_env, complete_clarify, git_run, init_factory, init_state_env, make_repo,
+    BIN_RUNWELD, clean_env, complete_clarify, git_run, init_state_env, make_repo,
     onboard_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract,
 )
 
@@ -42,239 +38,241 @@ def all_tasks_from_snapshot(data: dict) -> list[dict]:
     return [t for p in data["projects"] for t in p["tasks"]]
 
 
-with tempfile.TemporaryDirectory() as td:
-    tmp = Path(td)
-    sdir = init_state_env(tmp)
-    repo = make_repo(tmp, "project")
-    onboard_repo(repo, factory_name="work", slug="project", state_dir=sdir)
+class UiDashboardTests(unittest.TestCase):
+    def test_ui_dashboard_and_api(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sdir = init_state_env(tmp)
+            repo = make_repo(tmp, "project")
+            onboard_repo(repo, factory_name="work", slug="project", state_dir=sdir)
 
-    # Second project in a second factory to exercise true multi-factory / multi-project UI
-    repo2 = make_repo(tmp, "other-app")
-    onboard_repo(repo2, factory_name="personal", slug="other-app", state_dir=sdir)
+            # Second project in a second factory to exercise true multi-factory / multi-project UI
+            repo2 = make_repo(tmp, "other-app")
+            onboard_repo(repo2, factory_name="personal", slug="other-app", state_dir=sdir)
 
-    # 0. Verify background UI daemon lifecycle (`status` -> `start` -> `status` -> `open` -> `stop`)
-    st0 = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
-    assert st0["running"] is False and st0["factories"] == 2 and st0["projects"] == 2
+            # 0. Verify background UI daemon lifecycle (`status` -> `start` -> `status` -> `open` -> `stop`)
+            st0 = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+            assert st0["running"] is False and st0["factories"] == 2 and st0["projects"] == 2
 
-    started_d = json.loads(run_cli(["ui", "start", "--port", "0", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
-    try:
-        assert started_d["running"] is True and started_d["healthy"] is True
-        st1 = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
-        assert st1["running"] is True and st1["port"] == started_d["port"]
-        opened = json.loads(run_cli(["ui", "--no-open", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-        assert opened["already_running"] is True and "project=work%2Fproject" in opened["target_url"]
-        code_d, _h_d, body_d = http_get(started_d["url"] + "/healthz")
-        assert code_d == 200 and json.loads(body_d)["ok"] is True
-    finally:
-        stopped_d = json.loads(run_cli(["ui", "stop", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
-        assert stopped_d["stopped"] is True
-    st2_after = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
-    assert st2_after["running"] is False
+            started_d = json.loads(run_cli(["ui", "start", "--port", "0", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+            try:
+                assert started_d["running"] is True and started_d["healthy"] is True
+                st1 = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+                assert st1["running"] is True and st1["port"] == started_d["port"]
+                opened = json.loads(run_cli(["ui", "--no-open", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+                assert opened["already_running"] is True and "project=work%2Fproject" in opened["target_url"]
+                code_d, _h_d, body_d = http_get(started_d["url"] + "/healthz")
+                assert code_d == 200 and json.loads(body_d)["ok"] is True
+            finally:
+                stopped_d = json.loads(run_cli(["ui", "stop", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+                assert stopped_d["stopped"] is True
+            st2_after = json.loads(run_cli(["ui", "status", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout)
+            assert st2_after["running"] is False
 
-    # Foreground server (`ui serve --port 0`) for full API & Node VM dashboard verification
-    proc = subprocess.Popen(
-        [str(BIN_RUNWELD), "ui", "serve", "--port", "0"],
-        cwd=str(tmp),
-        env=clean_env({"GIT_EDITOR": str(tmp / "missing-editor")}, state_dir=sdir),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert proc.stdout is not None
-        line = proc.stdout.readline().strip()
-        m = re.search(r"(http://127\.0\.0\.1:\d+)", line)
-        assert m, f"expected loopback URL on stdout, got: {line!r}"
-        base_url = m.group(1)
+            # Foreground server (`ui serve --port 0`) for full API & Node VM dashboard verification
+            proc = subprocess.Popen(
+                [str(BIN_RUNWELD), "ui", "serve", "--port", "0"],
+                cwd=str(tmp),
+                env=clean_env({"GIT_EDITOR": str(tmp / "missing-editor")}, state_dir=sdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert proc.stdout is not None
+                line = proc.stdout.readline().strip()
+                m = re.search(r"(http://127\.0\.0\.1:\d+)", line)
+                assert m, f"expected loopback URL on stdout, got: {line!r}"
+                base_url = m.group(1)
 
-        # 1. Dashboard at `/` + read-only English/style assertions + healthz + 405/404 enforcement
-        st, _h, html = http_get(f"{base_url}/")
-        assert st == 200
-        html_text = html.decode("utf-8")
-        assert "runweld-csrf" not in html_text
-        assert "/api/events" not in html_text
-        assert "EventSource" not in html_text
-        assert "oklch(15% 0 0)" in html_text
-        assert 'lang="en"' in html_text, "ui#english-interface: the dashboard declares English"
-        assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped copy is English"
-        assert "/vendor/vue.global.prod.js" in html_text
-        assert "cdn.tailwindcss.com" not in html_text and "unpkg.com" not in html_text
-        assert not re.search(r'<script[^>]+src=["\']https?://', html_text, re.IGNORECASE)
-        st_vue, hdrs_vue, vue_js = http_get(f"{base_url}/vendor/vue.global.prod.js")
-        assert st_vue == 200 and "javascript" in (hdrs_vue.get("Content-Type") or "").lower()
-        assert "immutable" in (hdrs_vue.get("Cache-Control") or "") and b"createApp" in vue_js
-        drawer_style = re.search(r"\.task-dialog\s*\{([^}]*)\}", html_text)
-        assert drawer_style, "ui#stage-workspace: the dashboard defines a task drawer"
-        drawer = {key.strip(): value.strip() for key, value in
-                  (rule.split(":", 1) for rule in drawer_style[1].split(";") if rule.strip())}
-        assert (drawer.get("position"), drawer.get("top"), drawer.get("right"), drawer.get("height")) == (
-            "fixed", "0", "0", "100%",
-        ), "ui#stage-workspace: the task drawer docks on the right at full height"
-        # Redesigned 3-column desktop Task workspace & Prototype 4 invariants
-        assert ".stages-rail" in html_text and ".stage-vline" in html_text and ".stage-mark.done" in html_text
-        assert ".telemetry-rail" in html_text and ".report-shell" in html_text
-        assert ".shot-gallery" in html_text and "minmax(220px, 1fr)" in html_text
-        assert "reportLightboxPrev()" in html_text and "reportLightboxNext()" in html_text
-        assert "openStageBrief(" not in html_text.split("<script>", 1)[0], "no Brief buttons in stage workspace"
-        lightbox_tpl = html_text.split("fr-lightbox-backdrop", 1)[1].split("<!-- Floating Phase Graph Popover", 1)[0]
-        assert "inline blob" not in lightbox_tpl and "sha256:" not in lightbox_tpl and "mime_type" not in lightbox_tpl, (
-            "lightbox must omit MIME, size, filename, and sha256 clutter"
-        )
-        # Markdown rendering across Task workspace prose slots (inline & block) + mobile-safe wrapping
-        assert ".md-inline" in html_text and "overflow-wrap: anywhere" in html_text
-        tpl_head = html_text.split('<div id="app"', 1)[1].rsplit("<script>", 1)[0]
-        plan_tpl = tpl_head.split("<!-- STAGE 3: Plan", 1)[1].split("<!-- STAGE 4: Build", 1)[0]
-        build_tpl = tpl_head.split("<!-- STAGE 4: Build", 1)[1].split("<!-- STAGE 5: Review", 1)[0]
-        review_tpl = tpl_head.split("<!-- STAGE 5: Review", 1)[1].split("<!-- STAGE 6: Judge", 1)[0]
-        judge_tpl = tpl_head.split("<!-- STAGE 6: Judge", 1)[1].split("<!-- STAGE 7: Human Gate", 1)[0]
-        round_tpl = tpl_head.split("<!-- STAGE 6b: Dynamic Round N -->", 1)[1].split("<!-- STAGE 7: Human Gate", 1)[0]
-        hgate_tpl = tpl_head.split("<!-- STAGE 7: Human Gate", 1)[1].split("<!-- STAGE 8: Finish", 1)[0]
-        assert ".dag-box.is-round-focus" in html_text and ".dag-dimmed" in html_text and ".dag-round-current" in html_text
-        assert "is-round-focus" in round_tpl and "dag-dimmed" in round_tpl and "dag-round-current" in round_tpl
-        assert "round-substeps" in round_tpl and "viewedRoundAttempts" in round_tpl
-        assert "Open Round {{ r.n }} →" in judge_tpl
-        assert 'renderInlineMarkdown(dc.text)' in plan_tpl and "{{ dc.text }}" not in plan_tpl
-        assert 'renderInlineMarkdown(p.description || p.report?.became' in plan_tpl
-        assert 'renderMarkdown(p.description)' in build_tpl and 'renderInlineMarkdown(d.question)' in build_tpl
-        assert 'renderMarkdown(d.answer)' in build_tpl and 'renderInlineMarkdown(dc.text)' in build_tpl
-        assert 'renderInlineMarkdown(dc.label)' in review_tpl and 'renderInlineMarkdown(dc.detail)' in review_tpl
-        assert 'renderInlineMarkdown(sh.caption, false)' in review_tpl
-        assert "{{ dc.label }}" not in review_tpl and "{{ dc.detail }}" not in review_tpl
-        assert 'renderInlineMarkdown(c.behavior)' in judge_tpl and 'renderInlineMarkdown(c.why.trim())' in judge_tpl
-        assert 'renderInlineMarkdown(r.report?.became' in judge_tpl
-        assert 'renderMarkdown(task.goal ||' in hgate_tpl and 'renderInlineMarkdown(c.behavior)' in hgate_tpl
-        assert 'renderInlineMarkdown(dc.label)' in hgate_tpl and 'renderInlineMarkdown(dc.detail)' in hgate_tpl
-        assert 'renderInlineMarkdown(lim.title)' in hgate_tpl and 'renderInlineMarkdown(lim.detail)' in hgate_tpl
-        assert "{{ dc.label }}" not in hgate_tpl and "{{ c.behavior }}" not in hgate_tpl
-        assert "{{ ch.cmd }}" in review_tpl and "{{ ch.cmd }}" in hgate_tpl, "commands must stay literal plain code"
+                # 1. Dashboard at `/` + read-only English/style assertions + healthz + 405/404 enforcement
+                st, _h, html = http_get(f"{base_url}/")
+                assert st == 200
+                html_text = html.decode("utf-8")
+                assert "runweld-csrf" not in html_text
+                assert "/api/events" not in html_text
+                assert "EventSource" not in html_text
+                assert "oklch(15% 0 0)" in html_text
+                assert 'lang="en"' in html_text, "ui#english-interface: the dashboard declares English"
+                assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped copy is English"
+                assert "/vendor/vue.global.prod.js" in html_text
+                assert "cdn.tailwindcss.com" not in html_text and "unpkg.com" not in html_text
+                assert not re.search(r'<script[^>]+src=["\']https?://', html_text, re.IGNORECASE)
+                st_vue, hdrs_vue, vue_js = http_get(f"{base_url}/vendor/vue.global.prod.js")
+                assert st_vue == 200 and "javascript" in (hdrs_vue.get("Content-Type") or "").lower()
+                assert "immutable" in (hdrs_vue.get("Cache-Control") or "") and b"createApp" in vue_js
+                drawer_style = re.search(r"\.task-dialog\s*\{([^}]*)\}", html_text)
+                assert drawer_style, "ui#stage-workspace: the dashboard defines a task drawer"
+                drawer = {key.strip(): value.strip() for key, value in
+                          (rule.split(":", 1) for rule in drawer_style[1].split(";") if rule.strip())}
+                assert (drawer.get("position"), drawer.get("top"), drawer.get("right"), drawer.get("height")) == (
+                    "fixed", "0", "0", "100%",
+                ), "ui#stage-workspace: the task drawer docks on the right at full height"
+                # Redesigned 3-column desktop Task workspace & Prototype 4 invariants
+                assert ".stages-rail" in html_text and ".stage-vline" in html_text and ".stage-mark.done" in html_text
+                assert ".telemetry-rail" in html_text and ".report-shell" in html_text
+                assert ".shot-gallery" in html_text and "minmax(220px, 1fr)" in html_text
+                assert "reportLightboxPrev()" in html_text and "reportLightboxNext()" in html_text
+                assert "openStageBrief(" not in html_text.split("<script>", 1)[0], "no Brief buttons in stage workspace"
+                lightbox_tpl = html_text.split("fr-lightbox-backdrop", 1)[1].split("<!-- Floating Phase Graph Popover", 1)[0]
+                assert "inline blob" not in lightbox_tpl and "sha256:" not in lightbox_tpl and "mime_type" not in lightbox_tpl, (
+                    "lightbox must omit MIME, size, filename, and sha256 clutter"
+                )
+                # Markdown rendering across Task workspace prose slots (inline & block) + mobile-safe wrapping
+                assert ".md-inline" in html_text and "overflow-wrap: anywhere" in html_text
+                tpl_head = html_text.split('<div id="app"', 1)[1].rsplit("<script>", 1)[0]
+                plan_tpl = tpl_head.split("<!-- STAGE 3: Plan", 1)[1].split("<!-- STAGE 4: Build", 1)[0]
+                build_tpl = tpl_head.split("<!-- STAGE 4: Build", 1)[1].split("<!-- STAGE 5: Review", 1)[0]
+                review_tpl = tpl_head.split("<!-- STAGE 5: Review", 1)[1].split("<!-- STAGE 6: Judge", 1)[0]
+                judge_tpl = tpl_head.split("<!-- STAGE 6: Judge", 1)[1].split("<!-- STAGE 7: Human Gate", 1)[0]
+                round_tpl = tpl_head.split("<!-- STAGE 6b: Dynamic Round N -->", 1)[1].split("<!-- STAGE 7: Human Gate", 1)[0]
+                hgate_tpl = tpl_head.split("<!-- STAGE 7: Human Gate", 1)[1].split("<!-- STAGE 8: Finish", 1)[0]
+                assert ".dag-box.is-round-focus" in html_text and ".dag-dimmed" in html_text and ".dag-round-current" in html_text
+                assert "is-round-focus" in round_tpl and "dag-dimmed" in round_tpl and "dag-round-current" in round_tpl
+                assert "round-substeps" in round_tpl and "viewedRoundAttempts" in round_tpl
+                assert "Open Round {{ r.n }} →" in judge_tpl
+                assert 'renderInlineMarkdown(dc.text)' in plan_tpl and "{{ dc.text }}" not in plan_tpl
+                assert 'renderInlineMarkdown(p.description || p.report?.became' in plan_tpl
+                assert 'renderMarkdown(p.description)' in build_tpl and 'renderInlineMarkdown(d.question)' in build_tpl
+                assert 'renderMarkdown(d.answer)' in build_tpl and 'renderInlineMarkdown(dc.text)' in build_tpl
+                assert 'renderInlineMarkdown(dc.label)' in review_tpl and 'renderInlineMarkdown(dc.detail)' in review_tpl
+                assert 'renderInlineMarkdown(sh.caption, false)' in review_tpl
+                assert "{{ dc.label }}" not in review_tpl and "{{ dc.detail }}" not in review_tpl
+                assert 'renderInlineMarkdown(c.behavior)' in judge_tpl and 'renderInlineMarkdown(c.why.trim())' in judge_tpl
+                assert 'renderInlineMarkdown(r.report?.became' in judge_tpl
+                assert 'renderMarkdown(task.goal ||' in hgate_tpl and 'renderInlineMarkdown(c.behavior)' in hgate_tpl
+                assert 'renderInlineMarkdown(dc.label)' in hgate_tpl and 'renderInlineMarkdown(dc.detail)' in hgate_tpl
+                assert 'renderInlineMarkdown(lim.title)' in hgate_tpl and 'renderInlineMarkdown(lim.detail)' in hgate_tpl
+                assert "{{ dc.label }}" not in hgate_tpl and "{{ c.behavior }}" not in hgate_tpl
+                assert "{{ ch.cmd }}" in review_tpl and "{{ ch.cmd }}" in hgate_tpl, "commands must stay literal plain code"
 
-        st, _h, hz = http_get(f"{base_url}/healthz")
-        assert st == 200 and json.loads(hz)["ok"] is True
-        assert http_post(f"{base_url}/api/state") == 405
-        assert http_get(f"{base_url}/api/events")[0] == 404
-        st403, _h, _b = http_get(f"{base_url}/api/state", {"Host": "evil.example.com"})
-        assert st403 == 403
+                st, _h, hz = http_get(f"{base_url}/healthz")
+                assert st == 200 and json.loads(hz)["ok"] is True
+                assert http_post(f"{base_url}/api/state") == 405
+                assert http_get(f"{base_url}/api/events")[0] == 404
+                st403, _h, _b = http_get(f"{base_url}/api/state", {"Host": "evil.example.com"})
+                assert st403 == 403
 
-        bad_port = run_cli(["ui", "serve", "--port", "70000"], cwd=tmp, state_dir=sdir)
-        assert bad_port.returncode == 1 and "bad-port" in bad_port.stderr
+                bad_port = run_cli(["ui", "serve", "--port", "70000"], cwd=tmp, state_dir=sdir)
+                assert bad_port.returncode == 1 and "bad-port" in bad_port.stderr
 
-        # 2. Empty multi-project state + RFC 9110 ETag 304 caching
-        st, hdrs, body = http_get(f"{base_url}/api/state")
-        assert st == 200
-        etag1 = hdrs.get("ETag")
-        assert etag1
-        data1 = json.loads(body)
-        assert data1.get("read_only") is True
-        assert len(data1["factories"]) == 2
-        assert {p["key"] for p in data1["projects"]} == {"work/project", "personal/other-app"}
-        assert all_tasks_from_snapshot(data1) == []
-        assert data1["needs_human"] == []
-        for inm in (etag1, f"W/{etag1}", f'"other", {etag1}', "*"):
-            st304, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": inm})
-            assert st304 == 304, f"expected 304 for If-None-Match={inm!r}, got {st304}"
+                # 2. Empty multi-project state + RFC 9110 ETag 304 caching
+                st, hdrs, body = http_get(f"{base_url}/api/state")
+                assert st == 200
+                etag1 = hdrs.get("ETag")
+                assert etag1
+                data1 = json.loads(body)
+                assert data1.get("read_only") is True
+                assert len(data1["factories"]) == 2
+                assert {p["key"] for p in data1["projects"]} == {"work/project", "personal/other-app"}
+                assert all_tasks_from_snapshot(data1) == []
+                assert data1["needs_human"] == []
+                for inm in (etag1, f"W/{etag1}", f'"other", {etag1}', "*"):
+                    st304, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": inm})
+                    assert st304 == 304, f"expected 304 for If-None-Match={inm!r}, got {st304}"
 
-        # 3. Create tasks across BOTH projects (including one waiting on human in personal/other-app)
-        a = json.loads(
-            run_cli(
-                ["task", "start", "feat-spec", "--goal", "Waiting on spec approval", "--json"],
-                cwd=repo,
-                state_dir=sdir,
-                check=True,
-            ).stdout
-        )
-        tdir_a = Path(a["task_dir"])
-        complete_clarify("feat-spec", result="Inspect the plan approval in the dashboard.", cwd=repo, state_dir=sdir)
-        run_cli(["prototype", "skip", "feat-spec", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["spec", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
-        (tdir_a / "spec.md").write_text("# Spec\n\n## Why\nИсходный текст.\n\n## Spec\nnone\n", encoding="utf-8")
-        run_cli(["spec", "check", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["plan", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
-        (tdir_a / "plan.md").write_text("# Spec Plan\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
-        local_check = "ruff check src/app.py"
-        write_run_contract(tdir_a, phase_checks={"1": [local_check]})
-        run_cli(["plan", "compile", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
-        (tdir_a / "summary.md").write_text("Plan awaiting approval.\n", encoding="utf-8")
-        satisfy_baseline("feat-spec", cwd=repo, state_dir=sdir)
+                # 3. Create tasks across BOTH projects (including one waiting on human in personal/other-app)
+                a = json.loads(
+                    run_cli(
+                        ["task", "start", "feat-spec", "--goal", "Waiting on spec approval", "--json"],
+                        cwd=repo,
+                        state_dir=sdir,
+                        check=True,
+                    ).stdout
+                )
+                tdir_a = Path(a["task_dir"])
+                complete_clarify("feat-spec", result="Inspect the plan approval in the dashboard.", cwd=repo, state_dir=sdir)
+                run_cli(["prototype", "skip", "feat-spec", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["spec", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
+                (tdir_a / "spec.md").write_text("# Spec\n\n## Why\nИсходный текст.\n\n## Spec\nnone\n", encoding="utf-8")
+                run_cli(["spec", "check", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["plan", "start", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
+                (tdir_a / "plan.md").write_text("# Spec Plan\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
+                local_check = "ruff check src/app.py"
+                write_run_contract(tdir_a, phase_checks={"1": [local_check]})
+                run_cli(["plan", "compile", "feat-spec"], cwd=repo, state_dir=sdir, check=True)
+                (tdir_a / "summary.md").write_text("Plan awaiting approval.\n", encoding="utf-8")
+                satisfy_baseline("feat-spec", cwd=repo, state_dir=sdir)
 
-        b = json.loads(
-            run_cli(
-                ["task", "start", "feat-build", "--goal", "Cruising in build", "--json"],
-                cwd=repo,
-                state_dir=sdir,
-                check=True,
-            ).stdout
-        )
-        tdir_b = Path(b["task_dir"])
-        complete_clarify("feat-build", result="Record a greeting change and inspect its phase.", cwd=repo, state_dir=sdir)
-        run_cli(["prototype", "skip", "feat-build", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["spec", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        (tdir_b / "spec.md").write_bytes((tdir_a / "spec.md").read_bytes())
-        run_cli(["spec", "check", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["plan", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        (tdir_b / "plan.md").write_text("# Build\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
-        write_run_contract(tdir_b, phase_checks={"1": [local_check]})
-        run_cli(["plan", "compile", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        (tdir_b / "summary.md").write_text("One phase.\n", encoding="utf-8")
-        satisfy_baseline("feat-build", cwd=repo, state_dir=sdir)
-        rev = json.loads(run_cli(["plan", "review", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
-        run_cli(["plan", "approve", "feat-build", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["build", "phase", "start", "1", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        tree = Path(b["worktree"])
-        (tree / "src" / "app.py").write_text("def greet():\n    return '原文'\n", encoding="utf-8")
-        git_run(["commit", "-am", "原文: Record the greeting"], cwd=tree)
-        sha = git_run(["rev-parse", "HEAD"], cwd=tree)
-        patch = subprocess.check_output(["git", "show", "--no-color", sha], cwd=tree, env=clean_env()).decode()
-        run_cli(["build", "phase", "report", "1", "feat-build", "--became", "Recorded greeting.",
-                 "--commit", sha, "--check", local_check, "passed"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["human-gate", "note", "add", "feat-build", "--text", "Keep this note — 原文",
-                 "--cause", "feel-ui"], cwd=repo, state_dir=sdir, check=True)
+                b = json.loads(
+                    run_cli(
+                        ["task", "start", "feat-build", "--goal", "Cruising in build", "--json"],
+                        cwd=repo,
+                        state_dir=sdir,
+                        check=True,
+                    ).stdout
+                )
+                tdir_b = Path(b["task_dir"])
+                complete_clarify("feat-build", result="Record a greeting change and inspect its phase.", cwd=repo, state_dir=sdir)
+                run_cli(["prototype", "skip", "feat-build", "--by", "Oleg", "--words", "none"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["spec", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+                (tdir_b / "spec.md").write_bytes((tdir_a / "spec.md").read_bytes())
+                run_cli(["spec", "check", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["plan", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+                (tdir_b / "plan.md").write_text("# Build\n\n## Phases\n\n### Phase 1: Work\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Done — you check\n", encoding="utf-8")
+                write_run_contract(tdir_b, phase_checks={"1": [local_check]})
+                run_cli(["plan", "compile", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+                (tdir_b / "summary.md").write_text("One phase.\n", encoding="utf-8")
+                satisfy_baseline("feat-build", cwd=repo, state_dir=sdir)
+                rev = json.loads(run_cli(["plan", "review", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)["revision"]
+                run_cli(["plan", "approve", "feat-build", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["build", "phase", "start", "1", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+                tree = Path(b["worktree"])
+                (tree / "src" / "app.py").write_text("def greet():\n    return '原文'\n", encoding="utf-8")
+                git_run(["commit", "-am", "原文: Record the greeting"], cwd=tree)
+                sha = git_run(["rev-parse", "HEAD"], cwd=tree)
+                patch = subprocess.check_output(["git", "show", "--no-color", sha], cwd=tree, env=clean_env()).decode()
+                run_cli(["build", "phase", "report", "1", "feat-build", "--became", "Recorded greeting.",
+                         "--commit", sha, "--check", local_check, "passed"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["human-gate", "note", "add", "feat-build", "--text", "Keep this note — 原文",
+                         "--cause", "feel-ui"], cwd=repo, state_dir=sdir, check=True)
 
-        run_cli(
-            ["task", "start", "feat-closed", "--goal", "Cancelled during discovery", "--json"],
-            cwd=repo, state_dir=sdir, check=True,
-        )
-        run_cli(
-            ["task", "cancel", "feat-closed", "--by", "Oleg", "--reason", "Scope changed"],
-            cwd=repo, state_dir=sdir, env={"RUNWELD_HC_BIN": "/nonexistent-hc"}, check=True,
-        )
-        run_cli(["daemon", "stop"], cwd=repo, state_dir=sdir, check=False)
+                run_cli(
+                    ["task", "start", "feat-closed", "--goal", "Cancelled during discovery", "--json"],
+                    cwd=repo, state_dir=sdir, check=True,
+                )
+                run_cli(
+                    ["task", "cancel", "feat-closed", "--by", "Oleg", "--reason", "Scope changed"],
+                    cwd=repo, state_dir=sdir, env={"RUNWELD_HC_BIN": "/nonexistent-hc"}, check=True,
+                )
+                run_cli(["daemon", "stop"], cwd=repo, state_dir=sdir, check=False)
 
-        # Also start a task in the second project (`personal/other-app`)
-        run_cli(["task", "start", "other-task", "--goal", "Second project task", "--json"], cwd=repo2, state_dir=sdir, check=True)
+                # Also start a task in the second project (`personal/other-app`)
+                run_cli(["task", "start", "other-task", "--goal", "Second project task", "--json"], cwd=repo2, state_dir=sdir, check=True)
 
-        # Old ETag now yields fresh 200 with all multi-project tasks accurately classified
-        st2, hdrs2, body2 = http_get(f"{base_url}/api/state", {"If-None-Match": etag1})
-        assert st2 == 200
-        etag2 = hdrs2.get("ETag")
-        assert etag2 and etag2 != etag1
-        data2 = json.loads(body2)
-        assert data2.get("read_only") is True
-        work_proj = next(p for p in data2["projects"] if p["key"] == "work/project")
-        by_id = {t["id"]: t for t in work_proj["tasks"]}
-        assert set(by_id) == {"feat-spec", "feat-build", "feat-closed"}
-        assert by_id["feat-spec"]["needs_human"] is True
-        assert by_id["feat-spec"]["state"] == "waiting"
-        assert by_id["feat-spec"]["artifacts"]["run_toml"] is not None
-        assert "Исходный текст." in by_id["feat-spec"]["artifacts"]["spec_md"]
-        assert by_id["feat-build"]["needs_human"] is False
-        assert by_id["feat-build"]["state"] == "idle"
-        assert by_id["feat-build"]["stage"] == "build"
-        assert [phase["status"] for phase in by_id["feat-build"]["plan"]["phases"]] == ["in progress"]
-        assert by_id["feat-closed"]["status"] == "cancelled"
-        assert by_id["feat-closed"]["state"] == "cancelled"
-        assert by_id["feat-closed"]["stage"] == "clarify"
-        assert by_id["feat-closed"]["attempts"] == []
-        assert any(item["project_key"] == "work/project" and item["task_id"] == "feat-spec" for item in data2["needs_human"])
-        other_proj = next(p for p in data2["projects"] if p["key"] == "personal/other-app")
-        assert [t["id"] for t in other_proj["tasks"]] == ["other-task"]
+                # Old ETag now yields fresh 200 with all multi-project tasks accurately classified
+                st2, hdrs2, body2 = http_get(f"{base_url}/api/state", {"If-None-Match": etag1})
+                assert st2 == 200
+                etag2 = hdrs2.get("ETag")
+                assert etag2 and etag2 != etag1
+                data2 = json.loads(body2)
+                assert data2.get("read_only") is True
+                work_proj = next(p for p in data2["projects"] if p["key"] == "work/project")
+                by_id = {t["id"]: t for t in work_proj["tasks"]}
+                assert set(by_id) == {"feat-spec", "feat-build", "feat-closed"}
+                assert by_id["feat-spec"]["needs_human"] is True
+                assert by_id["feat-spec"]["state"] == "waiting"
+                assert by_id["feat-spec"]["artifacts"]["run_toml"] is not None
+                assert "Исходный текст." in by_id["feat-spec"]["artifacts"]["spec_md"]
+                assert by_id["feat-build"]["needs_human"] is False
+                assert by_id["feat-build"]["state"] == "idle"
+                assert by_id["feat-build"]["stage"] == "build"
+                assert [phase["status"] for phase in by_id["feat-build"]["plan"]["phases"]] == ["in progress"]
+                assert by_id["feat-closed"]["status"] == "cancelled"
+                assert by_id["feat-closed"]["state"] == "cancelled"
+                assert by_id["feat-closed"]["stage"] == "clarify"
+                assert by_id["feat-closed"]["attempts"] == []
+                assert any(item["project_key"] == "work/project" and item["task_id"] == "feat-spec" for item in data2["needs_human"])
+                other_proj = next(p for p in data2["projects"] if p["key"] == "personal/other-app")
+                assert [t["id"] for t in other_proj["tasks"]] == ["other-task"]
 
-        # Execute the code served to the dashboard with HTTP and browser edges stubbed.
-        script = re.findall(r"<script>(.*?)</script>", html_text, flags=re.S)[-1]
-        catalog_status, _, catalog_body = http_get(f"{base_url}/api/task/evidence?project=work%2Fproject&task=feat-build")
-        assert catalog_status == 200
-        by_id["feat-build"]["evidence"] = json.loads(catalog_body)["evidence"]
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", r"""
+                # Execute the code served to the dashboard with HTTP and browser edges stubbed.
+                script = re.findall(r"<script>(.*?)</script>", html_text, flags=re.S)[-1]
+                catalog_status, _, catalog_body = http_get(f"{base_url}/api/task/evidence?project=work%2Fproject&task=feat-build")
+                assert catalog_status == 200
+                by_id["feat-build"]["evidence"] = json.loads(catalog_body)["evidence"]
+                result = subprocess.run(
+                    ["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -1745,137 +1743,139 @@ assert.deepEqual(commit.mutatingRequests, []);
 assert.deepEqual(slowRun.mutatingRequests, []);
 assert.deepEqual(failures, []);
 """],
-            input=json.dumps({"script": script, "snapshot": data2, "baseUrl": base_url, "patch": patch}),
-            text=True,
-            capture_output=True,
-        )
-        assert result.returncode == 0, result.stderr
+                    input=json.dumps({"script": script, "snapshot": data2, "baseUrl": base_url, "patch": patch}),
+                    text=True,
+                    capture_output=True,
+                )
+                assert result.returncode == 0, result.stderr
 
-        # Repeating with new ETag returns 304 and zero repo/task mutations
-        def _hash_tasks_dir(troot: Path) -> str:
-            h = hashlib.sha256()
-            for p in sorted(troot.rglob("*")):
-                if p.is_file():
-                    h.update(str(p.relative_to(troot)).encode())
-                    h.update(p.read_bytes())
-            return h.hexdigest()
+                # Repeating with new ETag returns 304 and zero repo/task mutations
+                def _hash_tasks_dir(troot: Path) -> str:
+                    h = hashlib.sha256()
+                    for p in sorted(troot.rglob("*")):
+                        if p.is_file():
+                            h.update(str(p.relative_to(troot)).encode())
+                            h.update(p.read_bytes())
+                    return h.hexdigest()
 
-        tasks_root = sdir / "tasks"
-        before_hash = _hash_tasks_dir(tasks_root)
-        st3, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": etag2})
-        assert st3 == 304
-        assert _hash_tasks_dir(tasks_root) == before_hash
-        assert git_run(["status", "--porcelain"], cwd=repo) == ""
+                tasks_root = sdir / "tasks"
+                before_hash = _hash_tasks_dir(tasks_root)
+                st3, _h, _b = http_get(f"{base_url}/api/state", {"If-None-Match": etag2})
+                assert st3 == 304
+                assert _hash_tasks_dir(tasks_root) == before_hash
+                assert git_run(["status", "--porcelain"], cwd=repo) == ""
 
-        run_cli(["build", "phase", "done", "1", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        run_cli(["review", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
-        check_commands = ["scripts/check", "scripts/test"]
+                run_cli(["build", "phase", "done", "1", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(["review", "start", "feat-build"], cwd=repo, state_dir=sdir, check=True)
+                check_commands = ["scripts/check", "scripts/test"]
 
-        def record_review_checks(head):
-            for cmd in check_commands:
-                run_cli(["review", "checks", "record", "feat-build", "--cmd", cmd, "--exit", "0", "--head", head],
-                        cwd=repo, state_dir=sdir, check=True)
+                def record_review_checks(head):
+                    for cmd in check_commands:
+                        run_cli(["review", "checks", "record", "feat-build", "--cmd", cmd, "--exit", "0", "--head", head],
+                                cwd=repo, state_dir=sdir, check=True)
 
-        def review_snapshot(headers=None):
-            time.sleep(2.05)
-            status, response_headers, body = http_get(f"{base_url}/api/state", headers)
-            assert status == 200, "an active Review change invalidates the snapshot"
-            task = next(t for t in all_tasks_from_snapshot(json.loads(body)) if t["id"] == "feat-build")
-            assert task["stage"] == "review"
-            return task, response_headers
+                def review_snapshot(headers=None):
+                    time.sleep(2.05)
+                    status, response_headers, body = http_get(f"{base_url}/api/state", headers)
+                    assert status == 200, "an active Review change invalidates the snapshot"
+                    task = next(t for t in all_tasks_from_snapshot(json.loads(body)) if t["id"] == "feat-build")
+                    assert task["stage"] == "review"
+                    return task, response_headers
 
-        record_review_checks(sha)
-        for doc_name in ("spec", "plan"):
-            draft = tdir_b / f"{doc_name}.md"
-            original = draft.with_name(f"{doc_name}-draft.md")
-            draft.rename(original)
-            draft.symlink_to(original.name)
-            route = json.loads(run_cli(["next", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
-            assert route["stage"] == "review" and route["review_head"] == sha
-            assert not any("review checks record" in action.get("command", "") for action in route["actions"])
-            review_task, review_headers = review_snapshot()
-            assert review_task["artifacts"][f"{doc_name}_md"] is None
-            assert review_task["next_actions"][0]["summary"].startswith("unavailable-document")
-            item = f"plan:{doc_name}.md"
-            status, _, body = http_get(f"{base_url}/api/task/evidence?project=work%2Fproject&task=feat-build")
-            assert status == 200
-            assert any(f["id"] == item and not f["available"] for f in json.loads(body)["evidence"]["plan"])
-            assert http_get(f"{base_url}/api/evidence?project=work%2Fproject&task=feat-build&id={item}")[0] == 404
-            review = review_task["review"]
-            assert review["current_head"] == sha, f"D13: active Review must resolve HEAD with linked {doc_name}.md"
-            assert review["check_commands"] == check_commands
-            saved_checks = review["latest_cycle"]["checks"]
-            assert [(c["cmd"], c["head"], c["exit_code"]) for c in saved_checks] == [(cmd, sha, 0) for cmd in check_commands]
-            if doc_name == "spec":
+                record_review_checks(sha)
+                for doc_name in ("spec", "plan"):
+                    draft = tdir_b / f"{doc_name}.md"
+                    original = draft.with_name(f"{doc_name}-draft.md")
+                    draft.rename(original)
+                    draft.symlink_to(original.name)
+                    route = json.loads(run_cli(["next", "feat-build", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+                    assert route["stage"] == "review" and route["review_head"] == sha
+                    assert not any("review checks record" in action.get("command", "") for action in route["actions"])
+                    review_task, review_headers = review_snapshot()
+                    assert review_task["artifacts"][f"{doc_name}_md"] is None
+                    assert review_task["next_actions"][0]["summary"].startswith("unavailable-document")
+                    item = f"plan:{doc_name}.md"
+                    status, _, body = http_get(f"{base_url}/api/task/evidence?project=work%2Fproject&task=feat-build")
+                    assert status == 200
+                    assert any(f["id"] == item and not f["available"] for f in json.loads(body)["evidence"]["plan"])
+                    assert http_get(f"{base_url}/api/evidence?project=work%2Fproject&task=feat-build&id={item}")[0] == 404
+                    review = review_task["review"]
+                    assert review["current_head"] == sha, f"D13: active Review must resolve HEAD with linked {doc_name}.md"
+                    assert review["check_commands"] == check_commands
+                    saved_checks = review["latest_cycle"]["checks"]
+                    assert [(c["cmd"], c["head"], c["exit_code"]) for c in saved_checks] == [(cmd, sha, 0) for cmd in check_commands]
+                    if doc_name == "spec":
+                        original.replace(draft)
+
+                git_run(["commit", "--allow-empty", "-m", "Advance task HEAD"], cwd=tree)
+                new_head = git_run(["rev-parse", "HEAD"], cwd=tree)
+                review_task, _ = review_snapshot({"If-None-Match": review_headers["ETag"]})
+                review = review_task["review"]
+                assert review["current_head"] == new_head
+                assert review["latest_cycle"]["head"] == sha
+                assert review["latest_cycle"]["checks"] == saved_checks
+                assert review_task["artifacts"]["plan_md"] is None
                 original.replace(draft)
+                review_task, _ = review_snapshot()
+                assert [action["command"] for action in review_task["next_actions"]
+                        if action.get("command", "").startswith("runweld review checks record")] == [
+                    f'runweld review checks record feat-build --cmd "{cmd}" --exit 0 --head {new_head}'
+                    for cmd in check_commands
+                ]
+                manifest = tdir_b / "run.toml"
+                manifest_bytes = manifest.read_bytes()
+                manifest.write_bytes(b"\xff")
+                review_task, _ = review_snapshot()
+                assert review_task["run_source"] == "approved" and review_task["run_drifted"] is True
+                assert review_task["executor_selection"]["state"] == "selected"
+                assert review_task["next_actions"][0]["command"] == "runweld run feat-build --detach"
+                manifest.write_bytes(manifest_bytes)
 
-        git_run(["commit", "--allow-empty", "-m", "Advance task HEAD"], cwd=tree)
-        new_head = git_run(["rev-parse", "HEAD"], cwd=tree)
-        review_task, _ = review_snapshot({"If-None-Match": review_headers["ETag"]})
-        review = review_task["review"]
-        assert review["current_head"] == new_head
-        assert review["latest_cycle"]["head"] == sha
-        assert review["latest_cycle"]["checks"] == saved_checks
-        assert review_task["artifacts"]["plan_md"] is None
-        original.replace(draft)
-        review_task, _ = review_snapshot()
-        assert [action["command"] for action in review_task["next_actions"]
-                if action.get("command", "").startswith("runweld review checks record")] == [
-            f'runweld review checks record feat-build --cmd "{cmd}" --exit 0 --head {new_head}'
-            for cmd in check_commands
-        ]
-        manifest = tdir_b / "run.toml"
-        manifest_bytes = manifest.read_bytes()
-        manifest.write_bytes(b"\xff")
-        review_task, _ = review_snapshot()
-        assert review_task["run_source"] == "approved" and review_task["run_drifted"] is True
-        assert review_task["executor_selection"]["state"] == "selected"
-        assert review_task["next_actions"][0]["command"] == "runweld run feat-build --detach"
-        manifest.write_bytes(manifest_bytes)
+                for stage in ("clarify", "prototype"):
+                    tid = f"ask-{stage}"
+                    run_cli(["task", "start", tid, "--goal", "Open question"], cwd=repo, state_dir=sdir, check=True)
+                    if stage == "prototype":
+                        complete_clarify(tid, result="Prototype the dashboard question flow.", cwd=repo, state_dir=sdir)
+                    run_cli([stage, "start", tid], cwd=repo, state_dir=sdir, check=True)
+                    run_cli([stage, "save", tid, "--question", "Keep this exact question?"], cwd=repo, state_dir=sdir, check=True)
+                _, _, questions_body = http_get(f"{base_url}/api/state")
+                for t in all_tasks_from_snapshot(json.loads(questions_body)):
+                    if t["id"].startswith("ask-"):
+                        assert "Keep this exact question?" in t["human_prompt"]
+                        assert t["next_command"].startswith(f"runweld {t['stage']} save ")
+                        if t["id"] == "ask-clarify":
+                            assert t["stage"] == "clarify" and t["checkpoint"] == "clarify-questions", t
+                _, _, dash_body = http_get(f"{base_url}/")
+                dash_text = dash_body.decode("utf-8")
+                assert "{ id: 'clarify', label: 'Clarify' }" in dash_text
+                assert "grill" not in dash_text.lower()
+                assert "herdrAttachCommand(liveWorkerForPhase(" not in dash_text, "D2: Build phase worker must use --observe"
+                assert "herdrAttachCommand(w.terminal)" not in dash_text, "D2: Unmatched build worker must use --observe"
+                assert "herdrObserveCommand(liveWorkerForPhase(" in dash_text
+                assert "herdrObserveCommand(w.terminal)" in dash_text
+                assert "formatElapsed(s.duration_seconds) :" not in dash_text, "Fix 2: scout duration must render string (.full/.short), not raw object"
+                assert "formatElapsed(agentSec) :" not in dash_text, "Fix 2: runStats.agentTime must render string, not raw object"
+                # D7 & D8: Mobile <= 760px topbar breadcrumb flex-none protection and compact status pills
+                media_760_idx = dash_text.find("@media (max-width: 760px)")
+                assert media_760_idx != -1, "missing @media (max-width: 760px) block"
+                media_760_block = dash_text[media_760_idx:dash_text.find("@media (max-width: 720px)", media_760_idx)]
+                assert ".crumbs > .crumb-btn" in media_760_block and "flex: none" in media_760_block, "D7: fixed breadcrumb controls must keep flex: none"
+                assert ".crumb-slash" in media_760_block and ".crumb-drop-btn" in media_760_block, "D7: slash and dropdown button must stay fixed on mobile"
+                assert ".status-pill-label" in media_760_block and "display: none" in media_760_block, "D8: verbose status pill labels must hide on <= 760px"
+                assert '<span class="status-pill-label">Waiting · </span>' in dash_text, "D8: Waiting pill label must be wrapped for mobile compaction"
+                assert '<span class="status-pill-label">Blocked · </span>' in dash_text, "D8: Blocked pill label must be wrapped for mobile compaction"
+                assert '<span class="status-pill-label">Running · </span>' in dash_text, "D8: Running pill label must be wrapped for mobile compaction"
+                assert '<span class="status-pill-label">Disconnected</span>' in dash_text, "D8: Disconnected pill label must be wrapped for mobile compaction"
+                assert 'class="status-pill-short"' in dash_text, "D8: Disconnected pill must provide compact mobile label"
+                assert 'aria-label="Runweld Inbox"' in dash_text and "Connect Inbox" in dash_text and "runweld-inbox host code" in dash_text
+                assert "Test connection" in dash_text and "Sync now" in dash_text and "Disconnect" in dash_text
+            finally:
+                proc.send_signal(signal.SIGINT)
+                rc = proc.wait(timeout=5)
+                stop_test_runtime(repo, sdir)
+                assert rc == 0, f"expected clean exit 0 on SIGINT, got {rc}"
 
-        for stage in ("clarify", "prototype"):
-            tid = f"ask-{stage}"
-            run_cli(["task", "start", tid, "--goal", "Open question"], cwd=repo, state_dir=sdir, check=True)
-            if stage == "prototype":
-                complete_clarify(tid, result="Prototype the dashboard question flow.", cwd=repo, state_dir=sdir)
-            run_cli([stage, "start", tid], cwd=repo, state_dir=sdir, check=True)
-            run_cli([stage, "save", tid, "--question", "Keep this exact question?"], cwd=repo, state_dir=sdir, check=True)
-        _, _, questions_body = http_get(f"{base_url}/api/state")
-        for t in all_tasks_from_snapshot(json.loads(questions_body)):
-            if t["id"].startswith("ask-"):
-                assert "Keep this exact question?" in t["human_prompt"]
-                assert t["next_command"].startswith(f"runweld {t['stage']} save ")
-                if t["id"] == "ask-clarify":
-                    assert t["stage"] == "clarify" and t["checkpoint"] == "clarify-questions", t
-        _, _, dash_body = http_get(f"{base_url}/")
-        dash_text = dash_body.decode("utf-8")
-        assert "{ id: 'clarify', label: 'Clarify' }" in dash_text
-        assert "grill" not in dash_text.lower()
-        assert "herdrAttachCommand(liveWorkerForPhase(" not in dash_text, "D2: Build phase worker must use --observe"
-        assert "herdrAttachCommand(w.terminal)" not in dash_text, "D2: Unmatched build worker must use --observe"
-        assert "herdrObserveCommand(liveWorkerForPhase(" in dash_text
-        assert "herdrObserveCommand(w.terminal)" in dash_text
-        assert "formatElapsed(s.duration_seconds) :" not in dash_text, "Fix 2: scout duration must render string (.full/.short), not raw object"
-        assert "formatElapsed(agentSec) :" not in dash_text, "Fix 2: runStats.agentTime must render string, not raw object"
-        # D7 & D8: Mobile <= 760px topbar breadcrumb flex-none protection and compact status pills
-        media_760_idx = dash_text.find("@media (max-width: 760px)")
-        assert media_760_idx != -1, "missing @media (max-width: 760px) block"
-        media_760_block = dash_text[media_760_idx:dash_text.find("@media (max-width: 720px)", media_760_idx)]
-        assert ".crumbs > .crumb-btn" in media_760_block and "flex: none" in media_760_block, "D7: fixed breadcrumb controls must keep flex: none"
-        assert ".crumb-slash" in media_760_block and ".crumb-drop-btn" in media_760_block, "D7: slash and dropdown button must stay fixed on mobile"
-        assert ".status-pill-label" in media_760_block and "display: none" in media_760_block, "D8: verbose status pill labels must hide on <= 760px"
-        assert '<span class="status-pill-label">Waiting · </span>' in dash_text, "D8: Waiting pill label must be wrapped for mobile compaction"
-        assert '<span class="status-pill-label">Blocked · </span>' in dash_text, "D8: Blocked pill label must be wrapped for mobile compaction"
-        assert '<span class="status-pill-label">Running · </span>' in dash_text, "D8: Running pill label must be wrapped for mobile compaction"
-        assert '<span class="status-pill-label">Disconnected</span>' in dash_text, "D8: Disconnected pill label must be wrapped for mobile compaction"
-        assert 'class="status-pill-short"' in dash_text, "D8: Disconnected pill must provide compact mobile label"
-        assert 'aria-label="Runweld Inbox"' in dash_text and "Connect Inbox" in dash_text and "runweld-inbox host code" in dash_text
-        assert "Test connection" in dash_text and "Sync now" in dash_text and "Disconnect" in dash_text
-    finally:
-        proc.send_signal(signal.SIGINT)
-        rc = proc.wait(timeout=5)
-        stop_test_runtime(repo, sdir)
-        assert rc == 0, f"expected clean exit 0 on SIGINT, got {rc}"
 
-print("ok")
-PY
+
+if __name__ == "__main__":
+    unittest.main()

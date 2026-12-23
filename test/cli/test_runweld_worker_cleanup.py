@@ -1,8 +1,3 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 import asyncio
 import json
 import os
@@ -11,8 +6,6 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-
-from v9_helpers import git_run, init_state_env, make_repo
 
 from runweld.engine import worker
 from runweld.engine.runner import TaskOrchestrator
@@ -25,7 +18,7 @@ from runweld.state import db
 from runweld.state.repos.resource_slots import mark_launch
 from runweld.state.schema import initial_task_state
 from runweld.state.store import load_state
-
+from v9_helpers import git_run, init_state_env, make_repo
 
 RULE = "[build#live-process-recovery]"
 ASSIGNMENT = {
@@ -468,4 +461,3 @@ class CleanupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-PY

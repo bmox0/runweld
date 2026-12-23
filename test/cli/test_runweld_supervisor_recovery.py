@@ -1,8 +1,3 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - "$@" <<'PY'
 import asyncio
 from contextlib import ExitStack, contextmanager
 import json
@@ -19,7 +14,6 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.engine import supervisor
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import queue_run_notice, read_run_status_record, record_run_waiting, write_run_status
@@ -29,6 +23,19 @@ from runweld.factory.config import write_local_secrets
 from runweld.state import db
 from runweld.state.repos.resource_slots import slot_snapshot
 from runweld.state.store import load_state, mutate_state
+from v9_helpers import (
+    BIN_RUNWELD,
+    clean_env,
+    complete_clarify,
+    git_run,
+    init_state_env,
+    make_repo,
+    onboard_repo,
+    run_cli,
+    satisfy_baseline,
+    write_run_contract,
+)
+
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
@@ -36,7 +43,7 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.state = init_state_env(self.root)
-        fixture = Path(os.environ["PYTHONPATH"].split(os.pathsep)[-1])
+        fixture = Path(__file__).resolve().parent
         env = patch.dict(os.environ, {
             "RUNWELD_HC_BIN": str(fixture / "fake_hc.py"),
             "RUNWELD_HERDR_BIN": str(fixture / "disabled-herdr"),
@@ -123,8 +130,6 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
         self.assertEqual(saved["worker_results"][0]["stage"], "plan")
 
     def test_changed_planner_inputs_save_rejected_result(self):
-        from runweld.state.store import mutate_state
-
         request = self.start_draft("plan")
         with mutate_state(self.task) as state:
             state["discovery"]["clarify"]["result"] = "Different instructions"
@@ -443,7 +448,10 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
                             "text": "Keep the preview green.", "request_id": "queued-operator-message",
                         })
                     (ref.task_dir / "prototyper-release").touch()
-                queued = lambda: slot_snapshot()["tasks"].get(ref.pk, [])
+
+                def queued(task_pk=ref.pk):
+                    return slot_snapshot()["tasks"].get(task_pk, [])
+
                 first, = self.waits_for(queued, f"{role} never queued")
                 self.assertEqual(first["role"], role)
                 preceding = 2 if followup else 1 + repairs
@@ -455,10 +463,14 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
                 os.kill(old_pid, signal.SIGKILL)
                 self.cli("daemon", "stop")
                 self.cli("daemon", "start")
-                self.waits_for(lambda: (lease := db.get_task_lease(ref.pk)) and lease["owner_pid"] != old_pid,
-                               "replacement driver did not adopt preparation")
+                self.waits_for(
+                    lambda task_pk=ref.pk, prev_pid=old_pid: (
+                        (lease := db.get_task_lease(task_pk)) and lease["owner_pid"] != prev_pid
+                    ),
+                    "replacement driver did not adopt preparation",
+                )
                 config.write_text("[slots]\nagents = 1\n")
-                self.waits_for(lambda: not queued(), f"{role} did not resume its FIFO ticket", timeout=5)
+                self.waits_for(lambda check_q=queued: not check_q(), f"{role} did not resume its FIFO ticket", timeout=5)
                 final = json.loads(self.cli("task", "status", task_id, "--wait", receipt["request_id"], "--json").stdout)
                 self.assertTrue(final["ok"], final)
                 attempts = db.list_attempts(ref.pk)
@@ -510,6 +522,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
         with patch.dict(os.environ, {"RUNWELD_HC_BIN": str(hc)}):
             self.start_run()
             self.waits_for(lambda: self.calls(1), "first worker did not start")
+
             def waiters():
                 queue = slot_snapshot()["tasks"].get(self.task.pk, [])
                 return queue if len(queue) == 2 else None
@@ -530,7 +543,10 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
                     except TimeoutError:
                         self.fail("a slow host probe blocked the daemon acknowledgement")
                 retained = slot_snapshot()["tasks"].get(self.task.pk, [])
-                stamp = lambda queue: [(q["subkey"], q["position"], q["queued_at"]) for q in queue]
+
+                def stamp(queue):
+                    return [(q["subkey"], q["position"], q["queued_at"]) for q in queue]
+
                 self.assertEqual(stamp(retained), stamp(first), "host outage changed positions or ticket identities")
                 self.assertEqual(slot_snapshot()["agents"]["running"], 1)
             finally:
@@ -1011,7 +1027,7 @@ supervisor._main()
 
         for _ in range(2):
             old = self.interrupt()
-            self.waits_for(lambda: replacement(old), "the daemon did not try to reattach")
+            self.waits_for(lambda prev=old: replacement(prev), "the daemon did not try to reattach")
         self.interrupt()
         self.waits_for(lambda: "without recovery progress" in self.cli("task", "status", "recover").stdout,
                        "repeated driver losses with the same reservation did not block")
@@ -1024,8 +1040,10 @@ supervisor._main()
             write_run_status(self.task, {"outcome": "waiting_human", "stage": "prototype"})
         for _ in range(2):
             self.cli("daemon", "start")
+
             def pending():
                 return json.loads(self.cli("daemon", "status", "--json").stdout)["pending_notifications"]
+
             notes = self.waits_for(pending, "waiting status did not reconstruct the notification")
             self.assertEqual([(n["task_uid"], n["outcome"]) for n in notes], [(self.task.full_id, "waiting")])
             self.cli("daemon", "stop")
@@ -1042,5 +1060,6 @@ supervisor._main()
         self.assertEqual(status["pending_notifications"], [])
         self.assertFalse(list((self.task.task_dir / ".run-notifications").glob("*.json")))
 
-unittest.main()
-PY
+
+if __name__ == "__main__":
+    unittest.main()
