@@ -196,6 +196,74 @@ def attempt_process_alive(attempt: dict[str, Any] | sqlite3.Row) -> bool:
     return False
 
 
+def list_descendant_processes(
+    root_pid: int | None,
+    *,
+    pgid: int | None = None,
+    root_token: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return live non-zombie child/descendant processes of `root_pid` or other members of `pgid`."""
+    rpid = int(root_pid) if root_pid is not None and int(root_pid) > 1 else None
+    rpgid = int(pgid) if pgid is not None and int(pgid) > 1 else None
+    if rpid is None and rpgid is None:
+        return []
+    exp_token = str(root_token or "").strip()
+    if rpid is not None and exp_token:
+        root_ok = pid_matches(rpid, exp_token)
+        group_ok = rpgid is not None and pgid_matches(rpgid, rpid, exp_token)
+        if not root_ok and not group_ok:
+            return []
+    try:
+        output = subprocess.check_output(
+            ["ps", "-axo", "pid=,ppid=,pgid=,stat=,command="],
+            text=True,
+            timeout=1.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    by_pid: dict[int, dict[str, Any]] = {}
+    children_of: dict[int, list[int]] = {}
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 4)
+        if len(parts) < 5:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+            proc_pgid = int(parts[2])
+        except ValueError:
+            continue
+        stat_str = parts[3]
+        if not stat_str or stat_str[0] in "ZXx":
+            continue
+        command = parts[4].strip()
+        entry = {"pid": pid, "ppid": ppid, "pgid": proc_pgid, "stat": stat_str, "command": command}
+        by_pid[pid] = entry
+        children_of.setdefault(ppid, []).append(pid)
+
+    found: dict[int, dict[str, Any]] = {}
+    if rpid is not None:
+        queue = list(children_of.get(rpid, ()))
+        seen: set[int] = {rpid}
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if cur in by_pid:
+                found[cur] = by_pid[cur]
+            queue.extend(children_of.get(cur, ()))
+    if rpgid is not None:
+        for pid, entry in by_pid.items():
+            if pid != rpid and entry["pgid"] == rpgid and pid not in found:
+                found[pid] = entry
+    return [found[pid] for pid in sorted(found)]
+
+
 def stop_task_processes(
     task_pk: int,
     *,

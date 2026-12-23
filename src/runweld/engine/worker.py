@@ -598,9 +598,24 @@ async def _watch_worker(
             offset = _follow_events(log_path, offset, on_event)
             wall_time = time.time()
             if wall_time - heartbeat.stat().st_mtime > _STALL_SECONDS:
-                raise _worker_error(directory, f"terminal {address} is stalled", code="worker-stalled")
+                raise _worker_error(directory, f"stalled worker: terminal {address} is stalled", code="worker-stalled")
             if wall_time - log_path.stat().st_mtime > _INACTIVITY_SECONDS:
-                raise _worker_error(directory, f"provider in terminal {address} is inactive", code="worker-inactive")
+                from runweld.engine.recovery import inspect_worker_activity
+
+                activity = inspect_worker_activity(
+                    directory,
+                    attempt=attempt,
+                    stall_seconds=_STALL_SECONDS,
+                    inactivity_seconds=_INACTIVITY_SECONDS,
+                )
+                if activity["process"]["state"] == "running_check":
+                    check_cmd = activity["process"]["running_checks"][0]["command"]
+                    raise _worker_error(
+                        directory,
+                        f"running test/check ({check_cmd}) in terminal {address} exceeded inactivity bound",
+                        code="worker-check-running",
+                    )
+                raise _worker_error(directory, f"stalled worker: provider in terminal {address} is inactive", code="worker-inactive")
             if req.on_spawn is not None and not reported_spawn:
                 provider = _read_json(directory / "provider.json")
                 if provider and provider["token"] and pid_matches(provider["pid"], provider["token"]):

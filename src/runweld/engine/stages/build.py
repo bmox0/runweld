@@ -409,6 +409,7 @@ class BuildStageMixin:
                 brief_path=brief_path,
                 validator=lambda d, r: validate_implementer_phase(d, configured_checks=configured_phase_checks, raw_text=r),
                 post_check=_check_phase_post,
+                configured_checks=configured_phase_checks,
                 read_only=False,
                 cancel_event=cancel,
                 worktree_override=phase_tree if is_isolated else None,
@@ -429,6 +430,21 @@ class BuildStageMixin:
         blocked_results: list[tuple[int, dict[str, Any], dict[str, Any], Path, str, bool]] = []
         blocked_item: tuple[int, dict[str, Any], dict[str, Any], Path, str, bool] | None = None
         failed_error = next((str(item) for item in outcomes if isinstance(item, Exception)), None)
+        if any(
+            isinstance(item, RunweldError)
+            and item.code in (
+                "review-recovery-blocked",
+                "attempt-recovery-blocked",
+                "worker-stalled",
+                "worker-inactive",
+                "worker-check-running",
+                "worker-uncertain",
+            )
+            for item in outcomes
+        ):
+            needs_insp = getattr(self, "_needs_inspection", None)
+            if isinstance(needs_insp, set):
+                needs_insp.add(task_ref.full_id)
 
         # Integrate and process completed phases sequentially in ascending phase_n order so their
         # commits land deterministically and their territories are released before grant evaluation.

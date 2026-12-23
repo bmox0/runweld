@@ -217,6 +217,7 @@ def finish_attempt(
     result_json: str | dict[str, Any] | list[Any] | None = None,
     result_head: str | None = None,
     recover_stopped: bool = False,
+    recover_failed: bool = False,
     reject_unapplied: bool = False,
     db_file: Path | None = None,
 ) -> dict[str, Any] | None:
@@ -238,9 +239,21 @@ def finish_attempt(
             if cur_row["status"] != "running" and not (
                 (recover_stopped and status == "done" and can_recover_stopped_result(cur_row))
                 or (
+                    recover_failed
+                    and status == "done"
+                    and cur_row["status"] == "failed"
+                    and not cur_row["applied_at"]
+                )
+                or (
                     reject_unapplied
                     and status == "failed"
                     and cur_row["status"] == "done"
+                    and not cur_row["applied_at"]
+                )
+                or (
+                    recover_failed
+                    and status == "failed"
+                    and cur_row["status"] == "failed"
                     and not cur_row["applied_at"]
                 )
             ):

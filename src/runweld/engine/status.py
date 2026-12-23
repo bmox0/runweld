@@ -445,17 +445,54 @@ def _redact(task_ref: TaskRef, detail: str) -> str:
     return detail
 
 
+def _redact_value(task_ref: TaskRef, value: Any) -> Any:
+    if isinstance(value, str):
+        return _redact(task_ref, value)
+    if isinstance(value, list):
+        return [_redact_value(task_ref, item) for item in value]
+    if isinstance(value, dict):
+        return {k: _redact_value(task_ref, v) for k, v in value.items()}
+    return value
+
+
+def _diagnostic_wait_reason(diagnostics: dict[str, Any] | None) -> str | None:
+    if not isinstance(diagnostics, dict):
+        return None
+    proc = diagnostics.get("process")
+    if isinstance(proc, dict):
+        state = str(proc.get("state") or "")
+        if state in ("running_check", "stalled_worker"):
+            return state
+    act = diagnostics.get("last_activity")
+    if isinstance(act, dict):
+        during = str(act.get("interrupted_during") or "")
+        if during in ("running_check", "stalled_worker", "timeout", "stopped", "interrupted"):
+            return during
+    return None
+
+
 def record_run_failure(
     task_ref: TaskRef, step: str, error: str, *, next_action: str = "",
     state: dict[str, Any] | None = None,
     workers_started: int | None = None,
     needs_inspection: bool = False,
+    diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
 
     st = state or load_state(task_ref)
+    safe_diag = _redact_value(task_ref, diagnostics) if isinstance(diagnostics, dict) else None
+    wait_reason = _diagnostic_wait_reason(safe_diag)
+    owner_options = list(safe_diag.get("owner_options") or []) if isinstance(safe_diag, dict) else []
     inspection = run_inspection(task_ref, st, read_run_status_record(task_ref))
     if needs_inspection and not inspection:
         inspection = {**_inspection_scope(st), "step": step, "error": _redact(task_ref, error)}
+    if inspection and safe_diag is not None:
+        inspection = {
+            **inspection,
+            "diagnostics": safe_diag,
+            **({"wait_reason": wait_reason} if wait_reason else {}),
+            **({"owner_options": owner_options} if owner_options else {}),
+        }
     log_path = run_log_path(task_ref)
     failure: dict[str, Any] = {
         "step": step, "error": _redact(task_ref, error) or "Engine failed without an error message",
@@ -468,11 +505,22 @@ def record_run_failure(
     }
     if workers_started is not None:
         failure["workers_started"] = workers_started
+    if safe_diag is not None:
+        failure["diagnostics"] = safe_diag
+    if wait_reason:
+        failure["wait_reason"] = wait_reason
+    if owner_options:
+        failure["owner_options"] = owner_options
     write_run_status(task_ref, {"outcome": "failed", "inspection": inspection, **failure}, state=st)
     log_path.parent.mkdir(exist_ok=True)
     prefix = f"{step} failed (0 workers started)" if (workers_started == 0 and not inspection) else f"{step} failed"
     with log_path.open("a", encoding="utf-8") as log:
-        log.write(f"{prefix}: {failure['error']}\nNext: {failure['next_action']}\n")
+        log.write(f"{prefix}: {failure['error']}\n")
+        if wait_reason:
+            log.write(f"Reason: {wait_reason}\n")
+        for opt in owner_options[:5]:
+            log.write(f"Option: {opt}\n")
+        log.write(f"Next: {failure['next_action']}\n")
     queue_run_notice(task_ref, "blocked", failure["error"], failure["next_action"], state=st)
     return failure
 
@@ -616,6 +664,19 @@ def classify_task_status(
         }
         if zero_workers:
             out["workers_started"] = 0
+        diag = runtime.get("diagnostics") or (inspection.get("diagnostics") if isinstance(inspection, dict) else None)
+        wait_reason = runtime.get("wait_reason") or (
+            inspection.get("wait_reason") if isinstance(inspection, dict) else None
+        ) or _diagnostic_wait_reason(diag)
+        owner_options = runtime.get("owner_options") or (
+            inspection.get("owner_options") if isinstance(inspection, dict) else None
+        )
+        if isinstance(diag, dict):
+            out["diagnostics"] = diag
+        if wait_reason:
+            out["wait_reason"] = wait_reason
+        if isinstance(owner_options, list) and owner_options:
+            out["owner_options"] = owner_options
         return out
     if run_outcome == "stopped":
         step = str(runtime.get("step") or stage)
@@ -668,15 +729,45 @@ def classify_task_status(
 
     # 4. Running (takes precedence over failed checks being fixed)
     if admitted or live_att is not None or (is_live and not queue):
+        live_wait_reason: str | None = None
         if live_att is not None:
             sub = live_att.get("subkey") or live_att.get("role") or stage
             model = live_att.get("model") or live_att.get("provider") or ""
-            reason = f"Running {live_att.get('stage') or stage}/{sub}" + (f" ({model})" if model else "")
+            if live_att.get("provider") == "shell":
+                live_wait_reason = "running_check"
+                reason = f"Running check {model or sub}"
+            else:
+                reason = f"Running {live_att.get('stage') or stage}/{sub}" + (f" ({model})" if model else "")
+                if not direct:
+                    with suppress(Exception):
+                        from runweld.engine.recovery import inspect_worker_activity
+
+                        wdir = task_ref.task_dir.resolve() / "logs" / f"attempt-{int(live_att['id'])}.worker"
+                        if wdir.is_dir():
+                            checks_cfg = (st.get("run") or {}).get("checks") or {}
+                            known_checks: list[str] = [
+                                *list(checks_cfg.get("full") or []),
+                                *list(checks_cfg.get("required") or []),
+                            ]
+                            for cmds in (checks_cfg.get("phases") or {}).values():
+                                if isinstance(cmds, list):
+                                    known_checks.extend(str(c) for c in cmds)
+                            act = inspect_worker_activity(wdir, configured_checks=known_checks, attempt=live_att)
+                            proc_state = act["process"]["state"]
+                            live_wait_reason = act["process"]["wait_reason"]
+                            if proc_state == "running_check":
+                                chk = act["process"]["running_checks"][0]["command"]
+                                reason = f"Running test/check for {live_att.get('stage') or stage}/{sub}: {chk}"
+                            elif proc_state == "stalled_worker":
+                                reason = f"Stalled worker on {live_att.get('stage') or stage}/{sub}: {act['process']['detail']}"
         elif isinstance(live_proc, dict) and live_proc.get("herdr_terminal"):
             reason = f"Running {stage} in Herdr `{live_proc['herdr_terminal']}`"
         else:
             reason = f"Running {stage}"
-        return _result("running", reason, outcome="running", next_action=f"runweld stop {tid}")
+        out_running = _result("running", reason, outcome="running", next_action=f"runweld stop {tid}")
+        if live_wait_reason:
+            out_running["wait_reason"] = live_wait_reason
+        return out_running
 
     if queue and run_outcome != "paused":
         return _result(

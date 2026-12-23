@@ -122,11 +122,14 @@ Done: Advance a task past an earlier failed, stopped, or orphaned run status (or
 
 ## recovery-evidence
 
-Check each saved result against the current task, step, and approved inputs. Exclusive changes require the recorded resulting revision; review and judgment require the exact assessed revision or range; parallel phases must still satisfy branch, territory, grant, and check rules. Watch for worker and provider stalls: a stall, a lost worker with no usable result, or an uncertain side effect leaves the task `Blocked` for investigation.
-Why: A sibling phase may legitimately advance the branch, while an unrelated change or silent stall can invalidate evidence.
+Check each saved result against the current task, step, and approved inputs. Exclusive changes require the recorded resulting revision; review and judgment require the exact assessed revision or range; parallel phases must still satisfy branch, territory, grant, and check rules. Watch for worker and provider stalls, distinguishing an active child test or check process from a stalled worker and surfacing last activity, new commits, uncommitted files, saved results, and missing local checks.
+
+When a timed-out or interrupted build phase leaves no structured result but has clean, strictly in-territory commits descending from its base revision with no external `HEAD` rewrite, no live process, and no explicit user stop, verify only the missing local phase checks against `HEAD` and apply the phase once without re-running the implementer. If any check fails or the state is unsafe, ambiguous, dirty, out-of-territory, or explicitly stopped, preserve all commits and files and leave the task `Blocked` with actionable owner options.
+Why: A sibling phase may legitimately advance the branch and a timed-out implementer may already have finished committing valid work, whereas blind re-runs waste work and unrelated changes, dirty trees, or silent stalls can corrupt evidence.
 Done: Phase B commits after phase A finishes -> accept A's pending report if its commits remain on the branch and its territory and checks pass; reject an out-of-scope edit or missing commit.
 Done: Advance the branch after a verdict or interrupt landing during a rewrite -> preserve the backup and block stale application or blind replay.
-Done: Simulate an unresponsive worker, an unavailable host, or a stalled provider -> record a blocker and durable notification with the last evidence without blindly launching a replacement on timeout alone.
+Done: Simulate an unresponsive worker, an unavailable host, or a stalled provider -> record a blocker and durable notification distinguishing a running check from a stalled worker without blindly launching a replacement on timeout alone.
+Done: Time out or interrupt a build phase after clean in-territory commits before its structured result -> run only the missing local phase checks, apply the phase once across restarts without re-running the implementer, and block while preserving work on dirty files, out-of-territory edits, foreign `HEAD` changes, or explicit user stop.
 
 ## session-scope
 

@@ -554,6 +554,14 @@ class AttemptMixin:
 
         return attempt, res
 
+    def _set_last_diagnostics(self, task_uid: str, diag: dict[str, Any] | None) -> None:
+        store = getattr(self, "_last_diagnostics", None)
+        if isinstance(store, dict):
+            if diag is None:
+                store.pop(task_uid, None)
+            else:
+                store[task_uid] = diag
+
     def _finish_agent_attempt(
         self,
         task_ref: TaskRef,
@@ -564,6 +572,7 @@ class AttemptMixin:
         result: dict[str, Any] | None = None,
         output_head: str | None = None,
         recover_stopped: bool = False,
+        recover_failed: bool = False,
         reject_unapplied: bool = False,
     ) -> dict[str, Any]:
         full_summary, summary = summarize_structured_result(
@@ -583,6 +592,7 @@ class AttemptMixin:
             result_json=result,
             result_head=output_head,
             recover_stopped=recover_stopped,
+            recover_failed=recover_failed,
             reject_unapplied=reject_unapplied,
         )
         if finished is None:
@@ -712,6 +722,165 @@ class AttemptMixin:
                     reject_unapplied=True,
                 )
 
+    async def _try_recover_committed_phase(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        attempt: dict[str, Any],
+        *,
+        diag: dict[str, Any],
+        origin_head: str,
+        tree: Path,
+        branch: str,
+        is_isolated: bool,
+        validator: StructuredValidator,
+        post_check: PostCheckFn | None,
+        configured_checks: list[str] | None,
+        cancel_event: asyncio.Event | None,
+        run_result: RunResult | None = None,
+        allow_retry_failed_checks: bool = False,
+    ) -> tuple[dict[str, Any], RunResult, dict[str, Any]]:
+        from runweld.engine.recovery import (
+            format_recovery_block_detail,
+            inspect_attempt_recovery,
+            run_phase_recovery_checks,
+            synthesize_recovered_phase_payload,
+        )
+        from runweld.engine.task_terminal import append_task_timeline
+
+        current_head = str(diag["git"]["current_head"])
+        assigned_checks = list(diag["phase_checks"]["assigned"])
+        missing_checks = list(diag["phase_checks"]["missing"])
+        recover_failed = attempt["status"] == "failed"
+
+        env = clean_subprocess_env(
+            self._runner_env(task_ref, st, worktree_override=tree if is_isolated else None)
+        )
+        all_passed = True
+        outcomes: dict[str, dict[str, Any]] = {}
+        first_failure: dict[str, Any] | None = None
+        if missing_checks:
+            all_passed, outcomes, first_failure = await run_phase_recovery_checks(
+                task_ref,
+                attempt,
+                tree=tree,
+                branch=branch,
+                head=current_head,
+                missing_checks=missing_checks,
+                env=env,
+                cancel_event=cancel_event,
+            )
+
+        if not all_passed:
+            fail_info = first_failure or {}
+            failed_cmd = str(fail_info.get("cmd") or "phase check")
+            failed_code = fail_info.get("exit_code")
+            failed_log = str(fail_info.get("log_path") or "")
+            err_msg = (
+                f"recovery phase check `{failed_cmd}` failed (exit {failed_code}); "
+                f"commits preserved at {current_head[:12]}"
+                + (f" (check log: {failed_log})" if failed_log else "")
+            )
+            failed_res = RunResult(
+                ok=False,
+                usage=run_result.usage if run_result is not None else RunResult(ok=False).usage,
+                session_id=(run_result.session_id if run_result is not None else "") or attempt.get("session_id") or "",
+                error=err_msg,
+            )
+            updated = self._finish_agent_attempt(
+                task_ref,
+                attempt,
+                failed_res,
+                status="failed",
+                result={"recovery_check_failed": fail_info, "recovery_checks": outcomes},
+                output_head=current_head,
+                recover_failed=recover_failed,
+            )
+            refreshed = inspect_attempt_recovery(
+                task_ref,
+                load_state(task_ref),
+                updated,
+                tree=tree,
+                branch=branch,
+                is_isolated=is_isolated,
+                configured_checks=configured_checks,
+                output_head=current_head,
+                error_message=err_msg,
+            )
+            self._set_last_diagnostics(task_ref.full_id, refreshed)
+            raise recovery_error(updated, format_recovery_block_detail(refreshed, base_detail=err_msg))
+
+        # Re-verify strict Branch B invariants after checks complete before recording `done`.
+        latest_st = load_state(task_ref)
+        final_diag = inspect_attempt_recovery(
+            task_ref,
+            latest_st,
+            attempt,
+            tree=tree,
+            branch=branch,
+            is_isolated=is_isolated,
+            configured_checks=configured_checks,
+            run_result=run_result,
+            output_head=current_head,
+            allow_retry_failed_checks=allow_retry_failed_checks,
+        )
+        if (
+            final_diag["branch_decision"] != "recover_committed_work"
+            or final_diag["phase_checks"]["missing"]
+            or final_diag["git"]["current_head"] != current_head
+        ):
+            self._set_last_diagnostics(task_ref.full_id, final_diag)
+            raise recovery_error(
+                attempt,
+                format_recovery_block_detail(final_diag, base_detail="worktree changed during recovery checks"),
+            )
+
+        commits = list(final_diag["git"]["new_commits"])
+        synthesized = synthesize_recovered_phase_payload(tree, commits, assigned_checks)
+        try:
+            parsed = validator(synthesized, "")
+            if post_check is not None:
+                post_errors = post_check(parsed, origin_head, current_head)
+                if post_errors:
+                    raise StructuredValidationError(list(post_errors), raw_text="")
+        except StructuredValidationError as exc:
+            self._set_last_diagnostics(task_ref.full_id, final_diag)
+            raise recovery_error(attempt, f"recovered phase validation failed: {exc}") from exc
+
+        ok_res = RunResult(
+            ok=True,
+            usage=run_result.usage if run_result is not None else RunResult(ok=True).usage,
+            session_id=(run_result.session_id if run_result is not None else "") or attempt.get("session_id") or "",
+        )
+        saved = self._finish_agent_attempt(
+            task_ref,
+            attempt,
+            ok_res,
+            status="done",
+            result=parsed,
+            output_head=current_head,
+            recover_failed=recover_failed,
+        )
+        self._set_last_diagnostics(task_ref.full_id, None)
+        append_task_timeline(
+            task_ref,
+            {
+                "kind": "recovery.committed_work",
+                "attempt_id": saved["id"],
+                "stage": saved["stage"],
+                "subkey": saved["subkey"],
+                "head": current_head[:12],
+                "commits": [c[:12] for c in commits],
+                "checks_run": missing_checks,
+                "interrupted_during": diag["last_activity"]["interrupted_during"],
+                "msg": (
+                    f"Recovered committed work for {saved['subkey']} at {current_head[:12]} "
+                    f"after running {len(missing_checks)} missing phase check(s)"
+                ),
+            },
+        )
+        return saved, ok_res, parsed
+
     async def _run_structured_attempt(
         self,
         task_ref: TaskRef,
@@ -732,11 +901,13 @@ class AttemptMixin:
         cancel_event: asyncio.Event | None = None,
         max_repairs: int = 1,
         post_check: PostCheckFn | None = None,
+        configured_checks: list[str] | None = None,
         target_head: str | None = None,
         review_target: dict[str, Any] | None = None,
         worktree_override: Path | None = None,
         branch_override: str | None = None,
     ) -> tuple[dict[str, Any], RunResult, dict[str, Any] | None]:
+        from runweld.engine.recovery import format_recovery_block_detail, inspect_attempt_recovery
         from runweld.engine.status import (
             acknowledge_failed_attempts,
             acknowledged_failed_attempt_ids,
@@ -796,6 +967,7 @@ class AttemptMixin:
         if target_head is not None and origin_head != target_head:
             raise RunweldError("attempt-target-changed", f"{subkey} was prepared for {target_head[:12]}, HEAD is {origin_head[:12]}")
         clear_up_to = getattr(self, "_clear_failed_up_to", {}).get(task_ref.full_id, 0)
+        allow_retry_failed_checks = False
         if (
             last
             and last["status"] == "failed"
@@ -816,12 +988,43 @@ class AttemptMixin:
                     acknowledge_failed_attempts(task_ref, [item["id"] for item in attempts], state=st)
                     attempts = []
                     last = None
+                elif schema_kind == "implementer_phase" and not dirty and not last_errors:
+                    clear_diag = inspect_attempt_recovery(
+                        task_ref,
+                        st,
+                        last,
+                        tree=tree,
+                        branch=branch,
+                        is_isolated=is_isolated,
+                        configured_checks=configured_checks,
+                        allow_retry_failed_checks=True,
+                    )
+                    if clear_diag["branch_decision"] == "recover_committed_work":
+                        allow_retry_failed_checks = True
+                    else:
+                        self._set_last_diagnostics(task_ref.full_id, clear_diag)
+                        detail = format_recovery_block_detail(
+                            clear_diag,
+                            base_detail=f"branch HEAD moved since failed attempt #{last['id']}; inspect before retrying",
+                        )
+                        raise recovery_error(last, detail)
                 else:
                     detail = (
                         f"worktree has uncommitted changes ({', '.join(dirty[:5])}); clean or inspect before retrying"
                         if dirty
                         else f"branch HEAD moved since failed attempt #{last['id']}; inspect before retrying"
                     )
+                    diag = inspect_attempt_recovery(
+                        task_ref,
+                        st,
+                        last,
+                        tree=tree,
+                        branch=branch,
+                        is_isolated=is_isolated,
+                        configured_checks=configured_checks,
+                        error_message=detail,
+                    )
+                    self._set_last_diagnostics(task_ref.full_id, diag)
                     raise recovery_error(last, detail)
         if last and last["status"] == "stopped" and last["result_head"] == origin_head:
             meta = attempt_assignment(last)
@@ -860,7 +1063,36 @@ class AttemptMixin:
                 rejected = json.loads(prior["result_json"] or "{}")
                 errors = rejected.get("repair_errors")
                 if not errors or turn == max_repairs:
-                    raise recovery_error(prior, prior["error"] or "the worker left no validated result")
+                    diag = inspect_attempt_recovery(
+                        task_ref,
+                        st,
+                        prior,
+                        tree=tree,
+                        branch=branch,
+                        is_isolated=is_isolated,
+                        configured_checks=configured_checks,
+                        error_message=prior["error"] or "",
+                        allow_retry_failed_checks=allow_retry_failed_checks,
+                    )
+                    if not errors and schema_kind == "implementer_phase" and diag["branch_decision"] == "recover_committed_work":
+                        return await self._try_recover_committed_phase(
+                            task_ref,
+                            st,
+                            prior,
+                            diag=diag,
+                            origin_head=origin_head,
+                            tree=tree,
+                            branch=branch,
+                            is_isolated=is_isolated,
+                            validator=validator,
+                            post_check=post_check,
+                            configured_checks=configured_checks,
+                            cancel_event=cancel_event,
+                            allow_retry_failed_checks=allow_retry_failed_checks,
+                        )
+                    self._set_last_diagnostics(task_ref.full_id, diag)
+                    base_detail = prior["error"] or "the worker left no validated result"
+                    raise recovery_error(prior, format_recovery_block_detail(diag, base_detail=base_detail))
                 if prior is last:
                     _check_attempt_revision(
                         task_ref,
@@ -876,7 +1108,23 @@ class AttemptMixin:
             else:
                 recover_stopped = prior is not None and db.can_recover_stopped_result(prior)
                 if prior and prior["status"] != "running" and not recover_stopped:
-                    raise recovery_error(prior, f"the {prior['status']} worker left no validated result")
+                    diag = inspect_attempt_recovery(
+                        task_ref,
+                        st,
+                        prior,
+                        tree=tree,
+                        branch=branch,
+                        is_isolated=is_isolated,
+                        configured_checks=configured_checks,
+                    )
+                    self._set_last_diagnostics(task_ref.full_id, diag)
+                    raise recovery_error(
+                        prior,
+                        format_recovery_block_detail(
+                            diag,
+                            base_detail=f"the {prior['status']} worker left no validated result",
+                        ),
+                    )
                 if prior:
                     try:
                         from runweld.engine.worker import worker_result_path
@@ -886,37 +1134,127 @@ class AttemptMixin:
                         raise recovery_error(prior, "the previous worker cannot be reattached") from exc
                     output_path = worker_result_path(task_ref, prior["id"])
                     if recover_stopped and not output_path.is_file():
-                        raise recovery_error(prior, "the stopped worker left no saved result")
+                        diag = inspect_attempt_recovery(
+                            task_ref,
+                            st,
+                            prior,
+                            tree=tree,
+                            branch=branch,
+                            is_isolated=is_isolated,
+                            configured_checks=configured_checks,
+                        )
+                        self._set_last_diagnostics(task_ref.full_id, diag)
+                        raise recovery_error(
+                            prior,
+                            format_recovery_block_detail(
+                                diag,
+                                base_detail="the stopped worker left no saved result",
+                            ),
+                        )
                     if not output_path.parent.is_dir():
+                        if schema_kind == "implementer_phase" and not recover_stopped:
+                            diag = inspect_attempt_recovery(
+                                task_ref,
+                                st,
+                                prior,
+                                tree=tree,
+                                branch=branch,
+                                is_isolated=is_isolated,
+                                configured_checks=configured_checks,
+                            )
+                            if diag["branch_decision"] == "recover_committed_work":
+                                return await self._try_recover_committed_phase(
+                                    task_ref,
+                                    st,
+                                    prior,
+                                    diag=diag,
+                                    origin_head=origin_head,
+                                    tree=tree,
+                                    branch=branch,
+                                    is_isolated=is_isolated,
+                                    validator=validator,
+                                    post_check=post_check,
+                                    configured_checks=configured_checks,
+                                    cancel_event=cancel_event,
+                                )
+                            self._set_last_diagnostics(task_ref.full_id, diag)
                         raise recovery_error(prior, "the previous launch has no worker reservation")
                 elif review_target is not None and brief_path is not None:
                     atomic_write_text(brief_path, prompt)
-                attempt, res = await self._run_agent_attempt(
-                    task_ref,
-                    st,
-                    stage=stage,
-                    subkey=current_subkey,
-                    role=role,
-                    prompt=current_prompt,
-                    read_only=read_only,
-                    full_access=full_access,
-                    extra_add_dirs=extra_add_dirs,
-                    cycle_id=cycle_id,
-                    resume_session=resume_sid,
-                    cancel_event=cancel_event,
-                    result_assignment={
-                        "version": 11,
-                        "schema": schema_kind,
-                        "scope": scope,
-                        "subkey": subkey,
-                        "before_head": origin_head,
-                        **({"worktree": str(tree.resolve()), "branch": branch} if is_isolated else {}),
-                        **({"review": review_target} if review_target is not None else {}),
-                        **({"repair_of": repair_of} if repair_of is not None else {}),
-                    },
-                    prior=prior,
-                    worktree_override=tree if is_isolated else None,
-                )
+                try:
+                    attempt, res = await self._run_agent_attempt(
+                        task_ref,
+                        st,
+                        stage=stage,
+                        subkey=current_subkey,
+                        role=role,
+                        prompt=current_prompt,
+                        read_only=read_only,
+                        full_access=full_access,
+                        extra_add_dirs=extra_add_dirs,
+                        cycle_id=cycle_id,
+                        resume_session=resume_sid,
+                        cancel_event=cancel_event,
+                        result_assignment={
+                            "version": 11,
+                            "schema": schema_kind,
+                            "scope": scope,
+                            "subkey": subkey,
+                            "before_head": origin_head,
+                            **({"worktree": str(tree.resolve()), "branch": branch} if is_isolated else {}),
+                            **({"review": review_target} if review_target is not None else {}),
+                            **({"repair_of": repair_of} if repair_of is not None else {}),
+                        },
+                        prior=prior,
+                        worktree_override=tree if is_isolated else None,
+                    )
+                except RunweldError as exc:
+                    if exc.code in ("worker-uncertain", "worker-stalled", "worker-inactive", "worker-check-running"):
+                        latest_att = prior or next(
+                            (
+                                item for item in reversed(db.list_attempts(task_ref.pk))
+                                if item["stage"] == stage and item["role"] == role and item["subkey"] == current_subkey
+                            ),
+                            None,
+                        )
+                        if latest_att is not None and latest_att.get("assignment_json"):
+                            diag = inspect_attempt_recovery(
+                                task_ref,
+                                st,
+                                latest_att,
+                                tree=tree,
+                                branch=branch,
+                                is_isolated=is_isolated,
+                                configured_checks=configured_checks,
+                                error_code=exc.code,
+                                error_message=exc.message,
+                            )
+                            if (
+                                schema_kind == "implementer_phase"
+                                and not recover_stopped
+                                and diag["branch_decision"] == "recover_committed_work"
+                            ):
+                                return await self._try_recover_committed_phase(
+                                    task_ref,
+                                    st,
+                                    latest_att,
+                                    diag=diag,
+                                    origin_head=origin_head,
+                                    tree=tree,
+                                    branch=branch,
+                                    is_isolated=is_isolated,
+                                    validator=validator,
+                                    post_check=post_check,
+                                    configured_checks=configured_checks,
+                                    cancel_event=cancel_event,
+                                )
+                            self._set_last_diagnostics(task_ref.full_id, diag)
+                            raise RunweldError(
+                                exc.code,
+                                format_recovery_block_detail(diag, base_detail=exc.message),
+                                exc.fix,
+                            ) from exc
+                    raise
                 if recover_stopped:
                     if cancel_event is not None and cancel_event.is_set():
                         return attempt, RunResult(ok=False, stopped=True), None
@@ -943,6 +1281,35 @@ class AttemptMixin:
                     )
                     return stopped, res, None
                 if not res.ok:
+                    diag = inspect_attempt_recovery(
+                        task_ref,
+                        st,
+                        attempt,
+                        tree=tree,
+                        branch=branch,
+                        is_isolated=is_isolated,
+                        configured_checks=configured_checks,
+                        run_result=res,
+                        output_head=output_head,
+                        error_message=res.error or "",
+                    )
+                    if schema_kind == "implementer_phase" and diag["branch_decision"] == "recover_committed_work":
+                        return await self._try_recover_committed_phase(
+                            task_ref,
+                            st,
+                            attempt,
+                            diag=diag,
+                            origin_head=origin_head,
+                            tree=tree,
+                            branch=branch,
+                            is_isolated=is_isolated,
+                            validator=validator,
+                            post_check=post_check,
+                            configured_checks=configured_checks,
+                            cancel_event=cancel_event,
+                            run_result=res,
+                        )
+                    self._set_last_diagnostics(task_ref.full_id, diag)
                     failed = self._finish_agent_attempt(task_ref, attempt, res, status="failed", output_head=output_head)
                     return failed, res, None
 

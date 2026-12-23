@@ -121,6 +121,8 @@ class TaskOrchestrator(
         self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._paused_dispatch: set[str] = set()
         self._last_errors: dict[str, str] = {}
+        self._last_diagnostics: dict[str, dict[str, Any]] = {}
+        self._needs_inspection: set[str] = set()
         self._clear_failed_up_to: dict[str, int] = {}
         self._task_sem = asyncio.Semaphore(self.max_parallel_tasks)
 
@@ -324,6 +326,8 @@ class TaskOrchestrator(
         cancel = cancel_event or asyncio.Event()
         self._cancels[uid] = cancel
         self._last_errors.pop(uid, None)
+        self._last_diagnostics.pop(uid, None)
+        self._needs_inspection.discard(uid)
         self._emit("run.started", {"task_uid": uid, "task_id": task_ref.task_id})
         rn0 = active_round_number(st0)
         disp0 = display_stage_for_state(st0)
@@ -593,7 +597,14 @@ class TaskOrchestrator(
             else:
                 outcome = "failed"
                 error = exc.message
-                review_needs_inspection = exc.code in ("review-recovery-blocked", "attempt-recovery-blocked")
+                review_needs_inspection = exc.code in (
+                    "review-recovery-blocked",
+                    "attempt-recovery-blocked",
+                    "worker-stalled",
+                    "worker-inactive",
+                    "worker-check-running",
+                    "worker-uncertain",
+                )
         except Exception as exc:
             outcome = "failed"
             error = str(exc) or type(exc).__name__
@@ -615,7 +626,8 @@ class TaskOrchestrator(
                         if evidence.get("log_path"):
                             error = f"{error.rstrip('.')}. Attempt #{evidence['id']} log: {evidence['log_path']}"
                     failure_state = run_step_checkpoint(step_state, final_st, attempt_stage=evidence["stage"] if evidence else None)
-                    failed_needs_inspection = review_needs_inspection
+                    failed_needs_inspection = review_needs_inspection or (uid in self._needs_inspection)
+                    self._needs_inspection.discard(uid)
                     if (
                         not failed_needs_inspection
                         and evidence is not None
@@ -629,9 +641,33 @@ class TaskOrchestrator(
                         ev_schema = ev_meta.get("schema") if isinstance(ev_meta, dict) else None
                         if ev_schema and ev_schema not in ("planner_turn", "scout", "prototyper"):
                             failed_needs_inspection = True
+                    failure_diag = self._last_diagnostics.pop(uid, None)
+                    if failure_diag is None:
+                        diag_att = evidence or next(
+                            (
+                                a for a in reversed(atts)
+                                if a.get("stage") == failure_state.get("stage")
+                                and a.get("assignment_json")
+                                and not a.get("applied_at")
+                            ),
+                            None,
+                        )
+                        if diag_att is not None and diag_att.get("assignment_json"):
+                            try:
+                                from runweld.engine.recovery import inspect_attempt_recovery
+
+                                failure_diag = inspect_attempt_recovery(
+                                    task_ref,
+                                    failure_state,
+                                    diag_att,
+                                    error_message=error,
+                                )
+                            except Exception:
+                                failure_diag = None
                     failure = record_run_failure(
                         task_ref, step_name, error, state=failure_state, workers_started=len(attempted),
                         needs_inspection=failed_needs_inspection,
+                        diagnostics=failure_diag,
                     )
                 elif outcome == "paused":
                     write_run_status(task_ref, {"outcome": outcome, "step": step_name, **identity}, state=final_st)
@@ -686,8 +722,15 @@ class TaskOrchestrator(
             "error": failure.get("error"),
             "log_path": str(run_log_path(task_ref)),
         }
-        if outcome == "failed" and failure.get("workers_started") is not None:
-            result["workers_started"] = failure["workers_started"]
+        if outcome == "failed":
+            if failure.get("workers_started") is not None:
+                result["workers_started"] = failure["workers_started"]
+            if failure.get("diagnostics") is not None:
+                result["diagnostics"] = failure["diagnostics"]
+            if failure.get("wait_reason"):
+                result["wait_reason"] = failure["wait_reason"]
+            if failure.get("owner_options"):
+                result["owner_options"] = failure["owner_options"]
         if revision:
             result["revision"] = revision
         if isinstance(last_turn, dict):

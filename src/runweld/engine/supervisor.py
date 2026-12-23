@@ -943,11 +943,20 @@ def _launch_driver(task_ref: TaskRef, st: dict[str, Any], intent: dict[str, Any]
 
 
 def _recovery_progress(task_ref: TaskRef, st: dict[str, Any]) -> str:
+    from runweld.engine.recovery import recovery_checks_path
     from runweld.engine.worker import worker_result_path
+
+    def _recovery_check_digest(attempt_id: int) -> str:
+        path = recovery_checks_path(task_ref, attempt_id)
+        try:
+            return sha256_text(read_direct_bytes(path).decode("utf-8", "replace"))
+        except OSError:
+            return ""
 
     attempts = [
         [a["id"], a["status"], a.get("applied_at"), a.get("worker_pid"),
-         bool(a.get("assignment_json")) and worker_result_path(task_ref, a["id"]).is_file()]
+         bool(a.get("assignment_json")) and worker_result_path(task_ref, a["id"]).is_file(),
+         _recovery_check_digest(a["id"]) if a.get("assignment_json") else ""]
         for a in db.list_attempts(task_ref.pk)
     ]
     return sha256_text(json.dumps([st["stage"], (st.get("alloc") or {}).get("setup_done"), attempts]))
