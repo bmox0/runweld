@@ -1,8 +1,8 @@
-#!/usr/bin/env bash
-set -euo pipefail
+"""CLI/engine tests for asynchronous final report generation, isolation, retry, and no_tools."""
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - "$@" <<'PY'
+from __future__ import annotations
+
+import asyncio
 import base64
 import json
 import os
@@ -15,9 +15,23 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import complete_clarify, git_run, init_state_env, make_repo, onboard_repo, run_cli, satisfy_baseline, verification_steps, write_run_contract
-os.environ.pop("RUNWELD_DISABLE_FINAL_REPORT_WAKE", None)
+from v9_helpers import (
+    complete_clarify,
+    git_run,
+    init_state_env,
+    make_repo,
+    onboard_repo,
+    run_cli,
+    satisfy_baseline,
+    verification_steps,
+    write_run_contract,
+)
+
+from runweld.engine.worker import _pending_result
 from runweld.factory.config import write_local_secrets
+from runweld.runners.agy import AgyRunner
+from runweld.runners.base import RunRequest
+from runweld.runners.opencode import opencode_config_json
 from runweld.state import db, store
 from runweld.state.repos.resource_slots import slot_snapshot
 
@@ -137,7 +151,7 @@ class FinalReportEngineTests(unittest.TestCase):
         self.addCleanup(self._cleanup_tempdir, td)
         self.root = Path(td.name)
         self.state = init_state_env(self.root)
-        self.fixture_dir = Path(os.environ["PYTHONPATH"].split(os.pathsep)[-1])
+        self.fixture_dir = Path(__file__).resolve().parent
         self.bin_dir = self.root / "fake-bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         self.fake_codex = self.bin_dir / "codex"
@@ -156,6 +170,7 @@ class FinalReportEngineTests(unittest.TestCase):
         )
         env_patch.start()
         self.addCleanup(env_patch.stop)
+        os.environ.pop("RUNWELD_DISABLE_FINAL_REPORT_WAKE", None)
 
         self.repo = make_repo(self.root, "app")
         onboard_repo(self.repo, state_dir=self.state)
@@ -286,7 +301,20 @@ class FinalReportEngineTests(unittest.TestCase):
         git_run(["add", f"src/{task_id}.txt"], cwd=wt)
         git_run(["commit", "-m", f"feat: add {task_id}"], cwd=wt)
         sha = git_run(["rev-parse", "HEAD"], cwd=wt).strip()
-        self.cli("build", "phase", "report", "1", task_id, "--became", "Added file", "--commit", sha, "--check", f"test -s src/{task_id}.txt", "passed")
+        self.cli(
+            "build",
+            "phase",
+            "report",
+            "1",
+            task_id,
+            "--became",
+            "Added file",
+            "--commit",
+            sha,
+            "--check",
+            f"test -s src/{task_id}.txt",
+            "passed",
+        )
         self.cli("build", "phase", "done", "1", task_id)
 
         self.cli("review", "start", task_id)
@@ -303,10 +331,33 @@ class FinalReportEngineTests(unittest.TestCase):
             cap_path.parent.mkdir(parents=True, exist_ok=True)
             cap_path.write_text("ok\n", encoding="utf-8")
         steps = verification_steps(tref.task_dir, 1, run=store.load_state(tref)["run"], capture=cap_path)
-        self.cli("review", "verify", "result", task_id, "--cycle", "1", "--head", sha, "--case", "1", "--steps-json", json.dumps(steps))
         self.cli(
-            "judge", "verdict", "pass", task_id, "--report", "All green", "--predicted", "pass", "--engine", "test",
-            "--changes-json", json.dumps([{"behavior": "Implemented feature", "plan_ref": "Phase 1"}]),
+            "review",
+            "verify",
+            "result",
+            task_id,
+            "--cycle",
+            "1",
+            "--head",
+            sha,
+            "--case",
+            "1",
+            "--steps-json",
+            json.dumps(steps),
+        )
+        self.cli(
+            "judge",
+            "verdict",
+            "pass",
+            task_id,
+            "--report",
+            "All green",
+            "--predicted",
+            "pass",
+            "--engine",
+            "test",
+            "--changes-json",
+            json.dumps([{"behavior": "Implemented feature", "plan_ref": "Phase 1"}]),
         )
         self.cli("judge", "land", "backup", task_id)
         self.cli("judge", "land", "record", task_id, "--head", sha, "--summary", "Landed")
@@ -338,8 +389,10 @@ class FinalReportEngineTests(unittest.TestCase):
         self.assertFalse(any(row["role"] == "reporter" for row in db.list_attempts(tref.pk)))
         with db.transaction() as conn:
             conn.execute("UPDATE tasks SET updated_at = '2000-01-01T00:00:00Z' WHERE pk = ?", (tref.pk,))
-        self.assertFalse(list((tref.task_dir / "logs").glob("reporter-*")),
-                         "Reporter creates its isolated directory only after admission")
+        self.assertFalse(
+            list((tref.task_dir / "logs").glob("reporter-*")),
+            "Reporter creates its isolated directory only after admission",
+        )
         pruned = json.loads(self.cli("prune", "--days", "1", "--json").stdout)
         self.assertFalse(pruned["pruned"], "the authorized queued Reporter protects its task logs")
         self.assertEqual(json.loads(self.cli("next", "t-merge", "--json").stdout)["state"], "completed")
@@ -389,7 +442,6 @@ class FinalReportEngineTests(unittest.TestCase):
         self.assertTrue(chk["valid"], chk)
 
         # D1: completed reporter attempt must have applied_at set so _pending_result is False
-        from runweld.engine.worker import _pending_result
         with db.connect() as conn:
             rep_rows = conn.execute(
                 "SELECT * FROM task_attempts WHERE task_pk = ? AND role = 'reporter' AND status = 'done'",
@@ -547,7 +599,20 @@ class FinalReportEngineTests(unittest.TestCase):
         git_run(["add", "src/mr.txt"], cwd=wt)
         git_run(["commit", "-m", "feat: add mr"], cwd=wt)
         sha = git_run(["rev-parse", "HEAD"], cwd=wt).strip()
-        self.cli("build", "phase", "report", "1", "t-mr", "--became", "Added mr", "--commit", sha, "--check", "test -s src/mr.txt", "passed")
+        self.cli(
+            "build",
+            "phase",
+            "report",
+            "1",
+            "t-mr",
+            "--became",
+            "Added mr",
+            "--commit",
+            sha,
+            "--check",
+            "test -s src/mr.txt",
+            "passed",
+        )
         self.cli("build", "phase", "done", "1", "t-mr")
         self.cli("review", "start", "t-mr")
         self.cli("review", "checks", "record", "t-mr", "--cmd", "scripts/check", "--exit", "0", "--head", sha)
@@ -557,10 +622,33 @@ class FinalReportEngineTests(unittest.TestCase):
         cap_mr.parent.mkdir(parents=True, exist_ok=True)
         cap_mr.write_text("ok\n", encoding="utf-8")
         steps = verification_steps(tref.task_dir, 1, run=store.load_state(tref)["run"], capture=cap_mr)
-        self.cli("review", "verify", "result", "t-mr", "--cycle", "1", "--head", sha, "--case", "1", "--steps-json", json.dumps(steps))
         self.cli(
-            "judge", "verdict", "pass", "t-mr", "--report", "All green", "--predicted", "pass", "--engine", "test",
-            "--changes-json", json.dumps([{"behavior": "Added mr file", "plan_ref": "Phase 1"}]),
+            "review",
+            "verify",
+            "result",
+            "t-mr",
+            "--cycle",
+            "1",
+            "--head",
+            sha,
+            "--case",
+            "1",
+            "--steps-json",
+            json.dumps(steps),
+        )
+        self.cli(
+            "judge",
+            "verdict",
+            "pass",
+            "t-mr",
+            "--report",
+            "All green",
+            "--predicted",
+            "pass",
+            "--engine",
+            "test",
+            "--changes-json",
+            json.dumps([{"behavior": "Added mr file", "plan_ref": "Phase 1"}]),
         )
         self.cli("judge", "land", "backup", "t-mr")
         self.cli("judge", "land", "record", "t-mr", "--head", sha, "--summary", "Landed")
@@ -601,11 +689,6 @@ class FinalReportEngineTests(unittest.TestCase):
         self.assertEqual(calls2[0]["model"], "frozen-reporter-model")
 
     def test_6_no_tools_enforcement_in_runners(self):
-        import asyncio
-        from runweld.runners.agy import AgyRunner
-        from runweld.runners.base import RunRequest
-        from runweld.runners.opencode import opencode_config_json
-
         cfg = json.loads(opencode_config_json(True, no_tools=True))
         self.assertEqual(cfg["permission"]["*"], "deny")
         self.assertEqual(cfg["permission"]["read"], "deny")
@@ -649,5 +732,4 @@ for line in sys.stdin:
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
-PY
+    unittest.main()

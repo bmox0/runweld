@@ -1,8 +1,7 @@
-#!/usr/bin/env bash
-set -euo pipefail
+"""CLI/engine tests for Herdr OSC 7501 rendering, terminal hierarchy, timeline, and redaction."""
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
+from __future__ import annotations
+
 import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +28,8 @@ from runweld.core.machine import (
     display_stage_label,
     display_stages_for_state,
 )
-from runweld.engine import task_terminal, terminal_ui, worker
+from runweld.core.models import FactoryRef, ProjectRef, TaskRef
+from runweld.engine import task_terminal, worker
 from runweld.engine.herdr import HERDR_SPACE, hc_get_terminal, herdr_terminal_name
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.task_terminal import (
@@ -54,7 +54,6 @@ from runweld.runners import RunRequest
 from runweld.runners.agy import _describe_tool
 from runweld.runners.opencode import OpencodeRunner, _describe_opencode_tool
 from runweld.state import db
-from runweld.state.schema import initial_task_state
 
 
 def _parse_osc7501_all(raw: str) -> list[dict[str, str]]:
@@ -346,7 +345,10 @@ class TerminalUiTests(unittest.TestCase):
 
         # Root and relative paths are safely ignored
         self.assertEqual(shorten_paths("/usr/bin/env", cwd="/", home="/"), "/usr/bin/env")
-        self.assertEqual(shorten_paths("relative/path/file.py", cwd="relative/path", home="relative"), "relative/path/file.py")
+        self.assertEqual(
+            shorten_paths("relative/path/file.py", cwd="relative/path", home="relative"),
+            "relative/path/file.py",
+        )
 
         # encode_osc7501 remains pure (no implicit path rewriting)
         with patch.dict(os.environ, {"HOME": home}, clear=False):
@@ -469,7 +471,6 @@ class TerminalUiTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
-            from runweld.core.models import FactoryRef, ProjectRef, TaskRef
 
             proj = ProjectRef(1, FactoryRef("work", root), "demo", root / "repo")
             task_a = TaskRef(1, proj, "task-a", "task-a", root / "task-a", root / "wt-a")
@@ -595,8 +596,14 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
         self.hc_bin = os.environ["RUNWELD_HC_BIN"]
         self.repo = make_repo(self.root)
         onboard_repo(self.repo, state_dir=self.state_dir)
-        run_cli(["task", "start", "obs-demo", "--goal", "Verify Herdr OSC 7501 hierarchy"], cwd=self.repo, state_dir=self.state_dir, check=True)
+        run_cli(
+            ["task", "start", "obs-demo", "--goal", "Verify Herdr OSC 7501 hierarchy"],
+            cwd=self.repo,
+            state_dir=self.state_dir,
+            check=True,
+        )
         project = db.get_project_by_key("work", "project")
+        assert project is not None
         self.task, _ = db.get_task(project.id, "obs-demo")
         self.addCleanup(lambda: close_task_terminal(self.task, force_check_workers=False))
 
@@ -625,7 +632,17 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
         hc_dir = self.state_dir / "fake-hc"
         hc_dir.mkdir(parents=True, exist_ok=True)
         (hc_dir / "t99.json").write_text(
-            json.dumps({"address": "t99", "name": "osc-check", "state": "live", "labels": {}, "cwd": str(self.root), "argv": ["sh"], "pid": os.getpid()}),
+            json.dumps(
+                {
+                    "address": "t99",
+                    "name": "osc-check",
+                    "state": "live",
+                    "labels": {},
+                    "cwd": str(self.root),
+                    "argv": ["sh"],
+                    "pid": os.getpid(),
+                }
+            ),
             encoding="utf-8",
         )
         # Semicolon-separated and non-base64 title/msg MUST be rejected just like real hc
@@ -665,13 +682,13 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
         removed_exit = removed.with_suffix(".exit")
         read_text = Path.read_text
 
-        def read_during_removal(path, *args, **kwargs):
-            if path == remove_on_read:
-                removed.unlink()
-                removed_exit.unlink()
-            return read_text(path, *args, **kwargs)
-
         for remove_on_read in (removed, removed_exit):
+            def read_during_removal(path, *args, _target=remove_on_read, **kwargs):
+                if path == _target:
+                    removed.unlink()
+                    removed_exit.unlink()
+                return read_text(path, *args, **kwargs)
+
             with self.subTest(remove_on_read=remove_on_read.name):
                 removed.write_text(json.dumps({**target, "address": "t99"}))
                 removed_exit.write_text("0")
@@ -899,7 +916,9 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
             status="running",
             owner_pid=os.getpid(),
         )
-        req = RunRequest(prompt="Standalone run", cwd=self.task.worktree, model="gpt-5.4", binary_override=str(fake_codex))
+        req = RunRequest(
+            prompt="Standalone run", cwd=self.task.worktree, model="gpt-5.4", binary_override=str(fake_codex)
+        )
         with patch.dict(os.environ, {"RUNWELD_DISABLE_TASK_TERMINAL": "1"}):
             res = asyncio.run(worker.run_worker(self.task, attempt, req, None))
         self.assertTrue(res.ok, res)
@@ -997,8 +1016,15 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
 
         # 1. Pre-truncation redaction in append_task_timeline + top-level key preservation
         long_prefix = "x" * 160
-        append_task_timeline(self.task, {"kind": "check.started", "cmd": f"{long_prefix} {secret}", "msg": f"{long_prefix} {secret}"})
-        lines = [json.loads(ln) for ln in task_timeline_path(self.task).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        append_task_timeline(
+            self.task,
+            {"kind": "check.started", "cmd": f"{long_prefix} {secret}", "msg": f"{long_prefix} {secret}"},
+        )
+        lines = [
+            json.loads(ln)
+            for ln in task_timeline_path(self.task).read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
         self.assertEqual(lines[-1]["kind"], "check.started")
         self.assertEqual(lines[-1]["cmd"], "[redacted]")
         self.assertEqual(lines[-1]["msg"], "[redacted]")
@@ -1304,7 +1330,11 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
         self.assertEqual(wf.get("stage"), "build")
         self.assertEqual(wf.get("display_stage"), "round-1")
         self.assertEqual(wf.get("round"), 1)
-        sc_steps = [(e.get("step"), e.get("display_stage"), e.get("round")) for e in tl_lines if e.get("kind") == "stage.changed"]
+        sc_steps = [
+            (e.get("step"), e.get("display_stage"), e.get("round"))
+            for e in tl_lines
+            if e.get("kind") == "stage.changed"
+        ]
         self.assertIn(("Round 1 (review)", "round-1", 1), sc_steps)
         self.assertIn(("Round 1 (judge)", "round-1", 1), sc_steps)
 
@@ -1327,4 +1357,3 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-PY
