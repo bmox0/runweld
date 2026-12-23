@@ -8,10 +8,9 @@
 - Use **only** the sanitized durable evidence supplied below. Do not call tools, run commands, or probe any repository or filesystem.
 - Write all generated prose in **English** by default. Preserve the original language of quoted task content (such as the recorded goal) without translating it.
 - **Never** include machine-local paths (such as `/Users/...`, `/home/...`, `/tmp/...`, `~/...`, `C:\...`, or `file://...`) anywhere in prose, captions, or caveats.
-- Do **not** invent commits, phases, check passes, outcomes, or screenshot IDs. Runweld owns all recorded facts and image bytes.
+- Do **not** invent commits, phases, check passes, outcomes, or screenshot IDs.
 - Identify missing evidence (such as absent verification records, missing captures, unreached Done cases, or an unknown remote merge SHA) explicitly in the affected section.
 - Select screenshots strictly by `id` from the candidate list below. Each caption must be at most 500 characters. You may include `unavailable` candidates when relevant to explain missing visual evidence.
-- Runweld mediates a read-only `runweld finish report check {{task_id}} --stdin` self-check on the assembled draft and independently revalidates before publication.
 
 ## Recorded Facts (Authoritative)
 

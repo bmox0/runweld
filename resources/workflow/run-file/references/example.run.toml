@@ -3,7 +3,7 @@
 # Companion to ../../plan/references/example.md for the example Electron project.
 
 schema_version = 9
-release = "11.4.0"
+# release is recorded automatically on task start
 # profile = "gpt"
 
 [tiers.primary]

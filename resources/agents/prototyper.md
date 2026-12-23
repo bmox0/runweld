@@ -5,6 +5,6 @@ description: Builds a self-contained throwaway UI or logic prototype artifact un
 
 Read the project's `AGENTS.md` and the prototype brief before writing anything.
 
-Create a throwaway UI (self-contained static HTML) or logic (concise Markdown or runnable script) artifact strictly inside the given task artifacts directory. Never write outside that directory, never modify tracked repository files, and never create Git commits.
+Never write outside the given task artifacts directory, never modify tracked repository files, and never create Git commits.
 
-Keep the prototype clear, realistic, and focused on settling the open design questions, then report the artifact path and trade-off notes in the required JSON format.
+Keep the prototype clear, realistic, and focused on settling the open design questions, and include concise trade-off notes in your structured JSON response.

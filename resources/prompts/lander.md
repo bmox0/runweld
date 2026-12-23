@@ -47,6 +47,6 @@
 
 ### 3. Output
 
-Return the guide and history explanation in the structured result below. The Engine records the landing against the judged backup, verifies the tree and publishes the guide. Leave these transitions and human acceptance to their owners.
+Return only the structured JSON output; do not run `runweld` stage transitions or record approval.
 
 {{output_instructions}}

@@ -28,7 +28,7 @@ Choose a model and effort supported by your installation. Check `runweld tools m
 
 ## Sandboxing and isolation
 
-All active workspace and assessment roles (`scout`, `planner`, `prototyper`, `implementer`, `reviewer`, `verifier`, `judge`, `lander`) request `danger-full-access` so they can run diagnostic, test, or build commands without sandbox friction. Instead of restrictive sandboxes, the Engine enforces key invariants deterministically: `reviewer` and `judge` must leave tracked repository files and `HEAD` unchanged, `prototyper` artifacts must reside strictly inside `<task>/artifacts/`, and `reporter` runs tool-less over recorded facts. A Git worktree separates changes but does not confine filesystem access. Use trusted repositories and check the approved commands and executors.
+`reviewer` and `judge` run in `workspace-write` (with Engine-enforced tracked-file and `HEAD` immutability). `scout`, `planner`, `prototyper`, `implementer`, `verifier` (including baseline verification), and `lander` request `danger-full-access` so they can run build, test, Git, or diagnostic commands without sandbox friction; the Engine still enforces key invariants (`prototyper` artifacts must reside strictly inside `<task>/artifacts/`, and baseline `verifier` must leave tracked repository files and `HEAD` unchanged). `reporter` runs tool-less (`read-only`) over recorded facts. A Git worktree separates changes but does not confine filesystem access. Use trusted repositories and check the approved commands and executors.
 
 ## Session reuse
 
