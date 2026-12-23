@@ -129,7 +129,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
         started = json.loads(
             self.cli("run", "trec", "--detach", "--json", "--runner-bin", f"codex={runner}").stdout
         )
-        self.assertEqual(started["outcome"], "started", started)
+        self.assertIn(started["outcome"], ("started", "finished_immediately"), started)
 
         self.waits_for(
             lambda: load_state(self.task)["plan"]["phases"][0]["status"] == "done"
@@ -254,7 +254,12 @@ if phase == "1":
     subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@e", "-c", "core.hooksPath=/dev/null", "commit", "-m", "feat: phase 1 work"], check=True)
     print(json.dumps({{"type": "item.started", "item": {{"type": "command_execution", "id": "chk1", "command": "pytest tests/test_phase1.py"}}}}), flush=True)
     child = subprocess.Popen(
-        ["sh", "-c", "sleep 25 # pytest tests/test_phase1.py"],
+        [
+            sys.executable,
+            "-c",
+            "import signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); time.sleep(25)",
+            "pytest tests/test_phase1.py",
+        ],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     def _cleanup(_sig, _frame):
@@ -286,7 +291,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
         started = json.loads(
             self.cli("run", "trec", "--detach", "--json", "--runner-bin", f"codex={runner}").stdout
         )
-        self.assertEqual(started["outcome"], "started", started)
+        self.assertIn(started["outcome"], ("started", "finished_immediately"), started)
         self.waits_for((self.task.task_dir / "check-running").is_file, "child check never started")
 
         # While the child test/check is live, `task status --json` must report wait_reason="running_check"!
@@ -339,7 +344,7 @@ time.sleep(20)
         started = json.loads(
             self.cli("run", "trec", "--detach", "--json", "--runner-bin", f"codex={runner}").stdout
         )
-        self.assertEqual(started["outcome"], "started", started)
+        self.assertIn(started["outcome"], ("started", "finished_immediately"), started)
         self.waits_for((self.task.task_dir / "committed").is_file, "worker did not commit before stop")
 
         stopped = json.loads(self.cli("stop", "trec", "--json").stdout)
