@@ -17,5 +17,5 @@ Done: In a repository whose `AGENTS.md` specifies `**Language.** English`, run d
 ## deterministic-apply
 
 `runweld spec apply` (invoked automatically when review starts) deterministically applies approved `+`, `~`, and `-` entries from `<task>/spec.md` to `docs/spec/<area>.md`, updates `docs/spec/README.md`, and commits the `docs/spec/` update on the task branch; `runweld spec show` reads rule change history from Git.
-Why: Deterministic updates keep `docs/spec/` authoritative without archive directories, while Git history preserves every rule change.
-Done: Advance a task with an approved spec into `review` -> `docs/spec/<area>.md` and `docs/spec/README.md` update cleanly with no archive directory created, and `runweld spec list` and `runweld spec show <area#rule>` report the rule and its Git history.
+Why: Deterministic updates keep `docs/spec/` as the single authoritative set of live rules, while Git history preserves every change.
+Done: Advance a task with an approved spec into `review` -> `docs/spec/<area>.md` and `docs/spec/README.md` update cleanly, and `runweld spec list` and `runweld spec show <area#rule>` report the rule and its Git history.
