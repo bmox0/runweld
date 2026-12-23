@@ -164,7 +164,7 @@ def register_stage_subparsers(
     _add_json(p_sp_l)
     p_sp_l.set_defaults(handler=_bind("spec.list", spec_plan.spec_list))
 
-    p_sp_sh = s_sp.add_parser("show", help="show a single rule `area#rule` and its archive history")
+    p_sp_sh = s_sp.add_parser("show", help="show a single rule `area#rule` and its git history")
     p_sp_sh.add_argument("rule_id", metavar="AREA#RULE")
     _add_project_flags(p_sp_sh)
     _add_json(p_sp_sh)

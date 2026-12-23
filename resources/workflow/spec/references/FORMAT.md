@@ -68,10 +68,10 @@ Entry rules:
 
 ```bash
 runweld spec list                         # List all product rules in docs/spec/
-runweld spec show <area#rule>             # Show one rule and its archive history
+runweld spec show <area#rule>             # Show one rule and its Git history
 runweld spec start [TASK_ID]              # Create <task>/spec.md draft
 runweld spec check [TASK_ID] [--base REV] # Validate <task>/spec.md against docs/spec/
 runweld spec apply [TASK_ID]              # Apply approved spec.md to docs/spec/ (during review)
 ```
 
-`runweld spec check` (and automatically `plan compile|review|approve`) validates structure, verifies `+` does not collide with existing rules, verifies `~`/`-` target existing rules, and records the verified digest. `runweld plan approve` (Iron Gate #1) atomically approves `<task>/spec.md` together with `<task>/plan.md`. During `review`, `runweld review start` (or `runweld spec apply`) applies the approved delta to `docs/spec/`, updates `docs/spec/README.md`, archives modified/removed rules under `docs/spec/archive/`, and commits `docs/spec/` on the task branch.
+`runweld spec check` (and automatically `plan compile|review|approve`) validates structure, verifies `+` does not collide with existing rules, verifies `~`/`-` target existing rules, and records the verified digest. `runweld plan approve` (Iron Gate #1) atomically approves `<task>/spec.md` together with `<task>/plan.md`. During `review`, `runweld review start` (or `runweld spec apply`) applies the approved delta to `docs/spec/`, updates `docs/spec/README.md`, and commits `docs/spec/` on the task branch (rule history is read from Git via `runweld spec show`).

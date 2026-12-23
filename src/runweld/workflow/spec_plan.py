@@ -143,8 +143,10 @@ def spec_show(args: Any) -> WorkflowResult:
         lines.append(f"Why: {item['why']}")
     for d in item.get("done", []):
         lines.append(f"Done: {d}")
-    if item.get("archive"):
-        lines.append("Archive: " + ", ".join(item["archive"]))
+    if item.get("history"):
+        lines.append("History:")
+        for entry in item["history"]:
+            lines.append(f"  {entry}")
     return WorkflowResult(data=item, lines=lines)
 
 

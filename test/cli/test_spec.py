@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from runweld.spec.engine import show_spec
 from runweld.state.store import mutate_state, resolve_task_ref
 from cli_helpers import (
     complete_clarify,
@@ -80,7 +81,7 @@ class TestSpecWorkflow(unittest.TestCase):
             approved = json.loads(run_cli(["plan", "approve", "--revision", rev2, "--by", "Oleg", "--words", "go", "--json"], cwd=tree1, state_dir=sdir, check=True).stdout)
             assert approved["stage"] == "build" and approved["spec"]["none"] is False and approved["spec"]["status"] == "approved"
 
-            # Build -> Review (applies docs/spec/auth.md and archive inside target repo!)
+            # Build -> Review (applies docs/spec/auth.md without creating docs/spec/archive/)
             run_cli(["build", "phase", "start", "1"], cwd=tree1, state_dir=sdir, check=True)
             (tree1 / "src" / "auth.py").write_text("def check(pw): return len(pw) >= 8\n", encoding="utf-8")
             git_run(["add", "src/auth.py"], cwd=tree1)
@@ -89,12 +90,21 @@ class TestSpecWorkflow(unittest.TestCase):
             run_cli(["build", "phase", "report", "1", "--became", "Added auth", "--commit", sha, "--check", "test -f src/auth.py", "passed"], cwd=tree1, state_dir=sdir, check=True)
             run_cli(["build", "phase", "done", "1"], cwd=tree1, state_dir=sdir, check=True)
             run_cli(["review", "start"], cwd=tree1, state_dir=sdir, check=True)
+            assert not (tree1 / "docs" / "spec" / "archive").exists(), "docs/spec/archive must not be created"
+            assert (tree1 / "docs" / "spec" / "auth.md").is_file()
+            assert (tree1 / "docs" / "spec" / "README.md").is_file()
 
             # Verify spec list & spec show inside tree1
             listed = json.loads(run_cli(["spec", "list", "--json"], cwd=tree1, state_dir=sdir, check=True).stdout)
             assert any(i["id"] == "auth#login" for i in listed)
             shown = json.loads(run_cli(["spec", "show", "auth#login", "--json"], cwd=tree1, state_dir=sdir, check=True).stdout)
-            assert shown["why"] == "Protect accounts." and len(shown["archive"]) == 1
+            assert shown["why"] == "Protect accounts."
+            assert "archive" not in shown
+            assert isinstance(shown["history"], list) and len(shown["history"]) == 1, shown
+            assert "docs(spec): apply specification for add-auth" in shown["history"][0], shown
+            shown_txt = run_cli(["spec", "show", "auth#login"], cwd=tree1, state_dir=sdir, check=True).stdout
+            assert "History:" in shown_txt and "docs(spec): apply specification for add-auth" in shown_txt
+            assert "Archive:" not in shown_txt
 
             # Task 2: missing spec.md + legacy `Gate: small` line ignored gracefully -> compiles, approves, and reviews cleanly!
             t2 = json.loads(run_cli(["task", "start", "no-spec", "--goal", "Refactor helper", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
@@ -242,6 +252,113 @@ class TestSpecWorkflow(unittest.TestCase):
             )
             comp_real = json.loads(run_cli(["plan", "compile", "--json"], cwd=tree6, state_dir=sdir, check=True).stdout)
             assert comp_real["spec_none"] is False and comp_real["spec_entries"] == 1, comp_real
+
+    def test_spec_remove_rule_and_git_history_without_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sdir = init_state_env(tmp)
+            repo = make_repo(tmp)
+
+            # Seed committed live rules in docs/spec/ without any archive directory
+            spec_root = repo / "docs" / "spec"
+            spec_root.mkdir(parents=True, exist_ok=True)
+            (spec_root / "auth.md").write_text(
+                "# Auth\n\n"
+                "About: Authentication rules\n\n"
+                "## login\n\n"
+                "Require password.\n"
+                "Why: Protect accounts.\n"
+                "Done: Invalid password rejected.\n\n"
+                "## legacy-pin\n\n"
+                "Allow 4-digit PIN.\n"
+                "Why: Legacy mobile support.\n"
+                "Done: 4-digit PIN logs in.\n",
+                encoding="utf-8",
+            )
+            (spec_root / "temp.md").write_text(
+                "# Temp\n\n"
+                "About: Temporary area\n\n"
+                "## only-rule\n\n"
+                "Temporary rule.\n"
+                "Why: Transitional constraint.\n"
+                "Done: Temporary behavior holds.\n",
+                encoding="utf-8",
+            )
+            (spec_root / "README.md").write_text(
+                "# Product Specification\n\n"
+                "- [auth](auth.md) (2 rules) — Authentication rules\n"
+                "- [temp](temp.md) (1 rule) — Temporary area\n",
+                encoding="utf-8",
+            )
+            git_run(["add", "docs/spec"], cwd=repo)
+            git_run(["commit", "-m", "docs(spec): seed auth and temp rules"], cwd=repo)
+            onboard_repo(repo, state_dir=sdir)
+
+            # Task removes one rule from auth and the sole rule from temp
+            t = json.loads(run_cli(["task", "start", "drop-legacy", "--goal", "Remove legacy PIN and temp area", "--json"], cwd=repo, state_dir=sdir, check=True).stdout)
+            tree, tdir = Path(t["worktree"]), Path(t["task_dir"])
+            complete_clarify(result="Drop legacy PIN and temporary area.", cwd=tree, state_dir=sdir)
+            run_cli(["prototype", "skip", "--by", "Oleg", "--words", "skip"], cwd=tree, state_dir=sdir, check=True)
+            (tdir / "spec.md").write_text(
+                "# Drop Legacy\n\n"
+                "## Why\n"
+                "Retire insecure PIN login and completed migration rule.\n\n"
+                "## Spec\n"
+                "- auth#legacy-pin\n"
+                "Why: 4-digit PINs are retired.\n\n"
+                "- temp#only-rule\n"
+                "Why: Temporary constraint is no longer needed.\n",
+                encoding="utf-8",
+            )
+            write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]})
+            (tdir / "plan.md").write_text(
+                "# Drop Legacy\n\n## Phases\n\n### Phase 1: Cleanup\nTerritory: src/app.py\nWaits: none\n\n## Done\n\n1. Legacy PIN removed — you check\n",
+                encoding="utf-8",
+            )
+            (tdir / "summary.md").write_text("Remove legacy PIN.\n", encoding="utf-8")
+            run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
+            satisfy_baseline(cwd=tree, state_dir=sdir)
+            rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]
+            run_cli(["plan", "approve", "--revision", rev, "--by", "Oleg", "--words", "go"], cwd=tree, state_dir=sdir, check=True)
+            run_cli(["build", "phase", "start", "1"], cwd=tree, state_dir=sdir, check=True)
+            (tree / "src" / "app.py").write_text("def greet():\n    return 'clean'\n", encoding="utf-8")
+            git_run(["add", "src/app.py"], cwd=tree)
+            git_run(["commit", "-m", "refactor: drop legacy pin"], cwd=tree)
+            sha = git_run(["rev-parse", "HEAD"], cwd=tree)
+            run_cli(["build", "phase", "report", "1", "--became", "Removed legacy pin", "--commit", sha, "--check", "test -f src/app.py", "passed"], cwd=tree, state_dir=sdir, check=True)
+            run_cli(["build", "phase", "done", "1"], cwd=tree, state_dir=sdir, check=True)
+            run_cli(["review", "start"], cwd=tree, state_dir=sdir, check=True)
+
+            # Verify clean removal without archive directory
+            assert not (tree / "docs" / "spec" / "archive").exists()
+            assert not (tree / "docs" / "spec" / "temp.md").exists()
+            auth_text = (tree / "docs" / "spec" / "auth.md").read_text(encoding="utf-8")
+            assert "## login" in auth_text and "## legacy-pin" not in auth_text
+            assert git_run(["status", "--porcelain"], cwd=tree) == ""
+
+            # Explicit `runweld spec apply` in review stage also creates no archive
+            applied = json.loads(run_cli(["spec", "apply", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
+            assert applied["applied"] is True
+            assert all("archive" not in f for f in applied["files"]), applied
+            assert not (tree / "docs" / "spec" / "archive").exists()
+
+            # Removed rule is gone; surviving rule shows real Git commit history
+            missing = run_cli(["spec", "show", "auth#legacy-pin"], cwd=tree, state_dir=sdir)
+            assert missing.returncode != 0 and "no-rule" in missing.stderr
+            shown = json.loads(run_cli(["spec", "show", "auth#login", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)
+            assert "archive" not in shown
+            assert shown["history"] and "docs(spec): seed auth and temp rules" in shown["history"][0], shown
+
+            # Non-git directory falls back cleanly to empty history
+            non_git = tmp / "plain_dir"
+            (non_git / "docs" / "spec").mkdir(parents=True)
+            (non_git / "docs" / "spec" / "demo.md").write_text(
+                "# Demo\n\nAbout: Demo area\n\n## rule-a\n\nRule body.\nWhy: Reason.\nDone: Scenario.\n",
+                encoding="utf-8",
+            )
+            plain_shown = show_spec(non_git, "demo#rule-a")
+            assert plain_shown["history"] == []
+            assert "archive" not in plain_shown
 
 
 if __name__ == "__main__":

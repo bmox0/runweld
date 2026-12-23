@@ -10,7 +10,7 @@ Lasting product rules live in `docs/spec/` (one area file per domain), each rule
 ## Reading existing rules
 
 - `runweld spec list` — list every rule in `docs/spec/`.
-- `runweld spec show <area#rule>` — show a rule, its rationale, scenarios, and archive history.
+- `runweld spec show <area#rule>` — show a rule, its rationale, scenarios, and Git history.
 
 ## Authoring and validating `<task>/spec.md`
 

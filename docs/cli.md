@@ -298,10 +298,10 @@ Optional product rule changes (`<task>/spec.md`) are drafted alongside `<task>/p
 
 - OpenSpec helpers (`spec`):
   - `runweld spec list [-p PROJECT]` — list all product rules in `docs/spec/`
-  - `runweld spec show <AREA#RULE> [-p PROJECT]` — inspect one rule and its archive history
+  - `runweld spec show <AREA#RULE> [-p PROJECT]` — inspect one rule and its Git history
   - `runweld spec start [TASK_ID]` — create `<task>/spec.md` draft (allowed during `clarify`, `prototype`, or `plan`)
   - `runweld spec check [TASK_ID] [--base REF]` — validate `<task>/spec.md` against `docs/spec/`
-  - `runweld spec apply [TASK_ID]` — write approved rules to `docs/spec/` and archive the spec (invoked automatically in `review`)
+  - `runweld spec apply [TASK_ID]` — write approved rules to `docs/spec/` and commit the update (invoked automatically in `review`)
   - `runweld spec guide`
 - Plan commands (`plan`):
   - `runweld plan start [TASK_ID]` — create `<task>/plan.md` draft

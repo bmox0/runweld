@@ -1,4 +1,4 @@
-"""Deterministic OpenSpec engine: `<task>/spec.md` -> `docs/spec/*.md` + archive."""
+"""Deterministic OpenSpec engine: `<task>/spec.md` -> `docs/spec/*.md`."""
 
 from __future__ import annotations
 
@@ -124,19 +124,25 @@ def show_spec(root: Path, full_id: str) -> dict[str, Any]:
     if rule_id not in parsed["rules"]:
         raise RunweldError("no-rule", f"no spec rule {full_id!r}", "run `runweld spec list`")
     history: list[str] = []
-    arch_dir = spec_dir(root) / "archive"
-    if arch_dir.is_dir():
-        for ap in sorted(arch_dir.glob("*.md")):
-            txt = ap.read_text(encoding="utf-8")
-            if full_id in txt:
-                history.append(ap.name)
+    log = git(
+        "log",
+        "-S",
+        f"## {rule_id}",
+        "--format=%h %cs %s",
+        "--",
+        f"docs/spec/{area}.md",
+        cwd=root,
+        check=False,
+    )
+    if log.returncode == 0:
+        history = [line.strip() for line in log.stdout.splitlines() if line.strip()]
     return {
         "id": full_id,
         "area": area,
         "rule": rule_id,
         "about": parsed["about"],
         **parsed["rules"][rule_id],
-        "archive": history,
+        "history": history,
     }
 
 
@@ -350,7 +356,8 @@ def verify_approved_spec_digest(st: dict[str, Any], spec_file: Path) -> str:
     return cur_digest
 
 
-def apply_spec_draft(tree: Path, spec_file: Path, base: str, folder: str) -> dict[str, Any]:
+def apply_spec_draft(tree: Path, spec_file: Path, base: str, folder: str = "") -> dict[str, Any]:
+    del folder
     checked = check_spec_draft(tree, spec_file, base)
     if checked["none"]:
         return {"applied": False, "none": True, "files": []}
@@ -374,10 +381,6 @@ def apply_spec_draft(tree: Path, spec_file: Path, base: str, folder: str) -> dic
     readme = sdir / "README.md"
     atomic_write_text(readme, render_readme(target_areas))
     written.append("docs/spec/README.md")
-
-    arch = sdir / "archive" / f"{folder}.md"
-    atomic_write_text(arch, checked["raw_text"].rstrip() + "\n")
-    written.append(f"docs/spec/archive/{folder}.md")
 
     return {"applied": True, "none": False, "files": written, "digest": checked["digest"]}
 
