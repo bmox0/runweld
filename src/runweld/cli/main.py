@@ -5,9 +5,15 @@ from __future__ import annotations
 import sys
 
 from runweld.cli.parser import build_parser
-from runweld.engine.supervisor import wake_inbox_daemon
 from runweld.errors import RunweldError
-from runweld.state import db
+
+
+def _wake_inbox_if_needed() -> None:
+    conn_mod = sys.modules.get("runweld.state.connection")
+    if conn_mod is not None and conn_mod.consume_inbox_wake_needed():
+        from runweld.engine.supervisor import wake_inbox_daemon
+
+        wake_inbox_daemon()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,8 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         print(exc.format(), file=sys.stderr)
         return exc.exit_code
     finally:
-        if db.consume_inbox_wake_needed():
-            wake_inbox_daemon()
+        _wake_inbox_if_needed()
 
 
 if __name__ == "__main__":

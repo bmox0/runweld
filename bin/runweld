@@ -3,15 +3,13 @@
 
 from __future__ import annotations
 
-import glob
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
 
-sys.dont_write_bytecode = True
+if not os.environ.get("PYTHONPYCACHEPREFIX"):
+    sys.dont_write_bytecode = True
 
 _PY3_NAME_RE = re.compile(r"^python3(?:\.(\d+))?$")
 _PY_VER_RE = re.compile(r"python@?3\.(\d+)|cpython-3\.(\d+)")
@@ -29,6 +27,8 @@ def _python_minor(path_str: str) -> int:
 
 
 def _is_python311(candidate: str) -> bool:
+    import subprocess
+
     if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
         return False
     try:
@@ -68,6 +68,9 @@ def _scan_dir_pythons(directory: Path) -> list[str]:
 
 
 def _find_python311() -> str | None:
+    import glob
+    import shutil
+
     explicit = os.environ.get("RUNWELD_PYTHON", "").strip()
     if explicit:
         cand = str(Path(explicit).expanduser())
@@ -130,7 +133,11 @@ def _ensure_python311() -> None:
             "install Python 3.11+ (e.g. `brew install python@3.14`) or set RUNWELD_PYTHON"
         )
     os.environ["_RUNWELD_REEXEC"] = "1"
-    os.execv(target, [target, "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
+    exec_args = [target]
+    if not os.environ.get("PYTHONPYCACHEPREFIX"):
+        exec_args.append("-B")
+    exec_args.extend([str(Path(__file__).resolve()), *sys.argv[1:]])
+    os.execv(target, exec_args)
 
 
 def _resolve_src() -> Path:

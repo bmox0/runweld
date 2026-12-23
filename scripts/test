@@ -128,11 +128,23 @@ def _ensure_python3_on_path():
             os.environ["PATH"] = old_path
 
 
-def run(path):
+@contextlib.contextmanager
+def _ensure_pycache_prefix():
+    existing = os.environ.get("PYTHONPYCACHEPREFIX", "").strip()
+    if existing:
+        yield existing
+        return
+    with tempfile.TemporaryDirectory(prefix="runweld-pycache-") as cache_dir:
+        yield cache_dir
+
+
+def run(path, pycache_dir=None):
     try:
+        env = os.environ.copy()
+        if pycache_dir:
+            env["PYTHONPYCACHEPREFIX"] = pycache_dir
         if path.endswith(".py"):
             p = Path(path)
-            env = os.environ.copy()
             extra_paths = [str((Path.cwd() / "src").resolve())]
             helpers_dir = (Path.cwd() / "test" / "helpers").resolve()
             if helpers_dir.is_dir():
@@ -140,8 +152,12 @@ def run(path):
             if env.get("PYTHONPATH"):
                 extra_paths.append(env["PYTHONPATH"])
             env["PYTHONPATH"] = os.pathsep.join(extra_paths)
+            cmd = [sys.executable]
+            if not env.get("PYTHONPYCACHEPREFIX"):
+                cmd.append("-B")
+            cmd.extend(["-m", "unittest", "discover", "-s", str(p.parent), "-p", p.name, "-v"])
             result = subprocess.run(
-                [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(p.parent), "-p", p.name, "-v"],
+                cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -152,7 +168,7 @@ def run(path):
                 return False, f"{result.stdout.rstrip()}\nscripts/test: {path} discovered 0 unittest cases"
         else:
             result = subprocess.run([path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, errors="replace")
+                                    text=True, errors="replace", env=env)
     except OSError as error:
         return False, str(error)
     return result.returncode == 0, result.stdout
@@ -194,16 +210,16 @@ def main():
     next_report = next(reporting, None)
     results = {}
     failed = False
-    with _ensure_python3_on_path():
+    with _ensure_python3_on_path(), _ensure_pycache_prefix() as pycache_dir:
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
-            jobs = {pool.submit(run, path): path for path in islice(pending, workers)}
+            jobs = {pool.submit(run, path, pycache_dir): path for path in islice(pending, workers)}
             while jobs:
                 done, _ = wait(jobs, return_when=FIRST_COMPLETED)
                 for job in done:
                     results[jobs.pop(job)] = job.result()
                 for path in islice(pending, len(done)):
-                    jobs[pool.submit(run, path)] = path
+                    jobs[pool.submit(run, path, pycache_dir)] = path
                 while next_report in results:
                     passed, output = results.pop(next_report)
                     print(f"{'ok  ' if passed else 'FAIL'}  {next_report}", flush=True)
