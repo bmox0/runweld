@@ -1,30 +1,23 @@
-#!/usr/bin/env bash
-set -euo pipefail
+"""Stage 2 runner and pure-IoC orchestrator end-to-end tests."""
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
+from __future__ import annotations
+
 import asyncio
 import json
 import os
 from pathlib import Path
-import stat
-import subprocess
-import sys
 import tempfile
-
-from v9_helpers import git_run, make_repo, run_cli, satisfy_baseline, stop_test_runtime, complete_clarify, write_run_contract
+import unittest
 
 from runweld.engine.runner import TaskOrchestrator
-from runweld.factory.config import read_project_file, write_project_file
-from runweld.runners import (
-    DEFAULT_REGISTRY,
-    AgyRunner,
-    CodexRunner,
-    OpencodeRunner,
-    RunRequest,
-    RunnerRegistry,
-)
+from runweld.factory.config import load_project_knowledge, read_project_file, write_project_file
+from runweld.factory.detect import detect_repo_facts, ensure_agents_symlink, find_node_modules_dirs
+from runweld.git_ops.worktree import _lockfiles_match, clone_worktree_deps
+from runweld.runners import AgyRunner, CodexRunner, OpencodeRunner, RunRequest
+from runweld.runners.agy import agy_model_id, group_agy_models
+from runweld.runners.opencode import parse_opencode_models_output
 from runweld.state import db
+from v9_helpers import complete_clarify, make_repo, run_cli, satisfy_baseline, stop_test_runtime, write_run_contract
 
 
 def write_exec(path: Path, code: str) -> Path:
@@ -453,7 +446,7 @@ print(json.dumps({"type": "step_finish", "sessionID": session_id, "part": {"toke
 '''
 
 
-async def main() -> None:
+async def _run_stage2_runners() -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         sdir = tmp / "state"
@@ -467,7 +460,8 @@ async def main() -> None:
 
         bins = tmp / "fake-bins"
         bins.mkdir()
-        agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {str(Path('test/cli').resolve())!r})\n" + FAKE_AGY)
+        cli_test_dir = str(Path(__file__).resolve().parent)
+        agy_bin = write_exec(bins / "agy", f"import sys\nsys.path.insert(0, {cli_test_dir!r})\n" + FAKE_AGY)
         codex_bin = write_exec(bins / "codex", FAKE_CODEX)
         oc_bin = write_exec(bins / "opencode", FAKE_OPENCODE)
 
@@ -765,9 +759,6 @@ async def main() -> None:
         assert any(ev["type"] == "task.blocked" and ev["task_id"] == "question-demo" for ev in events)
 
         # 5. Live model discovery across agy, codex, and opencode (pure fixtures)
-        from runweld.runners.agy import agy_model_id, group_agy_models
-        from runweld.runners.opencode import parse_opencode_models_output
-
         grouped, def_agy = group_agy_models(
             [
                 {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
@@ -846,9 +837,6 @@ async def main() -> None:
         assert bad_mod.returncode == 1 and "unknown-provider" in (bad_mod.stderr + bad_mod.stdout), (bad_mod.returncode, bad_mod.stdout, bad_mod.stderr)
 
         # 6. AGENTS.md symlink helper & deterministic detect_repo_facts skip hidden and dist-* dirs
-        from runweld.factory.config import load_project_knowledge
-        from runweld.factory.detect import detect_repo_facts, ensure_agents_symlink, find_node_modules_dirs
-
         (repo / "AGENTS.md").write_text("# Repo AGENTS\nReal source of truth.\n", encoding="utf-8")
         assert ensure_agents_symlink(pref, force=True) is True
         assert pref.agents_path.is_symlink()
@@ -864,8 +852,6 @@ async def main() -> None:
         assert facts["has_agents_md"] is True and facts["node_modules_dirs"] == ["apps/desktop/node_modules"]
 
         # 7. APFS CoW dependency cloning (`clone_worktree_deps`): requires lockfile AND complete monorepo clone
-        from runweld.git_ops.worktree import _lockfiles_match, clone_worktree_deps
-
         cow_nolock_src = tmp / "cow-nolock-src"
         cow_nolock_dst = tmp / "cow-nolock-dst"
         (cow_nolock_src / "node_modules" / "pkg").mkdir(parents=True)
@@ -886,6 +872,11 @@ async def main() -> None:
         assert (cow_dst / "node_modules" / "pkg" / "index.js").is_file()
         stop_test_runtime(repo, sdir)
 
-asyncio.run(main())
-print("ok")
-PY
+
+class TestStage2Runners(unittest.TestCase):
+    def test_stage2_runners_and_pure_ioc_pipeline(self) -> None:
+        asyncio.run(_run_stage2_runners())
+
+
+if __name__ == "__main__":
+    unittest.main()

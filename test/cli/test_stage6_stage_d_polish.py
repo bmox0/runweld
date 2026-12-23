@@ -1,17 +1,14 @@
-#!/usr/bin/env bash
-set -euo pipefail
-python3 -B - <<'PY'
+"""Stage 6 (Stage D) polish tests: profiles, human gates, max_auto_rounds cap, owner comments, report.md."""
+
+from __future__ import annotations
+
 import asyncio
 import json
 from pathlib import Path
 import stat
-import sys
 import tempfile
+import unittest
 
-sys.path.insert(0, str(Path("test/cli").resolve()))
-sys.path.insert(0, str(Path("src").resolve()))
-
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.engine.report import render_task_report
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import (
@@ -23,6 +20,15 @@ from runweld.state import db
 from runweld.state.schema import NAMED_AGENT_ROLES, resolve_role_executor
 from runweld.state.store import load_state, resolve_task_ref
 from runweld.ui.snapshot import build_global_snapshot
+from v9_helpers import (
+    complete_clarify,
+    init_state_env,
+    make_repo,
+    onboard_repo,
+    run_cli,
+    satisfy_baseline,
+    write_run_contract,
+)
 
 
 def write_exec(path: Path, body: str) -> Path:
@@ -31,12 +37,12 @@ def write_exec(path: Path, body: str) -> Path:
     return path
 
 
-async def main() -> None:
+async def _run_stage6_stage_d_polish() -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td).resolve()
         sdir = init_state_env(tmp)
         repo = make_repo(tmp)
-        fdir = onboard_repo(repo, state_dir=sdir)
+        onboard_repo(repo, state_dir=sdir)
         fref = db.get_factory("work")
         assert fref is not None
 
@@ -213,9 +219,10 @@ async def main() -> None:
         run_cli(["plan", "approve", "--revision", rev_k, "--by", "Oleg", "--words", "plan ok"], cwd=tree_k, state_dir=sdir, check=True)
 
         # The Judge requests three rounds, then passes after the second explicit grant.
+        cli_test_dir = str(Path(__file__).resolve().parent)
         cap_codex = write_exec(
             bins / "cap-codex",
-            f"import sys\nsys.path.insert(0, {str(Path('test/cli').resolve())!r})\n" + r'''
+            f"import sys\nsys.path.insert(0, {cli_test_dir!r})\n" + r'''
 from v9_helpers import verification_steps
 import tomllib
 import json, os, subprocess, sys
@@ -393,8 +400,11 @@ last_file.write_text(reply, encoding="utf-8")
         assert "extra-59.png" not in report_md, "artifacts/ must be summarized, not dumped file-by-file"
         assert "artifacts/" in report_md and "screenshots" in report_md, report_md
 
-    print("ok")
+
+class TestStage6StageDPolish(unittest.TestCase):
+    def test_stage6_stage_d_polish(self) -> None:
+        asyncio.run(_run_stage6_stage_d_polish())
 
 
-asyncio.run(main())
-PY
+if __name__ == "__main__":
+    unittest.main()

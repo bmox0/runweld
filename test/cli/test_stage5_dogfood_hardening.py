@@ -1,22 +1,18 @@
-#!/usr/bin/env bash
-set -euo pipefail
-python3 -B - <<'PY'
+"""Stage 5 dogfood hardening tests: codex sandboxes, large stdout, agy errors, route cleanup, prune TTL."""
+
+from __future__ import annotations
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from pathlib import Path
 import stat
-import sys
 import tempfile
+import unittest
 
-sys.path.insert(0, str(Path("test/cli").resolve()))
-sys.path.insert(0, str(Path("src").resolve()))
-
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime, complete_clarify
+from runweld.core.schema import resolve_role_executor
 from runweld.engine.results import apply_result
 from runweld.engine.runner import TaskOrchestrator, _sanitize_guide_markdown
-from runweld.core.schema import resolve_role_executor
 from runweld.git_ops.verify import git_common_dir
 from runweld.git_ops.worktree import cleanup_task_worktree
 from runweld.runners.agy import AgyRunner
@@ -26,6 +22,7 @@ from runweld.state import db
 from runweld.state.store import load_state, mutate_state, read_task_run_toml, resolve_task_ref
 from runweld.workflow.review import _review_assignment
 from runweld.workflow.workspace import run_task_setup
+from v9_helpers import complete_clarify, git_run, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
 
 def write_exec(path: Path, body: str) -> Path:
@@ -34,7 +31,7 @@ def write_exec(path: Path, body: str) -> Path:
     return path
 
 
-async def main() -> None:
+async def _run_stage5_dogfood_hardening() -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td).resolve()
         sdir = init_state_env(tmp)
@@ -298,8 +295,11 @@ last_file.write_text(reply, encoding="utf-8")
         assert (tdir2 / "briefs" / "keep.md").is_file(), "active task must never be pruned"
         stop_test_runtime(repo, sdir)
 
-    print("ok")
+
+class TestStage5DogfoodHardening(unittest.TestCase):
+    def test_stage5_dogfood_hardening(self) -> None:
+        asyncio.run(_run_stage5_dogfood_hardening())
 
 
-asyncio.run(main())
-PY
+if __name__ == "__main__":
+    unittest.main()
