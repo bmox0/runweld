@@ -1926,7 +1926,180 @@ async def run_shell_check(
     raise RunweldError("check-outcome-unknown", f"Check #{attempt_id} ({cmd} at {head[:12]}): {detail}", f"inspect {log_path}")
 
 
-def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | None) -> None:
+_SHELL_CHECK_TIMEOUT_SECONDS = 600.0
+_SHELL_CHECK_KILL_GRACE_SECONDS = 2.0
+
+
+class _CheckTerminated(BaseException):
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"terminated by signal {signum}")
+        self.signum = signum
+
+
+def _positive_env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _terminate_process_group(process: subprocess.Popen[Any], *, grace: float = _SHELL_CHECK_KILL_GRACE_SECONDS) -> None:
+    """Terminate a shell check subprocess and its full process tree (SIGTERM -> grace -> SIGKILL).
+
+    Works whether `process` runs in its own session (`start_new_session=True`) or inside the
+    check helper's dedicated session/process group (`worker_pgid`), and also tracks descendants
+    that started their own sub-sessions before sending any signal.
+    """
+    my_pid = os.getpid()
+    my_pgid = os.getpgrp()
+    own_pgid = my_pgid if my_pgid == my_pid else None
+    in_main_thread = threading.current_thread() is threading.main_thread()
+
+    tracked_tokens: dict[int, str] = {}
+    child_pgids: dict[int, tuple[int | None, str]] = {}
+
+    def _record_pid(pid: int) -> None:
+        if pid <= 1 or pid == my_pid or pid in tracked_tokens:
+            return
+        tracked_tokens[pid] = db.process_start_token(pid)
+
+    def _record_child_pgid(pgid: int, member_pid: int | None = None, member_token: str = "") -> None:
+        if pgid <= 1 or pgid == my_pgid:
+            return
+        existing = child_pgids.get(pgid)
+        if existing is None or (member_pid == pgid and existing[0] != pgid):
+            token = member_token or (db.process_start_token(pgid) if member_pid == pgid else "")
+            leader_pid = member_pid if member_pid == pgid else (existing[0] if existing else None)
+            child_pgids[pgid] = (leader_pid, token)
+
+    def _discover_targets() -> list[dict[str, Any]]:
+        root = my_pid if own_pgid is not None else process.pid
+        descendants = db.list_descendant_processes(root, pgid=own_pgid)
+        if process.poll() is None:
+            _record_pid(process.pid)
+            with suppress(ProcessLookupError, PermissionError, OSError):
+                proc_pgid = os.getpgid(process.pid)
+                if proc_pgid != my_pgid:
+                    _record_child_pgid(proc_pgid, process.pid, tracked_tokens.get(process.pid, ""))
+        for entry in descendants:
+            epid = int(entry["pid"])
+            epgid = int(entry["pgid"])
+            _record_pid(epid)
+            if epgid != my_pgid:
+                _record_child_pgid(epgid, epid, tracked_tokens.get(epid, ""))
+        return descendants
+
+    def _signal_pid(pid: int, sig: int, *, allow_unverified: bool = False) -> None:
+        token = tracked_tokens.get(pid, "")
+        if token:
+            if not db.pid_matches(pid, token):
+                return
+        elif not allow_unverified and (pid != process.pid or process.poll() is not None):
+            return
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.kill(pid, sig)
+
+    def _signal_child_pgid(pgid: int, sig: int) -> None:
+        leader_pid, leader_token = child_pgids[pgid]
+        if not db.pgid_matches(pgid, leader_pid, leader_token):
+            return
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pgid, sig)
+
+    def _signal_own_pgid_term() -> bool:
+        if own_pgid is None or not in_main_thread:
+            return False
+        prev = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            with suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(own_pgid, signal.SIGTERM)
+        finally:
+            signal.signal(signal.SIGTERM, prev)
+        return True
+
+    def _any_tracked_alive() -> bool:
+        if process.poll() is None:
+            return True
+        for pid, token in list(tracked_tokens.items()):
+            if token and db.pid_matches(pid, token):
+                return True
+        for pgid, (leader_pid, leader_token) in list(child_pgids.items()):
+            if db.pgid_matches(pgid, leader_pid, leader_token):
+                return True
+        return False
+
+    initial = _discover_targets()
+    fresh_pids = {int(entry["pid"]) for entry in initial}
+    sent_own_group_term = _signal_own_pgid_term()
+    for pgid in list(child_pgids):
+        _signal_child_pgid(pgid, signal.SIGTERM)
+    if not sent_own_group_term:
+        for pid in list(tracked_tokens):
+            _signal_pid(pid, signal.SIGTERM, allow_unverified=pid in fresh_pids)
+
+    deadline = time.monotonic() + max(0.0, grace)
+    while True:
+        waited = False
+        if process.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                waited = True
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=min(0.05, remaining))
+        if not _any_tracked_alive():
+            late = _discover_targets()
+            if not late and not _any_tracked_alive():
+                return
+            late_pids = {int(entry["pid"]) for entry in late}
+            for entry in late:
+                epgid = int(entry["pgid"])
+                epid = int(entry["pid"])
+                if epgid != my_pgid and epgid in child_pgids:
+                    _signal_child_pgid(epgid, signal.SIGTERM)
+                else:
+                    _signal_pid(epid, signal.SIGTERM, allow_unverified=epid in late_pids)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if not waited:
+            time.sleep(min(0.05, remaining))
+
+    kill_deadline = time.monotonic() + 2.0
+    while True:
+        late = _discover_targets()
+        late_pids = {int(entry["pid"]) for entry in late}
+        for pgid in list(child_pgids):
+            _signal_child_pgid(pgid, signal.SIGKILL)
+        for pid in list(tracked_tokens):
+            _signal_pid(pid, signal.SIGKILL, allow_unverified=pid in late_pids)
+        if process.poll() is None:
+            with suppress(ProcessLookupError, OSError):
+                process.kill()
+            with suppress(subprocess.TimeoutExpired, OSError):
+                process.wait(timeout=0.2)
+        if not late and not _any_tracked_alive():
+            break
+        if time.monotonic() >= kill_deadline:
+            break
+        time.sleep(0.05)
+    if process.poll() is None:
+        with suppress(subprocess.TimeoutExpired, OSError):
+            process.wait(timeout=1.0)
+
+
+def _shell_check_main(
+    attempt_id: int,
+    cmd: str,
+    head: str,
+    task_ref: TaskRef | None,
+    *,
+    timeout: float | None = None,
+    kill_grace: float | None = None,
+) -> None:
     pid = os.getpid()
     token = db.process_start_token(pid)
     with db.transaction() as conn:
@@ -1942,8 +2115,32 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
             "UPDATE task_attempts SET worker_pid = ?, worker_pgid = ?, worker_start_token = ? WHERE id = ?",
             (pid, os.getpgrp(), token, attempt_id),
         )
+    check_timeout = (
+        _positive_env_float("RUNWELD_CHECK_TIMEOUT_SECONDS", _SHELL_CHECK_TIMEOUT_SECONDS)
+        if timeout is None
+        else timeout
+    )
+    check_kill_grace = (
+        _positive_env_float("RUNWELD_CHECK_KILL_GRACE_SECONDS", _SHELL_CHECK_KILL_GRACE_SECONDS)
+        if kill_grace is None
+        else kill_grace
+    )
     timed_out = False
+    cleaning_up = False
+    terminated_sig: int | None = None
+    process: subprocess.Popen[bytes] | None = None
     is_baseline = reserved["stage"] == "plan"
+
+    def _handle_terminate(signum: int, _frame: Any) -> None:
+        nonlocal terminated_sig
+        terminated_sig = signum
+        if not cleaning_up:
+            raise _CheckTerminated(signum)
+
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigterm = signal.getsignal(signal.SIGTERM) if in_main_thread else None
+    if in_main_thread:
+        signal.signal(signal.SIGTERM, _handle_terminate)
     try:
         cwd = Path.cwd()
         state = db.load_task_state(reserved["task_pk"])
@@ -1964,11 +2161,25 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
             process = subprocess.Popen(cmd, shell=True)
         with process:
             try:
-                code = process.wait(timeout=600)
+                code = process.wait(timeout=check_timeout)
             except subprocess.TimeoutExpired:
-                process.kill()
+                cleaning_up = True
+                try:
+                    _terminate_process_group(process, grace=check_kill_grace)
+                finally:
+                    cleaning_up = False
+                if terminated_sig is not None:
+                    raise _CheckTerminated(terminated_sig) from None
                 code, timed_out = 124, True
                 print("Check timed out", flush=True)
+            except BaseException:
+                cleaning_up = True
+                try:
+                    sig_grace = min(check_kill_grace, 1.0) if terminated_sig is not None else check_kill_grace
+                    _terminate_process_group(process, grace=sig_grace)
+                finally:
+                    cleaning_up = False
+                raise
         require_on_branch(cwd, state["branch"])
         if is_baseline:
             if head_sha(cwd) != head:
@@ -1997,9 +2208,29 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
             attempt_id, status="failed", error=str(exc),
             result_json={"cmd": cmd, "head": head, "invalidated": True} if invalidated else None,
         )
+    except _CheckTerminated:
+        if process is not None and process.poll() is None:
+            cleaning_up = True
+            try:
+                _terminate_process_group(process, grace=min(check_kill_grace, 1.0))
+            finally:
+                cleaning_up = False
     finally:
-        if timed_out:
-            os.killpg(os.getpgrp(), signal.SIGKILL)
+        if in_main_thread and prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        if (timed_out or terminated_sig is not None) and os.getpgrp() == pid:
+            for entry in db.list_descendant_processes(pid, pgid=pid):
+                with suppress(ProcessLookupError, PermissionError, OSError):
+                    os.kill(int(entry["pid"]), signal.SIGKILL)
+    if terminated_sig is not None:
+        with suppress(OSError):
+            sys.stdout.flush()
+            sys.stderr.flush()
+        if in_main_thread and prev_sigterm in (signal.SIG_DFL, None):
+            signal.signal(terminated_sig, signal.SIG_DFL)
+            os.kill(pid, terminated_sig)
+        else:
+            sys.exit(128 + terminated_sig)
 
 
 async def _drive(task_ref: TaskRef, request: dict[str, Any]) -> dict[str, Any]:
