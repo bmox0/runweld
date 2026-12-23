@@ -1,8 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+from __future__ import annotations
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - "$@" <<'PY'
 import asyncio
 from contextlib import contextmanager
 import json
@@ -18,7 +15,6 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import BIN_RUNWELD, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, write_run_contract
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.supervisor import _PYTHON_ENTRY, _check_input_stamp, _check_inputs_unchanged
 from runweld.errors import RunweldError
@@ -27,14 +23,27 @@ from runweld.state import db
 from runweld.state.repos import resource_slots
 from runweld.state.store import sha256_text
 from runweld.workflow.workspace import run_supervised_task_setup
+from v9_helpers import (
+    BIN_RUNWELD,
+    clean_env,
+    complete_clarify,
+    git_run,
+    init_state_env,
+    make_repo,
+    onboard_repo,
+    run_cli,
+    write_run_contract,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @contextmanager
 def fixture(*, allocate=True):
     with tempfile.TemporaryDirectory(prefix="rw-shell-work-") as path:
         tmp = Path(path).resolve()
-        os.environ["RUNWELD_HC_BIN"] = str(Path("test/cli/fake_hc.py").resolve())
-        os.environ["RUNWELD_HERDR_BIN"] = str(Path("test/cli/disabled-herdr").resolve())
+        os.environ["RUNWELD_HC_BIN"] = str((REPO_ROOT / "test" / "cli" / "fake_hc.py").resolve())
+        os.environ["RUNWELD_HERDR_BIN"] = str((REPO_ROOT / "test" / "cli" / "disabled-herdr").resolve())
         state_dir = init_state_env(tmp)
         repo = make_repo(tmp)
         fdir = onboard_repo(repo, state_dir=state_dir)
@@ -741,5 +750,5 @@ class ShellWork(unittest.TestCase):
                 run.wait(timeout=8)
 
 
-unittest.main()
-PY
+if __name__ == "__main__":
+    unittest.main()
