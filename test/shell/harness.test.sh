@@ -86,6 +86,15 @@ out=$("$runner/scripts/test" test/pass.test.sh) || fail "single-file run should 
 assert_eq "ok    test/pass.test.sh" "$out" || exit 1
 assert_eq pass "$(cat "$runner/calls")" "single-file run executed another test" || exit 1
 rm "$runner/calls"
+out=$("$runner/scripts/test" test/pass.test.sh test/nested/fail.test.sh)
+assert_exit 1 "multi-file run should fail when one target fails" || exit 1
+assert_eq $'ok    test/pass.test.sh\nFAIL  test/nested/fail.test.sh\n      fixture error' "$out" || exit 1
+assert_eq $'fail\npass' "$(sort "$runner/calls")" "multi-file run should execute every requested test once" || exit 1
+rm "$runner/calls"
+err=$("$runner/scripts/test" test/pass.test.sh test/missing.test.sh 2>&1)
+assert_exit 1 "unknown path in multi-file run should fail" || exit 1
+assert_contains "$err" "test/missing.test.sh" || exit 1
+[ ! -e "$runner/calls" ] || fail "an unknown path ran a test"
 err=$("$runner/scripts/test" test/missing.test.sh 2>&1)
 assert_exit 1 "unknown path should fail" || exit 1
 assert_contains "$err" "test/missing.test.sh" || exit 1

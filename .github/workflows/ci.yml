@@ -38,11 +38,17 @@ jobs:
               pull_request = json.load(event).get("pull_request", {})
           labels = {label["name"] for label in pull_request.get("labels", [])}
           if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" or "ci:full" in labels:
-              groups = ["full"]
+              selected = ["full"]
           else:
-              groups = [group for group in groups if f"test:{group}" in labels] or groups
+              picked = [group for group in groups if f"test:{group}" in labels] or groups
+              selected = []
+              for group in picked:
+                  if group == "e2e":
+                      selected.extend(["e2e-1", "e2e-2"])
+                  else:
+                      selected.append(group)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"groups={json.dumps(groups)}", file=output)
+              print(f"groups={json.dumps(selected)}", file=output)
           PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,7 +87,8 @@ jobs:
           # The harness reruns the entire fixture suite by design; test/unit runs in the check job.
           files=$(find test/cli test/engine test/inbox test/ui test/shell -type f \( -name 'test_*.py' -o -name '*.test.sh' \) ! -path 'test/shell/harness.test.sh' | LC_ALL=C sort)
           test -n "$files"
-          status=0
+          selected=()
+          e2e_files=()
           while IFS= read -r file; do
             case "$file" in
               test/ui/*)
@@ -94,11 +101,24 @@ jobs:
                 echo "unexpected test file: $file" >&2
                 exit 1 ;;
             esac
-            if [[ "$group" == "$FIXTURE_GROUP" ]]; then
-              scripts/test "$file" || status=1
+            if [[ "$group" == e2e ]]; then
+              e2e_files+=("$file")
+            elif [[ "$group" == "$FIXTURE_GROUP" ]]; then
+              selected+=("$file")
             fi
           done <<< "$files"
-          exit "$status"
+          if [[ "$FIXTURE_GROUP" == e2e-1 || "$FIXTURE_GROUP" == e2e-2 ]]; then
+            shard=$(( ${FIXTURE_GROUP#e2e-} - 1 ))
+            idx=0
+            while IFS= read -r file; do
+              if (( idx % 2 == shard )); then
+                selected+=("$file")
+              fi
+              idx=$(( idx + 1 ))
+            done < <(python3 -c 'import os, sys; print("\n".join(sorted(sys.argv[1:], key=lambda p: (-os.path.getsize(p), p))))' "${e2e_files[@]}")
+          fi
+          test "${#selected[@]}" -gt 0
+          exec scripts/test "${selected[@]}"
 
   release:
     name: Publish version bump

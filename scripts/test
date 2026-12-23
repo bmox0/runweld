@@ -173,14 +173,21 @@ def main():
     shell_files = sorted(p.as_posix() for p in Path("test").rglob("*.test.sh") if p.is_file() and not p.is_symlink())
     files = [*py_files, *shell_files]
     if len(sys.argv) > 1:
-        target = sys.argv[1]
-        if target == "--unit":
+        args = sys.argv[1:]
+        if args == ["--unit"]:
             files = unit_files
-        elif target not in files:
-            print(f"scripts/test: not a test file: {target}", file=sys.stderr)
-            return 1
         else:
-            files = [target]
+            known = set(files)
+            selected: list[str] = []
+            seen: set[str] = set()
+            for target in args:
+                if target not in known:
+                    print(f"scripts/test: not a test file: {target}", file=sys.stderr)
+                    return 1
+                if target not in seen:
+                    seen.add(target)
+                    selected.append(target)
+            files = selected
     workers = min(8, os.cpu_count() or 1)
     pending = iter(sorted(files, key=lambda path: -Path(path).stat().st_size))
     reporting = iter(files)
