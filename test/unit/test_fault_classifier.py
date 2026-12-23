@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import unittest
 
-from runweld.core.baseline import _command_step_id
 from runweld.core.fault_classifier import (
     CHECK_CLASSIFICATIONS,
     baseline_is_clean,
@@ -26,8 +25,8 @@ def _baseline_with_accepted(
     accepted: bool = True,
     scope_fp: str = "fp-1",
     base_sha: str = "a" * 40,
+    step_id: str = "check:known-step-1",
 ) -> dict:
-    step_id = _command_step_id("check", cmd)
     step = {
         "id": step_id,
         "kind": "check",
@@ -155,7 +154,7 @@ class FaultClassifierTests(unittest.TestCase):
         review_same = "2026-12-23T12:34:56Z FAILED tests/test_legacy.py::test_old - AssertionError: expected 1 == 2 (0.45s)"
         res_same = classify_check_failure(cmd=cmd, exit_code=1, output=review_same, baseline=bl)
         self.assertEqual(res_same["classification"], "known_baseline_failure")
-        self.assertEqual(res_same["baseline_match"], _command_step_id("check", cmd))
+        self.assertEqual(res_same["baseline_match"], "check:known-step-1")
         self.assertFalse(check_failure_routes_to_fix(res_same["classification"], baseline=bl, cmd=cmd))
         self.assertFalse(check_failure_blocks_review(res_same["classification"], baseline=bl, cmd=cmd))
 

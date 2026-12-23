@@ -20,6 +20,7 @@ from runweld.core.structured import (
     format_output_schema,
     validate_reviewer,
 )
+from runweld.engine import worker as engine_worker
 from runweld.engine.runner import TaskOrchestrator
 from runweld.errors import RunweldError
 from runweld.factory.config import write_factory_config, write_project_file
@@ -407,8 +408,7 @@ class TestReviewWorkflowEngineAndJudgeCoverage(unittest.TestCase):
     def test_engine_full_review_records_all_three_findings_and_coverage_then_delta_skips_full_coverage_and_judge_sees_status(
         self,
     ) -> None:
-        ref, tree, base_sha, tip_sha = self._create_review_task("t-full-delta")
-        captured_prompts: list[str] = []
+        ref, tree, _base_sha, _tip_sha = self._create_review_task("t-full-delta")
 
         # Full review payload: 2 diff defects + 1 missing Done #2 defect + deferred/unverified coverage.
         full_payload = {
@@ -448,14 +448,54 @@ class TestReviewWorkflowEngineAndJudgeCoverage(unittest.TestCase):
             ],
         }
 
-        responses = [full_payload, delta_payload]
-        raw_path = ref.task_dir / "raw.json"
+        captured_by_role: dict[str, list[str]] = {}
+        reviewer_responses = [full_payload, delta_payload]
 
-        async def fake_run(_task: TaskRef, _attempt: dict, request: object, _on_event: object) -> RunResult:
-            captured_prompts.append(str(getattr(request, "prompt", "")))
-            raw_path.write_text(json.dumps({"output_head": head_sha(tree)}), encoding="utf-8")
-            payload = responses.pop(0)
-            return RunResult(ok=True, text=json.dumps(payload))
+        async def fake_run(task: TaskRef, attempt: dict, request: object, _on_event: object) -> RunResult:
+            role = str(attempt.get("role") or "")
+            prompt_text = str(getattr(request, "prompt", ""))
+            captured_by_role.setdefault(role, []).append(prompt_text)
+
+            def _finish(result: RunResult) -> RunResult:
+                rp = engine_worker.worker_result_path(task, attempt["id"])
+                rp.parent.mkdir(parents=True, exist_ok=True)
+                rp.write_text(json.dumps({"output_head": head_sha(tree)}), encoding="utf-8")
+                return result
+
+            if role == "reviewer":
+                payload = reviewer_responses.pop(0)
+                return _finish(RunResult(ok=True, text=json.dumps(payload)))
+            if role == "implementer":
+                (tree / "src" / "app.py").write_text(
+                    "VALUE = 3\ndef export_csv():\n    return 'a,b'\n",
+                    encoding="utf-8",
+                )
+                _git(tree, "add", "src/app.py")
+                _git(tree, "commit", "-m", "fix: address all three defects")
+                fix_head = head_sha(tree)
+                return _finish(
+                    RunResult(
+                        ok=True,
+                        text=json.dumps({"status": "done", "became": "Fixed all three defects", "commits": [fix_head]}),
+                    )
+                )
+            if role == "judge":
+                return _finish(
+                    RunResult(
+                        ok=True,
+                        text=json.dumps(
+                            {
+                                "verdict": "question",
+                                "report": "Paused to inspect coverage.",
+                                "predicted": "pass",
+                                "question": "Ready to accept coverage?",
+                                "decisions": [],
+                                "changes": [{"behavior": "Updated app and CSV export", "plan_ref": "Phase 1"}],
+                            }
+                        ),
+                    )
+                )
+            return RunResult(ok=False, stopped=True, error=f"unexpected role {role}")
 
         registry = RunnerRegistry()
         registry.register(
@@ -463,9 +503,8 @@ class TestReviewWorkflowEngineAndJudgeCoverage(unittest.TestCase):
             aliases=("openai",),
         )
         orch = TaskOrchestrator(registry=registry)
-        fake_worker = argparse.Namespace(run_worker=fake_run, worker_result_path=lambda *_: raw_path)
 
-        # 1) Full review brief & autonomous Full review step.
+        # 1) Full review brief & end-to-end public drive_task through Full -> Fix -> Delta -> Judge.
         guided_full = review_brief(argparse.Namespace(id="t-full-delta", factory="f1", project="demo"))
         self.assertEqual(guided_full.data["scope"], "full")
         self.assertEqual(
@@ -477,88 +516,58 @@ class TestReviewWorkflowEngineAndJudgeCoverage(unittest.TestCase):
         self.assertIn("`done:2`", full_brief_text)
         self.assertIn("`spec:auth#token-expiry`", full_brief_text)
 
-        with mock.patch.dict("sys.modules", {"runweld.engine.worker": fake_worker}):
-            outcome = asyncio.run(orch._drive_review_step(ref, load_state(ref), asyncio.Event()))
-        self.assertEqual(outcome, "continue")
+        with (
+            mock.patch.object(engine_worker, "run_worker", fake_run),
+            mock.patch("runweld.engine.supervisor.require_hc", return_value=None),
+        ):
+            drive_res = asyncio.run(orch.drive_task(ref))
+        self.assertEqual(drive_res["outcome"], "waiting_human", drive_res)
 
-        # Verify Full prompt carried expected requirement IDs.
-        self.assertIn("`done:2`", captured_prompts[0])
-        self.assertIn("`spec:auth#token-expiry`", captured_prompts[0])
+        # Verify Full prompt carried expected requirement IDs and Delta prompt stayed strictly Delta-scoped.
+        rev_prompts = captured_by_role.get("reviewer") or []
+        self.assertEqual(len(rev_prompts), 2)
+        self.assertIn("`done:2`", rev_prompts[0])
+        self.assertIn("`spec:auth#token-expiry`", rev_prompts[0])
+        self.assertIn("Delta Review Scope", rev_prompts[1])
+        self.assertNotIn("Expected Requirements (`coverage[]`)", rev_prompts[1])
+        self.assertIn("`done:2`", rev_prompts[1])
 
-        st1 = load_state(ref)
-        cycle = st1["review"]["cycles"][0]
-        # All 3 independent findings recorded in one pass!
+        st2 = load_state(ref)
+        cycle = st2["review"]["cycles"][0]
+        # All 3 independent findings recorded in one Full pass, then fixed, then verified via Delta!
         self.assertEqual(len(cycle["findings"]), 3)
         self.assertEqual([f["source"] for f in cycle["findings"]], ["done:1", "spec:auth#token-expiry", "done:2"])
-        self.assertEqual(len(cycle["reviews"]), 1)
-        self.assertEqual(len(cycle["reviews"][0]["coverage"]), 4)
-        self.assertEqual(cycle["reviews"][0]["coverage"][1]["status"], "missing")
-        self.assertEqual(cycle["reviews"][0]["coverage"][2]["status"], "deferred_to_human")
-        self.assertEqual(cycle["reviews"][0]["coverage"][3]["status"], "deferred_to_verifier")
-
-        # 2) Simulate a fix commit and closed fix -> next review is Delta!
-        (tree / "src" / "app.py").write_text("VALUE = 3\ndef export_csv():\n    return 'a,b'\n", encoding="utf-8")
-        _git(tree, "add", "src/app.py")
-        _git(tree, "commit", "-m", "fix: address all three defects")
-        fix_head = head_sha(tree)
-        with db.mutate_task_state(ref.pk) as st:
-            c = st["review"]["cycles"][0]
-            for f in c["findings"]:
-                f["status"] = "fixed"
-            c["fixes"].append(
-                {
-                    "n": 1,
-                    "status": "done",
-                    "before_head": tip_sha,
-                    "items": [{"id": "D3", "kind": "defect", "summary": "src/app.py:1 Planned Done #2 CSV export is absent"}],
-                    "report": {"became": "Fixed all three defects", "commits": [fix_head]},
-                }
-            )
-            c["checks"].append({"cmd": "true", "exit_code": 0, "head": fix_head, "at": db.utc_now()})
-            c["head"] = fix_head
-
-        guided_delta = review_brief(argparse.Namespace(id="t-full-delta", factory="f1", project="demo"))
-        self.assertEqual(guided_delta.data["scope"], "delta")
-        self.assertEqual(guided_delta.data["expected_reqs"], [])
-        delta_brief_text = Path(guided_delta.data["brief"]).read_text(encoding="utf-8")
-        self.assertIn("Delta Review Scope", delta_brief_text)
-        self.assertNotIn("Expected Requirements (`coverage[]`)", delta_brief_text)
-        self.assertIn("`done:2`", delta_brief_text)  # surfaced as open gap from prior Full review
-
-        with mock.patch.dict("sys.modules", {"runweld.engine.worker": fake_worker}):
-            outcome2 = asyncio.run(orch._drive_review_step(ref, load_state(ref), asyncio.Event()))
-        self.assertEqual(outcome2, "continue")
-
-        # Delta review succeeded with scoped coverage (only done:2), without needing all 4 reqs!
-        st2 = load_state(ref)
-        reviews = st2["review"]["cycles"][0]["reviews"]
+        reviews = cycle["reviews"]
         self.assertEqual(len(reviews), 2)
+        self.assertEqual(reviews[0]["scope"], "full")
+        self.assertEqual(len(reviews[0]["coverage"]), 4)
+        self.assertEqual(reviews[0]["coverage"][1]["status"], "missing")
+        self.assertEqual(reviews[0]["coverage"][2]["status"], "deferred_to_human")
+        self.assertEqual(reviews[0]["coverage"][3]["status"], "deferred_to_verifier")
         self.assertEqual(reviews[1]["scope"], "delta")
-        self.assertEqual(reviews[1]["coverage"], [{"req": "done:2", "status": "verified", "evidence": "Added export_csv() in src/app.py:5"}])
+        self.assertEqual(
+            reviews[1]["coverage"],
+            [{"req": "done:2", "status": "verified", "evidence": "Added export_csv() in src/app.py:5"}],
+        )
 
-        # 3) Judge brief merges Full + Delta coverage: done:2 updated to verified, deferred items stay clearly non-verified!
+        # 2) Both autonomous and guided Judge briefs merge Full + Delta coverage cleanly!
+        judge_prompts = captured_by_role.get("judge") or []
+        self.assertEqual(len(judge_prompts), 1)
+        self.assertIn("## Reviewer coverage", judge_prompts[0])
+        self.assertIn("2/4 verified by reviewer", judge_prompts[0])
+        self.assertIn("`done:2` — `verified`", judge_prompts[0])
+        self.assertIn("`done:3` — `deferred_to_human`", judge_prompts[0])
+        self.assertIn("`spec:auth#token-expiry` — `deferred_to_verifier`", judge_prompts[0])
+        self.assertIn("NOT verified by reviewer", judge_prompts[0])
+
+        with db.mutate_task_state(ref.pk) as st_jb:
+            st_jb["judge"]["pending_question"] = None
         jb = judge_brief(argparse.Namespace(id="t-full-delta", factory="f1", project="demo", note=None))
         jb_text = Path(jb.data["brief"]).read_text(encoding="utf-8")
         self.assertIn("## Reviewer coverage", jb_text)
         self.assertIn("2/4 verified by reviewer", jb_text)
-        self.assertIn("`done:2` — `verified`", jb_text)
-        self.assertIn("`done:3` — `deferred_to_human`", jb_text)
         self.assertIn("`spec:auth#token-expiry` — `deferred_to_verifier`", jb_text)
         self.assertIn("NOT verified by reviewer", jb_text)
-
-        # Autonomous judge brief also surfaces Reviewer coverage.
-        captured_judge: dict[str, object] = {}
-
-        async def fake_judge_attempt(_tref: TaskRef, _st: dict, **kwargs: object):
-            captured_judge.update(kwargs)
-            return ({"id": 99, "provider": "openai"}, RunResult(ok=False, stopped=True), None)
-
-        with mock.patch.object(orch, "_run_structured_attempt", side_effect=fake_judge_attempt):
-            j_outcome = asyncio.run(orch._drive_judge_step(ref, load_state(ref), asyncio.Event()))
-        self.assertEqual(j_outcome, "stopped")
-        j_prompt = str(captured_judge["prompt"])
-        self.assertIn("## Reviewer coverage", j_prompt)
-        self.assertIn("`spec:auth#token-expiry` — `deferred_to_verifier`", j_prompt)
 
     def test_cli_review_complete_validates_coverage_json_and_persists_it(self) -> None:
         ref, _tree, base_sha, tip_sha = self._create_review_task("t-cli-cov")

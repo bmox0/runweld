@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -14,10 +17,13 @@ from typing import Any
 from runweld.core.io import sha256_text
 from runweld.core.models import TaskRef
 from runweld.core.schema import initial_task_state
+from runweld.engine import worker as engine_worker
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import write_factory_config, write_project_file
 from runweld.git_ops.land_finish import check_branch_divergence
 from runweld.git_ops.verify import head_sha, status_porcelain
+from runweld.runners import RunResult, RunnerRegistry
+from runweld.runners.base import RunnerCapabilities
 from runweld.state import db
 from runweld.workflow.spec_plan import compute_live_plan_revision
 
@@ -315,6 +321,7 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
         judge_passed: bool = False,
         file_name: str = "feat.py",
         file_content: str = "x = 1\n",
+        check_cmd: str = "true",
     ) -> tuple[TaskRef, Path, str]:
         tree = self.root / f"wt-{task_id}"
         _add_worktree(self.repo, tree, f"runweld/{task_id}", self.base_sha)
@@ -340,7 +347,7 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
                 "secondary": {"provider": "codex", "model": "gpt-5"},
             },
             "executors": {},
-            "checks": {"full": ["true"], "required": ["true"], "phases": {"1": ["true"]}},
+            "checks": {"full": [check_cmd], "required": [check_cmd], "phases": {"1": [check_cmd]}},
             "runtime": {},
             "requirements": {},
             "verification": (
@@ -402,7 +409,7 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
         cycle: dict[str, Any] = {
             "id": 1,
             "started_at": db.utc_now(),
-            "checks": [{"cmd": "true", "exit_code": 0, "head": tip_sha, "at": db.utc_now()}] if checks_done else [],
+            "checks": [{"cmd": check_cmd, "exit_code": 0, "head": tip_sha, "at": db.utc_now()}] if checks_done else [],
             "reviews": (
                 [
                     {
@@ -449,36 +456,53 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
         )
         return ref, tree, tip_sha
 
+    def _drive_with_fake_worker(
+        self,
+        ref: TaskRef,
+        *,
+        on_worker: Any,
+        events: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        reg = RunnerRegistry()
+        for name in ("claude", "codex"):
+            reg.register(
+                argparse.Namespace(name=name, binary="true", capabilities=RunnerCapabilities(), run=on_worker),
+            )
+        orch = TaskOrchestrator(registry=reg)
+        if events is not None:
+            orch.subscribe(events.append)
+        with (
+            mock.patch.object(engine_worker, "run_worker", on_worker),
+            mock.patch("runweld.engine.supervisor.require_hc", return_value=None),
+        ):
+            return asyncio.run(orch.drive_task(ref))
+
+    def _marker_check_cmd(self, marker: Path) -> str:
+        code = f"from pathlib import Path; Path({str(marker)!r}).write_text('ran', encoding='utf-8')"
+        return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+
     def test_review_blocks_before_checks_when_ff_only_target_moved(self) -> None:
-        ref, _tree, _tip = self._create_task("t-rev-ff", stage="review", how="ff-only")
+        marker = self.root / "marker-rev-ff.txt"
+        ref, _tree, _tip = self._create_task(
+            "t-rev-ff", stage="review", how="ff-only", check_cmd=self._marker_check_cmd(marker)
+        )
         # Advance main as if another parallel task merged.
         (self.repo / "other.py").write_text("y = 2\n", encoding="utf-8")
         _git(self.repo, "add", "other.py")
         _git(self.repo, "commit", "-m", "feat: parallel task 1 merged")
 
-        orch = TaskOrchestrator()
-        shell_called = False
-        attempt_called = False
+        worker_called = False
 
-        async def fail_shell(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-            nonlocal shell_called
-            shell_called = True
-            raise AssertionError("shell check must not run when branch is diverged")
-
-        async def fail_attempt(*_args: Any, **_kwargs: Any) -> Any:
-            nonlocal attempt_called
-            attempt_called = True
+        async def fail_worker(*_args: Any, **_kwargs: Any) -> RunResult:
+            nonlocal worker_called
+            worker_called = True
             raise AssertionError("reviewer/verifier must not run when branch is diverged")
 
-        with (
-            mock.patch.object(orch, "_run_shell_check", side_effect=fail_shell),
-            mock.patch.object(orch, "_run_structured_attempt", side_effect=fail_attempt),
-        ):
-            outcome = asyncio.run(orch._drive_review_step(ref, db.load_task_state(ref.pk), asyncio.Event()))
+        res = self._drive_with_fake_worker(ref, on_worker=fail_worker)
 
-        self.assertEqual(outcome, "waiting_human")
-        self.assertFalse(shell_called)
-        self.assertFalse(attempt_called)
+        self.assertEqual(res["outcome"], "waiting_human")
+        self.assertFalse(marker.exists(), "shell check must not run when branch is diverged")
+        self.assertFalse(worker_called)
         st = db.load_task_state(ref.pk)
         blocker = st.get("build_blocker")
         self.assertIsInstance(blocker, dict)
@@ -501,18 +525,16 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
         _git(self.repo, "add", "other.py")
         _git(self.repo, "commit", "-m", "feat: moved before verify")
 
-        orch = TaskOrchestrator()
         verifier_called = False
 
-        async def fail_attempt(*_args: Any, **_kwargs: Any) -> Any:
+        async def fail_worker(*_args: Any, **_kwargs: Any) -> RunResult:
             nonlocal verifier_called
             verifier_called = True
             raise AssertionError("verifier must not run when branch is diverged")
 
-        with mock.patch.object(orch, "_run_structured_attempt", side_effect=fail_attempt):
-            outcome = asyncio.run(orch._drive_review_step(ref, db.load_task_state(ref.pk), asyncio.Event()))
+        res = self._drive_with_fake_worker(ref, on_worker=fail_worker)
 
-        self.assertEqual(outcome, "waiting_human")
+        self.assertEqual(res["outcome"], "waiting_human")
         self.assertFalse(verifier_called)
         blocker = db.load_task_state(ref.pk)["build_blocker"]
         self.assertEqual(blocker["reason"], "branch_diverged")
@@ -531,65 +553,57 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
         _git(self.repo, "add", "other.py")
         _git(self.repo, "commit", "-m", "feat: moved before land")
 
-        orch = TaskOrchestrator()
-        cli_calls: list[list[str]] = []
-        attempt_called = False
+        lander_called = False
 
-        async def fake_cli(args: list[str], **_kwargs: Any) -> tuple[int, str, str]:
-            cli_calls.append(list(args))
-            return 0, "", ""
-
-        async def fail_attempt(*_args: Any, **_kwargs: Any) -> Any:
-            nonlocal attempt_called
-            attempt_called = True
+        async def fail_worker(*_args: Any, **_kwargs: Any) -> RunResult:
+            nonlocal lander_called
+            lander_called = True
             raise AssertionError("lander must not run when branch is diverged")
 
-        with (
-            mock.patch.object(orch, "_run_cli", side_effect=fake_cli),
-            mock.patch.object(orch, "_run_structured_attempt", side_effect=fail_attempt),
-        ):
-            outcome = asyncio.run(orch._drive_judge_step(ref, db.load_task_state(ref.pk), asyncio.Event()))
+        res = self._drive_with_fake_worker(ref, on_worker=fail_worker)
 
-        self.assertEqual(outcome, "waiting_human")
-        self.assertEqual(cli_calls, [])
-        self.assertFalse(attempt_called)
+        self.assertEqual(res["outcome"], "waiting_human")
+        self.assertEqual(db.load_task_state(ref.pk)["judge"]["land"]["backups"], [])
+        self.assertFalse(lander_called)
         blocker = db.load_task_state(ref.pk)["build_blocker"]
         self.assertEqual(blocker["reason"], "branch_diverged")
         self.assertIn("land", blocker["subkey"])
 
     def test_no_ff_independent_advance_does_not_block_review_and_emits_warning(self) -> None:
-        ref, _tree, _tip = self._create_task("t-rev-noff-ok", stage="review", how="no-ff")
+        marker = self.root / "marker-noff-ok.txt"
+        ref, _tree, _tip = self._create_task(
+            "t-rev-noff-ok", stage="review", how="no-ff", check_cmd=self._marker_check_cmd(marker)
+        )
         (self.repo / "other.py").write_text("y = 2\n", encoding="utf-8")
         _git(self.repo, "add", "other.py")
         _git(self.repo, "commit", "-m", "feat: independent main commit")
 
-        orch = TaskOrchestrator()
         events: list[dict[str, Any]] = []
-        orch.subscribe(events.append)
-        shell_called = False
+        roles_seen: list[str] = []
 
-        async def fake_shell(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-            nonlocal shell_called
-            shell_called = True
-            return {"ok": True}
+        async def stop_at_reviewer(_task: TaskRef, attempt: dict[str, Any], *_args: Any, **_kwargs: Any) -> RunResult:
+            roles_seen.append(str(attempt.get("role") or ""))
+            return RunResult(ok=False, stopped=True, error="stopped after check")
 
-        with mock.patch.object(orch, "_run_shell_check", side_effect=fake_shell):
-            outcome = asyncio.run(orch._drive_review_step(ref, db.load_task_state(ref.pk), asyncio.Event()))
+        res = self._drive_with_fake_worker(ref, on_worker=stop_at_reviewer, events=events)
 
-        self.assertEqual(outcome, "continue")
-        self.assertTrue(shell_called)
+        self.assertEqual(res["outcome"], "stopped")
+        self.assertTrue(marker.exists(), "shell check must run on non-conflicting no-ff branch")
+        self.assertEqual(roles_seen, ["reviewer"])
         self.assertIsNone(db.load_task_state(ref.pk).get("build_blocker"))
         warnings = [e for e in events if e.get("type") == "branch.divergence_warning"]
         self.assertEqual(len(warnings), 1)
         self.assertIn("main", warnings[0]["divergence"]["warning"])
 
     def test_no_ff_conflicting_advance_blocks_review_with_conflict_files(self) -> None:
+        marker = self.root / "marker-noff-conflict.txt"
         ref, tree, _tip = self._create_task(
             "t-rev-noff-conflict",
             stage="review",
             how="no-ff",
             file_name="base.txt",
             file_content="line1-task-conflict\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
+            check_cmd=self._marker_check_cmd(marker),
         )
         (self.repo / "base.txt").write_text(
             "line1-main-conflict\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
@@ -598,16 +612,15 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
         _git(self.repo, "add", "base.txt")
         _git(self.repo, "commit", "-m", "feat: conflicting main edit")
 
-        orch = TaskOrchestrator()
         status_before = status_porcelain(tree)
 
-        async def fail_shell(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-            raise AssertionError("shell check must not run on conflicting no-ff branch")
+        async def fail_worker(*_args: Any, **_kwargs: Any) -> RunResult:
+            raise AssertionError("worker must not run on conflicting no-ff branch")
 
-        with mock.patch.object(orch, "_run_shell_check", side_effect=fail_shell):
-            outcome = asyncio.run(orch._drive_review_step(ref, db.load_task_state(ref.pk), asyncio.Event()))
+        res = self._drive_with_fake_worker(ref, on_worker=fail_worker)
 
-        self.assertEqual(outcome, "waiting_human")
+        self.assertEqual(res["outcome"], "waiting_human")
+        self.assertFalse(marker.exists(), "shell check must not run on conflicting no-ff branch")
         self.assertEqual(status_porcelain(tree), status_before)
         blocker = db.load_task_state(ref.pk)["build_blocker"]
         self.assertEqual(blocker["reason"], "branch_diverged")
@@ -616,7 +629,10 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
         self.assertEqual(blocker["paths"], ["base.txt"])
 
     def test_unchanged_main_causes_zero_extra_stops_across_review_verify_and_land(self) -> None:
-        ref_rev, _t1, _h1 = self._create_task("t-clean-rev", stage="review", how="ff-only")
+        marker = self.root / "marker-clean-rev.txt"
+        ref_rev, _t1, _h1 = self._create_task(
+            "t-clean-rev", stage="review", how="ff-only", check_cmd=self._marker_check_cmd(marker)
+        )
         ref_ver, _t2, _h2 = self._create_task(
             "t-clean-ver",
             stage="review",
@@ -625,7 +641,7 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
             checks_done=True,
             review_done=True,
         )
-        ref_land, _t3, tip3 = self._create_task(
+        ref_land, _t3, _tip3 = self._create_task(
             "t-clean-land",
             stage="judge",
             how="ff-only",
@@ -634,43 +650,22 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
             judge_passed=True,
         )
 
-        orch = TaskOrchestrator()
-        shell_ran = False
-        verify_ran = False
-        land_cli: list[list[str]] = []
+        roles_seen: list[str] = []
 
-        async def fake_shell(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-            nonlocal shell_ran
-            shell_ran = True
-            return {"ok": True}
+        async def stop_worker(_task: TaskRef, attempt: dict[str, Any], *_args: Any, **_kwargs: Any) -> RunResult:
+            roles_seen.append(str(attempt.get("role") or ""))
+            return RunResult(ok=False, stopped=True, error="stopped after entry")
 
-        async def fake_attempt(*_args: Any, role: str, subkey: str, **_kwargs: Any) -> Any:
-            nonlocal verify_ran
-            if role == "verifier":
-                verify_ran = True
-            return {"id": 1, "subkey": subkey}, mock.Mock(ok=False, stopped=True), None
+        res_rev = self._drive_with_fake_worker(ref_rev, on_worker=stop_worker)
+        res_ver = self._drive_with_fake_worker(ref_ver, on_worker=stop_worker)
+        res_land = self._drive_with_fake_worker(ref_land, on_worker=stop_worker)
 
-        async def fake_cli(args: list[str], **_kwargs: Any) -> tuple[int, str, str]:
-            land_cli.append(list(args))
-            if args[:3] == ["judge", "land", "backup"]:
-                with db.mutate_task_state(ref_land.pk) as st:
-                    st["judge"]["land"]["backups"].append(
-                        {"branch": "backup/t-clean-land-1", "head": tip3, "verdict_head": tip3, "cycle": 1, "tree_id": "a" * 40}
-                    )
-            return 0, "", ""
-
-        with (
-            mock.patch.object(orch, "_run_shell_check", side_effect=fake_shell),
-            mock.patch.object(orch, "_run_structured_attempt", side_effect=fake_attempt),
-            mock.patch.object(orch, "_run_cli", side_effect=fake_cli),
-        ):
-            self.assertEqual(asyncio.run(orch._drive_review_step(ref_rev, db.load_task_state(ref_rev.pk), asyncio.Event())), "continue")
-            self.assertEqual(asyncio.run(orch._drive_review_step(ref_ver, db.load_task_state(ref_ver.pk), asyncio.Event())), "stopped")
-            self.assertEqual(asyncio.run(orch._drive_judge_step(ref_land, db.load_task_state(ref_land.pk), asyncio.Event())), "stopped")
-
-        self.assertTrue(shell_ran)
-        self.assertTrue(verify_ran)
-        self.assertIn(["judge", "land", "backup", "t-clean-land"], land_cli)
+        self.assertEqual(res_rev["outcome"], "stopped")
+        self.assertEqual(res_ver["outcome"], "stopped")
+        self.assertEqual(res_land["outcome"], "stopped")
+        self.assertTrue(marker.exists())
+        self.assertEqual(roles_seen, ["reviewer", "verifier", "lander"])
+        self.assertEqual(len(db.load_task_state(ref_land.pk)["judge"]["land"]["backups"]), 1)
         self.assertIsNone(db.load_task_state(ref_rev.pk).get("build_blocker"))
         self.assertIsNone(db.load_task_state(ref_ver.pk).get("build_blocker"))
         self.assertIsNone(db.load_task_state(ref_land.pk).get("build_blocker"))

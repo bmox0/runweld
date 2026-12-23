@@ -11,10 +11,8 @@ import stat
 import tempfile
 import unittest
 
-from runweld.core.baseline import _command_step_id
 from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import write_local_secrets
-from runweld.state import db
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
 from runweld.workflow.review import checks_satisfied, open_defects_and_failures
 from cli_helpers import (
@@ -512,7 +510,7 @@ sys.exit(1)
         ref, tree, tdir, head = _setup_review_task(
             self.tmp, self.state_dir, self.repo, "known-bl", full_cmds=[cmd], req_cmds=[cmd],
         )
-        step_id = _command_step_id("check", cmd)
+        step_id = "check:known-legacy-step"
         with mutate_state(ref) as st:
             base_sha = st["base"]
             st["plan"]["baseline"] = {
@@ -549,18 +547,6 @@ sys.exit(1)
             }
 
         orch = TaskOrchestrator(binary_overrides={"codex": str(self.fake_codex)})
-        # First verify `runweld next --json` surfaces known_baseline_failures separately while in review
-        ok_lease, _ = db.acquire_task_lease(ref.pk, owner_pid=os.getpid(), worktree_path=str(tree))
-        self.assertTrue(ok_lease)
-        try:
-            step1 = asyncio.run(orch._drive_review_step(ref, load_state(ref), asyncio.Event()))
-        finally:
-            db.release_task_lease(ref.pk, owner_pid=os.getpid())
-        self.assertEqual(step1, "continue")
-        nxt_known = json.loads(run_cli(["next", "--json"], cwd=tree, state_dir=self.state_dir, check=True).stdout)
-        self.assertEqual(len(nxt_known["context"].get("known_baseline_failures") or []), 1, nxt_known["context"])
-        self.assertEqual(nxt_known["context"]["known_baseline_failures"][0]["baseline_match"], step_id)
-
         res = asyncio.run(orch.drive_task(ref))
         self.assertEqual(res["stage"], "human-gate", res)
         st = load_state(ref)
@@ -570,6 +556,29 @@ sys.exit(1)
         self.assertEqual(chk["baseline_match"], step_id)
         self.assertEqual(cycle["fixes"], [], "known_baseline_failure must not route to Fix")
         self.assertEqual(open_defects_and_failures(st, cycle, head), [])
+
+        # Also verify `runweld next --json` surfaces known_baseline_failures separately while in review
+        chk_log = tdir / "logs" / "known-bl-check.log"
+        chk_log.parent.mkdir(parents=True, exist_ok=True)
+        chk_log.write_text(
+            "2026-12-23T12:00:01Z FAILED tests/test_legacy.py::test_known_issue - AssertionError: expected legacy (0.15s)\n",
+            encoding="utf-8",
+        )
+        with mutate_state(ref) as st_rev:
+            st_rev["stage"] = "review"
+            st_rev["review"]["cycles"].append({
+                "id": 99, "round": None, "head": head,
+                "checks": [], "reviews": [], "findings": [], "results": [], "fixes": [],
+            })
+        run_cli(
+            ["review", "checks", "record", "--cmd", cmd, "--exit", "1", "--head", head, "--log", str(chk_log)],
+            cwd=tree,
+            state_dir=self.state_dir,
+            check=True,
+        )
+        nxt_known = json.loads(run_cli(["next", "--json"], cwd=tree, state_dir=self.state_dir, check=True).stdout)
+        self.assertEqual(len(nxt_known["context"].get("known_baseline_failures") or []), 1, nxt_known["context"])
+        self.assertEqual(nxt_known["context"]["known_baseline_failures"][0]["baseline_match"], step_id)
 
         # Surfaced separately in Reviewer & Judge briefs
         calls = self._read_codex_calls(tdir)
