@@ -84,6 +84,7 @@ for raw in sys.stdin:
                 "verdict": "pass",
                 "report": "Checks and review passed cleanly.",
                 "predicted": "pass",
+                "retro": "no",
                 "decisions": [],
                 "changes": [{"behavior": "Added greeting module", "plan_ref": "Phase 1"}],
             }

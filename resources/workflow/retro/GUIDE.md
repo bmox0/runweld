@@ -5,27 +5,24 @@ description: Review a finished task's report, notes, and findings to capture las
 
 # Retro
 
-Review the local technical report after confirmed integration. When two or more tasks in the same project made the same explicit override, the report can suggest a project default change. Preset switches alone do not qualify. An owner chooses whether to update defaults.
+After `finish apply` or `finish confirm`, Runweld recommends retro only when Judge set `retro: "yes"` or Human Gate recorded feedback notes or follow-up rounds. Clean tasks (`retro: "no"` and no human-gate rework) stay silent and create no retro files. When two or more tasks in the same project made the same explicit override, `report.md` may suggest a project default change; an owner decides whether to update defaults.
 
-## What to read
+## Preview and apply lessons
 
-1. `<task>/report.md` — full summary of stages, attempts, token/time totals, findings, and outcome.
-2. `<task>/guide.md` and `<task>/notes.md` — human acceptance notes and their root-cause `--source` tags.
-3. `<task>/judge.md` — judge prediction and verdicts.
+Run owner-gated retro analysis on a finished task:
+
+```sh
+runweld finish retro [TASK_ID]              # preview only; writes nothing
+runweld finish retro [TASK_ID] --apply 1,2  # append only approved lessons (or --apply all)
+```
+
+`finish retro` reads `<task>/report.md`, `notes.md` (`--source`), `judge.md`, `plan.md`, review findings, and verify results. It separates missed regressions from new wishes and consciously accepted exceptions, scrubs secrets and local paths, and deduplicates existing entries.
 
 ## Where lessons belong
 
-Classify each actionable takeaway and put it in the right durable place:
+- **Project-specific rule, stack/E2E procedure, or file gotcha:** `<factory>/projects/<slug>/lessons.md` (`runweld project lesson add --text "..."`).
+- **Cross-project engineering discipline:** `<factory>/shared/lessons.md` (`runweld project lesson add --shared --text "..."`); never force project-specific stacks or E2E steps into shared lessons.
+- **Product behavior rule:** update `docs/spec/` via a task's Stage 3 (`<task>/spec.md`), never during retro.
+- **Environment / architecture rule:** update `<factory>/projects/<slug>/AGENTS.md` or add an ADR (`runweld help guide domain-modeling`).
 
-- **Project-specific engineering rule or gotcha:** add to `<factory>/projects/<slug>/lessons.md` via:
-  ```sh
-  runweld project lesson add --text "<concise rule and why>"
-  ```
-- **Cross-project engineering lesson:** add to `<factory>/shared/lessons.md` via:
-  ```sh
-  runweld project lesson add --shared --text "<concise rule and why>"
-  ```
-- **Product behavior rule:** belongs in `docs/spec/` through a task's Stage 3 (`plan`, `<task>/spec.md`), never edited casually during retro.
-- **Project environment / architecture rule:** update `<factory>/projects/<slug>/AGENTS.md` or record an ADR (`runweld help guide domain-modeling`).
-
-Keep lessons concise, concrete, and verifiable — avoid vague advice. Because lessons live in your Git-backed factory repository, every future Runweld task and runner automatically receives them in its brief.
+Keep lessons concise and concrete; every future task brief loads them automatically.

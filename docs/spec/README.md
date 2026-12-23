@@ -3,7 +3,7 @@
 - [build](build.md) (24 rules) — Autonomous and guided execution of an approved plan through phases, review, judge, rounds, and human gate.
 - [distribution](distribution.md) (9 rules) — CLI installation, updates, factory repositories, project onboarding, and built-in help.
 - [final-report](final-report.md) (8 rules) — The durable account of a merged, completed or cancelled task, its evidence and how to regenerate it.
-- [finish](finish.md) (5 rules) — Integrating an accepted task branch into the target branch and cleaning up task resources.
+- [finish](finish.md) (6 rules) — Integrating an accepted task branch into the target branch and cleaning up task resources.
 - [inbox](inbox.md) (6 rules) — Versioned one-way read-only HTTPS publication of canonical task session status and ready Final Reports to an external Runweld Inbox.
 - [land](land.md) (3 rules) — Rewriting a judged task branch into clean, reviewable commits before the human gate.
 - [planning](planning.md) (6 rules) — Discovery, bug reproduction, optional prototyping, and plan approval before execution.

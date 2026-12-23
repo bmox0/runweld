@@ -256,6 +256,7 @@ async def _run_judge_changes() -> None:
             "verdict": "pass",
             "report": "All good",
             "predicted": "pass",
+            "retro": "no",
             "decisions": [],
             "notes": [{"text": "Stray pass note", "cause": "bug"}],
             "question": "N/A",
@@ -306,6 +307,7 @@ async def _run_judge_changes() -> None:
             "verdict": "pass",
             "report": "Looks ok",
             "predicted": "pass",
+            "retro": "no",
             "decisions": [],
             "changes": [
                 {"behavior": "Updated greet()", "plan_ref": "Phase 1"},
@@ -530,7 +532,7 @@ async def _run_judge_changes() -> None:
         ok_pass = json.loads(
             run_cli(
                 [
-                    "judge", "verdict", "pass", "--report", "Looks solid",
+                    "judge", "verdict", "pass", "--report", "Looks solid", "--retro", "no",
                     "--changes-json", accepted_json, "--json",
                 ],
                 cwd=tree_cli,
@@ -626,6 +628,7 @@ elif "# Judge Brief" in prompt:
             "verdict": "pass",
             "report": "Checks passed.",
             "predicted": "pass",
+            "retro": "no",
             "decisions": [{"id": "O1", "action": "let-through", "reason": "Non-blocking observation"}],
             "notes": [{"text": "Stray pass note should be discarded", "cause": "bug"}],
             "question": "N/A",
@@ -639,6 +642,7 @@ elif "# Judge Brief" in prompt:
             "verdict": "pass",
             "report": "Unplanned change removed; all mapped.",
             "predicted": "pass",
+            "retro": "no",
             "decisions": [],
             "changes": [
                 {"behavior": "Updated greet() to return 'hello'", "plan_ref": "Phase 1"},
@@ -714,6 +718,7 @@ elif "# Judge Brief" in prompt:
         "verdict": "pass",
         "report": "All good with one benign incidental fix.",
         "predicted": "pass",
+        "retro": "no",
         "decisions": [],
         "changes": [
             {"behavior": "Updated greet() to return 'hello'", "plan_ref": "Phase 1"},
@@ -805,6 +810,7 @@ elif "# Judge Brief" in prompt:
         "verdict": "pass",
         "report": "Checks green.",
         "predicted": "pass",
+        "retro": "no",
         "decisions": [],
         "changes": [
             {"behavior": "Updated greet() to return 'hello'", "plan_ref": "Phase 1"},
@@ -972,6 +978,7 @@ if "# Judge Brief" in prompt:
         "verdict": "pass",
         "report": "Checks green on final streak attempt.",
         "predicted": "pass",
+        "retro": "no",
         "decisions": [],
         "changes": [
             {"behavior": "Updated greet()", "plan_ref": "Phase 1"},
@@ -1059,6 +1066,7 @@ out_file.write_text(reply, encoding="utf-8")
                 "verdict": "pass",
                 "report": "Recovered pass payload with unplanned change.",
                 "predicted": "pass",
+                "retro": "no",
                 "decisions": [],
                 "notes": [{"text": "Legacy stray note", "cause": "bug"}],
                 "question": "Legacy N/A",
@@ -1167,6 +1175,7 @@ elif "Judge Brief" in prompt or "nonexistent Phase 99999" in prompt or "failed v
             "verdict": "pass",
             "report": "Looks good",
             "predicted": "pass",
+            "retro": "no",
             "decisions": [],
             "changes": [{"behavior": "Updated greet()", "plan_ref": "Phase 99999"}],
         }, sid="01jdg000-0000-7000-8000-000000000001")
@@ -1177,6 +1186,7 @@ elif "Judge Brief" in prompt or "nonexistent Phase 99999" in prompt or "failed v
             "verdict": "pass",
             "report": "All changes verified against Phase 1 and Done #1.",
             "predicted": "pass",
+            "retro": "no",
             "decisions": [],
             "changes": [{"behavior": "Updated greet()", "plan_ref": "Phase 1 / Done #1"}],
         }, sid="01jdg000-0000-7000-8000-000000000002")

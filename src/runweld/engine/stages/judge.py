@@ -257,6 +257,10 @@ class JudgeStageMixin:
                     v_args.extend(["--engine", engine_name])
                     if parsed.get("predicted"):
                         v_args.extend(["--predicted", parsed["predicted"]])
+                if parsed.get("retro"):
+                    v_args.extend(["--retro", parsed["retro"]])
+                if parsed.get("retro_reason"):
+                    v_args.extend(["--retro-reason", parsed["retro_reason"]])
                 for dec in parsed.get("decisions") or []:
                     v_args.extend(["--decide", dec["id"], dec["action"], dec["reason"]])
                 if changes_list:

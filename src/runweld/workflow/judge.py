@@ -461,7 +461,7 @@ def judge_brief(args: Any) -> WorkflowResult:
         ]),
         output_instructions=(
             "## Verdict commands\n\n"
-            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round --changes-json \'[...]\'`\n'
+            f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round --retro yes|no [--retro-reason "..."] --changes-json \'[...]\'`\n'
             f'- `runweld judge verdict round {tid} --report "..." --note "text" <cause> [--question "..."] [--changes-json \'[...]\']`\n'
             f'- `runweld judge verdict question {tid} --report "..." --question "..." [--changes-json \'[...]\']`\n'
             f'- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report "..."`'
@@ -510,6 +510,44 @@ def judge_answer(args: Any) -> WorkflowResult:
     )
 
 
+def _write_judge_md(tdir: Path, tid: str, st: dict[str, Any]) -> None:
+    """Write `<task>/judge.md` from recorded substantive judge verdicts."""
+    substantive = [v for v in (st.get("judge", {}).get("verdicts") or []) if isinstance(v, dict) and v.get("kind") != "evidence-owed"]
+    if not substantive:
+        return
+    first = substantive[0]
+    latest_retro_v = next((v for v in reversed(substantive) if v.get("retro") in ("yes", "no")), None)
+    lines: list[str] = [
+        f"# Judge Record — `{tid}`",
+        "",
+        f"- Engine: {first.get('engine') or '-'}",
+        f"- Predicted: {first.get('predicted') or '-'}",
+    ]
+    if latest_retro_v is not None:
+        lines.append(f"- Retro: {latest_retro_v['retro']}")
+        if latest_retro_v.get("retro_reason"):
+            lines.append(f"- Retro Reason: {latest_retro_v['retro_reason']}")
+    lines.extend([
+        f"- At: {first.get('at') or utc_now()}",
+        "",
+        str(first.get("report") or ""),
+    ])
+    for idx, verdict in enumerate(substantive[1:], start=2):
+        lines.extend([
+            "",
+            f"## Verdict #{idx}: `{verdict.get('kind') or 'unknown'}`",
+            "",
+        ])
+        if verdict.get("retro") in ("yes", "no"):
+            lines.append(f"- Retro: {verdict['retro']}")
+        if verdict.get("retro_reason"):
+            lines.append(f"- Retro Reason: {verdict['retro_reason']}")
+        if verdict.get("at"):
+            lines.append(f"- At: {verdict['at']}")
+        lines.extend(["", str(verdict.get("report") or "")])
+    atomic_write_text(tdir / "judge.md", "\n".join(lines).rstrip("\n") + "\n")
+
+
 def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
     """Record a judge verdict (pass | round | question | evidence-owed).
 
@@ -550,6 +588,34 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 "bad-changes",
                 f"invalid --changes-json: {'; '.join(change_errors)}",
                 "fix the change objects in --changes-json",
+            )
+
+    retro: str | None = None
+    retro_reason: str | None = None
+    if kind != "evidence-owed":
+        raw_retro = getattr(args, "retro", None)
+        if raw_retro is not None:
+            if raw_retro not in ("yes", "no"):
+                raise RunweldError(
+                    "bad-retro",
+                    f"--retro must be 'yes' or 'no' (got {raw_retro!r})",
+                    'pass `--retro yes --retro-reason "..."` or `--retro no`',
+                )
+            retro = raw_retro
+        raw_retro_reason = getattr(args, "retro_reason", None)
+        if raw_retro_reason is not None and str(raw_retro_reason).strip():
+            retro_reason = require_single_line(str(raw_retro_reason), "--retro-reason")
+        if retro == "yes" and not retro_reason:
+            raise RunweldError(
+                "bad-retro",
+                "`--retro yes` requires a non-empty single-line `--retro-reason`",
+                'pass `--retro-reason "<concise 1-line reason>"`',
+            )
+        if retro is None and retro_reason:
+            raise RunweldError(
+                "bad-retro",
+                "`--retro-reason` requires `--retro yes|no`",
+                'pass `--retro yes --retro-reason "..."`',
             )
 
     with mutate_state(task_ref) as st:
@@ -652,21 +718,24 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 "order a fix round or remove the unplanned change(s)",
             )
 
+        if kind == "pass" and not round_override and retro is None:
+            raise RunweldError(
+                "bad-retro",
+                "verdict `pass` requires `--retro yes|no`",
+                'pass `--retro yes --retro-reason "..."` or `--retro no`',
+            )
+
         substantive = [v for v in st["judge"]["verdicts"] if v["kind"] != "evidence-owed"]
         is_first = len(substantive) == 0
+        first_engine: str | None = getattr(args, "engine", None)
         if is_first:
-            if not getattr(args, "predicted", None) or not getattr(args, "engine", None):
+            if not getattr(args, "predicted", None) or not first_engine:
                 raise RunweldError(
                     "first-verdict-fields",
                     "first substantive verdict requires `--predicted pass|round` and `--engine NAME`",
                     "pass both `--predicted` and `--engine`",
                 )
-            engine = require_single_line(args.engine, "--engine")
-            judge_md = tdir / "judge.md"
-            atomic_write_text(
-                judge_md,
-                f"# Judge Record — `{tid}`\n\n- Engine: {engine}\n- Predicted: {args.predicted}\n- At: {utc_now()}\n\n{report}\n",
-            )
+            first_engine = require_single_line(first_engine, "--engine")
 
         # Check all open items have explicit --decide on pass/round
         decisions = [{"id": d[0], "action": d[1], "reason": d[2]} for d in (getattr(args, "decide", None) or [])]
@@ -752,7 +821,9 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
             "kind": kind,
             "report": report,
             "predicted": getattr(args, "predicted", None),
-            "engine": getattr(args, "engine", None),
+            "engine": first_engine,
+            "retro": retro,
+            "retro_reason": retro_reason,
             "decisions": decisions,
             "changes": stored_changes,
             "notes": [n["n"] for n in added_notes],
@@ -784,6 +855,7 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
             st["build_blocker"] = None
             _write_notes_md(tdir, st)
         st["judge"]["verdicts"].append(verdict)
+        _write_judge_md(tdir, tid, st)
         transition(st, "judge", action=f"judge.verdict.{kind}", detail=stop_reason or kind)
 
     lines = [f"Recorded judge verdict `{kind}` for `{tid}`."]

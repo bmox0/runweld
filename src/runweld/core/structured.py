@@ -123,6 +123,7 @@ def discover_worktree_cli_commands(worktree: Path | None) -> frozenset[str]:
 
 BLOCKED_REASONS = ("needs_grant", "question", "error")
 JUDGE_VERDICTS = ("pass", "round", "question", "evidence-owed")
+JUDGE_RETRO_VALUES = ("yes", "no")
 JUDGE_DECISION_ACTIONS = ("let-through", "round")
 JUDGE_OWED_KINDS = ("reviewer", "verify")
 PLANNER_STAGE_ACTIONS = ("continue", "ready")
@@ -1070,6 +1071,27 @@ def validate_judge(
         errors=errors,
     )
 
+    raw_retro = data.get("retro")
+    retro: str | None = None
+    if verdict == "pass":
+        if raw_retro not in JUDGE_RETRO_VALUES:
+            errors.append(
+                f"'retro' is required on verdict 'pass' and must be 'yes' or 'no' (got {raw_retro!r})"
+            )
+        else:
+            retro = raw_retro
+    elif raw_retro is not None:
+        if raw_retro not in JUDGE_RETRO_VALUES:
+            errors.append(f"'retro' must be 'yes' or 'no' when provided (got {raw_retro!r})")
+        else:
+            retro = raw_retro
+
+    retro_reason = _check_optional_str(data.get("retro_reason"), "retro_reason", errors, single_line=True)
+    if retro == "yes" and not retro_reason:
+        errors.append("'retro_reason' is required and must be a non-empty single-line string when 'retro' is 'yes'")
+    elif retro is None and retro_reason:
+        errors.append("'retro_reason' requires 'retro' to be set to 'yes' or 'no'")
+
     if verdict == "pass":
         normalized_notes = []
         question = None
@@ -1079,6 +1101,8 @@ def validate_judge(
         "verdict": verdict,
         "report": report,
         "predicted": predicted,
+        "retro": retro,
+        "retro_reason": retro_reason,
         "decisions": normalized_decisions,
         "changes": changes,
         "notes": normalized_notes,
@@ -1985,6 +2009,8 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "verdict": "pass | round | question",\n'
             '  "report": "<detailed verdict rationale>",\n'
             '  "predicted": "pass | round",\n'
+            '  "retro": "yes | no",\n'
+            '  "retro_reason": "<concise 1-line reason when retro is yes, else null>",\n'
             '  "decisions": [\n'
             '    {"id": "<open-item-id>", "action": "let-through | round", "reason": "<why>"}\n'
             "  ],\n"
@@ -2003,6 +2029,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "}\n"
             "```\n"
             f"{first_req}\n"
+            '- `retro` (`"yes"` or `"no"`) is REQUIRED on `verdict="pass"` (optional on `round`/`question`). When `"yes"`, `retro_reason` MUST be a concise non-empty single-line reason; set `"no"` for clean, routine tasks.\n'
             f"{items_req}\n"
             "- `changes` is REQUIRED and MUST be non-empty for `verdict=\"pass\"`: enumerate every observable behavior change in the diff and cite an existing `plan.md` / `spec.md` item in `plan_ref` (`Phase <N>`, `Done #<N>`, `<area>#<rule>`, `Round <N>`, `Note #<N>`, or `Decision <ID>`), or `null` if unplanned.\n"
             "- Any unmapped change (`plan_ref: null`, `unplanned_ok: false`) mechanically converts `pass` into a `round`.\n"

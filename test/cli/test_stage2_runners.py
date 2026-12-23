@@ -164,6 +164,7 @@ for raw in sys.stdin:
                 "verdict": "pass",
                 "report": "All checks, re-review, and E2E screenshots passed cleanly.",
                 "predicted": "pass",
+                "retro": "no",
                 "decisions": [],
                 "changes": [{"behavior": "Implemented planned feature", "plan_ref": "Phase 1"}],
             }

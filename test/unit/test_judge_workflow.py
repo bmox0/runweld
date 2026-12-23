@@ -334,6 +334,8 @@ class TestJudgeVerdictAndMechanicalDowngrade(unittest.TestCase):
             "report": "Reviewed all commits and checks.",
             "engine": "claude",
             "predicted": "pass",
+            "retro": "no",
+            "retro_reason": None,
             "changes_json": None,
             "decide": [],
             "note": [],
@@ -414,6 +416,8 @@ class TestJudgeVerdictAndMechanicalDowngrade(unittest.TestCase):
         judge_output = {
             "verdict": "pass",
             "predicted": "pass",
+            "retro": "no",
+            "retro_reason": None,
             "report": "Looks good overall.",
             "decisions": [],
             "changes": [
@@ -502,6 +506,8 @@ class TestJudgeVerdictAndMechanicalDowngrade(unittest.TestCase):
         judge_output = {
             "verdict": "pass",
             "predicted": "pass",
+            "retro": "no",
+            "retro_reason": None,
             "report": "All planned changes and one benign formatting fix verified.",
             "decisions": [],
             "changes": [

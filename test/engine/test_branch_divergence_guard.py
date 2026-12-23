@@ -119,6 +119,8 @@ def _advance_review_to_finish(
             "pass",
             "--engine",
             "codex",
+            "--retro",
+            "no",
             "--changes-json",
             json.dumps([{"behavior": change_desc, "plan_ref": "Phase 1"}]),
         ],

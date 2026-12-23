@@ -12,7 +12,7 @@ from runweld.core.fault_classifier import CHECK_CLASSIFICATIONS
 from runweld.core.models import TaskRef
 from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
 from runweld.errors import RunweldError
-from runweld.workflow import baseline, build, discovery, finish, human_gate, judge, review, spec_plan
+from runweld.workflow import baseline, build, discovery, finish, human_gate, judge, retro, review, spec_plan
 from runweld.workflow.common import WorkflowResult
 
 
@@ -562,6 +562,8 @@ def register_stage_subparsers(
         vp.add_argument("--report", required=True, help="judge assessment")
         vp.add_argument("--predicted", choices=("pass", "round"), help="required on first substantive verdict")
         vp.add_argument("--engine", help="judge model/engine name (required on first substantive verdict)")
+        vp.add_argument("--retro", choices=("yes", "no"), help="whether post-finish retro is recommended (required on pass)")
+        vp.add_argument("--retro-reason", dest="retro_reason", default=None, help="concise 1-line reason when --retro yes")
         vp.add_argument("--decide", nargs=3, action="append", metavar=("ID", "ACTION", "REASON"))
         vp.add_argument("--changes-json", help="JSON array of observable behavior changes mapped to plan/spec references")
         vp.add_argument("--evidence-note", help="explain incomplete E2E evidence for a round or question")
@@ -722,6 +724,17 @@ def register_stage_subparsers(
     p_fn_rp.add_argument("--runner-bin", action="append", metavar="NAME=PATH", help="override CLI binary path for a runner")
     _add_json(p_fn_rp)
     p_fn_rp.set_defaults(handler=_bind("finish.report", finish.finish_report))
+
+    p_fn_rt = s_fn.add_parser("retro", help="preview or explicitly apply candidate lessons from a finished task")
+    _add_opt_id(p_fn_rt)
+    p_fn_rt.add_argument(
+        "--apply",
+        default=None,
+        metavar="IDS",
+        help="explicitly approve and append selected lessons (`all` or comma-separated indices/IDs like `1,2` or `L1`)",
+    )
+    _add_json(p_fn_rt)
+    p_fn_rt.set_defaults(handler=_bind("finish.retro", retro.finish_retro))
 
     p_fn_gd = s_fn.add_parser("guide", help="print finish guide")
     p_fn_gd.set_defaults(handler=_bind("finish.guide", finish.finish_guide))

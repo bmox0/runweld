@@ -100,6 +100,7 @@ elif role == "judge":
             "verdict": "pass",
             "report": "All verified.",
             "predicted": "pass",
+            "retro": "no",
             "engine": "codex",
             "decisions": [],
             "changes": [{"behavior": "Updated app module", "plan_ref": "Phase 1"}],

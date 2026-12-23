@@ -95,6 +95,8 @@ class TestRunweldInspection(unittest.TestCase):
                 "fixture",
                 "--predicted",
                 "pass",
+                "--retro",
+                "no",
                 "--changes-json",
                 json.dumps([{"behavior": "Working commit", "plan_ref": None, "unplanned_ok": True, "why": "Fixture review"}]),
             )
@@ -134,6 +136,8 @@ class TestRunweldInspection(unittest.TestCase):
                 "pass",
                 "--report",
                 "Ready to land",
+                "--retro",
+                "no",
                 "--changes-json",
                 json.dumps([{"behavior": "Working commit", "plan_ref": None, "unplanned_ok": True, "why": "Fixture review"}]),
             )
@@ -184,6 +188,8 @@ class TestRunweldInspection(unittest.TestCase):
                     "fixture",
                     "--predicted",
                     "pass",
+                    "--retro",
+                    "no",
                     "--changes-json",
                     json.dumps([{"behavior": "Working commit", "plan_ref": None, "unplanned_ok": True, "why": "Fixture review"}]),
                 )

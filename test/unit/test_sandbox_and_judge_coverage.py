@@ -517,6 +517,8 @@ class TestJudgeVerdictSoftCoverageAdvisory(unittest.TestCase):
                 report="Looks solid.",
                 predicted="pass",
                 engine="codex",
+                retro="no",
+                retro_reason=None,
                 decide=[],
                 changes_json=json.dumps(
                     [{"behavior": "Updated greet() in src/app.py", "plan_ref": "Phase 1"}]
@@ -591,6 +593,8 @@ class TestJudgeVerdictSoftCoverageAdvisory(unittest.TestCase):
                 report="All files covered.",
                 predicted="pass",
                 engine="codex",
+                retro="no",
+                retro_reason=None,
                 decide=[],
                 changes_json=json.dumps(
                     [{"behavior": "Updated greet() in src/app.py", "plan_ref": "Phase 1"}]

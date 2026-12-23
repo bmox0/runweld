@@ -91,6 +91,7 @@ elif role == "judge":
             "verdict": "pass",
             "report": "All checks and review passed.",
             "predicted": "pass",
+            "retro": "no",
             "engine": "codex",
             "decisions": [],
             "changes": [{"behavior": "Updated app greeting", "plan_ref": "Phase 1"}],

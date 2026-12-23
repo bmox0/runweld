@@ -17,6 +17,7 @@ from runweld.core.final_report import (
 )
 from runweld.core.io import read_direct_bytes
 from runweld.core.models import TaskRef
+from runweld.core.retro import evaluate_retro_recommendation
 from runweld.core.schema import require_nonempty, require_single_line, utc_now
 from runweld.errors import RunweldError
 from runweld.factory.config import factory_retention_days
@@ -232,6 +233,7 @@ def finish_apply(args: Any) -> WorkflowResult:
     closure = finalize_closed_task(task_ref, final_state, pre_cleanup_snapshot=pre_snapshot)
     report_path = closure["report_path"]
     pruned = closure["pruned"]
+    retro_info = evaluate_retro_recommendation(tid, final_state)
     payload: dict[str, Any] = {
         "id": tid,
         "status": "merged",
@@ -245,6 +247,7 @@ def finish_apply(args: Any) -> WorkflowResult:
             "generation_id": closure["final_report_generation_id"],
             "error": closure["final_report_error"],
         },
+        "retro": retro_info,
         "pruned": pruned,
     }
     lines = [f"Merged `{final_state['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
@@ -257,6 +260,11 @@ def finish_apply(args: Any) -> WorkflowResult:
     else:
         lines.append("Worktree and allocated runtime cleaned up. Task complete.")
     lines.append(f"Report: {report_path}")
+    if retro_info["recommended"]:
+        lines.append(
+            f"Retro recommended ({retro_info['reason']}). Run `{retro_info['command']}` to review candidate lessons? "
+            "(Preview only — nothing is written until you approve.)"
+        )
     return WorkflowResult(data=payload, lines=lines)
 
 
@@ -294,10 +302,16 @@ def finish_confirm(args: Any) -> WorkflowResult:
     closure = finalize_closed_task(task_ref, final_state, pre_cleanup_snapshot=pre_snapshot)
     report_path = closure["report_path"]
     pruned = closure["pruned"]
+    retro_info = evaluate_retro_recommendation(tid, final_state)
     lines = [f"Confirmed merge of `{tid}` ({final_state['finish']['request_url']})."]
     if cleanup["cleanup_pending"]:
         lines.append(f"Cleanup pending: {', '.join(cleanup['cleanup_pending'])}. Run `runweld finish cleanup {tid}`.")
     lines.append(f"Report: {report_path}")
+    if retro_info["recommended"]:
+        lines.append(
+            f"Retro recommended ({retro_info['reason']}). Run `{retro_info['command']}` to review candidate lessons? "
+            "(Preview only — nothing is written until you approve.)"
+        )
     return WorkflowResult(
         data={
             "id": tid,
@@ -311,6 +325,7 @@ def finish_confirm(args: Any) -> WorkflowResult:
                 "generation_id": closure["final_report_generation_id"],
                 "error": closure["final_report_error"],
             },
+            "retro": retro_info,
             "pruned": pruned,
         },
         lines=lines,

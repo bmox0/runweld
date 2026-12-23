@@ -19,14 +19,14 @@ The judge issues exactly one verdict on the current cycle and HEAD:
 - **`question`**: pauses for a human product/design decision (`--question "..."`). After `runweld judge answer`, a fresh judge re-evaluates with the human's answer.
 - **`evidence-owed`**: sends the cycle back to Stage 5 (`review`) for fresh `reviewer` or `verify` evidence (`--owed reviewer|verify [--case N]`).
 
-The first substantive verdict records `--engine <provider>` and `--predicted pass|round`, writing `<task>/judge.md`. Substantive verdicts map observable behavior changes in `--changes-json` (`behavior`, `plan_ref`, optional `unplanned_ok` and `why`, required non-empty on `pass` except explicit human round-limit overrides) citing real existing task references (`Phase N`/`P<N>`, `Done #N`/`Case #N`, `area#rule`, `Round N`, `Note #N`, or `Decision <ID>`). Bogus `plan_ref` strings fail validation (`bad-changes`), and unmapped blocking changes (`plan_ref: null`, `unplanned_ok: false`) refuse `pass` in the CLI and mechanically downgrade an autonomous `pass` into a `round` with `off-plan` notes. Justified `unplanned_ok: true` adjustments and unplanned changes deferred by manual override are always surfaced in `<task>/guide.md`.
+The first substantive verdict records `--engine <provider>` and `--predicted pass|round`, writing `<task>/judge.md`. A `pass` verdict also requires `--retro yes|no` (optional on `round`/`question`), with a concise single-line `--retro-reason "..."` required when `--retro yes`. Set `--retro yes` only when the task exposed a lasting lesson (late regression, repeated fix/round pattern, verification data gap, or project/factory gotcha); set `--retro no` for clean, routine tasks. Substantive verdicts map observable behavior changes in `--changes-json` (`behavior`, `plan_ref`, optional `unplanned_ok` and `why`, required non-empty on `pass` except explicit human round-limit overrides) citing real existing task references (`Phase N`/`P<N>`, `Done #N`/`Case #N`, `area#rule`, `Round N`, `Note #N`, or `Decision <ID>`). Bogus `plan_ref` strings fail validation (`bad-changes`), and unmapped blocking changes (`plan_ref: null`, `unplanned_ok: false`) refuse `pass` in the CLI and mechanically downgrade an autonomous `pass` into a `round` with `off-plan` notes. Justified `unplanned_ok: true` adjustments and unplanned changes deferred by manual override are always surfaced in `<task>/guide.md`.
 
 ## CLI commands
 
 ```sh
 runweld judge brief [TASK_ID] [--note "..."]
 runweld judge answer [TASK_ID] --text "<human answer>"
-runweld judge verdict pass [TASK_ID] --report "..." [--engine <name> --predicted pass|round] [--decide ID let-through|round REASON] [--changes-json '[...]']
+runweld judge verdict pass [TASK_ID] --report "..." [--engine <name> --predicted pass|round] --retro yes|no [--retro-reason "..."] [--decide ID let-through|round REASON] [--changes-json '[...]']
 runweld judge verdict round [TASK_ID] --report "..." --note "text" <cause> [--question "..."] [--changes-json '[...]']
 runweld judge verdict question [TASK_ID] --report "..." --question "..." [--changes-json '[...]']
 runweld judge verdict evidence-owed [TASK_ID] --owed reviewer|verify [--case N] --report "..."

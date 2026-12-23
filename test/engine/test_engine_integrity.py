@@ -203,6 +203,7 @@ elif "Judge Brief" in prompt:
         "verdict": "pass",
         "report": "Looks good",
         "predicted": "pass",
+        "retro": "no",
         "decisions": [],
         "changes": [{"behavior": "Updated VALUE to 2", "plan_ref": "Phase 1"}],
     }
@@ -410,7 +411,7 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
             run_cli(["review", "complete", "--assignment", "cycle-1-initial", "--range", f"{load_state(tref4)['base']}..{sha4}"], cwd=tree4, state_dir=sdir4, check=True)
             run_cli(
                 [
-                    "judge", "verdict", "pass", "--report", "ok", "--engine", "codex", "--predicted", "pass",
+                    "judge", "verdict", "pass", "--report", "ok", "--engine", "codex", "--predicted", "pass", "--retro", "no",
                     "--changes-json", json.dumps([{"behavior": "Set VALUE to 4", "plan_ref": "Phase 1"}]),
                 ],
                 cwd=tree4, state_dir=sdir4, check=True,
@@ -535,7 +536,7 @@ elif "Judge Brief" in prompt:
     elif "Human answer to question:" not in prompt:
         payload = {{"verdict": "question", "report": "Need confirmation", "question": "Keep VALUE=7?", "predicted": "pass", "decisions": []}}
     else:
-        payload = {{"verdict": "pass", "report": "Confirmed with human answer", "decisions": [], "changes": [{{"behavior": "Kept VALUE=7", "plan_ref": "Phase 1"}}]}}
+        payload = {{"verdict": "pass", "report": "Confirmed with human answer", "retro": "no", "decisions": [], "changes": [{{"behavior": "Kept VALUE=7", "plan_ref": "Phase 1"}}]}}
 elif "Land Brief" in prompt:
     payload = {{"guide": "## Review Guide\\n\\nConfirmed VALUE=7.\\n"}}
 else:
@@ -651,7 +652,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
             run_cli(["judge", "brief"], cwd=tree9, state_dir=sdir9, check=True)
             run_cli(
                 [
-                    "judge", "verdict", "pass", "--report", "ok", "--predicted", "pass", "--engine", "codex",
+                    "judge", "verdict", "pass", "--report", "ok", "--predicted", "pass", "--engine", "codex", "--retro", "no",
                     "--changes-json", json.dumps([{"behavior": "Set VALUE to 9", "plan_ref": "Phase 1"}]),
                 ],
                 cwd=tree9, state_dir=sdir9, check=True,

@@ -306,6 +306,7 @@ elif "Judge Brief" in prompt:
             "verdict": "pass",
             "report": "All clean after round 3.",
             "predicted": "pass",
+            "retro": "no",
             "decisions": [],
             "changes": [{"behavior": "Applied planned feature and polish fixes", "plan_ref": "Phase 1"}],
         }

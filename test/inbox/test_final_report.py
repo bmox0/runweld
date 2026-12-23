@@ -357,6 +357,8 @@ class FinalReportEngineTests(unittest.TestCase):
             "pass",
             "--engine",
             "test",
+            "--retro",
+            "no",
             "--changes-json",
             json.dumps([{"behavior": "Implemented feature", "plan_ref": "Phase 1"}]),
         )
@@ -648,6 +650,8 @@ class FinalReportEngineTests(unittest.TestCase):
             "pass",
             "--engine",
             "test",
+            "--retro",
+            "no",
             "--changes-json",
             json.dumps([{"behavior": "Added mr file", "plan_ref": "Phase 1"}]),
         )

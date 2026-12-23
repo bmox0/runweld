@@ -154,7 +154,7 @@ class StepEvidenceTests(unittest.TestCase):
             duplicate = {"n": 1, "text": "Empty results explain the mismatch", "manual": False}
             assert "duplicate Done number 1" in verification_problems(cfg, [*cases, duplicate])
 
-            judge = ("judge", "verdict", "pass", "--report", "Works", "--predicted", "pass", "--engine", "fixture",
+            judge = ("judge", "verdict", "pass", "--report", "Works", "--predicted", "pass", "--engine", "fixture", "--retro", "no",
                      "--changes-json", '[{"behavior":"Widget search works","plan_ref":"Done #1"}]')
             assert "verify-incomplete" in cli(*judge, "--evidence-note", "Trust the launch").stderr
 

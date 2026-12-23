@@ -305,6 +305,8 @@ Waits: none
             "test",
             "--report",
             "looks good",
+            "--retro",
+            "no",
             "--changes-json",
             json.dumps([{"behavior": "Implemented planned phase", "plan_ref": "Phase 1"}]),
         ],

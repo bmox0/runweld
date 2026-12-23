@@ -228,12 +228,16 @@ def _render_verdict_lines(verdict: dict[str, Any]) -> list[str]:
         meta_parts.append(f"engine={verdict['engine']}")
     if verdict.get("predicted"):
         meta_parts.append(f"predicted={verdict['predicted']}")
+    if verdict.get("retro"):
+        meta_parts.append(f"retro={verdict['retro']}")
     if verdict.get("head"):
         meta_parts.append(f"head=`{_short_sha(verdict['head'])}`")
     if verdict.get("at"):
         meta_parts.append(str(verdict["at"]))
     meta_suffix = f" ({', '.join(meta_parts)})" if meta_parts else ""
     lines = [f"- **Verdict:** `{kind}`{meta_suffix}"]
+    if verdict.get("retro_reason"):
+        lines.append(f"  - **Retro reason:** {verdict['retro_reason']}")
     if verdict.get("stopped") and verdict.get("stop_reason"):
         lines.append(f"  - **Stopped:** {verdict['stop_reason']}")
     if verdict.get("owed"):

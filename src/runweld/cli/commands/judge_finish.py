@@ -21,6 +21,7 @@ from runweld.workflow.finish import (
     finish_report_check,
     finish_report_schema,
 )
+from runweld.workflow.retro import finish_retro
 from runweld.workflow.human_gate import (
     _write_notes_md,
     compute_live_human_gate_page_revision,
@@ -177,6 +178,7 @@ def cmd_finish_confirm(args: Any) -> int:
 
 
 cmd_finish_cleanup = cli_handler(finish_cleanup)
+cmd_finish_retro = cli_handler(finish_retro)
 
 
 def cmd_finish_report(args: Any) -> int:
@@ -208,9 +210,11 @@ __all__ = [
     "cmd_finish_guide",
     "cmd_finish_link",
     "cmd_finish_report",
+    "cmd_finish_retro",
     "finish_report",
     "finish_report_check",
     "finish_report_schema",
+    "finish_retro",
     "cmd_human_gate_accept",
     "cmd_human_gate_guide",
     "cmd_human_gate_note_add",
