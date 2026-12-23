@@ -66,7 +66,13 @@ class TestEngineTimeoutWorkRecovery(unittest.TestCase):
         log = self.task.task_dir / "logs" / "run.log"
         self.fail(f"{message}\n{log.read_text(encoding='utf-8') if log.is_file() else ''}")
 
-    def _prepare_two_phase_build(self, *, check_1: str = "test -f src/1.txt", rationale_1: str | None = None) -> None:
+    def _prepare_two_phase_build(
+        self,
+        *,
+        check_1: str = "test -f src/1.txt",
+        rationale_1: str | None = None,
+        phase_checks: dict[int, list[str]] | None = None,
+    ) -> None:
         complete_clarify("trec", result="Write two files.", cwd=self.repo, state_dir=self.state)
         self.cli("prototype", "skip", "trec", "--by", "Tester", "--words", "Proceed")
         self.cli("plan", "start", "trec")
@@ -79,9 +85,14 @@ class TestEngineTimeoutWorkRecovery(unittest.TestCase):
         )
         (self.task.task_dir / "summary.md").write_text("Write two files.\n", encoding="utf-8")
         self.cli("plan", "compile", "trec")
+        resolved_phase_checks = (
+            phase_checks
+            if phase_checks is not None
+            else {1: [check_1], 2: ["test -f src/2.txt"]}
+        )
         write_run_contract(
             self.task.task_dir,
-            phase_checks={1: [check_1], 2: ["test -f src/2.txt"]},
+            phase_checks=resolved_phase_checks,
             rationales={1: rationale_1} if rationale_1 else None,
         )
         satisfy_baseline("trec", cwd=self.repo, state_dir=self.state)
@@ -367,6 +378,59 @@ time.sleep(20)
         self.assertEqual(git_run(["rev-parse", "HEAD"], cwd=self.task.worktree), commit_head)
         self.assertEqual((self.task.task_dir / "calls-stop").read_text(encoding="utf-8").splitlines(), ["called"])
         self.assertTrue(explicit.get("owner_options"))
+
+    def test_timeout_with_empty_phase_checks_blocks_cleanly_and_preserves_commit(self) -> None:
+        """Empty [checks.phases].'1' on timed-out committed work blocks for owner without crashing."""
+        self._prepare_two_phase_build(phase_checks={})
+        runner = self.root / "fake-codex-empty-checks-timeout"
+        runner.write_text(
+            f"#!{sys.executable}\n"
+            + r'''import os, pathlib, subprocess, sys
+sys.stdin.read()
+task = pathlib.Path(os.environ["RUNWELD_TASK_PATH"])
+with (task / "calls-empty-checks").open("a", encoding="utf-8") as fh:
+    fh.write("called\n")
+p = pathlib.Path("src/1.txt")
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("committed-without-preconfig-checks\n", encoding="utf-8")
+subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@e", "-c", "core.hooksPath=/dev/null", "add", "src/1.txt"], check=True)
+subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@e", "-c", "core.hooksPath=/dev/null", "commit", "-m", "feat: write src/1.txt"], check=True)
+sys.exit(124)
+''',
+            encoding="utf-8",
+        )
+        runner.chmod(0o755)
+
+        res = json.loads(
+            self.cli("run", "trec", "--json", "--runner-bin", f"codex={runner}", check=False).stdout
+        )
+        commit_head = git_run(["rev-parse", "HEAD"], cwd=self.task.worktree)
+        self.assertEqual(res["outcome"], "failed", res)
+        self.assertEqual(res["state"], "blocked", res)
+        self.assertNotIn("missing-phase-binding", str(res.get("error") or ""))
+        diag = res.get("diagnostics") or {}
+        self.assertEqual(diag.get("branch_decision"), "block_for_owner", diag)
+        self.assertEqual((diag.get("git") or {}).get("new_commits"), [commit_head])
+        self.assertTrue(
+            any("pre-configured local checks for automatic timeout recovery" in r for r in (diag.get("block_reasons") or [])),
+            diag,
+        )
+        self.assertEqual((self.task.task_dir / "calls-empty-checks").read_text(encoding="utf-8").splitlines(), ["called"])
+        self.assertEqual(load_state(self.task)["plan"]["phases"][0]["status"], "in progress")
+        self.assertEqual(
+            (self.task.worktree / "src" / "1.txt").read_text(encoding="utf-8"),
+            "committed-without-preconfig-checks\n",
+        )
+        self.assertTrue(res.get("owner_options"))
+
+        # Subsequent plain `run` stays blocked without relaunching the implementer or losing the commit.
+        res2 = json.loads(
+            self.cli("run", "trec", "--json", "--runner-bin", f"codex={runner}", check=False).stdout
+        )
+        self.assertEqual(res2["outcome"], "failed", res2)
+        self.assertEqual(res2["state"], "blocked", res2)
+        self.assertEqual(git_run(["rev-parse", "HEAD"], cwd=self.task.worktree), commit_head)
+        self.assertEqual((self.task.task_dir / "calls-empty-checks").read_text(encoding="utf-8").splitlines(), ["called"])
 
 
 if __name__ == "__main__":

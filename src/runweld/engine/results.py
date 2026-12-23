@@ -102,7 +102,7 @@ def assignment_scope(task_ref: TaskRef, st: dict[str, Any], schema: str, subkey:
     elif schema in {"scout", "prototyper"}:
         inputs.extend([st["goal"], st["discovery"], plan.get("compiled_digest"), subkey])
     elif schema == "baseline_verifier":
-        inputs.extend([plan.get("compiled_digest"), plan.get("done_cases"), subkey])
+        inputs.extend([plan.get("compiled_digest"), subkey])
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

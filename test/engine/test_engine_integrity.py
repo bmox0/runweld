@@ -76,7 +76,7 @@ def setup_project(tmp: Path, *, name: str, required_only_check: str | None = Non
     return sdir, fdir, repo
 
 
-def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | None = None, done_line: str, verification: dict | None = None):
+def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | None = None, done_line: str):
     started = json.loads(
         run_cli(["task", "start", task_id, "--goal", f"Goal for {task_id}", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
     )
@@ -91,7 +91,7 @@ def prepare_compiled_plan(repo: Path, sdir: Path, task_id: str, *, gate: str | N
         encoding="utf-8",
     )
     (tdir / "summary.md").write_text("Single phase plan.\n", encoding="utf-8")
-    write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]}, verification=verification)
+    write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]})
     run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
     satisfy_baseline(cwd=tree, state_dir=sdir)
     pref = db.get_project_by_key("f", "app")
@@ -464,14 +464,6 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "i
             sdir6, _fdir6, repo6 = setup_project(tmp, name="promo")
             tref6, tree6, _tdir6 = prepare_compiled_plan(
                 repo6, sdir6, "promo-task", gate="small", done_line="1. CLI prints VALUE=6",
-                verification={1: {
-                    "setup": "Use the reviewed src/app.py in the task worktree",
-                    "action": "Run Python and import VALUE from src.app",
-                    "interactions": ["Print VALUE to stdout"],
-                    "expected": "stdout contains 6",
-                    "cleanup": "Remove Python's generated import cache",
-                    "needs": [], "mocks": [],
-                }},
             )
             st6_compiled = load_state(tref6)
             assert "gate_level" not in st6_compiled["plan"], st6_compiled["plan"]

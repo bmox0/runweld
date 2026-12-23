@@ -104,7 +104,7 @@ def _probe_tool_version(tool: str, *, cwd: Path) -> str | None:
 def _extract_command_executables(run_cfg: dict[str, Any]) -> list[str]:
     commands: list[str] = []
     runtime = run_cfg.get("runtime") if isinstance(run_cfg.get("runtime"), dict) else {}
-    for key in ("setup", "e2e"):
+    for key in ("setup", "dev", "e2e"):
         val = runtime.get(key)
         if isinstance(val, str) and val.strip():
             commands.append(val.strip())
@@ -113,12 +113,6 @@ def _extract_command_executables(run_cfg: dict[str, Any]) -> list[str]:
         for item in checks.get(key) or []:
             if isinstance(item, str) and item.strip():
                 commands.append(item.strip())
-    phases_map = checks.get("phases") if isinstance(checks.get("phases"), dict) else {}
-    for cmds in phases_map.values():
-        if isinstance(cmds, list):
-            for item in cmds:
-                if isinstance(item, str) and item.strip():
-                    commands.append(item.strip())
 
     executables: list[str] = []
     for cmd in commands:

@@ -299,6 +299,13 @@ class BuildStageMixin:
                     is_isolated = False
 
                 configured_phase_checks = assigned_phase_checks(cur_st["run"], n)
+                phase_candidates = list((cur_st["run"].get("checks") or {}).get("phase") or [])
+                if configured_phase_checks:
+                    phase_checks_text = ", ".join(configured_phase_checks)
+                elif phase_candidates:
+                    phase_checks_text = f"choose local check(s) covering territory (candidates: {', '.join(phase_candidates)})"
+                else:
+                    phase_checks_text = "run relevant local check(s) covering your territory"
                 brief_path = tdir / "briefs" / f"phase-{n}.md"
                 prompt = render_prompt(
                     "implementer-phase",
@@ -313,7 +320,7 @@ class BuildStageMixin:
                     spec_file=str(tdir / "spec.md"),
                     plan_file=str(tdir / "plan.md"),
                     knowledge_block=kn_block,
-                    phase_checks=", ".join(configured_phase_checks),
+                    phase_checks=phase_checks_text,
                     note_block="",
                     output_instructions=format_output_schema("implementer_phase", configured_checks=configured_phase_checks),
                     role_guide=role_guide,
@@ -347,7 +354,14 @@ class BuildStageMixin:
             def _check_phase_post(parsed: dict[str, Any], before_head: str, output_head: str) -> list[str]:
                 if parsed["status"] == "blocked":
                     return []
-                errs = phase_report_problems(phase_n, configured_phase_checks, parsed["checks"])
+                errs = phase_report_problems(
+                    phase_n,
+                    configured_phase_checks,
+                    parsed["checks"],
+                    root=phase_tree,
+                    phases=st_now["plan"]["phases"],
+                    phase=ph,
+                )
                 if is_isolated:
                     dirty = dirty_paths(phase_tree)
                     if dirty:
@@ -407,7 +421,7 @@ class BuildStageMixin:
                 schema_kind="implementer_phase",
                 prompt=prompt,
                 brief_path=brief_path,
-                validator=lambda d, r: validate_implementer_phase(d, configured_checks=configured_phase_checks, raw_text=r),
+                validator=lambda d, r: validate_implementer_phase(d, configured_checks=None, raw_text=r),
                 post_check=_check_phase_post,
                 configured_checks=configured_phase_checks,
                 read_only=False,

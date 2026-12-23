@@ -84,9 +84,9 @@ Done: Verify Finish at mobile (390 px) and desktop widths in light and dark them
 
 ## task-requirements
 
-Surface each task's selected phase checks, runtime requirements, mandatory checks, approval gaps, verification case instructions, and per-step evidence (including retries) in the read-only dashboard, keeping commands copyable without triggering writes.
-Why: Owners need to compare what was approved against what actually executed before accepting work.
-Done: Inspect a task in Plan, Build, and Review -> selected phase checks, runtime requirements, mandatory checks, approval gaps, and per-step verification evidence (including retries) are all visible and commands are copyable without mutating task state.
+Surface each task's mandatory and Review checks, optional phase check hints and reported phase check outcomes, task-scoped runtime and requirement harness settings, approval gaps, and verifier-authored per-step evidence (including retries) in the read-only dashboard, keeping commands copyable without triggering writes.
+Why: Owners need to compare approved checks and requirements against what actually executed before accepting work.
+Done: Inspect a task in Plan, Build, and Review -> mandatory checks, optional phase hints and actual reported phase checks, task-scoped runtime requirements, approval gaps, and per-step verification evidence (including retries) are all visible and commands are copyable without mutating task state.
 
 ## bounded-observation
 

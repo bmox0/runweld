@@ -69,14 +69,7 @@ class RailsTest(unittest.TestCase):
             )
             (tdir_a / "plan.md").unlink()
             (tdir_a / "plan.md").symlink_to(plan_draft.name)
-            write_run_contract(tdir_a, phase_checks={1: ["test -f src/search.py"]}, verification={1: {
-                "setup": "Use the fixture search module and seed matching text 'Hi'",
-                "action": "Import src.search and run the search",
-                "interactions": ["Query for 'hi' with different letter case"],
-                "expected": "The search returns the matching text 'Hi'",
-                "cleanup": "Discard the in-memory fixture data",
-                "needs": [], "mocks": [],
-            }})
+            write_run_contract(tdir_a, phase_checks={1: ["test -f src/search.py"]})
             run_cli(["plan", "compile"], cwd=tree_a, state_dir=sdir, check=True)
             (tdir_a / "summary.md").write_text("Implement search in `src/search.py`.\n", encoding="utf-8")
             satisfy_baseline(cwd=tree_a, state_dir=sdir)

@@ -95,7 +95,6 @@ def _setup_engine_task(tmp: Path, *, task_id: str) -> tuple[TaskRef, Path, str, 
         "checks": {"phase": [], "full": ["true"], "required": ["true"]},
         "runtime": {},
         "requirements": {},
-        "verification": {},
         "finish": {"how": "ff-only", "target": "main"},
     }
     st = initial_task_state(

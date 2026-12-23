@@ -141,19 +141,15 @@ class TestRunweldCapabilities(unittest.TestCase):
             assert run["requirements"] == {} and "capabilities" not in run
             assert run["runtime"] == onboard["settings"]["runtime"]
             assert run["finish"]["target"] == "topic"
-            assert run["verification"] == {} and run["checks"]["phases"] == {} and run["checks"]["rationale"] == {}
+            assert "verification" not in run and run["checks"]["phases"] == {} and run["checks"]["rationale"] == {}
             run["requirements"] = {"mobile DB": recipe}
             run["checks"]["required"] = []
             run["checks"]["phases"] = {"1": ["cd apps/web && npm run lint:local"]}
             run["checks"]["rationale"] = {"1": "Checks the web component."}
-            run["verification"] = {"2": {
-                "setup": "Launch the app with a clean account.", "action": "Open settings.",
-                "expected": "Current volume appears.", "cleanup": "Close the app.",
-                "interactions": ["Open the volume tab"], "needs": ["mobile DB"], "mocks": [],
-            }}
             write_task_run_toml(ref.task_dir, run)
             persisted, _ = read_task_run_toml(ref.task_dir)
             assert persisted == run
+            assert "verification" not in persisted
             config_view = view("task", "config", "show", "sample", cwd=ref.worktree)
             # A draft with no compiled plan still preserves mandatory project checks. [run#mandatory-checks]
             missing = "mandatory project check 'scripts/check' is missing from [checks].required"
@@ -170,15 +166,23 @@ class TestRunweldCapabilities(unittest.TestCase):
             write_task_run_toml(ref.task_dir, run)
             assert view("task", "config", "check", "sample", cwd=ref.worktree)["ok"]
 
-            run["verification"]["2"]["cleanup"] = " "
             original_run = (ref.task_dir / "run.toml").read_bytes()
+            bad_run = {**run, "verification": {"2": {"hint": "Legacy verification block"}}}
             try:
-                write_task_run_toml(ref.task_dir, run)
+                write_task_run_toml(ref.task_dir, bad_run)
             except RunweldError as exc:
-                assert exc.code == "bad-run-config" and "cleanup" in exc.message
+                assert exc.code == "bad-run-config" and "verification" in exc.message.lower(), exc
             else:
-                raise AssertionError("reject empty required case fields")
+                raise AssertionError("reject [verification] in run.toml")
             assert (ref.task_dir / "run.toml").read_bytes() == original_run
+            (ref.task_dir / "run.toml").write_bytes(original_run + b'\n[verification."2"]\nhint = "Legacy"\n')
+            try:
+                read_task_run_toml(ref.task_dir)
+            except RunweldError as exc:
+                assert exc.code == "bad-run-config" and "verification" in exc.message.lower(), exc
+            else:
+                raise AssertionError("reject [verification] when reading run.toml")
+            (ref.task_dir / "run.toml").write_bytes(original_run)
             project_cfg.write_bytes(original.replace(b'"local API" = "v1 recipe"', b'"local API" = false'))
             fail = cli("project", "validate", "--json", check=False)
             assert fail.returncode != 0 and "capabilities" in fail.stdout, fail.stdout

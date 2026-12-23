@@ -66,11 +66,11 @@ def _format_baseline_runtime_block(live_run: dict[str, Any], st: dict[str, Any])
 def _format_baseline_verifier_steps_block(
     verifier_steps: list[dict[str, Any]],
     live_run: dict[str, Any],
-    done_cases: list[dict[str, Any]],
+    done_cases: list[dict[str, Any]] | None = None,
 ) -> str:
+    _ = done_cases
     requirements = live_run.get("requirements") if isinstance(live_run.get("requirements"), dict) else {}
-    verification = live_run.get("verification") if isinstance(live_run.get("verification"), dict) else {}
-    done_by_n = {int(c["n"]): c for c in done_cases if isinstance(c, dict) and "n" in c}
+    runtime = live_run.get("runtime") if isinstance(live_run.get("runtime"), dict) else {}
     blocks: list[str] = []
     for step in verifier_steps:
         sid = step["id"]
@@ -81,18 +81,22 @@ def _format_baseline_verifier_steps_block(
             recipe = str(requirements.get(req_name) or "").strip()
             lines.append(f"- Requirement name: `{req_name}`")
             lines.append(f"- Recipe: {recipe}")
-        elif kind == "verification":
-            case_n = step.get("case")
-            case_obj = done_by_n.get(int(case_n)) if case_n is not None else None
-            if case_obj:
-                lines.append(f"- Done #{case_n}: {case_obj.get('text', '')}")
-            scenario = verification.get(str(case_n)) if case_n is not None else None
-            if isinstance(scenario, dict):
-                lines.append("```json")
-                lines.append(json.dumps(scenario, indent=2, ensure_ascii=False))
-                lines.append("```")
+        elif kind == "runtime":
+            dev_cmd = str(runtime.get("dev") or "").strip()
+            url_val = str(runtime.get("url") or "").strip()
+            if dev_cmd:
+                lines.append(f"- Dev command: `{dev_cmd}`")
+            if url_val:
+                lines.append(f"- Target URL: `{url_val}`")
+            lines.append(
+                "- Smoke check: verify the configured dev server/runtime target starts and responds to a basic "
+                "readiness check."
+            )
         elif kind == "e2e":
             lines.append(f"- E2E command: `{step.get('command') or ''}`")
+            lines.append(
+                "- Smoke check: verify the E2E command/harness launches and responds cleanly on `base`."
+            )
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -115,7 +119,7 @@ def format_baseline_planner_repair_prompt(
             lines.append(f"  Log: `{step['log_path']}`")
     lines.extend([
         "",
-        "Fix the broken command(s), requirement recipe(s), or verification setup in `<task>/run.toml` "
+        "Fix the broken command(s), requirement recipe(s), or runtime/E2E setup in `<task>/run.toml` "
         "(and update `plan.md` / `summary.md` if needed), then return `ready_for_plan_gate` so Runweld "
         "can selectively re-run only the affected baseline steps before Iron Gate #1.",
     ])
@@ -496,32 +500,14 @@ class BaselineStageMixin:
                         ],
                     )
 
-            # 2. Check-slot steps (full ∪ required + applicable [checks.phases])
+            # 2. Check-slot steps (full ∪ required)
             if not setup_failed and check_steps:
                 runnable_checks: list[dict[str, Any]] = []
                 immediate_cmds: list[list[str]] = []
                 for step in check_steps:
                     if cancel.is_set():
                         return _stopped_result()
-                    if not step["applicable"]:
-                        reason = step.get("not_applicable_reason") or "Planned target does not exist on base yet"
-                        log_path = write_baseline_log(
-                            task_ref,
-                            step["id"],
-                            f"command: {step.get('command') or ''}\nstatus: not_applicable\nreason: {reason}\n",
-                        )
-                        immediate_cmds.append(
-                            self._record_baseline_step_cmd(
-                                tid,
-                                step_id=step["id"],
-                                status="not_applicable",
-                                base_sha=base_sha,
-                                env_json_str=env_json_str,
-                                detail=reason,
-                                log_path=str(log_path),
-                            )
-                        )
-                    elif step["invalid_syntax"]:
+                    if step["invalid_syntax"]:
                         detail = f"Invalid shell syntax in command: {step.get('command') or ''}"
                         log_path = write_baseline_log(task_ref, step["id"], detail)
                         immediate_cmds.append(
@@ -533,22 +519,6 @@ class BaselineStageMixin:
                                 env_json_str=env_json_str,
                                 fault="config_error",
                                 exit_code=2,
-                                detail=detail,
-                                log_path=str(log_path),
-                            )
-                        )
-                    elif step.get("missing_runner"):
-                        detail = f"Missing runner `{step['missing_runner']}` for command: {step.get('command') or ''}"
-                        log_path = write_baseline_log(task_ref, step["id"], detail)
-                        immediate_cmds.append(
-                            self._record_baseline_step_cmd(
-                                tid,
-                                step_id=step["id"],
-                                status="failed",
-                                base_sha=base_sha,
-                                env_json_str=env_json_str,
-                                fault="config_error",
-                                exit_code=127,
                                 detail=detail,
                                 log_path=str(log_path),
                             )
@@ -618,7 +588,7 @@ class BaselineStageMixin:
                                 (utc_now(), att_id),
                             )
 
-            # 3. Fresh Secondary `verifier` in `baseline` mode for [requirements], [verification], and E2E readiness
+            # 3. Fresh Secondary `verifier` in `baseline` mode for [requirements], [runtime], and E2E readiness
             if not setup_failed and verifier_steps:
                 if cancel.is_set():
                     return _stopped_result()
@@ -641,7 +611,7 @@ class BaselineStageMixin:
                     knowledge_block=kn_block,
                     output_instructions=format_output_schema("baseline_verifier", expected_steps=verifier_step_ids),
                     runtime_block=_format_baseline_runtime_block(live_run, st_v),
-                    steps_block=_format_baseline_verifier_steps_block(verifier_steps, live_run, done_cases),
+                    steps_block=_format_baseline_verifier_steps_block(verifier_steps, live_run),
                 )
                 atomic_write_text(v_brief_path, v_prompt)
                 secret_values = verify_secret_values(task_ref)

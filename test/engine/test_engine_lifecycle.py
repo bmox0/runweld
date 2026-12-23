@@ -776,14 +776,7 @@ else:
                 encoding="utf-8",
             )
             (tdir_c2 / "summary.md").write_text("One normal-gate phase for Cycle 2 verification.\n", encoding="utf-8")
-            write_run_contract(tdir_c2, phase_checks={1: ["test -f src/feature.py"]}, verification={1: {
-                "setup": "Use the committed feature module from the reviewed revision",
-                "action": "Import feature from src.feature",
-                "interactions": ["Call feature() without arguments"],
-                "expected": "feature() returns the fixture value 42",
-                "cleanup": "Use Python -B to leave no import cache",
-                "needs": [], "mocks": [],
-            }})
+            write_run_contract(tdir_c2, phase_checks={1: ["test -f src/feature.py"]})
             run_cli(["plan", "compile"], cwd=tree_c2, state_dir=sdir, check=True)
             satisfy_baseline(cwd=tree_c2, state_dir=sdir)
             rev_c2 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_c2, state_dir=sdir, check=True).stdout)["revision"]

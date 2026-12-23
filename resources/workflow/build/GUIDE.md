@@ -27,7 +27,7 @@ Each phase starts a separate session. A compatible grant or result correction ca
 
 Inspect `runweld task status [TASK_ID] --details`, the worktree and the run and attempt logs. Check `runweld daemon status` for pending notifications. A saved result may still await application. For `needs_inspection` or an unverified attempt or lease, plain `run` and daemon restart leave the step blocked. After inspection, the operator can use `runweld run [TASK_ID] --clear-blocker` to resume eligible work. Approvals, live workers and round limits still apply.
 
-Run the assigned local checks for each phase. Before changing behavior, reproduce it with a failing test at the affected seam, then verify green and exercise the neighboring behavior relevant to this change. Run global checks in integrated Review.
+Run relevant local checks covering each phase's territory (using project candidates or suggested commands as appropriate). Before changing behavior, reproduce it with a failing test at the affected seam, then verify green and exercise the neighboring behavior relevant to this change. Run global checks in integrated Review.
 
 ## Stage commands (manual / inspection)
 
@@ -37,7 +37,7 @@ Inspect current status and next due step with `runweld next [TASK_ID] [--details
 
 - Start a ready phase (dependencies met): `runweld build phase start <N> [TASK_ID]`
 - Write implementer brief: `runweld build phase brief <N> [TASK_ID]`
-- Record phase report (commits + phase checks): `runweld build phase report <N> [TASK_ID] --became "..." --commit <sha> --check "<cmd>" passed`
+- Record phase report (commits + local checks run for the phase's territory): `runweld build phase report <N> [TASK_ID] --became "..." --commit <sha> --check "<cmd>" passed`
 - Verify territory/cleanliness and close phase: `runweld build phase done <N> [TASK_ID]`
 - Inspect path ownership or grant an extra path: `runweld build owner <path> [TASK_ID]` / `runweld build grant <N> <path> [TASK_ID]`
 - Record a reversible implementation decision: `runweld build decision [TASK_ID] --from "<source>" --question "..." --answer "..." --why "..." --cost "..."`

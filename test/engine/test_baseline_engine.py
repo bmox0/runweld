@@ -68,18 +68,19 @@ with calls_log.open("a", encoding="utf-8") as fh:
         "prompt_excerpt": prompt[:400],
     }) + "\n")
 
-def write_run_toml(setup_cmd="", full_cmds=None, req_cmds=None, phase_checks=None, requirements=None, verification=None, e2e=""):
+def write_run_toml(setup_cmd="", dev_cmd="", url="", full_cmds=None, req_cmds=None, phase_checks=None, requirements=None, e2e=""):
     full_cmds = full_cmds or []
     req_cmds = req_cmds or []
     phase_checks = phase_checks or {}
     requirements = requirements or {}
-    verification = verification or {}
     lines = [
         'profile = "test-prof"',
         "",
         "[runtime]",
         'workspace = "worktree"',
         f"setup = {json.dumps(setup_cmd)}",
+        f"dev = {json.dumps(dev_cmd)}",
+        f"url = {json.dumps(url)}",
         f"e2e = {json.dumps(e2e)}",
         "port = false",
         "data_dir = false",
@@ -103,11 +104,6 @@ def write_run_toml(setup_cmd="", full_cmds=None, req_cmds=None, phase_checks=Non
     for k, v in requirements.items():
         lines.append(f"{k} = {json.dumps(v)}")
     lines.append("")
-    for k, scen in verification.items():
-        lines.append(f'[verification."{k}"]')
-        for sk, sv in scen.items():
-            lines.append(f"{sk} = {json.dumps(sv)}")
-        lines.append("")
     lines.extend([
         "[finish]",
         'how = "ff-only"',
@@ -145,18 +141,21 @@ if role == "verifier":
     v_count_file.write_text(str(v_n))
     sid = f"01verif00-0000-7000-8000-{v_n:012d}"
     # On task "native-ok" turn 1, verify persisted baseline status is still "running"
-    # even after setup, check.sh, and phase_check steps were recorded mid-run (D10),
+    # even after setup and check.sh steps were recorded mid-run (D10),
+    # verify verifier receives requirement + runtime + e2e (NOT verification:1),
     # then intentionally dirty a tracked file to prove engine rejects it!
     if tid == "native-ok" and v_n == 1:
         from runweld.state.store import load_state as _load_st, resolve_task_ref as _res_ref
         _mid_st = _load_st(_res_ref(task_id=tid, project_slug="demo"))
         assert _mid_st["plan"]["baseline"]["status"] == "running", _mid_st["plan"]["baseline"]
+        assert "verification:1" not in prompt, prompt
+        assert "### `runtime` (runtime)" in prompt, prompt
         (wt / "src" / "app.py").write_text("DIRTY_BY_VERIFIER\n", encoding="utf-8")
         emit({
-            "summary": "Checked everything.",
+            "summary": "Checked requirement, runtime, and e2e.",
             "steps": [
                 {"id": "requirement:cli", "status": "passed", "fault_category": None, "detail": "CLI ready", "log": "ok"},
-                {"id": "verification:1", "status": "passed", "fault_category": None, "detail": "Scenario ready", "log": "ok"},
+                {"id": "runtime", "status": "passed", "fault_category": None, "detail": "Dev server ready", "log": "ok"},
                 {"id": "e2e", "status": "passed", "fault_category": None, "detail": "E2E ready", "log": "ok"},
             ],
         }, sid=sid)
@@ -167,7 +166,7 @@ if role == "verifier":
             "summary": "Restored tracked files and verified baseline readiness.",
             "steps": [
                 {"id": "requirement:cli", "status": "passed", "fault_category": None, "detail": "CLI ready", "log": "cli ok"},
-                {"id": "verification:1", "status": "passed", "fault_category": None, "detail": "Scenario ready", "log": "verify ok"},
+                {"id": "runtime", "status": "passed", "fault_category": None, "detail": "Dev server ready", "log": "runtime ok"},
                 {"id": "e2e", "status": "passed", "fault_category": None, "detail": "E2E ready", "log": "e2e ok"},
             ],
         }, sid=sid)
@@ -193,21 +192,12 @@ if tid == "native-ok":
     write_plan_files("Native Baseline OK")
     write_run_toml(
         setup_cmd="./scripts/setup.sh",
+        dev_cmd="./scripts/dev.sh",
+        url="http://127.0.0.1:4321",
         full_cmds=["./scripts/check.sh"],
         req_cmds=["./scripts/check.sh"],
         phase_checks={1: ["python3 -m py_compile src/app.py", "python3 -m py_compile src/new_feature.py"]},
         requirements={"cli": "Verify python3 is available"},
-        verification={
-            "1": {
-                "setup": "Clean base",
-                "action": "Run check",
-                "interactions": ["Check output"],
-                "expected": "Exits 0",
-                "cleanup": "Remove temporary files created during check",
-                "needs": ["cli"],
-                "mocks": [],
-            }
-        },
         e2e="./scripts/e2e.sh",
     )
     emit({"reply": "Plan ready for baseline.", "action": "ready_for_plan_gate", "no_spec_changes": True}, sid=planner_sid)
@@ -280,6 +270,10 @@ class TestRunweldBaselineEngine(unittest.TestCase):
                 'import os; print("check ok secret=" + os.environ.get("API_SECRET", ""))\n',
             )
             write_exec(
+                repo / "scripts" / "dev.sh",
+                'print("dev ready")\n',
+            )
+            write_exec(
                 repo / "scripts" / "e2e.sh",
                 'print("e2e ok")\n',
             )
@@ -329,11 +323,10 @@ class TestRunweldBaselineEngine(unittest.TestCase):
                 steps_by_kind[s["kind"]].append(s)
             assert [s["status"] for s in steps_by_kind["setup"]] == ["passed"]
             assert [s["status"] for s in steps_by_kind["check"]] == ["passed"]
-            phase_statuses = {s["command"]: s["status"] for s in steps_by_kind["phase_check"]}
-            assert phase_statuses["python3 -m py_compile src/app.py"] == "passed", phase_statuses
-            assert phase_statuses["python3 -m py_compile src/new_feature.py"] == "not_applicable", phase_statuses
+            assert "phase_check" not in steps_by_kind, steps_by_kind
+            assert "verification" not in steps_by_kind, steps_by_kind
             assert [s["status"] for s in steps_by_kind["requirement"]] == ["passed"]
-            assert [s["status"] for s in steps_by_kind["verification"]] == ["passed"]
+            assert [s["status"] for s in steps_by_kind["runtime"]] == ["passed"]
             assert [s["status"] for s in steps_by_kind["e2e"]] == ["passed"]
 
             # Verify secret redaction in ALL baseline logs
@@ -357,7 +350,7 @@ class TestRunweldBaselineEngine(unittest.TestCase):
             st_ok = load_state(tref_ok)
             assert st_ok["review"]["cycles"] == []
             check_atts = [a for a in atts_ok if a["provider"] == "shell" and a["stage"] == "plan"]
-            assert len(check_atts) == 2, check_atts  # check.sh + py_compile src/app.py (NOT new_feature.py)
+            assert len(check_atts) == 1, check_atts  # only check.sh (phase_checks are excluded from baseline)
             assert all(a["applied_at"] for a in check_atts)
 
             # -------------------------------------------------------------------------

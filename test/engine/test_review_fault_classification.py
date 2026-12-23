@@ -114,7 +114,7 @@ elif role == "verifier":
     v_counter.write_text(str(v_n))
     sim_ready = (tdir / ".sim-ready").is_file()
     results = []
-    if "### Done #1" in prompt:
+    if "### Case 1:" in prompt:
         if sim_ready:
             steps = []
             for step in ("setup", "action", "interaction-1", "expected", "cleanup"):
@@ -132,7 +132,7 @@ elif role == "verifier":
                     (artifacts / cap).write_text(f"case 1 {step} v{v_n}\n", encoding="utf-8")
                     steps.append({"step": step, "outcome": "passed", "capture": cap, "detail": f"ok {step}", "mock": None})
             results.append({"case": 1, "steps": steps, "width": None})
-    if "### Done #2" in prompt:
+    if "### Case 2:" in prompt:
         steps = []
         for step in ("setup", "action", "interaction-1", "expected", "cleanup"):
             cap = f"c2-v{v_n}-{step}.log"
@@ -168,7 +168,6 @@ def _setup_review_task(
     with_clean_baseline: bool = True,
     done_line: str = "1. Works — you check",
     requirements: dict[str, str] | None = None,
-    verification: dict[int, dict] | None = None,
 ):
     task = json.loads(
         run_cli(
@@ -195,7 +194,6 @@ def _setup_review_task(
     write_run_contract(
         tdir,
         phase_checks={1: ["test -f src/app.py"]},
-        verification=verification,
     )
     if requirements:
         run_path = tdir / "run.toml"
@@ -660,26 +658,6 @@ sys.exit(1)
             req_cmds=["true"],
             done_line="1. Simulator flow works\n2. CLI output works",
             requirements={"simulator": "Boot the iOS simulator"},
-            verification={
-                1: {
-                    "setup": "Prepare simulator state",
-                    "action": "Launch simulator screen",
-                    "interactions": ["Tap button"],
-                    "expected": "Screen updates",
-                    "cleanup": "Close simulator screen",
-                    "needs": ["simulator"],
-                    "mocks": [],
-                },
-                2: {
-                    "setup": "Prepare CLI fixture",
-                    "action": "Run CLI command",
-                    "interactions": ["Inspect stdout"],
-                    "expected": "CLI prints greeting",
-                    "cleanup": "Clean temp files",
-                    "needs": [],
-                    "mocks": [],
-                },
-            },
         )
         orch = TaskOrchestrator(binary_overrides={"codex": str(self.fake_codex)})
         res1 = asyncio.run(orch.drive_task(ref))
@@ -702,8 +680,8 @@ sys.exit(1)
         verifier_calls = [c for c in calls if c["role"] == "verifier"]
         reviewer_calls = [c for c in calls if c["role"] == "reviewer"]
         self.assertEqual(len(verifier_calls), 2)
-        self.assertIn("### Done #1", verifier_calls[1]["prompt"])
-        self.assertNotIn("### Done #2", verifier_calls[1]["prompt"])
+        self.assertIn("### Case 1:", verifier_calls[1]["prompt"])
+        self.assertNotIn("### Case 2:", verifier_calls[1]["prompt"])
         self.assertEqual(len(reviewer_calls), 1, "Reviewer must not re-run after requirement recovery on same HEAD")
         self.assertEqual(git_run(["rev-parse", "HEAD"], cwd=Path(st1["worktree"])), head)
 

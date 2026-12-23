@@ -42,16 +42,6 @@ PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
 )
 
-SCENARIO = {
-    "setup": "Start with the fixture repository and seeded example data",
-    "action": "Open the implemented fixture",
-    "interactions": ["Read the generated content"],
-    "expected": "The generated file contains the expected value",
-    "cleanup": "Remove temporary test data",
-    "needs": [],
-    "mocks": [],
-}
-
 
 FAKE_REPORTER_CODEX = f"#!{sys.executable}\n" + r'''
 import json, os, pathlib, sys, time
@@ -304,7 +294,7 @@ class FinalReportEngineTests(unittest.TestCase):
             encoding="utf-8",
         )
         (tref.task_dir / "summary.md").write_text(f"Summary for {task_id}\n", encoding="utf-8")
-        write_run_contract(tref.task_dir, phase_checks={1: [f"test -s src/{task_id}.txt"]}, verification={1: SCENARIO})
+        write_run_contract(tref.task_dir, phase_checks={1: [f"test -s src/{task_id}.txt"]})
         self.cli("plan", "compile", task_id)
         satisfy_baseline(task_id, cwd=self.repo, state_dir=self.state)
         rev = json.loads(self.cli("plan", "review", task_id, "--json").stdout)["revision"]
@@ -622,7 +612,7 @@ class FinalReportEngineTests(unittest.TestCase):
             encoding="utf-8",
         )
         (tref.task_dir / "summary.md").write_text("Summary for t-mr\n", encoding="utf-8")
-        write_run_contract(tref.task_dir, phase_checks={1: ["test -s src/mr.txt"]}, verification={1: SCENARIO})
+        write_run_contract(tref.task_dir, phase_checks={1: ["test -s src/mr.txt"]})
         self.cli("plan", "compile", "t-mr")
         satisfy_baseline("t-mr", cwd=self.repo, state_dir=self.state)
         rev = json.loads(self.cli("plan", "review", "t-mr", "--json").stdout)["revision"]

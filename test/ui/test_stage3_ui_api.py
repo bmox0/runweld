@@ -225,27 +225,32 @@ class TestStage3UiApi(unittest.TestCase):
             )
             (tdir_u / "summary.md").write_text("Single phase.\n", encoding="utf-8")
             run_cli(["plan", "compile"], cwd=tree_u, state_dir=sdir, check=True)
+            # Clean draft with empty [checks.phases] has zero contract_problems.
+            clean_snap, _ = build_global_snapshot()
+            clean_draft = next(t for p in clean_snap["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
+            assert clean_draft["plan"].get("contract_problems", []) == [], clean_draft["plan"]
+            assert clean_draft["plan"]["review_revision"] is None
+            assert not any("approve" in action.get("command", "") for action in clean_draft["next_actions"])
+
+            # Explicit bad check surfaces in contract_problems and blocks approval.
+            run_path = tdir_u / "run.toml"
+            original_run_text = run_path.read_text()
+            write_run_contract(
+                tdir_u,
+                phase_checks={"1": ["echo passed"]},
+            )
             incomplete, _ = build_global_snapshot()
             draft = next(t for p in incomplete["projects"] for t in p["tasks"] if t["id"] == "ui-demo")
             assert draft["plan"]["review_revision"] is None
-            assert any("Phase 1" in problem for problem in draft["plan"].get("contract_problems", [])), draft["plan"]
+            problems = draft["plan"].get("contract_problems", [])
+            assert any("does not verify anything" in p for p in problems), problems
             assert not any("approve" in action.get("command", "") for action in draft["next_actions"])
-            run_path = tdir_u / "run.toml"
-            run_path.write_text(run_path.read_text().replace(
+            run_path.write_text(original_run_text.replace(
                 "[requirements]\n", '[requirements]\nbrowser = "Launch the app in an isolated browser profile."\n',
             ))
             bindings = {"1": ["ruff check src/app.py"], "2": ["ruff check src/ui.py"]}
             rationale = {"1": "Lint only the snapshot module."}
-            scenario = {
-                "setup": "Seed the dashboard with the sample project",
-                "action": "Open the dashboard",
-                "interactions": ["Open the project", "Select the task"],
-                "expected": "The selected task summary is visible",
-                "cleanup": "Close the fixture browser",
-                "needs": ["browser"],
-                "mocks": [],
-            }
-            write_run_contract(tdir_u, phase_checks=bindings, rationales=rationale, verification={"1": scenario})
+            write_run_contract(tdir_u, phase_checks=bindings, rationales=rationale)
             satisfy_baseline("ui-demo", cwd=tree_u, state_dir=sdir)
 
             # Seed scout fallback brief + symlinked scout brief (must be ignored)
@@ -286,7 +291,7 @@ class TestStage3UiApi(unittest.TestCase):
             assert fb_task["project_requirements"]["capabilities"] == raw_pcfg["capabilities"]
             assert fb_task["project_requirements"]["required"] == ["scripts/check"]
             assert fb_task["requirements"] == {"browser": "Launch the app in an isolated browser profile."}
-            assert fb_task["verification"] == {"1": scenario}
+            assert "verification" not in fb_task, fb_task
             assert fb_task["plan"]["phases"][0]["description"] == "Build the core snapshot metadata and endpoints.\n- Keep it read-only.", fb_task["plan"]["phases"][0]
             assert fb_task["plan"]["phases"][1]["description"] == "Polish the workspace layout.", fb_task["plan"]["phases"][1]
             assert fb_task["scouts"] == [
@@ -597,7 +602,7 @@ class TestStage3UiApi(unittest.TestCase):
                 tier_run.write_text(tier_run.read_text().replace(
                     "[requirements]\n", '[requirements]\nbrowser = "Launch the app in an isolated browser profile."\n',
                 ))
-                write_run_contract(tier_dir, phase_checks=bindings, rationales=rationale, verification={"1": scenario})
+                write_run_contract(tier_dir, phase_checks=bindings, rationales=rationale)
                 tier_cli("plan", "compile")
                 satisfy_baseline("ui-tiers", cwd=tier_tree, state_dir=sdir)
                 preview = tier_cli("plan", "review")

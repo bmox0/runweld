@@ -32,13 +32,7 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
   committing to a risky design (`runweld prototype guide`).
 - Inspect the affected codebase paths, interfaces, relevant guides, and
   `runweld spec list` areas before splitting work into phases.
-- Inspect the task's editable `<task>/run.toml` (`runweld task config show` and
-  `runweld task config check`; see `runweld help guide run-file`) so checks,
-  executors, profiles, and finish settings are ready before approval freezes them.
-  Complete the existing draft with applicable phase and full checks and any
-  further required checks. Refine setup, dev and E2E requirements and finish
-  settings in the task's existing workspace. Keep local secret values out of
-  the draft and artifacts.
+- Inspect `<task>/run.toml` (`runweld task config show`, `runweld task config check`; see `runweld help guide run-file`) before approval freezes it: keep mandatory/full checks, configure only task-needed `[requirements]` and `[runtime]` settings, and add optional `[checks.phases]` hints only when helpful. Keep local secret values out of drafts and artifacts.
 - Write `<task>/spec.md` and `<task>/plan.md` in the project's document language from
   [environment-contract.md](references/environment-contract.md). Use the original
   conversation language for human messages and the gate guide, per
@@ -47,7 +41,7 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
 ## The file
 
 Initialize `<task>/plan.md` with `runweld plan start` (and `<task>/spec.md` with `runweld spec start` when product rules change).
-A worked example: [example.md](references/example.md). Follow the [run contract](../run-file/references/run-contract.md) to bind each phase and automated Done case.
+A worked example: [example.md](references/example.md). Follow the [run contract](../run-file/references/run-contract.md) to configure task checks, requirements, and the verification harness.
 
 ```markdown
 # Plan: <what the human gets, in a few words>
@@ -113,10 +107,7 @@ Before showing it:
 - **The spec.** If product rules change, write `<task>/spec.md` and verify it passes
   `runweld spec check`; otherwise write `none` or omit it.
 - **Short title.** Refine the single-line task title (<=100 chars) with `runweld task title [TASK_ID] --title "..."` without altering `goal`.
-- **What e2e cannot do.** Every automated (non-manual) Done case is verified by
-  `verifier` in Review. A case judged by its look alone is marked
-  `— you check`: the human checks it at the human gate. What e2e needs goes into
-  `<task>/run.toml` (`runweld task config check`). Resolve missing automation before approval.
+- **What e2e cannot do.** `## Done` defines observable behavior and `[runtime]` + `[requirements]` define the harness; `verifier` authors its own ordered steps for every automated Done case in Review. Mark look-only cases `— you check` for Human Gate. Configure only task-needed harness settings in `<task>/run.toml`. Resolve missing automation before approval.
 
 Run `runweld plan compile` until validation passes; compilation validates `<task>/spec.md`
 and updates task state without recording consent.
@@ -128,13 +119,9 @@ includes the recorded prototype or bug cause, red command and evidence. Attach
 available screenshots. On reapproval, explain the diff. Under Your approval,
 give the finish method, target and executors and ask for one decision.
 
-Under Checks, include the phase, full and required commands, the runtime setup
-and E2E requirements. Under Your approval, give the provider, exact model and
-effort for each assignment, including Reviewer Full and Delta and any role
-exceptions. Group roles with identical assignments. Show any changes to the
-settings being approved.
+Under Checks, list full/required commands, optional phase hints, runtime setup, and task-scoped E2E requirements. Under Your approval, give provider, exact model, and effort for each assignment (including Reviewer Full/Delta and role exceptions), grouping identical roles and showing changed settings.
 
-Present the saved summary with `execution_summary` and baseline status from `runweld plan review --json` in chat. Baseline checks run on clean `base` (`runweld plan baseline run` / `accept`) before Iron Gate #1 opens. Link the task files and attach evidence. Record the human's unchanged words:
+Present the saved summary, `execution_summary`, and baseline status from `runweld plan review --json`. Baseline runs task-scoped smoke readiness on clean `base` (`setup`, `full ∪ required`, and for tasks with automated `## Done` cases, task-selected `[requirements]` and `[runtime]`/`e2e` smoke readiness) via `runweld plan baseline run` / `accept` before Iron Gate #1 opens. Link the task files and attach evidence. Record the human's unchanged words:
 `runweld plan approve [TASK_ID] --revision <revision> --by <name> --words "<unchanged approval>"`.
 The approver is the acceptor unless delegated via `--acceptor <name> --authority "<unchanged grant>"`.
 Material edits to `spec.md`, `plan.md`, `summary.md`, or `run.toml` require re-review and approval (recompile plan edits with `runweld plan compile`).

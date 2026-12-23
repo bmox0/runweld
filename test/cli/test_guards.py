@@ -270,17 +270,6 @@ class GuardsTests(unittest.TestCase):
                 write_run_contract(
                     tdir,
                     phase_checks={1: ["test -f src/app.py"], 2: ["test -f src/extra.py"]},
-                    verification={
-                        1: {
-                            "setup": "Use app.py and extra.py from the task worktree",
-                            "action": "Import both modules",
-                            "interactions": ["Call greet from src.app"],
-                            "expected": "greet returns the fixture greeting and both modules load",
-                            "cleanup": "Remove the Python import cache",
-                            "needs": [],
-                            "mocks": [],
-                        }
-                    },
                 )
                 (tdir / "summary.md").write_text("Two sequential phases.\n", encoding="utf-8")
                 rev1 = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)[

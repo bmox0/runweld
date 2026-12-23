@@ -43,8 +43,26 @@ from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS, dismiss
 
 TASK_RUN_FILENAME = "run.toml"
 EPHEMERAL_TASK_DIRS = ("briefs", "logs")
-_VERIFICATION_TEXT_FIELDS = ("setup", "action", "expected", "cleanup")
-_VERIFICATION_LIST_FIELDS = ("interactions", "needs", "mocks")
+_VALID_RUN_KEYS = frozenset({
+    "schema_version",
+    "release",
+    "profile",
+    "tiers",
+    "executors",
+    "checks",
+    "requirements",
+    "runtime",
+    "finish",
+    "run",
+})
+_IGNORED_RUN_KEYS = frozenset({"route"})
+_PROJECT_INHERITED_RUN_KEYS = frozenset({
+    "factory",
+    "slug",
+    "remote",
+    "capabilities",
+    "pipeline",
+})
 
 
 def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> str:
@@ -88,13 +106,6 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
         for key, value in entries.items():
             lines.append(f"{_toml_str(key)} = {_toml_val(value)}")
         lines.append("")
-
-    lines.append("[verification]")
-    for key, case in cfg.get("verification", {}).items():
-        lines.append(f"[verification.{_toml_str(key)}]")
-        for field in (*_VERIFICATION_TEXT_FIELDS, *_VERIFICATION_LIST_FIELDS):
-            lines.append(f"{field} = {_toml_val(case[field])}")
-    lines.append("")
 
     runtime = cfg.get("runtime", {})
     lines.append("[runtime]")
@@ -152,27 +163,22 @@ def _run_requirement_problems(data: dict[str, Any], checks: dict[str, Any]) -> l
     ):
         if not isinstance(table, dict) or not all(check_key(key) and check_value(val) for key, val in table.items()):
             problems.append(f"[{name}] must map valid names or phase IDs to non-empty strings or command lists")
-
-    verification = data.get("verification", {})
-    if not isinstance(verification, dict):
-        return [*problems, "[verification] must be a table"]
-    for case_id, case in verification.items():
-        if not _positive_id(case_id) or not isinstance(case, dict):
-            problems.append("[verification] must map positive case IDs to tables")
-            continue
-        for field, check_value, expected in (
-            *((field, _nonempty, "a non-empty string") for field in _VERIFICATION_TEXT_FIELDS),
-            *((field, _string_list, "a list of non-empty strings") for field in _VERIFICATION_LIST_FIELDS),
-        ):
-            if not check_value(case.get(field)):
-                problems.append(f'[verification."{case_id}"].{field} must be {expected}')
-        if case.keys() - set(_VERIFICATION_TEXT_FIELDS + _VERIFICATION_LIST_FIELDS):
-            problems.append(f'[verification."{case_id}"] contains unknown fields')
     return problems
 
 
-def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> dict[str, Any]:
+def _normalize_run_dict(
+    data: dict[str, Any],
+    *,
+    allow_pending: bool = True,
+    allow_project_keys: bool = False,
+) -> dict[str, Any]:
     problems = validate_run_executors(data, allow_pending=allow_pending)
+    allowed_keys = _VALID_RUN_KEYS | _IGNORED_RUN_KEYS | (
+        _PROJECT_INHERITED_RUN_KEYS if allow_project_keys else frozenset()
+    )
+    unknown = sorted(set(data) - allowed_keys - {"profiles", "default_profile"})
+    if unknown:
+        problems.append(f"unknown run.toml section(s): {', '.join(unknown)}")
     finish = data.get("finish")
     if not isinstance(finish, dict) or finish.get("how", "ff-only") not in FINISH_MODES:
         problems.append("invalid [finish].how (expected ff-only|no-ff|merge-request)")
@@ -220,7 +226,6 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> 
             **({"build": checks["build"]} if checks.get("build") else {}),
         },
         "requirements": data.get("requirements", {}),
-        "verification": data.get("verification", {}),
         "runtime": {
             "setup": str(runtime.get("setup", "")),
             "port": bool(runtime.get("port", False)),
@@ -244,7 +249,7 @@ def _normalize_run_dict(data: dict[str, Any], *, allow_pending: bool = True) -> 
 
 
 def write_task_run_toml(task_dir: Path, run_cfg: dict[str, Any]) -> Path:
-    cfg = _normalize_run_dict({"finish": {}, **run_cfg})
+    cfg = _normalize_run_dict({"finish": {}, **run_cfg}, allow_project_keys=True)
     path = task_dir / TASK_RUN_FILENAME
     atomic_write_text(path, format_task_run_toml(cfg))
     return path
@@ -267,7 +272,7 @@ def read_task_run_toml(
     path = task_dir / TASK_RUN_FILENAME
     if not path.exists():
         if fallback is not None:
-            return _normalize_run_dict(fallback, allow_pending=allow_pending), None
+            return _normalize_run_dict(fallback, allow_pending=allow_pending, allow_project_keys=True), None
         raise RunweldError("missing-run-toml", f"{path} does not exist", "start the task via `runweld task start`")
     if path.is_symlink() or not path.is_file():
         raise RunweldError("bad-run-config", f"{path} must be a regular file", "replace it with a valid TOML file")
@@ -305,7 +310,7 @@ def effective_task_run(task_dir: Path, state: dict[str, Any], *, direct: bool = 
         src = str(used_path) if used_path else f"task:{state['id']}"
         return cfg, src, False
 
-    frozen = _normalize_run_dict(state["run"], allow_pending=not approved)
+    frozen = _normalize_run_dict(state["run"], allow_pending=not approved, allow_project_keys=True)
     drifted = False
     if approved and run_path.is_file():
         try:

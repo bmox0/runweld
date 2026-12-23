@@ -172,25 +172,9 @@ def review_task_fixture(
                 encoding="utf-8",
             )
             (tdir / "summary.md").write_text("One phase updating src/app.py.\n", encoding="utf-8")
-            verification = (
-                {
-                    1: {
-                        "needs": [],
-                        "mocks": [],
-                        "setup": "Prepare app",
-                        "action": "Run app",
-                        "interactions": ["Check greeting"],
-                        "expected": "Greeting matches",
-                        "cleanup": "Clean up",
-                    }
-                }
-                if automated_done
-                else None
-            )
             write_run_contract(
                 tdir,
                 phase_checks={1: ["test -f src/app.py"]},
-                verification=verification,
             )
             run_cli(["plan", "compile"], cwd=tree, state_dir=state_dir, check=True)
             satisfy_baseline(cwd=tree, state_dir=state_dir)

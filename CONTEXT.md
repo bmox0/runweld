@@ -32,7 +32,7 @@ One period of autonomous work on a task, ending at a decision, a stop, a failure
 
 **Phase**
 
-A unit of planned implementation with its own dependencies, territory and assigned local checks.
+A unit of planned implementation with its own dependencies, territory, and territory-scoped local verification (using `[checks].phase` candidates or optional `[checks.phases]` hints).
 
 **Territory**
 
@@ -76,7 +76,7 @@ The conversation an agent can continue across compatible attempts. `planner` kee
 
 **Baseline check**
 
-Verification of task setup, mandatory and full checks, applicable phase checks, and selected requirements/E2E readiness on the clean task `base` revision before Iron Gate #1. Valid step results are reused on resume; changes to `base`, environment versions, or `run.toml` invalidate only affected steps. Failing steps can be retried (`plan baseline run`) or explicitly accepted as known failures (`plan baseline accept`) stored separately from `passed`. Baseline results never satisfy post-build Build or Review checks.
+Task-scoped smoke readiness check on the clean task `base` revision before Iron Gate #1: runs configured `setup`, the union of `[checks].full` and `[checks].required`, and — when the plan has automated `## Done` cases — task-selected `[requirements]`, `[runtime]` (`dev`/`url`), and `[runtime].e2e` readiness. Valid step results are reused on resume; changes to `base`, environment versions, setup, review checks, `[requirements]`, or `[runtime]` invalidate only affected steps. Failing steps can be retried (`plan baseline run`) or explicitly accepted as known failures (`plan baseline accept`) stored separately from `passed`. Baseline results never satisfy post-build Build or Review checks.
 
 **Iron Gates**
 
@@ -90,7 +90,7 @@ The assessment of a task branch after the initial build or a feedback round, inc
 
 **Step evidence**
 
-An ordered receipt for an automated Done case on the checked revision. Each step records its outcome and the evidence or reason it could not be reached.
+An ordered receipt of verifier-authored steps for an automated Done case on the checked revision, backed by fresh captures or logs, explicit mock disclosure when any substitution is used, and no secret values. Each step records its outcome and the evidence or reason it could not be reached.
 
 **Full and Delta reviews**
 

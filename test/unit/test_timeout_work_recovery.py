@@ -162,7 +162,11 @@ class _TimeoutRecoveryBase(unittest.TestCase):
                 "report": None,
             },
         ]
-        resolved_checks = phase_checks or {str(p["n"]): [f"test -f {p['territory'][0]}"] for p in resolved_phases}
+        resolved_checks = (
+            phase_checks
+            if phase_checks is not None
+            else {str(p["n"]): [f"test -f {p['territory'][0]}"] for p in resolved_phases}
+        )
         run_cfg = {
             "profile": "default",
             "tiers": {
@@ -177,7 +181,6 @@ class _TimeoutRecoveryBase(unittest.TestCase):
             },
             "runtime": {},
             "requirements": {},
-            "verification": {},
             "finish": {"how": "ff-only", "target": "main"},
         }
         state = initial_task_state(
@@ -753,6 +756,31 @@ class TestUnsafeBranchCGuards(_TimeoutRecoveryBase):
         self.assertEqual(head_sha(tree), sha)
         self.assertTrue(res["diagnostics"]["explicit_user_stop"])
         self.assertTrue(res["owner_options"])
+
+    def test_empty_phase_checks_on_timeout_blocks_for_owner_and_preserves_commits(self) -> None:
+        task_ref, tree, base = self._make_build_task("t-no-preconfig-checks", phase_checks={})
+        sha = _commit_file(tree, "src/a.py", "A = 1\n", "feat: commit before timeout")
+        att = self._insert_dead_phase_attempt(task_ref, base, status="failed", result_head=sha)
+
+        diag = inspect_attempt_recovery(task_ref, load_state(task_ref), att)
+        self.assertEqual(diag["branch_decision"], "block_for_owner")
+        self.assertEqual(diag["git"]["new_commits"], [sha])
+        self.assertEqual(diag["phase_checks"]["assigned"], [])
+        self.assertTrue(
+            any("no pre-configured local checks for automatic timeout recovery" in r for r in diag["block_reasons"]),
+            diag["block_reasons"],
+        )
+
+        fake_codex, marker = self._never_called_codex("codex-no-preconfig")
+        orch = TaskOrchestrator(binary_overrides={"codex": str(fake_codex)}, max_parallel_phases=1)
+        res = asyncio.run(asyncio.wait_for(orch.drive_task(task_ref), timeout=15.0))
+
+        self.assertFalse(marker.exists(), "implementer must not be relaunched when commits exist without pre-configured checks")
+        self.assertEqual(res["outcome"], "failed")
+        self.assertEqual(res["state"], "blocked")
+        self.assertIn("pre-configured local checks", res["error"])
+        self.assertEqual(head_sha(tree), sha)
+        self.assertEqual(load_state(task_ref)["plan"]["phases"][0]["status"], "in progress")
 
 
 if __name__ == "__main__":

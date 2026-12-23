@@ -36,17 +36,6 @@ def _write_plan_and_compile(repo: Path, task_id: str, state_dir: Path, *, phase_
     write_run_contract(
         task_ref.task_dir,
         phase_checks=phase_checks,
-        verification={
-            "1": {
-                "setup": "Clean repo",
-                "action": "Call greet()",
-                "expected": "Returns greeting",
-                "cleanup": "None",
-                "interactions": [],
-                "needs": [],
-                "mocks": [],
-            }
-        },
     )
     run_cli(["plan", "compile", task_id], cwd=repo, state_dir=state_dir, check=True)
     return task_ref.worktree
@@ -120,7 +109,8 @@ class CliHelpersFastSetupTests(unittest.TestCase):
 
                 step_statuses = {s["command"]: s["status"] for s in bl["steps"] if s.get("command")}
                 self.assertEqual(step_statuses.get("scripts/check"), "passed")
-                self.assertEqual(step_statuses.get("python3 src/future_file.py"), "not_applicable")
+                self.assertNotIn("python3 src/future_file.py", step_statuses)
+                self.assertTrue(all(s["kind"] not in ("phase_check", "verification") for s in bl["steps"]))
 
                 # Verify real CLI subprocess sees the exact same baseline status and shape
                 cli_bl = json.loads(

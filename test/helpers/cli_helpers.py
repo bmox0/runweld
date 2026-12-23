@@ -290,8 +290,7 @@ def satisfy_baseline(
             ) from None
 
 
-def write_run_contract(task_dir: Path, *, phase_checks: dict, verification: dict | None = None,
-                       rationales: dict | None = None) -> None:
+def write_run_contract(task_dir: Path, *, phase_checks: dict, rationales: dict | None = None) -> None:
     path = task_dir / "run.toml"
     draft = path.read_text()
     for name, entries in (("checks.phases", phase_checks), ("checks.rationale", rationales or {})):
@@ -300,33 +299,32 @@ def write_run_contract(task_dir: Path, *, phase_checks: dict, verification: dict
         draft = draft.replace(header, header + "".join(
             f'"{n}" = {json.dumps(value)}\n' for n, value in entries.items()
         ))
-    for n, scenario in (verification or {}).items():
-        draft += f'\n[verification."{n}"]\n' + "".join(
-            f"{key} = {json.dumps(value)}\n" for key, value in scenario.items()
-        )
     tomllib.loads(draft)
     path.write_text(draft)
 
 
-def verification_steps(task_dir: Path, case: int, *, run: dict, outcome: str = "passed",
+def verification_steps(task_dir: Path, case: int, *, run: dict | None = None, outcome: str = "passed",
                        detail: str | None = None, capture: Path | None = None) -> list[dict]:
-    scenario = run["verification"][str(case)]
+    _ = run
     artifacts = task_dir / "artifacts"
     captures = Path(tempfile.mkdtemp(prefix=f"done-{case}-", dir=artifacts))
-    descriptions = {"setup": scenario["setup"], "action": scenario["action"], **{
-        f"interaction-{n}": interaction for n, interaction in enumerate(scenario["interactions"], 1)
-    }, "expected": scenario["expected"], "cleanup": scenario["cleanup"]}
+    descriptions = {
+        "setup": f"Prepare environment for Done #{case}",
+        "verify": f"Verify Done #{case}",
+        "cleanup": f"Clean up environment for Done #{case}",
+    }
+    target_step = "verify"
     steps = []
     for step, description in descriptions.items():
-        result = {"step": step, "outcome": outcome if step == "expected" else "passed"}
+        result = {"step": step, "outcome": outcome if step == target_step else "passed"}
         if result["outcome"] != "not-reached":
-            if step == "expected" and capture is not None:
+            if step == target_step and capture is not None:
                 evidence = capture
             else:
                 evidence = captures / f"{step}.txt"
                 evidence.write_text(f"Done {case}, {step}: {description}\n")
             result["capture"] = str(evidence)
-        if step == "expected" and detail is not None:
+        if step == target_step and detail is not None:
             result["detail"] = detail
         steps.append(result)
     return steps

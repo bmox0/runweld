@@ -51,17 +51,6 @@ JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\
 WEBP_BYTES = b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 
 
-SCENARIO = {
-    "setup": "Start with the fixture repository and seeded example data",
-    "action": "Open the implemented fixture",
-    "interactions": ["Read the generated content"],
-    "expected": "The generated file contains the expected value",
-    "cleanup": "Remove temporary test data",
-    "needs": [],
-    "mocks": [],
-}
-
-
 def advance_to_finish(
     repo: Path,
     sdir: Path,
@@ -145,7 +134,7 @@ Waits: none
 """
     (tref.task_dir / "plan.md").write_text(plan_text, encoding="utf-8")
     (tref.task_dir / "summary.md").write_text("# Summary\n\nFixture summary.\n", encoding="utf-8")
-    write_run_contract(tref.task_dir, phase_checks={1: ["test -s app.txt"]}, verification={1: SCENARIO, 2: SCENARIO})
+    write_run_contract(tref.task_dir, phase_checks={1: ["test -s app.txt"]})
     run_cli(["plan", "compile", task_id], cwd=repo, state_dir=sdir, check=True)
     satisfy_baseline(task_id, cwd=repo, state_dir=sdir)
     rev = json.loads(run_cli(["plan", "review", task_id, "--json"], cwd=repo, state_dir=sdir, check=True).stdout)[
@@ -411,7 +400,7 @@ class FinalReportClosureTests(unittest.TestCase):
                 local_report = (tref_ff.task_dir / "report.md").read_text()
                 assert "requires physical iPhone device" in local_report
                 assert "retry of `cycle-1-case-2-attempt-1`" in local_report
-                assert "interaction-1" in local_report and rev_head_ff[:12] in local_report
+                assert "verify" in local_report and rev_head_ff[:12] in local_report
                 assert "failed: fixture data was missing" in local_report and "test -s app.txt" in local_report
                 assert str(tref_ff.task_dir) not in json.dumps(doc_ff)
                 assert "## Project settings to consider" not in local_report
@@ -1074,7 +1063,7 @@ Waits: none
 """
                 (tref.task_dir / "plan.md").write_text(plan_text, encoding="utf-8")
                 (tref.task_dir / "summary.md").write_text("# Summary\n\nDiff capture.\n", encoding="utf-8")
-                write_run_contract(tref.task_dir, phase_checks={1: ["test -s notes.py"]}, verification={1: SCENARIO})
+                write_run_contract(tref.task_dir, phase_checks={1: ["test -s notes.py"]})
                 run_cli(["plan", "compile", task_id], cwd=repo, state_dir=sdir, check=True)
                 satisfy_baseline(task_id, cwd=repo, state_dir=sdir)
                 rev = json.loads(run_cli(["plan", "review", task_id, "--json"], cwd=repo, state_dir=sdir, check=True).stdout)[

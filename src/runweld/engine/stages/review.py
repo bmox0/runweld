@@ -51,6 +51,7 @@ from runweld.workflow.review import (
     review_routing_analysis,
     reviewer_scope_block,
     should_skip_empty_diff_review,
+    unavailable_baseline_requirements,
     verification_history,
     verified_passing_check_lines,
     verify_brief_lines,
@@ -140,20 +141,15 @@ class ReviewStageMixin:
         not_reached: list[dict[str, Any]],
     ) -> str:
         tid = task_ref.task_id
-        verification_cfg = (st.get("run") or {}).get("verification") or {}
+        reqs = sorted(unavailable_baseline_requirements(st))
         case_nums = sorted(int(r["case"]) for r in not_reached)
-        reqs: list[str] = []
         lines = ["Verification blocked on unavailable requirement(s) for dependent Done case(s):"]
+        if reqs:
+            lines.append(f"Unavailable baseline requirement(s): {', '.join(reqs)}")
         for rec in sorted(not_reached, key=lambda item: int(item["case"])):
             case_n = int(rec["case"])
-            scenario = verification_cfg.get(str(case_n)) if isinstance(verification_cfg, dict) else None
-            needs = list(scenario.get("needs") or []) if isinstance(scenario, dict) else []
-            for need in needs:
-                if need not in reqs:
-                    reqs.append(need)
             detail = redact_secret_text(task_ref.project, str(rec.get("detail") or "requirement unavailable"))
-            needs_str = f" (needs: {', '.join(needs)})" if needs else ""
-            lines.append(f"- Done #{case_n}{needs_str}: {detail}")
+            lines.append(f"- Done #{case_n}: {detail}")
         cause = "\n".join(lines)
         next_step = f"Restore the unavailable requirement(s) and re-verify affected Done case(s) with `runweld run {tid} --clear-blocker`."
         self._record_blocker(

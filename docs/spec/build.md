@@ -17,9 +17,9 @@ Done: Compile a plan with overlapping independent territories -> refused. Run tw
 
 ## phase-done-checked
 
-Require Git evidence, clean owned paths, Territory and grants, satisfied Waits, and the assigned local check outcomes before closing a phase. Reserve global checks for integrated Review.
-Why: Concurrent phases must be independently verifiable without waiting on or failing from unrelated parts of the repository.
-Done: Run two independent phases -> distinct local commands catch each phase's own regressions without running the global suite; wrong or missing reports are rejected, integration respects waits, and Review catches cross-phase defects with all mandatory checks.
+Require Git evidence, clean owned paths, Territory and grants, satisfied Waits, and at least one passing real (non-no-op) local check covering the phase's territory (chosen by the Implementer from project `[checks].phase` candidates or optional `[checks.phases]` hints) before closing a phase. Reject empty check reports, failed checks, no-op commands, and check commands targeting an unwaited parallel sibling phase's territory. Reserve global checks for integrated Review.
+Why: Concurrent phases must be independently verified with real territory-scoped checks without forcing rigid upfront command bindings or failing from unrelated parts of the repository.
+Done: Run two independent phases -> each phase chooses and reports passing local checks for its territory (with or without optional `[checks.phases]` hints), while empty reports, failed checks, no-op commands, and commands targeting an unwaited sibling territory are rejected; integration respects waits, and Review catches cross-phase defects with all mandatory checks.
 
 ## autonomous-ioc-engine
 
@@ -124,12 +124,12 @@ Done: Advance a task past an earlier failed, stopped, or orphaned run status (or
 
 Check each saved result against the current task, step, and approved inputs. Exclusive changes require the recorded resulting revision; review and judgment require the exact assessed revision or range; parallel phases must still satisfy branch, territory, grant, and check rules. Watch for worker and provider stalls, distinguishing an active child test or check process from a stalled worker and surfacing last activity, new commits, uncommitted files, saved results, and missing local checks.
 
-When a timed-out or interrupted build phase leaves no structured result but has clean, strictly in-territory commits descending from its base revision with no external `HEAD` rewrite, no live process, and no explicit user stop, verify only the missing local phase checks against `HEAD` and apply the phase once without re-running the implementer. If any check fails or the state is unsafe, ambiguous, dirty, out-of-territory, or explicitly stopped, preserve all commits and files and leave the task `Blocked` with actionable owner options.
-Why: A sibling phase may legitimately advance the branch and a timed-out implementer may already have finished committing valid work, whereas blind re-runs waste work and unrelated changes, dirty trees, or silent stalls can corrupt evidence.
+When a timed-out or interrupted build phase leaves no structured result but has clean, strictly in-territory commits descending from its base revision with no external `HEAD` rewrite, no live process, and no explicit user stop, verify only the missing pre-configured `[checks.phases]` checks against `HEAD` when present and apply the phase once without re-running the implementer; when no pre-configured `[checks.phases]` commands exist, or if any check fails or the state is unsafe, ambiguous, dirty, out-of-territory, or explicitly stopped, preserve all commits and files and leave the task `Blocked` with actionable owner options.
+Why: A sibling phase may legitimately advance the branch and a timed-out implementer may already have finished committing valid work, whereas blind re-runs waste work and unrelated changes, dirty trees, unverified commits, or silent stalls can corrupt evidence.
 Done: Phase B commits after phase A finishes -> accept A's pending report if its commits remain on the branch and its territory and checks pass; reject an out-of-scope edit or missing commit.
 Done: Advance the branch after a verdict or interrupt landing during a rewrite -> preserve the backup and block stale application or blind replay.
 Done: Simulate an unresponsive worker, an unavailable host, or a stalled provider -> record a blocker and durable notification distinguishing a running check from a stalled worker without blindly launching a replacement on timeout alone.
-Done: Time out or interrupt a build phase after clean in-territory commits before its structured result -> run only the missing local phase checks, apply the phase once across restarts without re-running the implementer, and block while preserving work on dirty files, out-of-territory edits, foreign `HEAD` changes, or explicit user stop.
+Done: Time out or interrupt a build phase after clean in-territory commits before its structured result -> when pre-configured `[checks.phases]` exist, run only the missing checks and apply the phase once across restarts without re-running the implementer; when none are pre-configured, or on dirty files, out-of-territory edits, foreign `HEAD` changes, or explicit user stop, block safely while preserving commits and files.
 
 ## session-scope
 
@@ -147,9 +147,9 @@ Done: Retry a Delta and replay its saved result -> one completion for the origin
 
 ## step-evidence
 
-Derive automated case outcomes from complete per-step evidence on the checked revision. A required failure stays failed, an unreachable requirement stays unverified (`not-reached`), and retried failures retain the identity of the original failure.
-Why: A passing final step cannot erase an earlier failure or hide an untested requirement.
-Done: Break an obligatory interaction -> record failure even with a later passing step, continue independent steps, and retain evidence; unavailable requirements stay `not-reached`; missing, contradictory, or stale evidence cannot pass; a repaired rerun identifies the original failure.
+During Review, `verifier` inspects `## Done`, the actual implementation, and the configured `[runtime]` and `[requirements]` harness to author and execute clear ordered verification steps against the built system. Derive automated case outcomes from those complete per-step receipts on the checked revision with fresh non-empty captures, zero secret values, and explicit disclosure of any mock or substitution used: a failure or captured error stays `failed` even if later steps pass, an unreachable requirement stays `not-reached`, and retried failures retain the identity of the original failure.
+Why: Verifier-authored steps adapt cleanly to the real implementation without rigid upfront scripts, while hard evidence invariants ensure a passing final step cannot erase an earlier failure or fabricate an untested requirement.
+Done: Run automated Done cases -> verifier records ordered steps with fresh non-empty captures and discloses any mock used; break an interaction -> record `failed` even with a later passing step, continue independent steps, and retain evidence; unavailable requirements stay `not-reached`; missing, reused, secret-bearing, invalid-mock, or contradictory evidence cannot pass; a repaired rerun identifies the original failure.
 
 ## fifo-admission
 

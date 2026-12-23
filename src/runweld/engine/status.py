@@ -746,6 +746,7 @@ def classify_task_status(
                         if wdir.is_dir():
                             checks_cfg = (st.get("run") or {}).get("checks") or {}
                             known_checks: list[str] = [
+                                *list(checks_cfg.get("phase") or []),
                                 *list(checks_cfg.get("full") or []),
                                 *list(checks_cfg.get("required") or []),
                             ]

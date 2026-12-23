@@ -95,16 +95,15 @@ class TestRunweldPhaseBindings(unittest.TestCase):
                 plan_path.write_text(plan_text)
                 data("plan", "compile", "phases")
 
-                # Candidate project checks cannot substitute for an explicit phase assignment. [planning#complete-run-contract]
+                # Empty [checks.phases] is valid; implementers choose local checks.
                 review = data("plan", "review", "phases")
-                assert "approve_command" not in review, review
-                assert any("Phase 2" in item for item in review["contract_problems"]), review
+                assert review["contract_problems"] == [], review
+                assert "(implementer-chosen local checks)" in review["execution_summary"], review["execution_summary"]
                 config = data("task", "config", "show", "phases")
-                assert config.get("contract_problems") == review["contract_problems"], config.get("contract_problems")
-                fails(review["contract_problems"][0], "task", "config", "check", "phases")
+                assert config.get("contract_problems") == [], config.get("contract_problems")
+                assert data("task", "config", "check", "phases")["ok"] is True
                 assert not plan_readiness(tdir, load_state(task))["ready_for_approval"]
                 approval = ("plan", "approve", "phases", "--by", "Owner", "--words", "Ship it", "--revision")
-                fails("incomplete-run-contract", *approval, review["revision"])
 
                 a = "./src/a/check.sh"
                 b = "./src/b/check.sh"
@@ -125,16 +124,7 @@ class TestRunweldPhaseBindings(unittest.TestCase):
                     )
                 )
 
-                # A placeholder cannot explain scope, even if it includes the target path. [planning#complete-run-contract]
-                run_path.write_text(
-                    local.replace(f'"1" = ["{a}"]', '"1" = ["test -f README.md"]').replace(
-                        "Check the A protocol with src/a/check.sh", "<explain the dependency on README.md>"
-                    )
-                )
-                bad = data("plan", "review", "phases")
-                assert any('[checks.rationale]."1"' in p for p in bad["contract_problems"]), bad
-                fails("incomplete-run-contract", *approval, bad["revision"])
-
+                # Explicit bad [checks.phases] and [checks.rationale] entries are still rejected.
                 run_path.write_text(local.replace(f'"1" = ["{a}"]', '"1" = ["./scripts/wrapper && test -f README.md"]'))
                 blocked = data("plan", "review", "phases")["contract_problems"]
                 assert len(blocked) == 1 and "runs a global check" in blocked[0], blocked
@@ -150,6 +140,16 @@ class TestRunweldPhaseBindings(unittest.TestCase):
                     assert any(expected in p for p in bad["contract_problems"]), bad
                     assert "approve_command" not in bad, bad
                     fails("incomplete-run-contract", *approval, bad["revision"])
+
+                run_path.write_text(
+                    local.replace(
+                        '"2" = "Check the B protocol with src/b/check.sh"\n',
+                        '"2" = "Check the B protocol with src/b/check.sh"\n"8" = "Orphan rationale"\n',
+                    )
+                )
+                bad_rat = data("plan", "review", "phases")
+                assert any("unknown Phase 8" in p for p in bad_rat["contract_problems"]), bad_rat
+                fails("incomplete-run-contract", *approval, bad_rat["revision"])
 
                 run_path.write_text(re.sub(r"^required = .*", "required = []", local, flags=re.M))
                 bad = data("plan", "review", "phases")
@@ -202,8 +202,11 @@ class TestRunweldPhaseBindings(unittest.TestCase):
                     "--commit",
                     git_run(["rev-parse", "HEAD"], cwd=tree),
                 )
-                fails("unknown-phase-check", *report, "--check", b, "passed", cwd=tree)
+                # Unwaited sibling targets, no-op checks, and zero checks are rejected; adapted local checks are accepted.
+                fails("bad-phase-check", *report, "--check", "test -f src/b/value", "passed", cwd=tree)
+                fails("bad-phase-check", *report, "--check", "echo passed", "passed", cwd=tree)
                 fails("missing-phase-checks", *report, cwd=tree)
+                data(*report, "--check", "test -f src/a/value", "passed", cwd=tree)
                 data(*report, "--check", a, "failed: A retains the old protocol", cwd=tree)
                 fails("did not pass", "build", "phase", "done", "1", "phases", cwd=tree)
                 run_path.write_text(local)
@@ -266,7 +269,7 @@ class TestRunweldPhaseBindings(unittest.TestCase):
                 imported = data(
                     "plan", "import", "autonomous", "--plan", str(external_plan), "--summary", str(tdir / "summary.md")
                 )
-                assert imported["contract_problems"] and not imported["ready_for_approval"]
+                assert imported["contract_problems"] == [] and not imported["ready_for_approval"], imported
                 fails("plan-import-pending", "plan", "review", "autonomous")
                 runner = RunnerRegistry()
                 runner.register(SimpleNamespace(name="openai", binary="true", capabilities=RunnerCapabilities()))
@@ -292,7 +295,10 @@ class TestRunweldPhaseBindings(unittest.TestCase):
                             assert request.cwd == other_tree, request.cwd
                         assert attempt["role"] == "implementer" and request.model == "gpt-5-mini"
                         cmd = (a, b, integration)[n - 1]
-                        assert f"**Phase checks:** {cmd}" in request.prompt, request.prompt
+                        if n == 2:
+                            assert "**Phase checks:** choose local check(s) covering territory" in request.prompt, request.prompt
+                        else:
+                            assert f"**Phase checks:** {cmd}" in request.prompt, request.prompt
                         assert all(other_cmd not in request.prompt for other_cmd in (a, b, integration) if other_cmd != cmd)
                         if n < 3:
                             name = ("a", "b")[n - 1]
@@ -306,10 +312,13 @@ class TestRunweldPhaseBindings(unittest.TestCase):
                         subprocess.run(shlex.split(cmd), cwd=request.cwd, check=True)
                         git_run(["add", path], cwd=request.cwd)
                         git_run(["commit", "-m", f"Complete phase {n}"], cwd=request.cwd)
+                        reported_checks = {cmd: "passed"}
+                        if n == 1:
+                            reported_checks["test -f src/a/value"] = "passed"
                         result = {
                             "status": "done",
                             "became": f"Phase {n} updated",
-                            "checks": {cmd: "passed"},
+                            "checks": reported_checks,
                             "commits": [git_run(["rev-parse", "HEAD"], cwd=request.cwd)],
                         }
                     worker_path(ref, attempt["id"]).write_text(
@@ -319,52 +328,38 @@ class TestRunweldPhaseBindings(unittest.TestCase):
 
                 fake_worker = SimpleNamespace(run_worker=work, worker_result_path=worker_path)
                 with patch.dict(sys.modules, {"runweld.engine.worker": fake_worker}):
+                    # Explicit bad [checks.phases] still blocks Planner readiness.
+                    other_run.write_text(
+                        local.replace(f'"1" = ["{a}"]', '"1" = ["./scripts/wrapper"]')
+                    )
                     incomplete = asyncio.run(orchestrator._draft_stage_turn(other_task, "Inspect the imported plan."))
-                    assert (
-                        not incomplete["ready_for_approval"]
-                        and "Phase 1 needs an explicit local check" in incomplete["error"]
-                    ), incomplete
-                    assert '[verification."1"]' in incomplete["error"], incomplete
+                    assert not incomplete["ready_for_approval"] and "runs a global check" in incomplete["error"], incomplete
                     assert not load_state(other_task)["plan"]["imported"]["processed"]
-                    integrated_run = local + """
-[verification."1"]
-setup = "Seed a matching pair of components"
-action = "Launch the protocol exchange"
-interactions = ["Send the first value", "Receive the acknowledgment"]
-expected = "The components agree on the exchanged value"
-cleanup = "Remove fixture data"
-needs = ["protocol"]
-mocks = []
-"""
-                    other_run.write_text(integrated_run)
+
+                    # Partial [checks.phases] (omitting Phase 2) with [requirements] is valid.
+                    partial_local = local.replace(f'"2" = ["{b}"]\n', "")
+                    other_run.write_text(partial_local)
                     satisfy_baseline("autonomous", cwd=repo, state_dir=sdir)
                     prepared = asyncio.run(
-                        orchestrator._draft_stage_turn(other_task, "The check assignments are now in the draft.")
+                        orchestrator._draft_stage_turn(other_task, "The run contract is ready.")
                     )
                     assert prepared["ready_for_approval"], prepared
-                    display = data("plan", "review", "autonomous")["execution_summary"]
-                    assert "Interaction 2: Receive the acknowledgment" in display and "needs: protocol" in display, display
-                    other_run.write_text(integrated_run.replace('"Receive the acknowledgment"', '"TBD"'))
-                    incomplete = data("plan", "review", "autonomous")
-                    assert (
-                        len(incomplete["contract_problems"]) == 1
-                        and 'verification."1".interactions' in incomplete["contract_problems"][0]
-                    )
-                    assert data("task", "config", "show", "autonomous")["contract_problems"] == incomplete["contract_problems"]
-                    fails(incomplete["contract_problems"][0], "task", "config", "check", "autonomous")
-                    fails(
-                        "incomplete-run-contract",
-                        "plan",
-                        "approve",
-                        "autonomous",
-                        "--by",
-                        "Owner",
-                        "--words",
-                        "Start Build",
-                        "--revision",
-                        incomplete["revision"],
-                    )
-                    other_run.write_text(integrated_run)
+                    review_data = data("plan", "review", "autonomous")
+                    assert review_data["contract_problems"] == [], review_data
+                    assert "verification" not in review_data, review_data
+                    display = review_data["execution_summary"]
+                    assert "Seed a matching pair" in display, display
+                    assert "(implementer-chosen local checks)" in display, display
+
+                    # Legacy [verification] / [verification."N"] sections in run.toml are rejected.
+                    for bad_block in (
+                        "\n[verification]\n",
+                        '\n[verification."1"]\nhint = "Verify protocol"\n',
+                    ):
+                        other_run.write_text(partial_local + bad_block)
+                        fails("verification", "plan", "review", "autonomous")
+                        fails("verification", "task", "config", "check", "autonomous")
+                    other_run.write_text(partial_local)
                     data(
                         "plan",
                         "approve",

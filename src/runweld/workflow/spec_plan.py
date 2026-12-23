@@ -938,7 +938,7 @@ def plan_review(args: Any) -> WorkflowResult:
     project_requirements = st.get("project_requirements") or {}
     changes = []
     capabilities = project_requirements.get("capabilities", {})
-    for section in ("checks", "requirements", "verification", "runtime", "finish"):
+    for section in ("checks", "requirements", "runtime", "finish"):
         before, after = st["run"].get(section, {}), live_run.get(section, {})
         if section == "requirements":
             before = {name: capabilities[name] for name in after if name in capabilities}
@@ -948,7 +948,6 @@ def plan_review(args: Any) -> WorkflowResult:
         )
     checks = live_run["checks"]
     requirements = live_run.get("requirements", {})
-    verification = live_run.get("verification", {})
     phase_bindings = [
         {
             "phase": ph["n"],
@@ -964,23 +963,17 @@ def plan_review(args: Any) -> WorkflowResult:
     for phase in phase_bindings:
         wait_text = ", ".join(str(n) for n in phase["waits"]) or "none"
         execution.append(f"  Phase {phase['phase']} · {phase['title']} (waits: {wait_text})")
-        execution.extend(f"    {cmd}" for cmd in phase["commands"])
+        if phase["commands"]:
+            execution.extend(f"    {cmd}" for cmd in phase["commands"])
+        else:
+            execution.append("    (implementer-chosen local checks)")
         if phase["rationale"]:
             execution.append(f"    Scope: {phase['rationale']}")
     execution.extend(f"  Requirement {name}: {recipe}" for name, recipe in requirements.items())
     for case in st["plan"]["done_cases"]:
         case_n = case["n"]
-        execution.append(f"  Done {case_n} · {case['text']}")
-        if case["manual"]:
-            continue
-        scenario = verification.get(str(case_n), {})
-        for key in ("setup", "action", "interactions", "expected", "cleanup", "needs", "mocks"):
-            if key in scenario:
-                value = scenario[key]
-                if key == "interactions":
-                    execution.extend(f"    Interaction {i}: {step}" for i, step in enumerate(value, 1))
-                else:
-                    execution.append(f"    {key}: {(', '.join(value) or 'none') if isinstance(value, list) else value}")
+        suffix = " (manual)" if case["manual"] else ""
+        execution.append(f"  Done {case_n} · {case['text']}{suffix}")
     execution.append(f"  Mandatory project checks: {project_requirements.get('required', [])}")
     execution.extend([
         f"  Phase check candidates: {checks['phase']}",
@@ -1015,7 +1008,6 @@ def plan_review(args: Any) -> WorkflowResult:
         "phase_bindings": phase_bindings,
         "project_requirements": project_requirements,
         "requirements": requirements,
-        "verification": verification,
         "settings_changes": changes,
         "contract_problems": problems,
         "baseline": baseline_eval,

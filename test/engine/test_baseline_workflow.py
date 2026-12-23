@@ -11,8 +11,10 @@ from unittest import mock
 from runweld.core.baseline import (
     BASELINE_STATUSES,
     FAULT_CATEGORIES,
+    STEP_KINDS,
     STEP_STATUSES,
-    inspect_phase_check_command,
+    build_baseline_plan,
+    evaluate_baseline,
 )
 from runweld.core.structured import (
     StructuredValidationError,
@@ -24,7 +26,7 @@ from runweld.factory.config import redact_secret_text, write_local_secrets
 from runweld.prompts import render_prompt
 from runweld.state.notifications import NOTIFICATION_RESOLUTION_ACTIONS
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
-from runweld.workflow.baseline import write_baseline_log
+from runweld.workflow.baseline import _extract_command_executables, write_baseline_log
 from runweld.workflow.spec_plan import plan_readiness
 from cli_helpers import complete_clarify, git_run, make_repo, onboard_repo, run_cli, write_run_contract
 
@@ -37,26 +39,27 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
         assert "passed_with_accepted_failures" in BASELINE_STATUSES
         assert "not_applicable" in STEP_STATUSES
         assert "config_error" in FAULT_CATEGORIES
+        assert STEP_KINDS == ("setup", "check", "requirement", "runtime", "e2e")
         assert {"plan.baseline.run", "plan.baseline.record", "plan.baseline.accept"} <= NOTIFICATION_RESOLUTION_ACTIONS
 
-        schema_md = format_output_schema("baseline_verifier", expected_steps=["requirement:db", "verification:1"])
-        assert "requirement:db" in schema_md and "fault_category" in schema_md
+        schema_md = format_output_schema("baseline_verifier", expected_steps=["requirement:db", "runtime"])
+        assert "requirement:db" in schema_md and "runtime" in schema_md and "fault_category" in schema_md
 
         valid_bv = validate_baseline_verifier(
             {
-                "summary": "Requirements and verification readiness checked.",
+                "summary": "Requirements and runtime readiness checked.",
                 "steps": [
                     {"id": "requirement:db", "status": "passed", "fault_category": None, "detail": "DB reachable", "log": None},
                     {
-                        "id": "verification:1",
+                        "id": "runtime",
                         "status": "failed",
                         "fault_category": "environment_error",
-                        "detail": "Missing local fixture service",
+                        "detail": "Dev server failed to bind port",
                         "log": "connect refused",
                     },
                 ],
             },
-            expected_steps=["requirement:db", "verification:1"],
+            expected_steps=["requirement:db", "runtime"],
             secrets=("TOP_SECRET_TOKEN_999",),
         )
         assert len(valid_bv["steps"]) == 2
@@ -97,7 +100,7 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
         except StructuredValidationError as exc:
             assert any("fault_category" in e for e in exc.errors), exc.errors
 
-        # Render baseline-verifier prompt and verify RUNTIME.md is attached
+        # Render baseline-verifier prompt and verify smoke-check scope & RUNTIME.md attachment
         rendered_prompt = render_prompt(
             "baseline-verifier",
             task_id="demo-task",
@@ -107,12 +110,99 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
             task_dir="/tmp/task",
             knowledge_block="",
             output_instructions=schema_md,
-            runtime_block="- No extra runtime",
-            steps_block="- requirement:db",
+            runtime_block="- `dev`: `npm run dev`",
+            steps_block="### `runtime` (runtime)",
         )
         assert "Baseline Preflight Verifier Brief" in rendered_prompt
         assert "deadbeef1234" in rendered_prompt
+        assert "smoke" in rendered_prompt.lower()
         assert "runtime" in rendered_prompt.lower()
+
+        # Pure build_baseline_plan emits setup, check, requirement, runtime, e2e — never phase_check or verification
+        with tempfile.TemporaryDirectory(prefix="runweld-bl-plan-") as tmp:
+            tree = Path(tmp)
+            cfg = {
+                "runtime": {"setup": "./setup.sh", "dev": "mydev --port 3000", "url": "http://127.0.0.1:3000", "e2e": "mye2e --smoke"},
+                "checks": {
+                    "full": ["scripts/check"],
+                    "required": ["scripts/check"],
+                    "phases": {"1": ["phaseonlytool src/foo.py"]},
+                },
+                "requirements": {"browser": "Check Playwright"},
+            }
+            steps = build_baseline_plan(
+                tree,
+                cfg,
+                phases=[{"n": 1, "territory": ["src/foo.py"]}],
+                done_cases=[{"n": 1, "manual": False, "text": "Feature works"}],
+            )
+            assert [s["kind"] for s in steps] == ["setup", "check", "requirement", "runtime", "e2e"], steps
+            rt_step = next(s for s in steps if s["kind"] == "runtime")
+            assert rt_step["id"] == "runtime"
+            assert rt_step["executor"] == "verifier"
+            assert rt_step["command"] == "mydev --port 3000"
+            assert rt_step["step_inputs"] == {"kind": "runtime", "dev": "mydev --port 3000", "url": "http://127.0.0.1:3000"}
+
+            # URL-only runtime emits runtime step with command=None
+            url_only_steps = build_baseline_plan(tree, {"runtime": {"url": "http://127.0.0.1:8080"}})
+            assert len(url_only_steps) == 1 and url_only_steps[0]["id"] == "runtime"
+            assert url_only_steps[0]["command"] is None
+            assert url_only_steps[0]["step_inputs"] == {"kind": "runtime", "dev": "", "url": "http://127.0.0.1:8080"}
+
+            # _extract_command_executables includes [runtime].dev and excludes [checks.phases]
+            exes = _extract_command_executables(cfg)
+            assert "mydev" in exes and "mye2e" in exes, exes
+            assert "phaseonlytool" not in exes, exes
+
+            # Removed placeholder step fields must not be emitted by build_baseline_plan or evaluate_baseline
+            dead_fields = {"phase", "case", "missing_targets", "missing_runner"}
+            for step in steps:
+                assert not (dead_fields & set(step)), step
+            evaluated = evaluate_baseline(None, steps, base_sha="deadbeef")
+            for step in evaluated["steps"]:
+                assert not (dead_fields & set(step)), step
+
+    def test_manual_only_done_cases_omit_verifier_steps(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="runweld-bl-manual-") as tmp:
+            tree = Path(tmp)
+            cfg = {
+                "runtime": {
+                    "setup": "./setup.sh",
+                    "dev": "mydev --port 3000",
+                    "url": "http://127.0.0.1:3000",
+                    "e2e": "mye2e --smoke",
+                },
+                "checks": {
+                    "full": ["scripts/check"],
+                    "required": ["scripts/check"],
+                },
+                "requirements": {"browser": "Check Playwright"},
+            }
+            manual_only_steps = build_baseline_plan(
+                tree,
+                cfg,
+                done_cases=[
+                    {"n": 1, "manual": True, "text": "Owner reviews typography"},
+                    {"n": 2, "manual": True, "text": "Owner inspects layout"},
+                ],
+            )
+            assert [s["kind"] for s in manual_only_steps] == ["setup", "check"], manual_only_steps
+
+            mixed_steps = build_baseline_plan(
+                tree,
+                cfg,
+                done_cases=[
+                    {"n": 1, "manual": True, "text": "Owner reviews typography"},
+                    {"n": 2, "manual": False, "text": "Feature works end-to-end"},
+                ],
+            )
+            assert [s["kind"] for s in mixed_steps] == [
+                "setup",
+                "check",
+                "requirement",
+                "runtime",
+                "e2e",
+            ], mixed_steps
 
     def test_baseline_cli_workflow_probing_redaction_and_gate(self) -> None:
         # ---------------------------------------------------------------------------
@@ -136,22 +226,6 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
             (repo / "requirements.txt").write_text("pytest==8.0.0\n", encoding="utf-8")
             git_run(["add", "."], cwd=repo)
             git_run(["commit", "-m", "add scripts and src"], cwd=repo)
-
-            # Phase check classification unit checks against real repo tree
-            existing_info = inspect_phase_check_command(repo, "scripts/test src/existing.py", territory=["src/existing.py"])
-            assert existing_info["applicable"] is True and not existing_info["missing_targets"], existing_info
-
-            planned_new_info = inspect_phase_check_command(repo, "scripts/test src/planned_new.py", territory=["src/planned_new.py"])
-            assert planned_new_info["applicable"] is False
-            assert planned_new_info["missing_targets"] == ["src/planned_new.py"], planned_new_info
-            assert "do not exist on base yet" in (planned_new_info["not_applicable_reason"] or "")
-
-            missing_runner_info = inspect_phase_check_command(repo, "scripts/missing_runner src/planned_new.py", territory=["src/planned_new.py"])
-            assert missing_runner_info["applicable"] is True
-            assert missing_runner_info["missing_runner"] == "scripts/missing_runner", missing_runner_info
-
-            bad_syntax_info = inspect_phase_check_command(repo, 'bash -c "unterminated', territory=["src/"])
-            assert bad_syntax_info["applicable"] is True and bad_syntax_info["invalid_syntax"] is True
 
             # Initialize factory, profile, and onboard project
             onboard_repo(repo, factory_name="personal", slug="demo", state_dir=state_dir)
@@ -190,7 +264,7 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                     cwd=repo, state_dir=state_dir, check=True,
                 )
 
-                # Write plan.md, summary.md, and run.toml with applicable + planned-new-target phase checks + requirement + verification
+                # Write plan.md, summary.md, and run.toml with applicable + planned-new-target phase checks + requirement
                 tdir = task_ref.task_dir
                 (tdir / "plan.md").write_text(
                     "# Baseline Gate Demo\n\n"
@@ -205,8 +279,13 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                 )
                 (tdir / "summary.md").write_text("Add `src/planned_new.py` and verify baseline gating.\n", encoding="utf-8")
 
-                # Configure run.toml with full/required checks (including fakeprobe), phase checks, requirement, and verification
+                # Configure run.toml with runtime dev/url, full/required checks (including fakeprobe), phase checks, and requirement
                 run_toml = (tdir / "run.toml").read_text(encoding="utf-8")
+                run_toml = run_toml.replace(
+                    "[runtime]\n",
+                    '[runtime]\ndev = "python3 -m http.server 4321"\nurl = "http://127.0.0.1:4321"\n',
+                    1,
+                )
                 run_toml = run_toml.replace('full = ["scripts/check", "scripts/test"]', 'full = ["scripts/check", "fakeprobe --version"]')
                 run_toml = run_toml.replace('full = ["scripts/check"]', 'full = ["scripts/check", "fakeprobe --version"]')
                 if 'fakeprobe --version' not in run_toml:
@@ -221,17 +300,6 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                     tdir,
                     phase_checks={"1": ["scripts/test src/existing.py", "scripts/test src/planned_new.py"]},
                     rationales={"1": "Scoped to Phase 1 files src/existing.py and src/planned_new.py"},
-                    verification={
-                        "1": {
-                            "setup": "Clean worktree on base",
-                            "action": "Run demo check command",
-                            "interactions": ["Verify exit code is zero"],
-                            "expected": "Command outputs ok",
-                            "cleanup": "Remove temporary files",
-                            "needs": ["local_env"],
-                            "mocks": [],
-                        }
-                    },
                 )
 
                 env_v1 = {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
@@ -271,14 +339,14 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                     steps_by_kind.setdefault(s["kind"], []).append(s)
 
                 # Deduplicated union of full + required should have 2 check steps (scripts/check once + fakeprobe --version)
+                # Plus 1 requirement step and 1 runtime step — ZERO phase_check and ZERO verification steps!
                 assert len(steps_by_kind["check"]) == 2, steps_by_kind["check"]
-                assert len(steps_by_kind["phase_check"]) == 2, steps_by_kind["phase_check"]
-                na_steps = [s for s in steps_by_kind["phase_check"] if not s["applicable"]]
-                app_steps = [s for s in steps_by_kind["phase_check"] if s["applicable"]]
-                assert len(na_steps) == 1 and na_steps[0]["missing_targets"] == ["src/planned_new.py"]
-                assert len(app_steps) == 1
+                assert "phase_check" not in steps_by_kind, steps_by_kind
+                assert "verification" not in steps_by_kind, steps_by_kind
                 assert len(steps_by_kind["requirement"]) == 1
-                assert len(steps_by_kind["verification"]) == 1
+                assert len(steps_by_kind["runtime"]) == 1
+                assert steps_by_kind["runtime"][0]["id"] == "runtime"
+                assert steps_by_kind["runtime"][0]["executor"] == "verifier"
                 assert bl_status["env"]["tools"].get("fakeprobe") == "fakeprobe 1.0.0"
 
                 # Dirty worktree must block baseline record
@@ -292,7 +360,7 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                 assert "baseline-dirty-base" in dirty_rec.stderr, dirty_rec.stderr
                 (wt / "src" / "existing.py").write_text("VALUE = 1\n", encoding="utf-8")
 
-                # Record all steps: one check fails with secret in detail & log-text, planned-new phase check is not_applicable, others pass
+                # Record all steps: one check fails with secret in detail & log-text, others pass
                 failing_step_id = steps_by_kind["check"][0]["id"]
                 for s in bl_status["steps"]:
                     sid = s["id"]
@@ -314,11 +382,6 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                         log_body = log_path.read_text(encoding="utf-8")
                         assert secret_val not in log_body and account_pw not in log_body
                         assert "[redacted]" in log_body
-                    elif not s["applicable"]:
-                        run_cli(
-                            ["plan", "baseline", "record", "demo-bl", "--step", sid, "--status", "not_applicable", "--json"],
-                            cwd=repo, state_dir=state_dir, env=env_v1, check=True,
-                        )
                     else:
                         run_cli(
                             ["plan", "baseline", "record", "demo-bl", "--step", sid, "--status", "passed", "--json"],
@@ -355,6 +418,46 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                 rev_ready = json.loads(run_cli(["plan", "review", "demo-bl", "--json"], cwd=repo, state_dir=state_dir, env=env_v1, check=True).stdout)
                 assert "approve_command" in rev_ready
                 assert rev_ready["baseline"]["status"] == "passed_with_accepted_failures"
+                baseline_env_digest_before = rev_ready["baseline"]["env"]["digest"]
+
+                # Editing [checks.phases] must NOT invalidate baseline steps or change env.digest!
+                edited_non_bl = (tdir / "run.toml").read_text(encoding="utf-8").replace(
+                    '"scripts/test src/existing.py"',
+                    '"nonexistent-phase-only-tool src/existing.py"',
+                )
+                (tdir / "run.toml").write_text(edited_non_bl, encoding="utf-8")
+                after_non_bl_edit = json.loads(
+                    run_cli(["plan", "baseline", "status", "demo-bl", "--json"], cwd=repo, state_dir=state_dir, env=env_v1, check=True).stdout
+                )["baseline"]
+                assert after_non_bl_edit["status"] == "passed_with_accepted_failures", after_non_bl_edit
+                assert after_non_bl_edit["blocks_approval"] is False
+                assert after_non_bl_edit["steps_to_run"] == [], after_non_bl_edit["steps_to_run"]
+                assert after_non_bl_edit["env"]["digest"] == baseline_env_digest_before, after_non_bl_edit["env"]
+
+                # Selective invalidation: edit ONLY [runtime].url -> ONLY runtime step invalidates!
+                edited_rt = (tdir / "run.toml").read_text(encoding="utf-8").replace(
+                    'url = "http://127.0.0.1:4321"',
+                    'url = "http://127.0.0.1:4322"',
+                )
+                (tdir / "run.toml").write_text(edited_rt, encoding="utf-8")
+                stale_after_rt = json.loads(
+                    run_cli(["plan", "baseline", "status", "demo-bl", "--json"], cwd=repo, state_dir=state_dir, env=env_v1, check=True).stdout
+                )["baseline"]
+                assert stale_after_rt["status"] == "stale"
+                assert stale_after_rt["blocks_approval"] is True
+                assert stale_after_rt["steps_to_run"] == ["runtime"], stale_after_rt["steps_to_run"]
+                assert failing_step_id in stale_after_rt["reusable_steps"]
+                assert "requirement:local-env" in stale_after_rt["reusable_steps"]
+
+                run_cli(
+                    ["plan", "baseline", "record", "demo-bl", "--step", "runtime", "--status", "passed", "--json"],
+                    cwd=repo, state_dir=state_dir, env=env_v1, check=True,
+                )
+                after_rt_refresh = json.loads(
+                    run_cli(["plan", "baseline", "status", "demo-bl", "--json"], cwd=repo, state_dir=state_dir, env=env_v1, check=True).stdout
+                )["baseline"]
+                assert after_rt_refresh["status"] == "passed_with_accepted_failures"
+                assert after_rt_refresh["blocks_approval"] is False
 
                 # Selective invalidation: edit ONLY the requirement in run.toml -> only requirement step invalidates!
                 edited_run = (tdir / "run.toml").read_text(encoding="utf-8").replace(
@@ -367,6 +470,7 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                 assert stale_after_req["blocks_approval"] is True
                 assert stale_after_req["steps_to_run"] == ["requirement:local-env"], stale_after_req["steps_to_run"]
                 assert failing_step_id in stale_after_req["reusable_steps"]
+                assert "runtime" in stale_after_req["reusable_steps"]
 
                 # Re-record ONLY the affected requirement step -> unlocks approval again!
                 run_cli(
@@ -388,9 +492,8 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
 
                 # Re-record all steps cleanly on fakeprobe 2.0.0 and approve!
                 for s in stale_after_tool["steps"]:
-                    st_val = "not_applicable" if not s["applicable"] else "passed"
                     run_cli(
-                        ["plan", "baseline", "record", "demo-bl", "--step", s["id"], "--status", st_val, "--json"],
+                        ["plan", "baseline", "record", "demo-bl", "--step", s["id"], "--status", "passed", "--json"],
                         cwd=repo, state_dir=state_dir, env=env_v1, check=True,
                     )
 
@@ -421,18 +524,6 @@ class TestRunweldBaselineWorkflow(unittest.TestCase):
                 # Verify strict isolation from Review/Verify
                 st_after_approve = load_state(task_ref)
                 assert st_after_approve["review"]["cycles"] == []
-
-                # D5: Shell redirections must not be misclassified as missing repo targets
-                for redir_cmd in (
-                    "scripts/check src/existing.py > out.log",
-                    "scripts/check src/existing.py >> out.log",
-                    "scripts/check src/existing.py 2> err.log",
-                    "scripts/check src/existing.py 2>&1",
-                    "scripts/check < in.txt src/existing.py",
-                ):
-                    insp = inspect_phase_check_command(repo, redir_cmd, ["src/existing.py"])
-                    assert insp["applicable"] is True, (redir_cmd, insp)
-                    assert insp["missing_targets"] == [], (redir_cmd, insp)
 
                 # D6: Recording a previously accepted step as passed clears obsolete accepted_failures
                 assert rev_final["baseline"]["accepted_failures"] == [], rev_final["baseline"]

@@ -808,7 +808,6 @@ def cmd_task_config(args: Any) -> int:
         *requirement_lines,
         *check_audit_lines(audit),
         f"  Phase rationale = {cfg['checks'].get('rationale', {})}",
-        f"  Verification = {cfg.get('verification', {})}",
         f"  finish: {cfg.get('finish', {})}",
         f"  runtime: {cfg.get('runtime', {})}",
     ])

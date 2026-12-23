@@ -6,11 +6,12 @@
 {{knowledge_block}}
 {{output_instructions}}
 
-## Evidence & Screenshots
+## Verification Approach & Evidence
 
-- Follow the approved scenario and record every ordered step at the assigned revision. Save real screenshots of visual behavior at the required widths inside `{{artifacts_dir}}`. For setup and cleanup without UI, use command evidence.
+- Read each `## Done` case below and inspect the actual implementation in `{{worktree}}`. Use the configured `[runtime]` (`dev`, `url`, `e2e`) and `[requirements]` harness to design and execute clear, ordered verification steps against the real running system at the assigned revision.
+- Save real screenshots of visual behavior at the required widths inside `{{artifacts_dir}}`. For CLI, HTTP, API, setup, and cleanup checks without UI, save real command output/logs inside `{{artifacts_dir}}`.
 - Keep browser profiles, temporary project copies, and installed dependencies outside `{{artifacts_dir}}`. Record capture paths for the verification steps they support.
-- Use a distinct fresh capture for every passed or failed step, including retries. Save CLI, HTTP and API responses as logs. Explain failed and unavailable steps, continue independent steps and cleanup, and record any approved mock used. Keep secrets out of all results.
+- Use a distinct fresh capture file for every passed or failed step, including retries. Explain failed and `not-reached` steps in `detail`, continue independent steps and cleanup, and disclose any mock or substitution used in `mock`. Keep secrets out of all captures and results.
 
 ## Cases
 

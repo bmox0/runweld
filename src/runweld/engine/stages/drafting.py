@@ -950,14 +950,13 @@ class DraftingStageMixin:
                 project_context = (
                     f"{knowledge_block}\n\n## Project execution catalog\n\n"
                     f"```json\n{json.dumps(catalog, indent=2)}\n```\n\n"
-                    "In run.toml select applicable capabilities or write concrete task-specific recipes in [requirements] "
-                    "and keep every mandatory project check in "
-                    "[checks].required. Assign local commands explicitly in [checks.phases] using quoted phase IDs. "
-                    "Use [checks.rationale] to explain custom commands and name any directly related dependency paths. "
-                    "Write a local test when project checks cannot be narrowed. "
-                    "For each automated Done case complete [verification.\"N\"] with setup (including data), action, ordered "
-                    "interactions, expected effect, cleanup, needs (selected requirements), and mocks. "
-                    "Keep the summary's sections and state planned checks, selected requirements and gaps under Checks."
+                    "Scope `<task>/run.toml` to this task: keep every mandatory project check in `[checks].required`, "
+                    "select the task-relevant commands in `[checks].full`, optionally add `[checks.phases]` and "
+                    "`[checks.rationale]` hints using `[checks].phase` candidates (implementers pick and run local "
+                    "checks covering their territory during Build), and configure task-scoped `[requirements]` recipes "
+                    "plus `[runtime]` (`setup`, `dev`, `url`, `e2e`) harness settings. Define observable outcomes in "
+                    "`plan.md` under `## Done` for `verifier` in Review. Keep the summary's sections and list planned "
+                    "checks, selected requirements, and gaps under Checks."
                 )
 
                 prompt = render_prompt(

@@ -408,12 +408,13 @@ def inspect_attempt_recovery(
 
     assigned_checks: list[str] = list(configured_checks or [])
     if not assigned_checks and phase_n is not None:
-        with suppress(RunweldError):
-            assigned_checks = list(assigned_phase_checks(st.get("run") or {}, phase_n))
+        assigned_checks = list(assigned_phase_checks(st.get("run") or {}, phase_n))
+    checks_cfg = (st.get("run") or {}).get("checks") or {}
     all_known_checks = list(dict.fromkeys([
         *assigned_checks,
-        *list(((st.get("run") or {}).get("checks") or {}).get("full") or []),
-        *list(((st.get("run") or {}).get("checks") or {}).get("required") or []),
+        *list(checks_cfg.get("phase") or []),
+        *list(checks_cfg.get("full") or []),
+        *list(checks_cfg.get("required") or []),
     ]))
 
     worker_dir = task_ref.task_dir.resolve() / "logs" / f"attempt-{int(attempt['id'])}.worker"
@@ -586,7 +587,7 @@ def inspect_attempt_recovery(
                 f"recovery phase check `{failed_cmd}` already failed on {current_head[:12]} (exit {failed_code})"
             )
         if not assigned_checks and schema == "implementer_phase":
-            block_reasons.append("phase has no assigned local checks")
+            block_reasons.append("phase has no pre-configured local checks for automatic timeout recovery")
 
         branch_decision = "recover_committed_work" if not block_reasons else "block_for_owner"
 

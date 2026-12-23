@@ -73,7 +73,6 @@ def _default_run_cfg() -> dict[str, Any]:
         "checks": {"full": [], "required": [], "phases": {}},
         "runtime": {},
         "requirements": {},
-        "verification": {},
         "finish": {"how": "ff-only", "target": "main"},
     }
 

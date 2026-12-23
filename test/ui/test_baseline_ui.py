@@ -88,7 +88,7 @@ class TestRunweldBaselineUi(unittest.TestCase):
                 secret_val = "UI_SUPER_SECRET_TOKEN_424242"
                 write_local_secrets(tref.project, env={"API_TOKEN": secret_val})
 
-                # Draft plan.md, summary.md, and run.toml with one full check and one planned-new-target phase check
+                # Draft plan.md, summary.md, and run.toml with a full check, runtime url, and phase_checks (excluded from baseline)
                 (tref.task_dir / "plan.md").write_text(
                     "# Plan: Baseline UI\n\n"
                     "## Result\n\n"
@@ -99,10 +99,13 @@ class TestRunweldBaselineUi(unittest.TestCase):
                     "Waits: none\n\n"
                     "Create `src/planned_new.py`.\n\n"
                     "## Done\n\n"
-                    "1. Verify baseline card in UI — you check.\n",
+                    "1. Baseline card renders runtime and check status in UI.\n",
                     encoding="utf-8",
                 )
                 (tref.task_dir / "summary.md").write_text("Summary of baseline UI plan.\n", encoding="utf-8")
+                run_toml_text = (tref.task_dir / "run.toml").read_text(encoding="utf-8")
+                run_toml_text = run_toml_text.replace("[runtime]\n", '[runtime]\nurl = "http://127.0.0.1:4173"\n', 1)
+                (tref.task_dir / "run.toml").write_text(run_toml_text, encoding="utf-8")
                 write_run_contract(
                     tref.task_dir,
                     phase_checks={1: ["scripts/test src/planned_new.py"]},
@@ -127,13 +130,17 @@ class TestRunweldBaselineUi(unittest.TestCase):
                 assert t0["plan"]["ready_for_approval"] is False, t0["plan"]
                 assert t0["plan"]["review_revision"] is None, t0["plan"]
 
-                # Find step IDs
+                # Find step IDs (no phase_check or verification steps; runtime step present)
+                assert all(s["kind"] not in ("phase_check", "verification") for s in bl0["steps"]), bl0["steps"]
+                assert all(
+                    not ({"phase", "case", "missing_targets", "missing_runner"} & set(s))
+                    for s in bl0["steps"]
+                ), bl0["steps"]
                 check_step = next(s for s in bl0["steps"] if s["kind"] == "check")
-                phase_step = next(s for s in bl0["steps"] if s["kind"] == "phase_check")
-                other_steps = [s for s in bl0["steps"] if s["id"] not in (check_step["id"], phase_step["id"])]
-                assert phase_step["applicable"] is False, phase_step
+                runtime_step = next(s for s in bl0["steps"] if s["kind"] == "runtime")
+                other_steps = [s for s in bl0["steps"] if s["id"] not in (check_step["id"], runtime_step["id"])]
 
-                # 2. Record failed check (with secret in log and detail), not_applicable phase check, and passing other steps
+                # 2. Record failed check (with secret in log and detail), passing runtime step, and passing other steps
                 for step in other_steps:
                     run_cli(
                         [
@@ -166,8 +173,9 @@ class TestRunweldBaselineUi(unittest.TestCase):
                     [
                         "plan", "baseline", "record", "ui-bl",
                         "--project", "personal/demo",
-                        "--step", phase_step["id"],
-                        "--status", "not_applicable",
+                        "--step", runtime_step["id"],
+                        "--status", "passed",
+                        "--detail", "Target URL responded HTTP 200",
                     ],
                     cwd=repo,
                     state_dir=state_dir,
@@ -206,14 +214,15 @@ class TestRunweldBaselineUi(unittest.TestCase):
                     assert bl_fail["env"]["tools"], "persisted tool versions must be exposed in snapshot"
 
                     rec_check = next(s for s in bl_fail["steps"] if s["id"] == check_step["id"])
-                    rec_phase = next(s for s in bl_fail["steps"] if s["id"] == phase_step["id"])
+                    rec_runtime = next(s for s in bl_fail["steps"] if s["id"] == runtime_step["id"])
                     assert rec_check["status"] == "failed", rec_check
                     assert rec_check["fault_category"] == "base_failure", rec_check
                     assert rec_check["log_available"] is True, rec_check
                     assert isinstance(rec_check["log_evidence_id"], str) and rec_check["log_evidence_id"].startswith("plan:logs/baseline-"), rec_check
                     assert "[redacted]" in (rec_check["detail"] or ""), rec_check
                     assert secret_val not in (rec_check["detail"] or ""), rec_check
-                    assert rec_phase["status"] == "not_applicable", rec_phase
+                    assert rec_runtime["status"] == "passed", rec_runtime
+                    assert rec_runtime["kind"] == "runtime", rec_runtime
 
                     # 2b. /api/task/evidence registers real baseline-*.log under plan and rejects symlinks
                     q_cat = urllib.parse.urlencode({"task": "ui-bl", "project": "personal/demo"})

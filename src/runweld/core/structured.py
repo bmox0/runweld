@@ -360,6 +360,7 @@ def validate_implementer_phase(
     raw_text: str = "",
 ) -> dict[str, Any]:
     """Validate and normalize implementer phase output."""
+    del configured_checks
     if not isinstance(data, dict):
         raise StructuredValidationError(["Expected a JSON object"], raw_text=raw_text)
 
@@ -379,36 +380,28 @@ def validate_implementer_phase(
 
     raw_checks = data.get("checks")
     normalized_checks: dict[str, str] = {}
-    if raw_checks is not None:
-        if not isinstance(raw_checks, dict):
-            errors.append("'checks' must be an object mapping command -> 'passed' | 'failed: <reason>'")
-        else:
-            for cmd, outcome in raw_checks.items():
-                if not isinstance(cmd, str) or not cmd.strip():
-                    errors.append(f"checks key must be a non-empty string (got {cmd!r})")
-                    continue
-                cmd_clean = cmd.strip()
-                if configured_checks and cmd_clean not in configured_checks:
-                    errors.append(
-                        f"checks[{cmd_clean!r}] is not in configured phase checks ({', '.join(configured_checks)})"
-                    )
-                if not isinstance(outcome, str) or not outcome.strip():
-                    errors.append(f"checks[{cmd_clean!r}] must be 'passed' or 'failed: <reason>'")
-                    continue
-                low = outcome.strip().lower()
-                if low == "passed":
-                    normalized_checks[cmd_clean] = "passed"
-                elif low.startswith("failed:") and outcome.split(":", 1)[1].strip():
-                    normalized_checks[cmd_clean] = f"failed: {outcome.split(':', 1)[1].strip()}"
-                else:
-                    errors.append(
-                        f"checks[{cmd_clean!r}] must be 'passed' or 'failed: <non-empty reason>' (got {outcome!r})"
-                    )
-
-    if configured_checks:
-        missing_checks = [c for c in configured_checks if c not in normalized_checks]
-        if missing_checks:
-            errors.append(f"missing required phase check outcome(s) in 'checks': {', '.join(missing_checks)}")
+    if not isinstance(raw_checks, dict):
+        errors.append("'checks' must be a non-empty object mapping command -> 'passed' | 'failed: <reason>'")
+    elif not raw_checks:
+        errors.append("'checks' must include at least one local check outcome")
+    else:
+        for cmd, outcome in raw_checks.items():
+            if not isinstance(cmd, str) or not cmd.strip():
+                errors.append(f"checks key must be a non-empty string (got {cmd!r})")
+                continue
+            cmd_clean = cmd.strip()
+            if not isinstance(outcome, str) or not outcome.strip():
+                errors.append(f"checks[{cmd_clean!r}] must be 'passed' or 'failed: <reason>'")
+                continue
+            low = outcome.strip().lower()
+            if low == "passed":
+                normalized_checks[cmd_clean] = "passed"
+            elif low.startswith("failed:") and outcome.split(":", 1)[1].strip():
+                normalized_checks[cmd_clean] = f"failed: {outcome.split(':', 1)[1].strip()}"
+            else:
+                errors.append(
+                    f"checks[{cmd_clean!r}] must be 'passed' or 'failed: <non-empty reason>' (got {outcome!r})"
+                )
 
     interfaces = _check_optional_str(data.get("interfaces"), "interfaces", errors)
 
@@ -705,13 +698,14 @@ def validate_verifier(
     data: Any,
     *,
     expected_cases: list[int],
-    run_cfg: dict[str, Any],
+    run_cfg: dict[str, Any] | None = None,
     artifacts: Path,
     secrets: tuple[str, ...] = (),
     prior_captures: dict[int, frozenset[str]] | None = None,
     raw_text: str = "",
 ) -> dict[str, Any]:
     """Validate a complete batch of revision-bound verification steps."""
+    del run_cfg
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
         raise StructuredValidationError(["Expected a JSON object with a results list"], raw_text=raw_text)
 
@@ -733,8 +727,10 @@ def validate_verifier(
             errors.append(f"Done #{case}: width must be a positive integer")
         try:
             steps = normalize_steps(
-                item.get("steps"), run_cfg["verification"][str(case)], artifacts,
-                secrets=secrets, prior_captures=(prior_captures or {}).get(case, frozenset()),
+                item.get("steps"),
+                artifacts,
+                secrets=secrets,
+                prior_captures=(prior_captures or {}).get(case, frozenset()),
             )
         except RunweldError as exc:
             errors.append(f"Done #{case}: {exc.message}")
@@ -1864,9 +1860,11 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             else '{"<cmd>": "passed"}'
         )
         req_note = (
-            f"Required phase check keys: {', '.join(f'`{c}`' for c in configured_checks)}."
+            f"Suggested phase checks (optional hints): {', '.join(f'`{c}`' for c in configured_checks)}. "
+            "Report at least one real local check covering your territory (`passed` or `failed: <reason>`); "
+            "you may adapt or add local checks."
             if configured_checks
-            else "Include any phase checks you ran (`passed` or `failed: <reason>`)."
+            else "Report at least one real local check covering your territory (`passed` or `failed: <reason>`)."
         )
         return (
             "If the phase succeeded:\n"
@@ -2027,7 +2025,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             f'          "outcome": "{outcomes_str}",\n'
             '          "capture": "<file under task artifacts, or null>",\n'
             '          "detail": "<explanation when failed or not-reached, or null>",\n'
-            '          "mock": "<approved substitution if used, or null>"\n'
+            '          "mock": "<mock or substitution used, or null>"\n'
             '        }\n'
             '      ]\n'
             "    }\n"
@@ -2035,7 +2033,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "}\n"
             "```\n"
             f"- {cases_req}\n"
-            "- List every required step exactly once, in the order shown in the brief. "
+            "- Author your own clear ordered `steps` (unique single-line step names) matching how you verified the built implementation. "
             "The case outcome is derived from the step outcomes.\n"
             "- Save a fresh capture for every passed or failed step. "
             "Explain every failed or not-reached step. Continue independent checks and cleanup."
@@ -2068,7 +2066,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "```\n"
             f"- {steps_req}\n"
             "- Set `fault_category` to `null` when `status` is `\"passed\"` or `\"not_applicable\"`.\n"
-            "- Set `fault_category` to `\"config_error\"` for broken `run.toml` commands or planner-authored requirement/verification instructions; "
+            "- Set `fault_category` to `\"config_error\"` for broken `run.toml` commands or planner-authored requirement/runtime/E2E instructions; "
             "`\"base_failure\"` for pre-existing failures on `base`; `\"environment_error\"` for missing local tools, dependencies, or services; "
             "and `\"unavailable\"` when an external target or device cannot be reached.\n"
             "- Provide a non-empty `detail` whenever `status` is not `\"passed\"`.\n"

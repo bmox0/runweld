@@ -90,14 +90,7 @@ class PresetApprovalTest(unittest.TestCase):
                 "## Done\n\n1. Check the outcome.\n"
             )
             (tdir / "summary.md").write_text("Check the approved execution settings.\n")
-            write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]}, verification={1: {
-                "setup": "Use the sample src/app.py on the reviewed revision",
-                "action": "Import greet from src.app",
-                "interactions": ["Call greet without arguments"],
-                "expected": "greet returns the configured greeting",
-                "cleanup": "Remove the temporary Python import cache",
-                "needs": [], "mocks": [],
-            }})
+            write_run_contract(tdir, phase_checks={1: ["test -f src/app.py"]})
             run("plan", "compile", "choice")
             draft = run_file.read_text().replace("[runtime]", '[runtime]\ne2e = "scripts/e2e"')
             run_file.write_text(draft)

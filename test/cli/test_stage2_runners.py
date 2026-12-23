@@ -643,14 +643,7 @@ async def _run_stage2_runners() -> None:
             encoding="utf-8",
         )
         (tdir / "summary.md").write_text("Two parallel phases.\n", encoding="utf-8")
-        write_run_contract(tdir, phase_checks={1: ["test -f src/a.py"], 2: ["test -f src/b.py"]}, verification={1: {
-            "setup": "Use both committed modules in the worktree",
-            "action": "Import src.a and src.b in Python",
-            "interactions": ["Read VALUE_1 and VALUE_2 from the modules"],
-            "expected": "The imports succeed and the values are 1 and 2",
-            "cleanup": "Use Python -B to leave no import cache",
-            "needs": [], "mocks": [],
-        }})
+        write_run_contract(tdir, phase_checks={1: ["test -f src/a.py"], 2: ["test -f src/b.py"]})
         run_cli(["plan", "compile"], cwd=tree, state_dir=sdir, check=True)
         satisfy_baseline(cwd=tree, state_dir=sdir)
         rev = json.loads(run_cli(["plan", "review", "--json"], cwd=tree, state_dir=sdir, check=True).stdout)["revision"]

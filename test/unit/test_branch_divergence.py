@@ -350,21 +350,6 @@ class EnginePreStageDivergenceGuardTests(unittest.TestCase):
             "checks": {"full": [check_cmd], "required": [check_cmd], "phases": {"1": [check_cmd]}},
             "runtime": {},
             "requirements": {},
-            "verification": (
-                {
-                    "1": {
-                        "setup": "Clean worktree",
-                        "action": "Run feature check",
-                        "interactions": ["Check exit status"],
-                        "expected": "Exits 0",
-                        "cleanup": "Remove temporary files created during check",
-                        "needs": [],
-                        "mocks": [],
-                    }
-                }
-                if with_auto_done_case
-                else {}
-            ),
             "finish": {"how": how, "target": "main"},
         }
         state = initial_task_state(

@@ -4,13 +4,22 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 from runweld.core.structured import validate_verifier
-from runweld.core.verification import verification_problems
+from runweld.core.verification import normalize_steps, verification_problems
+from runweld.errors import RunweldError
 from runweld.factory.config import write_local_secrets
-from runweld.state.store import load_state, mutate_state, resolve_task_ref
-from cli_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
+from runweld.state.store import (
+    format_task_run_toml,
+    load_state,
+    mutate_state,
+    read_task_run_toml,
+    resolve_task_ref,
+)
+from runweld.workflow.review import current_verify_results, verify_brief_lines
+from cli_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, verification_steps
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,15 +50,6 @@ class StepEvidenceTests(unittest.TestCase):
                 st["plan"]["done_cases"] = [{"n": 1, "text": "Search finds widgets", "manual": False}]
                 st["run"]["checks"] = {}
                 st["run"]["runtime"]["e2e"] = "Start the isolated search server"
-                st["run"]["verification"] = {"1": {
-                    "setup": "Insert a widget named A",
-                    "action": "Open search",
-                    "interactions": ["Enter A", "Submit search"],
-                    "expected": "Widget A appears",
-                    "cleanup": "Remove the seeded widget",
-                    "needs": ["database"],
-                    "mocks": [],
-                }}
                 st["run"]["requirements"] = {"database": "Load widget fixtures"}
                 st["review"]["cycles"] = [{
                     "id": 1, "head": head, "results": [], "checks": [], "findings": [], "fixes": [],
@@ -58,40 +58,27 @@ class StepEvidenceTests(unittest.TestCase):
 
             args = ["review", "verify", "result", "--case", "1", "--cycle", "1", "--head", head, "--json"]
             (artifacts / "launch.log").write_text("Application started\n")
-            launch = cli(*args, "--steps-json", json.dumps([
-                {"step": "action", "outcome": "passed", "capture": "launch.log"},
-            ]))
-            assert launch.returncode != 0 and "steps" in launch.stderr, (
-                "[build#step-evidence] launch alone must not pass the complete case", launch.stderr, launch.stdout
+            empty_steps = cli(*args, "--steps-json", json.dumps([]))
+            assert empty_steps.returncode != 0 and "bad-steps" in empty_steps.stderr, (
+                "[build#step-evidence] empty step list must not pass the case", empty_steps.stderr, empty_steps.stdout
             )
+            blank_step = cli(*args, "--steps-json", json.dumps([
+                {"step": "   ", "outcome": "passed", "capture": "launch.log"},
+            ]))
+            assert blank_step.returncode != 0 and "bad-steps" in blank_step.stderr, blank_step.stderr
+            multiline_step = cli(*args, "--steps-json", json.dumps([
+                {"step": "step\nname", "outcome": "passed", "capture": "launch.log"},
+            ]))
+            assert multiline_step.returncode != 0 and "bad-steps" in multiline_step.stderr, multiline_step.stderr
             st = load_state(ref)
             cases = st["plan"]["done_cases"]
             cfg = st["run"]
+            assert "verification" not in cfg, cfg
             assert verification_problems(cfg, cases) == []
-            for field, placeholder in (
-                ("setup", "TODO"), ("action", "tbd."), ("expected", "<observable effect>"),
-                ("cleanup", "Placeholder"), ("interactions", ["Enter A", "<submit search>"]),
-                ("mocks", ["TBD"]),
-            ):
-                incomplete = deepcopy(cfg)
-                incomplete["verification"]["1"][field] = placeholder
-                assert any(issue.startswith(f'verification."1".{field}') for issue in verification_problems(incomplete, cases)), (
-                    "[planning#complete-run-contract] scenario fields and steps must be concrete", field, placeholder
-                )
-            other = deepcopy(cfg)
-            other["requirements"] = {"simulator": "Start the tablet simulator"}
-            assert any("database" in issue for issue in verification_problems(other, cases))
-            other["verification"]["1"]["needs"] = ["simulator"]
-            assert verification_problems(other, cases) == []
-            standalone = deepcopy(cfg)
-            standalone["verification"]["1"].update(action="Run the widget search command for A", interactions=[])
-            assert verification_problems(standalone, cases) == []
-            del standalone["verification"]["1"]["interactions"]
-            assert any("interactions" in issue for issue in verification_problems(standalone, cases))
 
             brief = json.loads(cli("review", "verify", "brief", "--json", check=True).stdout)
             instructions = Path(brief["brief"]).read_text()
-            for text in ("Load widget fixtures", "Start the isolated search server", "Enter A", "Remove the seeded widget"):
+            for text in ("Load widget fixtures", "Start the isolated search server", "Search finds widgets"):
                 assert text in instructions, instructions
 
             order = ["setup", "action", "interaction-1", "interaction-2", "expected", "cleanup"]
@@ -109,9 +96,8 @@ class StepEvidenceTests(unittest.TestCase):
 
             steps = captured_steps("first")
             assert "verify-target-mismatch" in record(steps, "--head", "0" * len(head)).stderr
-            assert "bad-steps" in record(steps[:-1]).stderr
+            assert "bad-steps" in record([]).stderr
             assert "bad-steps" in record([*steps, steps[-1]]).stderr
-            assert "bad-steps" in record([steps[1], steps[0], *steps[2:]]).stderr
             reused = deepcopy(steps)
             reused[1]["capture"] = reused[0]["capture"]
             assert "bad-capture" in record(reused).stderr
@@ -214,6 +200,172 @@ console.log(JSON.stringify(await runScenario(page, process.argv[2], null)))
             assert "ok           4. independent assertion" in result["output"], result
             assert "NOT REACHED  6. dependent assertion" in result["output"], result
             assert "ok           7. cleanup" in result["output"], result
+
+    def test_custom_steps_and_mock_disclosure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            state_dir = init_state_env(tmp)
+            repo = make_repo(tmp)
+            onboard_repo(repo, state_dir=state_dir)
+            task = json.loads(run_cli(
+                ["task", "start", "freeform", "--goal", "Verify with custom steps and mock disclosure", "--json"],
+                cwd=repo, state_dir=state_dir, check=True,
+            ).stdout)
+            tree = Path(task["worktree"])
+            ref = resolve_task_ref(cwd=tree)
+            artifacts = ref.task_dir / "artifacts"
+            head = git_run(["rev-parse", "HEAD"], cwd=tree)
+
+            with mutate_state(ref) as st:
+                st["stage"] = "review"
+                st["plan"]["done_cases"] = [{"n": 1, "text": "CLI prints greeting", "manual": False}]
+                st["run"]["checks"] = {}
+                st["run"]["runtime"]["e2e"] = "Run python3 -m app --greet"
+                st["run"]["requirements"] = {"api": "Start local API on $RUNWELD_PORT"}
+                st["review"]["cycles"] = [{
+                    "id": 1, "head": head, "results": [], "checks": [], "findings": [], "fixes": [],
+                    "reviews": [{"assignment": "cycle-1-initial", "range": f"{head}..{head}", "head": head}],
+                }]
+
+            st = load_state(ref)
+            assert "verification" not in st["run"], st["run"]
+            assert verification_problems(st["run"], st["plan"]["done_cases"]) == []
+
+            brief = json.loads(run_cli(
+                ["review", "verify", "brief", "--json"], cwd=tree, state_dir=state_dir, check=True,
+            ).stdout)
+            instructions = Path(brief["brief"]).read_text()
+            assert "Run python3 -m app --greet" in instructions, instructions
+            assert "Start local API on $RUNWELD_PORT" in instructions, instructions
+            assert "Case 1: CLI prints greeting" in instructions, instructions
+
+            (artifacts / "boot.log").write_text("booted api\n")
+            (artifacts / "check-greeting.log").write_text("hi\n")
+            (artifacts / "teardown.log").write_text("stopped api\n")
+            custom_steps = [
+                {"step": "boot-api", "outcome": "passed", "capture": "boot.log"},
+                {"step": "check-greeting", "outcome": "passed", "capture": "check-greeting.log", "mock": "fake-api"},
+                {"step": "teardown", "outcome": "passed", "capture": "teardown.log"},
+            ]
+
+            # Blank and multiline mock disclosures are rejected.
+            for bad_mock_val in ("", "   ", "fake\napi"):
+                bad_mocked = deepcopy(custom_steps)
+                bad_mocked[1]["mock"] = bad_mock_val
+                bad_mock = run_cli(
+                    ["review", "verify", "result", "--case", "1", "--cycle", "1", "--head", head,
+                     "--steps-json", json.dumps(bad_mocked), "--json"],
+                    cwd=tree, state_dir=state_dir,
+                )
+                assert bad_mock.returncode != 0 and "bad-steps" in bad_mock.stderr, (bad_mock_val, bad_mock.stderr)
+
+            # Machine-local secrets in mock disclosure are rejected without leaking.
+            write_local_secrets(ref.project, env={"MOCK_TOKEN": "mock-secret-xyz"})
+            secret_mocked = deepcopy(custom_steps)
+            secret_mocked[1]["mock"] = "stubbed with mock-secret-xyz"
+            secret_mock = run_cli(
+                ["review", "verify", "result", "--case", "1", "--cycle", "1", "--head", head,
+                 "--steps-json", json.dumps(secret_mocked), "--json"],
+                cwd=tree, state_dir=state_dir,
+            )
+            assert secret_mock.returncode != 0 and "secret-evidence" in secret_mock.stderr, secret_mock.stderr
+            assert "mock-secret-xyz" not in secret_mock.stderr
+
+            rec = json.loads(run_cli(
+                ["review", "verify", "result", "--case", "1", "--cycle", "1", "--head", head,
+                 "--steps-json", json.dumps(custom_steps), "--json"],
+                cwd=tree, state_dir=state_dir, check=True,
+            ).stdout)
+            assert rec["outcome"] == "passed"
+            assert [s["step"] for s in rec["steps"]] == ["boot-api", "check-greeting", "teardown"]
+            assert rec["steps"][1]["mock"] == "fake-api"
+            assert rec["capture"] == str(artifacts / "teardown.log")
+
+            st_after = load_state(ref)
+            valid = current_verify_results(st_after, st_after["review"]["cycles"][0], head, artifacts)
+            assert 1 in valid and valid[1]["id"] == rec["id"]
+
+            helper_steps = verification_steps(ref.task_dir, 1, run=st_after["run"])
+            assert [s["step"] for s in helper_steps] == ["setup", "verify", "cleanup"]
+
+    def test_verification_section_rejected_and_normalize_steps_mocks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            state_dir = init_state_env(tmp)
+            repo = make_repo(tmp)
+            onboard_repo(repo, state_dir=state_dir)
+            task = json.loads(run_cli(
+                ["task", "start", "nomocks", "--goal", "Verify checkout", "--json"],
+                cwd=repo, state_dir=state_dir, check=True,
+            ).stdout)
+            tree = Path(task["worktree"])
+            ref = resolve_task_ref(cwd=tree)
+            artifacts = ref.task_dir / "artifacts"
+
+            run_cfg, _ = read_task_run_toml(ref.task_dir)
+            assert "verification" not in run_cfg, run_cfg
+            run_cfg["requirements"] = {"database": "Seed checkout fixtures"}
+            formatted = format_task_run_toml(run_cfg)
+            assert "verification" not in tomllib.loads(formatted)
+            (ref.task_dir / "run.toml").write_text(formatted, encoding="utf-8")
+            reloaded, _ = read_task_run_toml(ref.task_dir)
+            assert "verification" not in reloaded
+            assert reloaded == run_cfg
+
+            cases = [{"n": 1, "text": "Checkout succeeds", "manual": False}]
+            assert verification_problems(reloaded, cases) == []
+
+            # Unknown sections in run.toml (including [verification]) are rejected by read_task_run_toml.
+            for bad_toml, expected_name in (
+                (formatted + '\n[verification]\n', "verification"),
+                (formatted + '\n[verification."1"]\nhint = "Exercise checkout"\n', "verification"),
+                (formatted + '\n[unknown_section]\nflag = true\n', "unknown_section"),
+            ):
+                (ref.task_dir / "run.toml").write_text(bad_toml, encoding="utf-8")
+                with self.assertRaises(RunweldError) as ctx_read:
+                    read_task_run_toml(ref.task_dir)
+                assert ctx_read.exception.code == "bad-run-config", ctx_read.exception
+                assert expected_name in ctx_read.exception.message.lower(), ctx_read.exception.message
+            (ref.task_dir / "run.toml").write_text(formatted, encoding="utf-8")
+
+            st = load_state(ref)
+            st["plan"]["done_cases"] = cases
+            st["run"] = reloaded
+            _ctx, case_lines = verify_brief_lines(st, cases)
+            rendered = "\n".join(case_lines)
+            assert "Checkout succeeds" in rendered
+
+            (artifacts / "checkout.log").write_text("checkout succeeded\n")
+            normalized = normalize_steps(
+                [{"step": "run-checkout", "outcome": "passed", "capture": "checkout.log", "mock": "payment-gateway"}],
+                artifacts,
+            )
+            assert normalized[0]["mock"] == "payment-gateway"
+
+            normalized_none = normalize_steps(
+                [{"step": "run-checkout", "outcome": "passed", "capture": "checkout.log", "mock": None}],
+                artifacts,
+            )
+            assert normalized_none[0]["mock"] is None
+
+            for bad_mock_val in ("", "   ", "payment\ngateway", "payment\rgateway"):
+                with self.assertRaises(RunweldError) as ctx_err:
+                    normalize_steps(
+                        [{"step": "run-checkout", "outcome": "passed", "capture": "checkout.log", "mock": bad_mock_val}],
+                        artifacts,
+                    )
+                assert ctx_err.exception.code == "bad-steps", (bad_mock_val, ctx_err.exception)
+
+            with self.assertRaises(RunweldError) as ctx_sec:
+                normalize_steps(
+                    [{"step": "run-checkout", "outcome": "passed", "capture": "checkout.log", "mock": "uses top-secret-val"}],
+                    artifacts,
+                    secrets=("top-secret-val",),
+                )
+            assert ctx_sec.exception.code == "secret-evidence", ctx_sec.exception
+
+            helper_steps = verification_steps(ref.task_dir, 1)
+            assert [s["step"] for s in helper_steps] == ["setup", "verify", "cleanup"]
 
 
 if __name__ == "__main__":

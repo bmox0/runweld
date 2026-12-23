@@ -223,7 +223,6 @@ def build_phase_start(args: Any) -> WorkflowResult:
     if ph_check["status"] == "done" and not args.note:
         raise RunweldError("phase-done", f"Phase {args.n} is already done", "pass `--note \"...\"` only if intentionally reopening it")
     _require_phase_waits(st_snap, ph_check)
-    assigned_phase_checks(st_snap["run"], args.n)
     needs_setup = not st_snap["alloc"].get("setup_done")
     with task_setup_lock(task_ref) if needs_setup else nullcontext():
         setup_alloc: dict[str, Any] | None = None
@@ -246,7 +245,6 @@ def build_phase_start(args: Any) -> WorkflowResult:
             if ph["status"] == "done" and not args.note:
                 raise RunweldError("phase-done", f"Phase {args.n} is already done", "pass `--note \"...\"` only if intentionally reopening it")
             _require_phase_waits(st, ph)
-            assigned_phase_checks(st["run"], args.n)
             if not st["alloc"].get("setup_done"):
                 if setup_alloc is None:
                     raise RunweldError("setup-raced", "Plan approval changed setup while starting the phase", "retry phase start")
@@ -286,7 +284,16 @@ def build_phase_brief(args: Any) -> WorkflowResult:
     knowledge_lines = project_knowledge_lines(knowledge)
     brief_path = tdir / "briefs" / f"phase-{args.n}.md"
     assigned = assigned_phase_checks(st["run"], args.n)
-    report_args = " ".join(f"--check {quote(cmd)} passed" for cmd in assigned)
+    candidates = list((st["run"].get("checks") or {}).get("phase") or [])
+    if assigned:
+        phase_checks_text = ", ".join(assigned)
+        report_args = " ".join(f"--check {quote(cmd)} passed" for cmd in assigned)
+    elif candidates:
+        phase_checks_text = f"choose local check(s) covering territory (candidates: {', '.join(candidates)})"
+        report_args = '--check "<local-check-command>" passed'
+    else:
+        phase_checks_text = "choose relevant local check(s) covering your territory"
+        report_args = '--check "<local-check-command>" passed'
     content = render_prompt(
         "implementer-phase",
         task_id=tid,
@@ -300,7 +307,7 @@ def build_phase_brief(args: Any) -> WorkflowResult:
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
-        phase_checks=", ".join(assigned),
+        phase_checks=phase_checks_text,
         output_instructions=f'- **Report command:** `runweld build phase report {args.n} {tid} --became "..." --commit <sha> {report_args}`',
         note_block=f"Note: {args.note}" if args.note else "",
         role_guide=load_role_guide("implementer").strip(),
@@ -333,20 +340,32 @@ def build_phase_report(args: Any) -> WorkflowResult:
         if ph["status"] != "in progress":
             raise RunweldError("phase-not-active", f"Phase {args.n} is `{ph['status']}`", f"start Phase {args.n} first")
 
-        configured_phase_checks = assigned_phase_checks(st["run"], args.n)
+        raw_checks = list(args.check or [])
+        if not raw_checks:
+            raise RunweldError(
+                "missing-phase-checks",
+                f"Phase {args.n} report requires at least one `--check \"<cmd>\" passed`",
+            )
         reported_checks: dict[str, str] = {}
-        for cmd, outcome in args.check or []:
-            if cmd not in configured_phase_checks:
-                raise RunweldError("unknown-phase-check", f"check {cmd!r} is not assigned to Phase {args.n}", f"assigned: {configured_phase_checks}")
+        for cmd, outcome in raw_checks:
             if cmd in reported_checks:
                 raise RunweldError("dup-phase-check", f"duplicate --check for {cmd!r}")
             low = outcome.strip().lower()
             if low != "passed" and not (low.startswith("failed:") and outcome.split(":", 1)[1].strip()):
                 raise RunweldError("bad-phase-outcome", f"invalid outcome {outcome!r} (expected `passed` or `failed: <reason>`)")
             reported_checks[cmd] = outcome.strip()
-        missing = [cmd for cmd in configured_phase_checks if cmd not in reported_checks]
-        if missing:
-            raise RunweldError("missing-phase-checks", f"Phase {args.n} report missing phase check outcome(s): {', '.join(missing)}")
+
+        tree = task_worktree_path(task_ref, st)
+        check_problems = phase_report_problems(
+            args.n,
+            [],
+            {cmd: "passed" for cmd in reported_checks},
+            root=tree,
+            phases=st["plan"]["phases"],
+            phase=ph,
+        )
+        if check_problems:
+            raise RunweldError("bad-phase-check", "\n".join(check_problems))
 
         ph["report"] = {
             "became": became,
@@ -357,7 +376,7 @@ def build_phase_report(args: Any) -> WorkflowResult:
         }
         ph.setdefault("check_history", []).append({
             "checks": reported_checks,
-            "head": head_sha(task_worktree_path(task_ref, st)),
+            "head": head_sha(tree),
             "at": ph["report"]["at"],
         })
         record_history(st, "build.phase.report", f"P{args.n}: {len(commits)} commit(s)")
@@ -385,7 +404,14 @@ def build_phase_done(args: Any) -> WorkflowResult:
             raise RunweldError("no-report", f"Phase {args.n} has no report", f"run `runweld build phase report {args.n} {tid} ...` first")
 
         assigned = assigned_phase_checks(st["run"], args.n)
-        problems = phase_report_problems(args.n, assigned, report.get("checks") or {})
+        problems = phase_report_problems(
+            args.n,
+            assigned,
+            report.get("checks") or {},
+            root=tree,
+            phases=st["plan"]["phases"],
+            phase=ph,
+        )
         if problems:
             raise RunweldError(
                 "invalid-phase-checks",

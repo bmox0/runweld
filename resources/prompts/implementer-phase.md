@@ -8,6 +8,7 @@
 - **Plan file:** `{{plan_file}}`
 {{knowledge_block}}
 - **Phase checks:** {{phase_checks}}
+- Run and report real local check command(s) covering your territory (you may adapt suggested commands or use project candidates; do not target an unwaited sibling phase's territory).
 {{output_instructions}}
 
 ## Blocking & territory grants

@@ -50,7 +50,7 @@ from runweld.core.schema import (
     utc_now,
 )
 from runweld.core.structured import normalize_reviewer_coverage
-from runweld.core.verification import case_outcome, normalize_steps, scenario_steps, verification_problems
+from runweld.core.verification import case_outcome, normalize_steps, verification_problems
 from runweld.errors import RunweldError
 from runweld.factory.config import env_value_is_secret, load_project_knowledge, read_local_secrets, redact_secret_text
 from runweld.git_ops.verify import (
@@ -1107,18 +1107,17 @@ def verify_brief_lines(st: dict[str, Any], cases: list[dict[str, Any]]) -> tuple
         for key, label in (("dev", "Dev command"), ("url", "App URL"), ("e2e", "E2E verification"))
         if runtime.get(key)
     ]
+    requirements = run.get("requirements") or {}
     unavail_reqs = unavailable_baseline_requirements(st)
-    lines = []
-    for case in cases:
-        scenario = run["verification"][str(case["n"])]
-        lines.append(f"### Done #{case['n']} — {case['text']}")
-        lines.extend(f"- `{step}` — {instruction}" for step, instruction in scenario_steps(scenario).items())
-        for need in scenario["needs"]:
-            req_line = f"- **Required {need}** — {run['requirements'][need]}"
-            if need in unavail_reqs:
-                req_line += f" *(baseline noted unavailable: {unavail_reqs[need]}; record `not-reached` if still unavailable without affecting unrelated cases)*"
-            lines.append(req_line)
-        lines.append("- **Permitted mocks** — " + (", ".join(scenario["mocks"]) or "none"))
+    for req_name, recipe in requirements.items():
+        req_line = f"- **Requirement `{req_name}`:** {recipe}"
+        if req_name in unavail_reqs:
+            req_line += (
+                f" *(baseline noted unavailable: {unavail_reqs[req_name]}; "
+                "record `not-reached` if still unavailable without affecting unrelated cases)*"
+            )
+        context.append(req_line)
+    lines = [f"### Case {case['n']}: {case['text']}" for case in cases]
     return context, lines or ["- No automated Done cases."]
 
 
@@ -1153,14 +1152,12 @@ def current_verify_results(
     }
     if verification_problems(st["run"], st["plan"]["done_cases"]):
         return {}
-    scenarios = st["run"].get("verification") or {}
     valid = {}
     for case, record in latest.items():
-        scenario = scenarios.get(str(case))
-        if not scenario or not record.get("id"):
+        if not record.get("id"):
             continue
         try:
-            steps = normalize_steps(record.get("steps"), scenario, artifacts)
+            steps = normalize_steps(record.get("steps"), artifacts)
         except RunweldError:
             continue
         if steps == record["steps"] and case_outcome(steps) == record.get("outcome"):
@@ -2025,8 +2022,8 @@ def review_verify_brief(args: Any) -> WorkflowResult:
         output_instructions=(
             f"- **Record result:** `runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} "
             f"--case N --steps-json '[{{\"step\":\"setup\",\"outcome\":\"passed\",\"capture\":\"seed.log\"}}, ...]'`\n"
-            "- Report all required steps in order. Save fresh captures under task artifacts for passed and failed steps. "
-            "Include detail for failed and not-reached steps, and name the approved mock if used. "
+            "- Run and report clear ordered verification steps with fresh captures under task artifacts for passed and failed steps. "
+            "Include detail for failed and not-reached steps, and disclose any mock/substitution used in mock. "
             "Use a fresh capture path for each step and each retry. Continue independent steps and cleanup.\n"
             f"- **Standalone final images:** save any additional final-version PNG/JPEG/WebP screenshots (<= 3 MiB, no symlinks) "
             f"under `{tdir / 'artifacts' / 'final' / cur_head}/` (repo-relative convention: `artifacts/final/{cur_head}/`)."
@@ -2080,8 +2077,10 @@ def review_verify_result(args: Any) -> WorkflowResult:
             raise RunweldError("bad-verification", "\n".join(problems))
         prior = verification_history(st, args.case)
         steps = normalize_steps(
-            raw_steps, st["run"]["verification"][str(args.case)], artifacts,
-            secrets=verify_secret_values(task_ref), prior_captures=earlier_capture_paths(prior),
+            raw_steps,
+            artifacts,
+            secrets=verify_secret_values(task_ref),
+            prior_captures=earlier_capture_paths(prior),
         )
         outcome = case_outcome(steps)
         if args.outcome is not None and args.outcome != outcome:
@@ -2091,7 +2090,15 @@ def review_verify_result(args: Any) -> WorkflowResult:
 
         target = next((s for s in steps if s["outcome"] == outcome and outcome != "passed"), None)
         if target is None:
-            target = next(s for s in steps if s["step"] == "expected")
+            img_exts = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+            target = (
+                next(
+                    (s for s in reversed(steps) if (s.get("capture") or "").lower().endswith(img_exts)),
+                    None,
+                )
+                or next((s for s in steps if s["step"] in ("expected", "verify")), None)
+                or next((s for s in reversed(steps) if s["step"] != "cleanup"), steps[-1])
+            )
         rec = {
             "id": f"cycle-{cycle['id']}-case-{args.case}-attempt-{len(prior) + 1}",
             "retry_of": prior[-1].get("id") if prior else None,

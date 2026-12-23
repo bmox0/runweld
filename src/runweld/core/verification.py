@@ -12,8 +12,6 @@ from runweld.core.io import read_direct_bytes_bounded
 from runweld.core.schema import VERIFY_OUTCOMES
 from runweld.errors import RunweldError
 
-_TEXT_FIELDS = ("setup", "action", "expected", "cleanup")
-_LIST_FIELDS = ("interactions", "needs", "mocks")
 _PLACEHOLDER = re.compile(r"(?:todo|tbd|placeholder|none|n/?a|<[^>]*>|\.{3}|…)[.!]?", re.I)
 _FAILURE = re.compile(
     r'(?m)^\s*(?:ok\s+\d+\.[^\n]*? — )?FAILED\b'
@@ -37,66 +35,32 @@ def duplicate_done_problems(done_cases: list[dict[str, Any]]) -> list[str]:
 
 def verification_problems(run_cfg: dict[str, Any], done_cases: list[dict[str, Any]]) -> list[str]:
     """List gaps in the approved run contract for automated Done cases."""
-    scenarios = run_cfg.get("verification", {})
-    if not isinstance(scenarios, dict):
-        return ["[verification] must be a table"]
-    case_ids = {str(c["n"]) for c in done_cases if not c["manual"]}
-    requirements = run_cfg.get("requirements") or {}
-    problems = duplicate_done_problems(done_cases)
-    for case_id in sorted(case_ids, key=int):
-        path = f'verification."{case_id}"'
-        scenario = scenarios.get(case_id)
-        if not isinstance(scenario, dict):
-            problems.append(f"[{path}] is required for automated Done #{case_id}")
-            continue
-        for field in _TEXT_FIELDS:
-            if not concrete_instructions(scenario.get(field)):
-                problems.append(f"{path}.{field} needs a concrete description")
-        for field in _LIST_FIELDS:
-            values = scenario.get(field)
-            if not isinstance(values, list) or not all(map(concrete_instructions, values)):
-                problems.append(f"{path}.{field} must be an explicit list of concrete, nonempty strings")
-            elif field in ("needs", "mocks") and len(values) != len(set(values)):
-                problems.append(f"{path}.{field} contains duplicate entries")
-            elif field == "needs":
-                for name in values:
-                    if not isinstance(requirements, dict) or not _text(requirements.get(name)):
-                        problems.append(f"{path}.needs references undeclared task requirement {name!r}")
-        for field in sorted(scenario.keys() - set(_TEXT_FIELDS) - set(_LIST_FIELDS)):
-            problems.append(f"{path}.{field} is unknown")
-    for case_id in sorted(scenarios.keys() - case_ids):
-        problems.append(f'verification."{case_id}" has no automated Done case')
-    return problems
-
-
-def scenario_steps(scenario: dict[str, Any]) -> dict[str, str]:
-    return {
-        "setup": scenario["setup"],
-        "action": scenario["action"],
-        **{f"interaction-{i}": text for i, text in enumerate(scenario["interactions"], start=1)},
-        "expected": scenario["expected"],
-        "cleanup": scenario["cleanup"],
-    }
+    _ = run_cfg
+    return duplicate_done_problems(done_cases)
 
 
 def normalize_steps(
     raw: Any,
-    scenario: dict[str, Any],
     artifacts: Path,
     *,
     secrets: tuple[str, ...] = (),
     prior_captures: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """Validate the full ordered scenario and derive step outcomes from its evidence."""
-    expected = list(scenario_steps(scenario))
-    if not isinstance(raw, list) or not all(isinstance(s, dict) for s in raw):
-        raise RunweldError("bad-steps", "steps must be an ordered list of outcome objects")
-    if [s.get("step") for s in raw] != expected:
-        raise RunweldError("bad-steps", f"steps must appear exactly once in order: {', '.join(expected)}")
+    """Validate ordered verification steps and derive step outcomes from their evidence."""
+    if not isinstance(raw, list) or not raw or not all(isinstance(s, dict) for s in raw):
+        raise RunweldError("bad-steps", "steps must be a non-empty ordered list of outcome objects")
     steps = []
+    seen_steps: set[str] = set()
     captures = set()
     evidence_details: dict[str, set[str]] = {}
-    for step, item in zip(expected, raw, strict=True):
+    for item in raw:
+        raw_step = item.get("step")
+        if not _text(raw_step) or "\n" in raw_step or "\r" in raw_step:
+            raise RunweldError("bad-steps", "each step must have a non-empty single-line step name")
+        step = raw_step.strip()
+        if step in seen_steps:
+            raise RunweldError("bad-steps", f"duplicate step name: {step}")
+        seen_steps.add(step)
         outcome, capture, detail, mock = (item.get(f) for f in ("outcome", "capture", "detail", "mock"))
         if item.keys() - {"step", "outcome", "capture", "detail", "mock", "sha256"}:
             raise RunweldError("bad-steps", f"{step}: unrecognized outcome fields")
@@ -104,9 +68,14 @@ def normalize_steps(
             raise RunweldError("bad-steps", f"{step}: outcome must be passed, failed, or not-reached")
         if detail is not None and not _text(detail):
             raise RunweldError("bad-steps", f"{step}: detail must be nonempty text when provided")
-        if mock is not None and mock not in scenario["mocks"]:
-            raise RunweldError("bad-steps", f"{step}: mock must be listed in the approved scenario")
-        if any(secret in (detail or "") or secret in str(capture or "") for secret in secrets):
+        if mock is not None:
+            if not _text(mock) or "\n" in mock or "\r" in mock:
+                raise RunweldError("bad-steps", f"{step}: mock must be a non-empty single-line string when provided")
+            mock = mock.strip()
+        if any(
+            secret in (detail or "") or secret in str(capture or "") or secret in (mock or "")
+            for secret in secrets
+        ):
             raise RunweldError("secret-evidence", f"{step}: remove machine-local secrets from evidence")
         path = None
         digest = None
@@ -167,26 +136,3 @@ def case_outcome(steps: list[dict[str, Any]]) -> str:
     if "not-reached" in outcomes:
         return "not-reached"
     return "passed"
-
-
-def cases_requiring(
-    run_cfg: dict[str, Any],
-    done_cases: list[dict[str, Any]],
-    unavailable_requirements: set[str] | list[str] | tuple[str, ...],
-) -> tuple[list[int], list[int]]:
-    """Partition automated Done case numbers into (blocked_by_unavailable_requirements, unaffected)."""
-    unavail = {str(r).strip() for r in unavailable_requirements if str(r).strip()}
-    scenarios = run_cfg.get("verification") if isinstance(run_cfg.get("verification"), dict) else {}
-    blocked: list[int] = []
-    unaffected: list[int] = []
-    for case in done_cases:
-        if not isinstance(case, dict) or case.get("manual") or "n" not in case:
-            continue
-        case_n = int(case["n"])
-        scenario = scenarios.get(str(case_n)) if isinstance(scenarios, dict) else None
-        needs = set(scenario.get("needs") or []) if isinstance(scenario, dict) else set()
-        if unavail and (needs & unavail):
-            blocked.append(case_n)
-        else:
-            unaffected.append(case_n)
-    return sorted(blocked), sorted(unaffected)

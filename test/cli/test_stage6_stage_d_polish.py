@@ -206,14 +206,7 @@ async def _run_stage6_stage_d_polish() -> None:
             encoding="utf-8",
         )
         (tdir_k / "summary.md").write_text("One phase.\n", encoding="utf-8")
-        write_run_contract(tdir_k, phase_checks={1: ["test -f src/cap.py"]}, verification={1: {
-            "setup": "Use the latest src/cap.py in the worktree",
-            "action": "Import src.cap",
-            "interactions": ["Read the exported value V"],
-            "expected": "V is a positive integer and matches this revision",
-            "cleanup": "Use Python -B to leave no import cache",
-            "needs": [], "mocks": [],
-        }})
+        write_run_contract(tdir_k, phase_checks={1: ["test -f src/cap.py"]})
         run_cli(["plan", "compile"], cwd=tree_k, state_dir=sdir, check=True)
         satisfy_baseline(cwd=tree_k, state_dir=sdir)
         rev_k = json.loads(run_cli(["plan", "review", "--json"], cwd=tree_k, state_dir=sdir, check=True).stdout)["revision"]

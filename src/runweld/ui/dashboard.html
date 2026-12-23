@@ -4603,14 +4603,17 @@
                   </section>
 
                   <section v-if="task.plan?.phases?.length" class="fr-card">
-                    <div class="fr-sec-head"><span class="fr-sec-tag">Assigned phase checks</span></div>
+                    <div class="fr-sec-head"><span class="fr-sec-tag">Phase checks</span></div>
                     <div v-for="p in task.plan.phases" :key="p.n" class="fr-card-soft rw-col" style="gap:6px;">
                       <strong>Phase {{ p.n }} · {{ p.title }}</strong>
                       <div v-if="p.territory?.length" class="ac-verify">Territory <code>{{ p.territory.join(', ') }}</code></div>
                       <template v-if="task.checks?.phases?.[p.n]?.length">
                         <code v-for="cmd in task.checks.phases[p.n]" :key="cmd" class="ac-verify">{{ cmd }}</code>
                       </template>
-                      <span v-else class="ac-verify">No local check assigned.</span>
+                      <div v-else-if="task.checks?.phase?.length" class="ac-verify">
+                        Implementer chooses local checks covering territory (candidates: <code>{{ task.checks.phase.join(', ') }}</code>)
+                      </div>
+                      <span v-else class="ac-verify">Implementer chooses local checks covering territory.</span>
                       <div v-if="task.checks?.rationale?.[p.n]" class="ac-verify">{{ task.checks.rationale[p.n] }}</div>
                     </div>
                   </section>
@@ -4661,24 +4664,6 @@
                           <span class="ac-num">#{{ dc.n || (idx + 1) }}</span>
                           <div class="ac-body">
                             <div class="ac-title md-inline" v-html="renderInlineMarkdown(dc.text)"></div>
-                            <details v-if="task.verification?.[dc.n]" class="ac-verify">
-                              <summary>E2E scenario</summary>
-                              <dl style="white-space:pre-wrap;">
-                                <dt>Setup</dt><dd>{{ task.verification[dc.n].setup }}</dd>
-                                <dt>Action</dt><dd>{{ task.verification[dc.n].action }}</dd>
-                                <dt>Interactions</dt>
-                                <dd>
-                                  <ol v-if="task.verification[dc.n].interactions?.length">
-                                    <li v-for="(step, index) in task.verification[dc.n].interactions" :key="index">{{ step }}</li>
-                                  </ol>
-                                  <span v-else>None listed</span>
-                                </dd>
-                                <dt>Expected effect</dt><dd>{{ task.verification[dc.n].expected }}</dd>
-                                <dt>Cleanup</dt><dd>{{ task.verification[dc.n].cleanup }}</dd>
-                                <dt>Requirements</dt><dd>{{ task.verification[dc.n].needs?.join(', ') || 'None' }}</dd>
-                                <dt>Permitted mocks</dt><dd>{{ task.verification[dc.n].mocks?.join(', ') || 'None' }}</dd>
-                              </dl>
-                            </details>
                           </div>
                         </div>
                         <span class="tag" :class="dc.manual ? 'tag-muted' : 'tag-bl'">{{ dc.manual ? 'Manual' : 'Automated' }}</span>
@@ -9659,9 +9644,8 @@
           const labels = {
             setup: 'Setup',
             check: 'Check',
-            phase_check: 'Phase check',
             requirement: 'Requirement',
-            verification: 'Verification',
+            runtime: 'Runtime',
             e2e: 'E2E',
           };
           return labels[kind] || String(kind || 'Step');

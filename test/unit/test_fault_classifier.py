@@ -13,7 +13,6 @@ from runweld.core.fault_classifier import (
     classify_check_failure,
     normalize_error_signature,
 )
-from runweld.core.verification import cases_requiring
 
 
 def _baseline_with_accepted(
@@ -206,28 +205,6 @@ class FaultClassifierTests(unittest.TestCase):
             "base_failure",
         )
         self.assertEqual(classify_baseline_shell_failure(1, "setup broke", is_setup=True), "environment_error")
-
-    def test_requirement_unavailability_scopes_only_dependent_done_cases(self) -> None:
-        run_cfg = {
-            "requirements": {
-                "simulator": "Boot iOS simulator",
-                "db": "Start local postgres",
-            },
-            "verification": {
-                "1": {"needs": ["simulator"], "setup": "s", "action": "a", "interactions": [], "expected": "e", "cleanup": "c", "mocks": []},
-                "2": {"needs": [], "setup": "s", "action": "a", "interactions": [], "expected": "e", "cleanup": "c", "mocks": []},
-                "3": {"needs": ["db"], "setup": "s", "action": "a", "interactions": [], "expected": "e", "cleanup": "c", "mocks": []},
-            },
-        }
-        done_cases = [
-            {"n": 1, "text": "Simulator test", "manual": False},
-            {"n": 2, "text": "CLI test", "manual": False},
-            {"n": 3, "text": "DB test", "manual": False},
-            {"n": 4, "text": "Manual check", "manual": True},
-        ]
-        blocked, unaffected = cases_requiring(run_cfg, done_cases, {"simulator"})
-        self.assertEqual(blocked, [1])
-        self.assertEqual(unaffected, [2, 3])
 
 
 if __name__ == "__main__":

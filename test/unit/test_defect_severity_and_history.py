@@ -129,7 +129,6 @@ def _setup_review_task(
         "checks": {"phase": [], "full": req_list, "required": req_list},
         "runtime": {},
         "requirements": {},
-        "verification": {},
         "finish": {"how": "ff-only", "target": "main"},
     }
     st = initial_task_state(

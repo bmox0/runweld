@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from runweld.core.models import TaskRef
+from runweld.core.phase_checks import assigned_phase_checks, phase_binding_problems, phase_report_problems
 from runweld.core.schema import initial_task_state
 from runweld.engine.results import assignment_scope
 from runweld.engine.runner import TaskOrchestrator
@@ -28,6 +29,7 @@ from runweld.state import db
 from runweld.workflow.build import (
     build_grant,
     build_owner,
+    build_phase_brief,
     build_phase_done,
     build_phase_report,
     build_phase_start,
@@ -57,21 +59,33 @@ def _commit_file(repo_dir: Path, rel_path: str, content: str, message: str) -> s
     return head_sha(repo_dir)
 
 
-def _approved_build_run_cfg(phases: list[dict[str, Any]]) -> dict[str, Any]:
+def _approved_build_run_cfg(
+    phases: list[dict[str, Any]],
+    *,
+    phase_checks: dict[str, list[str]] | None = None,
+    phase_candidates: list[str] | None = None,
+) -> dict[str, Any]:
+    resolved_phase_checks = (
+        phase_checks
+        if phase_checks is not None
+        else {str(p["n"]): [f"test -d {p['territory'][0]}"] for p in phases}
+    )
+    checks_cfg: dict[str, Any] = {
+        "full": ["test -f README.md"],
+        "required": ["test -f README.md"],
+        "phases": resolved_phase_checks,
+    }
+    if phase_candidates is not None:
+        checks_cfg["phase"] = phase_candidates
     return {
         "tiers": {
             "primary": {"provider": "claude", "model": "claude-opus"},
             "secondary": {"provider": "codex", "model": "gpt-5"},
         },
         "executors": {},
-        "checks": {
-            "full": ["true"],
-            "required": ["true"],
-            "phases": {str(p["n"]): ["true"] for p in phases},
-        },
+        "checks": checks_cfg,
         "runtime": {},
         "requirements": {},
-        "verification": {},
         "finish": {"how": "ff-only", "target": "main"},
     }
 
@@ -296,7 +310,10 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         self.checkout = self.root / "repo"
         self.base_sha = _init_git_repo(self.checkout, branch="main")
         self.project = db.register_project("f1", "demo", self.checkout)
-        write_project_file(self.project, {"slug": "demo", "checks": {"phase": ["true"], "full": ["true"], "required": ["true"]}})
+        write_project_file(
+            self.project,
+            {"slug": "demo", "checks": {"phase": ["pytest"], "full": ["test -f README.md"], "required": ["test -f README.md"]}},
+        )
 
     def tearDown(self) -> None:
         self._env_patch.stop()
@@ -308,6 +325,8 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         phases: list[dict[str, Any]],
         *,
         plan_md: str | None = None,
+        phase_checks: dict[str, list[str]] | None = None,
+        phase_candidates: list[str] | None = None,
     ) -> tuple[TaskRef, Path, str]:
         tree = self.root / "worktrees" / task_id
         tree.parent.mkdir(parents=True, exist_ok=True)
@@ -334,7 +353,11 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         (task_dir / "plan.md").write_text(plan_md, encoding="utf-8")
         (task_dir / "summary.md").write_text(summary_md, encoding="utf-8")
 
-        run_cfg = _approved_build_run_cfg(phases)
+        run_cfg = _approved_build_run_cfg(
+            phases,
+            phase_checks=phase_checks,
+            phase_candidates=phase_candidates,
+        )
         from runweld.core.io import sha256_text
 
         plan_digest = sha256_text(plan_md)
@@ -428,7 +451,7 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         # Phase 1 commits a file outside its territory + grants -> build_phase_done rejects it.
         sha_out = _commit_file(tree, "src/extra.py", "x = 1\n", "touch extra")
         build_phase_report(
-            self._ns("t-grant", n=1, became="Added extra", commit=[sha_out], check=[("true", "passed")], interfaces=None)
+            self._ns("t-grant", n=1, became="Added extra", commit=[sha_out], check=[("test -f src/extra.py", "passed")], interfaces=None)
         )
         with self.assertRaises(RunweldError) as ctx_outside:
             build_phase_done(self._ns("t-grant", n=1))
@@ -688,6 +711,143 @@ class TestBuildGrantAndAutoGrantInvariants(unittest.TestCase):
         )
         self.assertEqual(outcome_unsafe, "waiting_human")
         self.assertEqual(db.load_task_state(ref_unsafe.pk)["plan"]["phases"][0]["grants"], [])
+
+    def test_empty_phase_checks_allowed_across_phase_lifecycle(self) -> None:
+        phases = [
+            {"n": 1, "title": "Alpha", "territory": ["src/a/"], "waits": [], "status": "waiting", "grants": [], "report": None},
+            {"n": 2, "title": "Beta", "territory": ["src/b/"], "waits": [1], "status": "waiting", "grants": [], "report": None},
+        ]
+        ref, tree, _ = self._create_build_task(
+            "t-free-checks",
+            phases,
+            phase_checks={},
+            phase_candidates=["pytest tests/"],
+        )
+        self.assertEqual(assigned_phase_checks(db.load_task_state(ref.pk)["run"], 1), [])
+        self.assertEqual(phase_binding_problems(tree, db.load_task_state(ref.pk)["run"], phases, {}), [])
+
+        # Starting and briefing Phase 1 succeeds without [checks.phases]."1".
+        build_phase_start(self._ns("t-free-checks", n=1, note=None))
+        brief_res = build_phase_brief(self._ns("t-free-checks", n=1, note=None))
+        brief_text = Path(brief_res.data["brief"]).read_text(encoding="utf-8")
+        self.assertIn("**Phase checks:** choose local check(s) covering territory (candidates: pytest tests/)", brief_text)
+        self.assertIn('--check "<local-check-command>" passed', brief_text)
+
+        # Missing --check is still rejected.
+        sha = _commit_file(tree, "src/a/core.py", "OK = True\n", "implement alpha")
+        with self.assertRaises(RunweldError) as ctx_missing:
+            build_phase_report(
+                self._ns("t-free-checks", n=1, became="Built alpha", commit=[sha], check=[], interfaces=None)
+            )
+        self.assertEqual(ctx_missing.exception.code, "missing-phase-checks")
+
+        # Implementer chooses and reports a real local check covering its territory.
+        build_phase_report(
+            self._ns(
+                "t-free-checks",
+                n=1,
+                became="Built alpha",
+                commit=[sha],
+                check=[("test -f src/a/core.py", "passed")],
+                interfaces=None,
+            )
+        )
+        done_res = build_phase_done(self._ns("t-free-checks", n=1))
+        self.assertFalse(done_res.data["all_phases_done"])
+
+    def test_phase_checks_accept_adapted_extra_checks_and_reject_noop_or_unwaited_sibling(self) -> None:
+        phases = [
+            {"n": 1, "title": "Alpha", "territory": ["src/a/"], "waits": [], "status": "waiting", "grants": [], "report": None},
+            {"n": 2, "title": "Beta", "territory": ["src/b/"], "waits": [], "status": "waiting", "grants": [], "report": None},
+            {"n": 3, "title": "Integrate", "territory": ["src/c/"], "waits": [1], "status": "waiting", "grants": [], "report": None},
+        ]
+        ref, tree, _ = self._create_build_task(
+            "t-adapted-checks",
+            phases,
+            phase_checks={"1": ["test -f src/a/suggested.py"]},
+        )
+        build_phase_start(self._ns("t-adapted-checks", n=1, note=None))
+        sha_a = _commit_file(tree, "src/a/impl.py", "VALUE = 1\n", "implement alpha")
+
+        # No-op commands are rejected.
+        for noop_cmd in ("true", "echo ok"):
+            with self.subTest(noop=noop_cmd):
+                with self.assertRaises(RunweldError) as ctx_noop:
+                    build_phase_report(
+                        self._ns(
+                            "t-adapted-checks",
+                            n=1,
+                            became="Built alpha",
+                            commit=[sha_a],
+                            check=[(noop_cmd, "passed")],
+                            interfaces=None,
+                        )
+                    )
+                self.assertEqual(ctx_noop.exception.code, "bad-phase-check")
+
+        # Targeting an unwaited sibling phase's territory is rejected.
+        with self.assertRaises(RunweldError) as ctx_sib:
+            build_phase_report(
+                self._ns(
+                    "t-adapted-checks",
+                    n=1,
+                    became="Built alpha",
+                    commit=[sha_a],
+                    check=[("test -f src/b/other.py", "passed")],
+                    interfaces=None,
+                )
+            )
+        self.assertEqual(ctx_sib.exception.code, "bad-phase-check")
+        self.assertIn("another phase's territory without waiting", ctx_sib.exception.message)
+
+        # A real failing check can be recorded in report, then rejected by build_phase_done.
+        build_phase_report(
+            self._ns(
+                "t-adapted-checks",
+                n=1,
+                became="Built alpha",
+                commit=[sha_a],
+                check=[("test -f src/a/impl.py", "failed: assertion failed")],
+                interfaces=None,
+            )
+        )
+        with self.assertRaises(RunweldError) as ctx_fail:
+            build_phase_done(self._ns("t-adapted-checks", n=1))
+        self.assertEqual(ctx_fail.exception.code, "invalid-phase-checks")
+
+        # Implementer can report an adapted/extra real check not listed in [checks.phases]."1".
+        build_phase_report(
+            self._ns(
+                "t-adapted-checks",
+                n=1,
+                became="Built alpha",
+                commit=[sha_a],
+                check=[("test -f src/a/impl.py", "passed"), ("pytest src/a/test_impl.py", "passed")],
+                interfaces=None,
+            )
+        )
+        build_phase_done(self._ns("t-adapted-checks", n=1))
+
+        # Phase 3 waits on Phase 1, so targeting src/a/ is allowed in Phase 3's checks.
+        build_phase_start(self._ns("t-adapted-checks", n=3, note=None))
+        sha_c = _commit_file(tree, "src/c/wire.py", "WIRE = 1\n", "wire alpha")
+        build_phase_report(
+            self._ns(
+                "t-adapted-checks",
+                n=3,
+                became="Wired alpha",
+                commit=[sha_c],
+                check=[("test -f src/a/impl.py", "passed")],
+                interfaces=None,
+            )
+        )
+        build_phase_done(self._ns("t-adapted-checks", n=3))
+
+        # Direct unit check of phase_report_problems on empty recorded dict.
+        self.assertEqual(
+            phase_report_problems(1, ["test -f src/a/suggested.py"], {}, root=tree, phases=phases),
+            ["Phase 1 report requires at least one passing local check"],
+        )
 
 
 if __name__ == "__main__":

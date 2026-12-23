@@ -335,7 +335,6 @@ class TestReviewWorkflowEngineAndJudgeCoverage(unittest.TestCase):
             "checks": {"full": ["true"], "required": ["true"], "phases": {"1": ["true"]}},
             "runtime": {},
             "requirements": {},
-            "verification": {},
             "finish": {"how": "ff-only", "target": "main"},
         }
         plan_digest = sha256_text(plan_md)

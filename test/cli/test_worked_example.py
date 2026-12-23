@@ -65,13 +65,14 @@ class WorkedExampleTests(unittest.TestCase):
             review = data("plan", "review", "shortcuts")
             assert not review["contract_problems"], review["contract_problems"]
             assert [item["phase"] for item in review["phase_bindings"]] == [1, 2, 3], review["phase_bindings"]
-            assert set(review["verification"]) == {"1", "2", "3", "4", "5"}, review["verification"]
+            assert "verification" not in review, review
             assert len({tuple(commands) for commands in review["checks"]["phases"].values()}) == 3
             assert "approve_command" in review, review
 
             run, _ = read_task_run_toml(task_dir)
+            assert "verification" not in run, run
             run_file.write_text(format_task_run_toml(run))
-            assert tomllib.loads(run_file.read_text())["verification"] == run["verification"]
+            assert "verification" not in tomllib.loads(run_file.read_text())
             assert read_task_run_toml(task_dir)[0] == run
             assert data("plan", "review", "shortcuts")["revision"] == review["revision"]
             data("plan", "approve", "shortcuts", "--revision", review["revision"], "--by", "Owner", "--words", "Use this run")

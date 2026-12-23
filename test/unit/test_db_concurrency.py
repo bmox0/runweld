@@ -46,7 +46,6 @@ def _minimal_run_cfg() -> dict[str, object]:
         "checks": {"full": [], "required": [], "phases": {}},
         "runtime": {},
         "requirements": {},
-        "verification": {},
         "finish": {"how": "ff-only", "target": "main"},
     }
 
