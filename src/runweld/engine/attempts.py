@@ -1807,7 +1807,14 @@ class AttemptMixin:
             inflight_map[inflight_key] = leader_fut
 
         try:
-            digest = sha256_text(f"{cur_head}\0{cmd_str}")
+            digest_basis = f"{cur_head}\0{cmd_str}"
+            if eq_ctx.get("fixture") or eq_ctx.get("params") is not None:
+                digest_basis += "\0" + json.dumps(
+                    {"fixture": eq_ctx.get("fixture"), "params": eq_ctx.get("params")},
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+            digest = sha256_text(digest_basis)
             cycles = (st.get("review") or {}).get("cycles") or []
             cur_cycle = next((c for c in reversed(cycles) if c.get("id") == cycle_id), None)
             rerun_n = sum(
@@ -1815,8 +1822,7 @@ class AttemptMixin:
                 for rec in ((cur_cycle or {}).get("checks") or [])
                 if rec.get("head") == cur_head and rec.get("cmd") == cmd_str and rec.get("cleared_at")
             )
-            eq_tag = eq_key[:12]
-            base_assignment = f"check-v11-{cycle_id}-{digest[:16]}-eq{eq_tag}" + (f"-r{rerun_n}" if rerun_n else "")
+            base_assignment = f"check-v11-{cycle_id}-{digest[:16]}" + (f"-r{rerun_n}" if rerun_n else "")
             assignment = f"{base_assignment}-transient-{transient_retry}" if transient_retry else base_assignment
             all_shell = [a for a in db.list_attempts(task_ref.pk) if a["provider"] == "shell"]
             attempt: dict[str, Any] | None = None
