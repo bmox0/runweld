@@ -10,9 +10,9 @@ Done: Attempt `finish apply`, `finish link`, or `finish confirm` with a mismatch
 
 ## local-integration
 
-When `[finish].how` is `ff-only` or `no-ff`, `runweld finish apply` verifies the task worktree is clean and at the accepted commit, integrates the branch locally into `[finish].target` without pushing to any remote, and marks the task `merged`. If the target branch diverged (`ff-only`) or conflicts (`no-ff`), the merge aborts cleanly, the task stays in `finish`, and conflicting paths are reported.
-Why: Local merges must never push unexpectedly or leave the repository in a half-merged state.
-Done: Run `finish apply` for both `ff-only` and `no-ff` tasks -> `main` advances cleanly with nothing pushed; a diverged `ff-only` or conflicting `no-ff` target aborts cleanly without advancing task status.
+When `[finish].how` is `ff-only` or `no-ff`, `runweld finish apply` verifies the task worktree is clean and at the accepted commit, inspects target branch divergence read-only before attempting a local merge, integrates the branch locally into `[finish].target` without pushing to any remote, and marks the task `merged`. If the target branch moved ahead (`ff-only`) or conflicts (`no-ff` / `merge-request`), `finish apply` refuses before mutating the checkout, leaves the task active in `finish`, preserves acceptance binding to the verified revision, and reports the ahead commits and overlapping or conflicting paths. When `[finish].target` moved ahead cleanly without conflicts under `no-ff` or `merge-request`, `finish apply` proceeds and surfaces a non-blocking warning.
+Why: Detecting stale or conflicting target branches before merging prevents half-merged checkouts, avoids silent integration of unverified conflict resolutions, and keeps non-conflicting merges moving.
+Done: Run `finish apply` for both `ff-only` and `no-ff` tasks -> unchanged `main` merges cleanly with nothing pushed; a diverged `ff-only` or conflicting `no-ff`/`merge-request` target refuses before touching the checkout while preserving acceptance binding to the verified revision, and a non-conflicting `no-ff`/`merge-request` advance proceeds with a warning.
 
 ## merge-request-flow
 

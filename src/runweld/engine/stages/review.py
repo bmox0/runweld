@@ -18,6 +18,7 @@ from runweld.core.structured import (
     validate_reviewer,
     validate_verifier,
 )
+from runweld.engine.attempts import guard_branch_divergence
 from runweld.engine.handoff import _fmt_exec, _knowledge_block
 from runweld.engine.results import apply_result
 from runweld.engine.stages.build import _infer_commits
@@ -144,6 +145,10 @@ class ReviewStageMixin:
 
         # Check clean inputs before the reviewer can create diagnostic fixtures.
         if missing_chk:
+            if guard_branch_divergence(
+                self, task_ref, st, stage="review", subkey=f"review-c{cycle['id']}-divergence", tree=tree
+            ):
+                return "waiting_human"
             check_jobs: list[Awaitable[dict[str, Any]]] = [
                 self._run_shell_check(
                     task_ref,
@@ -169,6 +174,10 @@ class ReviewStageMixin:
         # Phase A2: run workspace-write reviewer once shell checks are recorded on this HEAD;
         # defer heavy E2E verifier until checks + reviewer are clean (or fix budget is exhausted).
         if not reviewed:
+            if guard_branch_divergence(
+                self, task_ref, st, stage="review", subkey=f"review-c{cycle['id']}-divergence", tree=tree
+            ):
+                return "waiting_human"
             ec = resolve_role_executor(st["run"], "reviewer", reviewer_scope=scope)
             r_brief_path = tdir / "briefs" / f"reviewer-{exp_assign}.md"
             r_kn_lines = ([kn_block] if kn_block else []) + prior_cycle_review_notes(st, cycle)
@@ -259,6 +268,10 @@ class ReviewStageMixin:
 
         open_items = open_defects_and_failures(st, cycle, cur_head)
         if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
+            if guard_branch_divergence(
+                self, task_ref, st, stage="review", subkey=f"review-c{cycle['id']}-divergence", tree=tree
+            ):
+                return "waiting_human"
             await self._run_cli(["review", "fix", "start", tid], cwd=tree, env_extra=env)
             return "continue"
         if failed_req:
@@ -267,6 +280,10 @@ class ReviewStageMixin:
 
         # Phase B: checks + reviewer are clean (or fix budget exhausted); run deferred E2E verifier once on this HEAD.
         if missing_cases:
+            if guard_branch_divergence(
+                self, task_ref, st, stage="review", subkey=f"verify-c{cycle['id']}-divergence", tree=tree
+            ):
+                return "waiting_human"
             artifacts_dir.mkdir(parents=True, exist_ok=True)
             v_ec = resolve_role_executor(st["run"], "verifier")
             v_brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"

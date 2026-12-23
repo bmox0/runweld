@@ -20,7 +20,12 @@ from runweld.core.models import TaskRef
 from runweld.core.schema import require_nonempty, require_single_line, utc_now
 from runweld.errors import RunweldError
 from runweld.factory.config import factory_retention_days
-from runweld.git_ops.land_finish import delete_merged_branch, delete_task_backups, local_merge
+from runweld.git_ops.land_finish import (
+    check_branch_divergence,
+    delete_merged_branch,
+    delete_task_backups,
+    local_merge,
+)
 from runweld.git_ops.verify import (
     current_branch,
     head_sha,
@@ -97,6 +102,7 @@ def _verify_finish_prerequisites(
     st: dict[str, Any],
     *,
     action: str,
+    divergence_out: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Independently verify mode, judge, land, live guide.md, acceptance, and HEAD before any finish operation."""
     tid = task_ref.task_id
@@ -169,6 +175,27 @@ def _verify_finish_prerequisites(
         if branch_sha is not None and branch_sha != expected_head:
             raise RunweldError("acceptance-stale", "HEAD changed after acceptance")
 
+    if action == "apply":
+        target = str(fin.get("target") or "main")
+        div = check_branch_divergence(
+            project,
+            tree,
+            base=str(st.get("base") or ""),
+            branch=branch,
+            target=target,
+            how=str(how),
+        )
+        if divergence_out is not None:
+            divergence_out.update(div)
+        if div["blocks"]:
+            conflict_note = f"Sync {branch} with {target} ({how})"
+            raise RunweldError(
+                "branch-diverged",
+                str(div.get("reason") or f"target branch `{target}` diverged from `{branch}`"),
+                f'run `runweld build round start {tid} --conflict "{conflict_note}"` to sync with `{target}` and re-verify',
+                details={"divergence": div},
+            )
+
     return fin, acc
 
 
@@ -179,18 +206,21 @@ def finish_apply(args: Any) -> WorkflowResult:
     tid = task_ref.task_id
     final_state: dict[str, Any] = {}
     pre_snapshot: dict[str, Any] | None = None
+    div_info: dict[str, Any] = {}
     with mutate_state(task_ref) as st:
-        fin, _acc = _verify_finish_prerequisites(task_ref, st, action="apply")
+        fin, _acc = _verify_finish_prerequisites(task_ref, st, action="apply", divergence_out=div_info)
         how = fin["how"]
         if how == "merge-request":
-            return WorkflowResult(
-                data={"id": tid, "how": how, "branch": st["branch"], "target": fin["target"]},
-                lines=[
-                    f"Finish mode is `merge-request` for `{tid}`.",
-                    f"Push `{st['branch']}` and open a PR/MR to `{fin['target']}`, then run:",
-                    f"  runweld finish link <PR_URL> {tid}",
-                ],
-            )
+            mr_data: dict[str, Any] = {"id": tid, "how": how, "branch": st["branch"], "target": fin["target"]}
+            mr_lines = [
+                f"Finish mode is `merge-request` for `{tid}`.",
+                f"Push `{st['branch']}` and open a PR/MR to `{fin['target']}`, then run:",
+                f"  runweld finish link <PR_URL> {tid}",
+            ]
+            if div_info.get("warning"):
+                mr_data["divergence"] = div_info
+                mr_lines.append(f"Warning: {div_info['warning']}")
+            return WorkflowResult(data=mr_data, lines=mr_lines)
 
         msg = (st["human_gate"].get("page") or {}).get("message")
         merge_info = local_merge(project, branch=st["branch"], target=fin["target"], how=how, message=msg)
@@ -202,7 +232,7 @@ def finish_apply(args: Any) -> WorkflowResult:
     closure = finalize_closed_task(task_ref, final_state, pre_cleanup_snapshot=pre_snapshot)
     report_path = closure["report_path"]
     pruned = closure["pruned"]
-    payload = {
+    payload: dict[str, Any] = {
         "id": tid,
         "status": "merged",
         **merge_info,
@@ -218,6 +248,9 @@ def finish_apply(args: Any) -> WorkflowResult:
         "pruned": pruned,
     }
     lines = [f"Merged `{final_state['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
+    if div_info.get("warning"):
+        payload["divergence"] = div_info
+        lines.append(f"Warning: {div_info['warning']}")
     if cleanup["cleanup_pending"]:
         lines.append(f"Cleanup pending (unknown ignored files): {', '.join(cleanup['cleanup_pending'])}")
         lines.append(f"Remove them and run `runweld finish cleanup {tid}`.")

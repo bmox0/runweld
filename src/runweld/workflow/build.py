@@ -626,8 +626,11 @@ def start_feedback_round(
                 if rnd.get("grant_request_id") == request_id:
                     return rnd
             grant = decision["blocker"]
-        # Allowed from judge (verdict round), human-gate (human notes), or finish (--conflict)
-        require_stage(st, "judge", "human-gate", "finish")
+        # Allowed from judge (verdict round), human-gate (human notes), or finish/review (--conflict)
+        if conflict:
+            require_stage(st, "review", "judge", "human-gate", "finish")
+        else:
+            require_stage(st, "judge", "human-gate", "finish")
         if _open_round(st):
             raise RunweldError("round-open", "a feedback round is already open")
         if owner_comment is not None:
@@ -706,6 +709,9 @@ def start_feedback_round(
             judge["auto_rounds_extra"] = int(judge.get("auto_rounds_extra") or 0) + 1
             st["build_blocker"] = None
             record_history(st, "build.unblocked", f"human authorized judge round {rnd_n} on {before_head[:12]}")
+        elif conflict and blocker.get("reason") == "branch_diverged":
+            st["build_blocker"] = None
+            record_history(st, "build.unblocked", f"opened conflict sync round {rnd_n} on {before_head[:12]}")
         transition(st, "build", action="build.round.start", detail=f"R{rnd_n} ({kind})")
     return rnd
 

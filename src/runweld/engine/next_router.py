@@ -615,7 +615,7 @@ def _route_task(
                 "ask",
                 str(blocker.get("question") or "Review is blocked and requires human input"),
                 command=f"runweld run {tid} --clear-blocker",
-                checkpoint="build-blocker",
+                checkpoint="branch-divergence" if blocker.get("reason") == "branch_diverged" else "build-blocker",
             ))
         elif not (pq and not pq.get("answer")):
             actions.append(
@@ -683,6 +683,13 @@ def _route_task(
             actions.append(_act("ask", f"Ask human judge question: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
         elif isinstance(blocker, dict) and blocker.get("reason") == "max_auto_rounds":
             actions.extend(_max_auto_rounds_actions(tid, blocker))
+        elif isinstance(blocker, dict) and blocker:
+            actions.append(_act(
+                "ask",
+                str(blocker.get("question") or "Judge/land is blocked and requires human input"),
+                command=f"runweld run {tid} --clear-blocker",
+                checkpoint="branch-divergence" if blocker.get("reason") == "branch_diverged" else "build-blocker",
+            ))
         else:
             actions.append(
                 _act(

@@ -9,14 +9,245 @@ from runweld.core.io import file_lock
 from runweld.core.schema import utc_now
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import (
+    changed_files_range,
     current_branch,
     git,
     git_common_dir,
     head_sha,
+    is_ancestor,
+    norm_rel,
     require_clean_tree,
     require_on_branch,
+    resolve_commit,
     tree_id,
 )
+
+
+def _fmt_paths(paths: list[str], *, limit: int = 8) -> str:
+    shown = ", ".join(paths[:limit])
+    extra = len(paths) - limit
+    return f"{shown} (+{extra} more)" if extra > 0 else shown
+
+
+def _probe_merge_conflicts(
+    tree: Path,
+    *,
+    target_head: str,
+    task_head: str,
+    merge_base: str | None,
+    overlapping_files: list[str],
+) -> tuple[bool, list[str]]:
+    """Run an in-memory merge-tree check without touching any working tree, branch, or index."""
+    if merge_base is None:
+        return True, []
+
+    proc = git(
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        target_head,
+        task_head,
+        cwd=tree,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return False, []
+    if proc.returncode == 1:
+        parts = proc.stdout.split("\0")
+        # Element 0 is the toplevel tree OID; remaining non-empty entries are conflicted paths.
+        conflicts = sorted({norm_rel(p) for p in parts[1:] if p.strip()})
+        return True, conflicts
+
+    # Fallback for older Git (< 2.38) that does not support `--write-tree`.
+    legacy = git("merge-tree", merge_base, target_head, task_head, cwd=tree, check=False)
+    if legacy.returncode == 0:
+        out = legacy.stdout
+        if "<<<<<<<" in out or "changed in both" in out or "added in both" in out or "removed in " in out:
+            found: set[str] = set()
+            for line in out.splitlines():
+                stripped = line.strip()
+                if stripped.startswith(("our ", "their ", "base ")):
+                    tokens = stripped.split(None, 3)
+                    if len(tokens) == 4 and tokens[3].strip():
+                        found.add(norm_rel(tokens[3]))
+            return True, sorted(found) if found else list(overlapping_files)
+        return False, []
+
+    # If merge-tree failed unexpectedly, fall back conservatively when files overlap.
+    return bool(overlapping_files), list(overlapping_files)
+
+
+def check_branch_divergence(
+    project: Path,
+    tree: Path,
+    *,
+    base: str,
+    branch: str,
+    target: str,
+    how: str,
+) -> dict[str, Any]:
+    """Read-only inspection of divergence between task `HEAD` and live `refs/heads/<target>`.
+
+    Never modifies working trees, branches, commits, or the Git index.
+    """
+    task_head = head_sha(tree)
+    target_ref = f"refs/heads/{target}"
+    target_exists = (
+        git("show-ref", "--verify", "--quiet", target_ref, cwd=project, check=False).returncode == 0
+    )
+    if not target_exists:
+        return {
+            "target": target,
+            "branch": branch,
+            "how": how,
+            "base": base,
+            "task_head": task_head,
+            "target_head": None,
+            "merge_base": None,
+            "target_exists": False,
+            "diverged": False,
+            "target_ahead_count": 0,
+            "task_ahead_count": 0,
+            "target_files": [],
+            "task_files": [],
+            "overlapping_files": [],
+            "has_conflicts": False,
+            "conflict_files": [],
+            "can_integrate": True,
+            "blocks": False,
+            "warning": f"target branch `{target}` does not exist locally; skipping divergence check",
+            "reason": None,
+            "next_step": None,
+        }
+
+    target_head = resolve_commit(project, target_ref)
+
+    if is_ancestor(tree, target_head, task_head):
+        task_ahead = int(git("rev-list", "--count", f"{target_head}..{task_head}", cwd=tree).stdout.strip())
+        return {
+            "target": target,
+            "branch": branch,
+            "how": how,
+            "base": base,
+            "task_head": task_head,
+            "target_head": target_head,
+            "merge_base": target_head,
+            "target_exists": True,
+            "diverged": False,
+            "target_ahead_count": 0,
+            "task_ahead_count": task_ahead,
+            "target_files": [],
+            "task_files": [],
+            "overlapping_files": [],
+            "has_conflicts": False,
+            "conflict_files": [],
+            "can_integrate": True,
+            "blocks": False,
+            "warning": None,
+            "reason": None,
+            "next_step": None,
+        }
+
+    mb_proc = git("merge-base", target_head, task_head, cwd=tree, check=False)
+    merge_base = mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else None
+    target_ahead = int(git("rev-list", "--count", f"{task_head}..{target_head}", cwd=tree).stdout.strip())
+    task_ahead = int(git("rev-list", "--count", f"{target_head}..{task_head}", cwd=tree).stdout.strip())
+
+    if merge_base:
+        target_files = changed_files_range(tree, merge_base, target_head)
+        task_files = changed_files_range(tree, merge_base, task_head)
+        overlapping_files = sorted(set(target_files) & set(task_files))
+    else:
+        target_files = []
+        task_files = []
+        overlapping_files = []
+
+    has_conflicts, conflict_files = _probe_merge_conflicts(
+        tree,
+        target_head=target_head,
+        task_head=task_head,
+        merge_base=merge_base,
+        overlapping_files=overlapping_files,
+    )
+
+    commits_label = f"{target_ahead} commit{'s' if target_ahead != 1 else ''}"
+    mb_short = merge_base[:12] if merge_base else (base[:12] if base else "base")
+
+    if how == "ff-only":
+        can_integrate = False
+        blocks = True
+        warning: str | None = None
+        parts = [
+            f"target branch `{target}` moved ahead by {commits_label} ({target_head[:12]}) "
+            f"since {mb_short}; fast-forward (`ff-only`) integration of `{branch}` is not possible"
+        ]
+        if conflict_files:
+            parts.append(f"conflicting files: {_fmt_paths(conflict_files)}")
+        elif has_conflicts:
+            parts.append("merge conflicts detected")
+        if overlapping_files and set(overlapping_files) != set(conflict_files):
+            parts.append(f"overlapping files: {_fmt_paths(overlapping_files)}")
+        elif not overlapping_files and target_files:
+            parts.append(f"non-overlapping target changes ({len(target_files)} file(s))")
+        reason: str | None = "; ".join(parts)
+        next_step: str | None = (
+            f"Sync `{branch}` onto `{target}` (rebase onto `{target}`), then re-run affected checks, review, and verification."
+        )
+    elif has_conflicts:
+        can_integrate = False
+        blocks = True
+        warning = None
+        parts = [
+            f"target branch `{target}` moved ahead by {commits_label} ({target_head[:12]}) "
+            f"and conflicts with `{branch}` under `{how}`"
+        ]
+        if conflict_files:
+            parts.append(f"conflicting files: {_fmt_paths(conflict_files)}")
+        if overlapping_files and set(overlapping_files) != set(conflict_files):
+            parts.append(f"overlapping files: {_fmt_paths(overlapping_files)}")
+        reason = "; ".join(parts)
+        conflict_hint = _fmt_paths(conflict_files) if conflict_files else "the conflicting files"
+        next_step = (
+            f"Sync `{branch}` with `{target}` and resolve conflicts in {conflict_hint}, "
+            "then re-run affected checks, review, and verification."
+        )
+    else:
+        can_integrate = True
+        blocks = False
+        reason = None
+        next_step = None
+        warning = (
+            f"target branch `{target}` moved ahead by {commits_label} ({target_head[:12]}); "
+            f"clean `{how}` merge is still possible"
+        )
+        if overlapping_files:
+            warning += f" (overlapping non-conflicting files: {_fmt_paths(overlapping_files)})"
+
+    return {
+        "target": target,
+        "branch": branch,
+        "how": how,
+        "base": base,
+        "task_head": task_head,
+        "target_head": target_head,
+        "merge_base": merge_base,
+        "target_exists": True,
+        "diverged": True,
+        "target_ahead_count": target_ahead,
+        "task_ahead_count": task_ahead,
+        "target_files": target_files,
+        "task_files": task_files,
+        "overlapping_files": overlapping_files,
+        "has_conflicts": has_conflicts,
+        "conflict_files": conflict_files,
+        "can_integrate": can_integrate,
+        "blocks": blocks,
+        "warning": warning,
+        "reason": reason,
+        "next_step": next_step,
+    }
 
 
 def next_backup_branch(project: Path, branch: str) -> str:

@@ -36,6 +36,7 @@ from runweld.engine.results import (
 from runweld.engine.sessions import prior_session, save_session_record, session_record
 from runweld.errors import RunweldError
 from runweld.factory.config import read_local_secrets
+from runweld.git_ops.land_finish import check_branch_divergence
 from runweld.git_ops.verify import (
     dirty_paths,
     git,
@@ -58,6 +59,90 @@ from runweld.state.store import (
     task_worktree_path,
 )
 from runweld.workflow.build import require_round_limit_verdict, start_feedback_round
+
+def guard_branch_divergence(
+    orchestrator: Any,
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    *,
+    stage: str,
+    subkey: str,
+    tree: Path,
+) -> bool:
+    """Check target branch divergence before expensive stages; block or emit non-blocking warning.
+
+    Returns True when execution must stop (`waiting_human`), False when execution may continue.
+    """
+    fin_cfg = (st.get("run") or {}).get("finish") or {}
+    fin_how = str(fin_cfg.get("how") or "ff-only")
+    fin_target = str(fin_cfg.get("target") or "main")
+    div = check_branch_divergence(
+        task_ref.project.checkout,
+        tree,
+        base=str(st.get("base") or ""),
+        branch=str(st.get("branch") or ""),
+        target=fin_target,
+        how=fin_how,
+    )
+    if div["blocks"]:
+        tid = task_ref.task_id
+        reason_text = str(div.get("reason") or f"Target branch `{fin_target}` diverged from `{st['branch']}`")
+        next_text = str(
+            div.get("next_step")
+            or f"Sync `{st['branch']}` with `{fin_target}` and re-run affected checks, review, and verification."
+        )
+        question = (
+            f"{reason_text}. {next_text} "
+            f'Use `runweld build round start {tid} --conflict "Sync with {fin_target}"` '
+            f"or sync manually and run `runweld run {tid} --clear-blocker`."
+        )
+        orchestrator._record_blocker(
+            task_ref,
+            stage=stage,
+            subkey=subkey,
+            parsed={
+                "reason": "branch_diverged",
+                "question": question,
+                "paths": list(div.get("conflict_files") or div.get("overlapping_files") or []),
+                "divergence": div,
+            },
+            attempt_id=None,
+        )
+        return True
+
+    if div.get("warning"):
+        warn_key = (task_ref.full_id, stage, div.get("target_head"), div.get("task_head"))
+        seen = getattr(orchestrator, "_divergence_warnings_emitted", None)
+        if seen is None:
+            seen = set()
+            orchestrator._divergence_warnings_emitted = seen
+        if warn_key not in seen:
+            seen.add(warn_key)
+            emit_fn = getattr(orchestrator, "_emit", None)
+            if callable(emit_fn):
+                emit_fn(
+                    "branch.divergence_warning",
+                    {
+                        "task_uid": task_ref.full_id,
+                        "task_id": task_ref.task_id,
+                        "stage": stage,
+                        "subkey": subkey,
+                        "divergence": div,
+                    },
+                )
+            from runweld.engine.task_terminal import append_task_timeline
+
+            append_task_timeline(
+                task_ref,
+                {
+                    "kind": "branch.divergence_warning",
+                    "stage": stage,
+                    "subkey": subkey,
+                    "msg": str(div["warning"]),
+                },
+            )
+    return False
+
 
 StructuredValidator = Callable[[dict[str, Any], str], dict[str, Any]]
 PostCheckFn = Callable[[dict[str, Any], str, str], list[str]]
@@ -958,6 +1043,8 @@ class AttemptMixin:
         }
         if "verdict_index" in parsed:
             blocker["verdict_index"] = parsed["verdict_index"]
+        if "divergence" in parsed:
+            blocker["divergence"] = parsed["divergence"]
 
         def record() -> None:
             with mutate_state(task_ref) as mst:
@@ -1012,12 +1099,45 @@ class AttemptMixin:
                 return cur
             start_feedback_round(task_ref, grant=cur)
             return None
+        if reason == "branch_diverged" and not clear_blocker:
+            tree = task_worktree_path(task_ref, st)
+            fin_cfg = (st.get("run") or {}).get("finish") or {}
+            fin_how = str(fin_cfg.get("how") or "ff-only")
+            fin_target = str(fin_cfg.get("target") or "main")
+            try:
+                div = check_branch_divergence(
+                    task_ref.project.checkout,
+                    tree,
+                    base=str(st.get("base") or ""),
+                    branch=str(st.get("branch") or ""),
+                    target=fin_target,
+                    how=fin_how,
+                )
+            except (RunweldError, OSError):
+                return cur
+            if not div["blocks"]:
+                with mutate_state(task_ref) as mst:
+                    mst["build_blocker"] = None
+                    record_history(mst, "build.unblocked", f"branch synced with `{fin_target}`")
+                return None
+            return cur
         if clear_blocker:
             with mutate_state(task_ref) as mst:
                 mst["build_blocker"] = None
                 record_history(mst, "build.unblocked", "blocker cleared by human")
             return None
         return cur
+
+    def _guard_branch_divergence(
+        self,
+        task_ref: TaskRef,
+        st: dict[str, Any],
+        *,
+        stage: str,
+        subkey: str,
+        tree: Path,
+    ) -> bool:
+        return guard_branch_divergence(self, task_ref, st, stage=stage, subkey=subkey, tree=tree)
 
     async def _run_shell_check(
         self,

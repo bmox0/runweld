@@ -18,6 +18,7 @@ from runweld.core.structured import (
     validate_judge,
     validate_lander,
 )
+from runweld.engine.attempts import guard_branch_divergence
 from runweld.engine.handoff import _fmt_exec, _knowledge_block, _sanitize_guide_markdown
 from runweld.engine.results import apply_result, result_payload, run_commands
 from runweld.errors import RunweldError
@@ -254,6 +255,10 @@ class JudgeStageMixin:
 
         # pass or stopped -> land backup -> lander (shape commits + write human review guide) -> land verify -> human-gate
         _require_judge_passed(st, tdir / "artifacts")
+        if guard_branch_divergence(
+            self, task_ref, st, stage="judge", subkey=f"land-c{cycle['id']}-divergence", tree=tree
+        ):
+            return "waiting_human"
         backup = _current_land_backup(st, last)
         if backup is None:
             await self._run_cli(["judge", "land", "backup", tid], cwd=tree, env_extra=env)
