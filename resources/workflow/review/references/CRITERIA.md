@@ -45,6 +45,17 @@ Blocking test Conventions (`runweld help guide tdd`):
 - Missing `area#rule` ID on a test for a spec-cited Done item.
 - Implementation-coupled test widening private visibility, asserting internal call graphs, or checking static types so refactors break it.
 
+## Severity tiers
+
+Assign every finding a `severity` alongside its `kind` (defaults: `defect`/`convention` -> `major`, `observation` -> `improvement`, `unjudged` -> `minor`):
+
+- **`critical`** — data loss, secret leak, security or corruption risk. Always blocks, even on rare paths.
+- **`major`** — broken required behavior, spec rule violation, or primary scenario. Always blocks.
+- **`minor`** — non-critical issue; requires explicit fix or owner/judge deferral with recorded risk (never silently dropped).
+- **`improvement`** — out-of-scope suggestion or polish; never opens Fix on its own.
+
+Never downgrade a mandatory failure (failed required check, missing required Done item, or broken spec rule) to `minor` or `improvement`.
+
 ## Observations
 
 True and worth knowing, never blocking: outside range, unnamed smells, design worries, or future risks.

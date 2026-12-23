@@ -10,7 +10,7 @@ from typing import Any, Callable
 from runweld.core.baseline import FAULT_CATEGORIES
 from runweld.core.fault_classifier import CHECK_CLASSIFICATIONS
 from runweld.core.models import TaskRef
-from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, VERIFY_OUTCOMES
+from runweld.core.schema import FINDING_KINDS, FINDING_SEVERITIES, NOTE_CAUSES, REVIEWER_SCOPES, VERIFY_OUTCOMES
 from runweld.errors import RunweldError
 from runweld.workflow import baseline, build, discovery, finish, human_gate, judge, retro, review, spec_plan
 from runweld.workflow.common import WorkflowResult
@@ -447,6 +447,7 @@ def register_stage_subparsers(
     p_rv_f.add_argument("--assignment", required=True)
     p_rv_f.add_argument("--range", required=True)
     p_rv_f.add_argument("--kind", required=True, choices=FINDING_KINDS)
+    p_rv_f.add_argument("--severity", choices=FINDING_SEVERITIES, default=None, help="finding severity tier (critical|major|minor|improvement)")
     p_rv_f.add_argument("--where", help="FILE:LINE (required for defects)")
     p_rv_f.add_argument("--source")
     p_rv_f.add_argument("--text", required=True)
@@ -587,7 +588,15 @@ def register_stage_subparsers(
     p_ve = s_jd_v.add_parser("evidence-owed", help="request missing reviewer or verify evidence")
     _add_opt_id(p_ve)
     p_ve.add_argument("--owed", required=True, choices=("reviewer", "verify"))
+    p_ve.add_argument(
+        "--reviewer-scope",
+        dest="reviewer_scope",
+        choices=REVIEWER_SCOPES,
+        default=None,
+        help="optional reviewer scope when --owed reviewer (use 'full' to force Full review from task base)",
+    )
     p_ve.add_argument("--case", type=int, action="append", default=[])
+    p_ve.add_argument("--decide", nargs=3, action="append", metavar=("ID", "ACTION", "REASON"))
     p_ve.add_argument("--report", required=True)
     _add_json(p_ve)
     p_ve.set_defaults(handler=_bind("judge.verdict.evidence-owed", lambda a: judge.judge_verdict(a, kind="evidence-owed")))

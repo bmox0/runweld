@@ -176,6 +176,18 @@ def human_gate_page_write(args: Any) -> WorkflowResult:
             deferred = "\n".join(["## Deferred judge feedback", "", *review_details])
             if deferred not in guide_text:
                 guide_text += "\n\n" + deferred
+        if not verdict.get("round_override"):
+            deferred_minor_lines = [
+                f"- `{d['id']}` ({d.get('severity') or 'minor'}): {d.get('summary') or d['id']} — recorded risk: {d['reason']}"
+                for d in (verdict.get("dispositions") or [])
+                if isinstance(d, dict) and d.get("action") == "let-through" and d.get("reason")
+            ]
+            if deferred_minor_lines:
+                minor_section = "\n".join(
+                    ["## Deferred minor findings & recorded risks", "", *deferred_minor_lines]
+                )
+                if minor_section not in guide_text:
+                    guide_text += "\n\n" + minor_section
         unplanned_lines: list[str] = []
         seen_unplanned_lines: set[str] = set()
 

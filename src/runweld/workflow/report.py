@@ -536,10 +536,12 @@ def render_task_report(
                         continue
                     fid = f.get("id") or "-"
                     fkind = f.get("kind") or "observation"
+                    fsev = f.get("severity")
                     fstatus = f.get("status") or "open"
                     fwhere = f" `{f['where']}`" if f.get("where") else ""
                     ftext = str(f.get("text") or "").strip()
-                    lines.append(f"- `{fid}` [{fkind} / {fstatus}]{fwhere}: {ftext}")
+                    badge = f"{fkind} / {fsev} / {fstatus}" if fsev else f"{fkind} / {fstatus}"
+                    lines.append(f"- `{fid}` [{badge}]{fwhere}: {ftext}")
             else:
                 lines.append("**Reviewer Findings:** none")
             lines.append("")

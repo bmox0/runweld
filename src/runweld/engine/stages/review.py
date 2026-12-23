@@ -34,7 +34,6 @@ from runweld.guides.loader import load_role_guide
 from runweld.prompts import render_prompt
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.review import (
-    MAX_FIXES_PER_CYCLE,
     _open_fix,
     _review_assignment,
     blocking_check_failures,
@@ -45,10 +44,11 @@ from runweld.workflow.review import (
     expected_review_requirements,
     inspect_check_integrity,
     missing_verify_cases,
-    open_defects_and_failures,
     prior_cycle_review_notes,
+    render_fix_brief,
     review_check_notes,
     review_coverage_satisfied,
+    review_routing_analysis,
     reviewer_scope_block,
     should_skip_empty_diff_review,
     verification_history,
@@ -188,18 +188,14 @@ class ReviewStageMixin:
             if not fix.get("report"):
                 ec = resolve_role_executor(st["run"], "implementer")
                 brief_path = tdir / "briefs" / f"fix-c{cycle['id']}-{fix['n']}.md"
-                prompt = render_prompt(
-                    "implementer-fix",
-                    task_id=tid,
-                    cycle_id=cycle["id"],
-                    fix_n=fix["n"],
+                prompt = render_fix_brief(
+                    task_ref,
+                    st,
+                    cycle,
+                    fix,
                     executor=_fmt_exec(ec),
-                    worktree=str(tree),
-                    branch=st["branch"],
                     knowledge_block=kn_block,
-                    items_block="\n".join(f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in fix["items"]),
                     output_instructions=format_output_schema("implementer_fix"),
-                    role_guide=load_role_guide("implementer").strip(),
                 )
                 atomic_write_text(brief_path, prompt)
 
@@ -393,6 +389,7 @@ class ReviewStageMixin:
             # tracked_worktree_fingerprint above enforces strict immutability of tracked
             # repository files and HEAD as defense-in-depth.
             tmp_dir = tempfile.gettempdir()
+            req_checks = list(((st.get("run") or {}).get("checks") or {}).get("required") or [])
             attempt, r_res, r_parsed = await self._run_structured_attempt(
                 task_ref,
                 st,
@@ -406,6 +403,7 @@ class ReviewStageMixin:
                     d,
                     expected_reqs=expected_req_ids,
                     scope=scope,
+                    required_checks=req_checks,
                     raw_text=r,
                 ),
                 post_check=_check_reviewer_post,
@@ -435,6 +433,8 @@ class ReviewStageMixin:
                     exp_range,
                     "--kind",
                     f["kind"],
+                    "--severity",
+                    f["severity"],
                     "--text",
                     f["text"],
                 ]
@@ -452,14 +452,32 @@ class ReviewStageMixin:
             apply_result(task_ref, attempt, commands, registry=self.registry)
             return "continue"
 
-        open_items = open_defects_and_failures(st, cycle, cur_head)
-        if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
+        routing = review_routing_analysis(st, cycle, cur_head)
+        if routing["can_open_fix"]:
             if guard_branch_divergence(
                 self, task_ref, st, stage="review", subkey=f"review-c{cycle['id']}-divergence", tree=tree
             ):
                 return "waiting_human"
             await self._run_cli(["review", "fix", "start", tid], cwd=tree, env_extra=env)
             return "continue"
+        if routing["stop_local_fix"] and routing["fixable_items"] and not routing["pending_evidence_owed"]:
+            from runweld.engine.task_terminal import append_task_timeline
+
+            append_task_timeline(
+                task_ref,
+                {
+                    "kind": "review.escalated",
+                    "stage": "review",
+                    "cycle": cycle["id"],
+                    "same_area_churn": routing["same_area_churn"],
+                    "requires_human_escalation": routing["requires_human_escalation"],
+                    "reasons": routing["escalation_reasons"],
+                    "msg": (
+                        "Stopped local Fix loop and escalating to Judge: "
+                        + ("; ".join(routing["escalation_reasons"]) or "recurrence or same-area churn")
+                    ),
+                },
+            )
         if failed_req:
             self._last_errors[task_ref.full_id] = f"mandatory check(s) failed: {', '.join(failed_req)}"
             return "failed"

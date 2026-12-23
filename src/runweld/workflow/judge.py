@@ -7,16 +7,23 @@ from pathlib import Path
 import re
 from typing import Any
 
+from runweld.core.defect_history import (
+    BLOCKING_SEVERITIES,
+    analyze_defect_history,
+    format_judge_history_lines,
+)
 from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.schema import (
     NOTE_CAUSES,
+    REVIEWER_SCOPES,
     require_nonempty,
     require_single_line,
     resolve_role_executor,
     utc_now,
 )
 from runweld.core.structured import (
+    JUDGE_DECISION_ACTIONS,
     dedupe_judge_changes,
     normalize_judge_changes,
     unplanned_accepted_changes,
@@ -404,6 +411,48 @@ def _project_knowledge_summary(knowledge: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def format_judge_open_items(open_items: list[dict[str, Any]]) -> list[str]:
+    """Render open items with severity and recurrence badges for the Judge brief."""
+    if not open_items:
+        return ["- None"]
+    lines: list[str] = []
+    for item in open_items:
+        tags = [str(item.get("kind") or "")]
+        if item.get("severity"):
+            tags.append(str(item["severity"]))
+        occ = int(item.get("occurrences") or 1)
+        if occ >= 2:
+            tags.append(f"occurrence #{occ}")
+        lines.append(f"- `{item['id']}` ({', '.join(tags)}): {item['summary']}")
+    return lines
+
+
+def _build_verdict_dispositions(
+    open_items: list[dict[str, Any]],
+    decisions: list[dict[str, str]],
+    *,
+    default_action: str,
+    default_reason: str,
+) -> list[dict[str, Any]]:
+    by_id = {d["id"]: d for d in decisions if d.get("id")}
+    dispositions: list[dict[str, Any]] = []
+    for item in open_items:
+        iid = str(item["id"])
+        dec = by_id.get(iid)
+        dispositions.append(
+            {
+                "id": iid,
+                "kind": item.get("kind"),
+                "severity": item.get("severity"),
+                "occurrences": int(item.get("occurrences") or 1),
+                "action": dec["action"] if dec else default_action,
+                "reason": dec["reason"] if dec else default_reason,
+                "summary": item.get("summary") or "",
+            }
+        )
+    return dispositions
+
+
 def judge_guide(_args: Any) -> WorkflowResult:
     text = load_stage_guide("judge")
     return WorkflowResult(data={"stage": "judge", "guide": text}, raw_text=text.removesuffix("\n"))
@@ -440,6 +489,7 @@ def judge_brief(args: Any) -> WorkflowResult:
         *verified_passing_check_lines(cycle, cur_head, task_dir=tdir),
     ]
     open_items = open_defects_and_failures(st, cycle, cur_head)
+    analysis = analyze_defect_history(st, cycle=cycle, head=cur_head)
     brief_path = tdir / "briefs" / f"judge-cycle-{cycle['id']}.md"
     content = render_prompt(
         "judge",
@@ -455,7 +505,8 @@ def judge_brief(args: Any) -> WorkflowResult:
         question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
         note_block=(f"- **Evidence note:** {note}" if note else ""),
         items_block="\n".join([
-            *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+            *format_judge_open_items(open_items),
+            *format_judge_history_lines(analysis),
             *judge_coverage_lines(st, cycle),
             *judge_verify_lines(st, cycle, cur_head, tdir / "artifacts"),
         ]),
@@ -464,7 +515,7 @@ def judge_brief(args: Any) -> WorkflowResult:
             f'- `runweld judge verdict pass {tid} --report "..." --engine <name> --predicted pass|round --retro yes|no [--retro-reason "..."] --changes-json \'[...]\'`\n'
             f'- `runweld judge verdict round {tid} --report "..." --note "text" <cause> [--question "..."] [--changes-json \'[...]\']`\n'
             f'- `runweld judge verdict question {tid} --report "..." --question "..." [--changes-json \'[...]\']`\n'
-            f'- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify --report "..."`'
+            f'- `runweld judge verdict evidence-owed {tid} --owed reviewer|verify [--reviewer-scope full|delta] --report "..."`'
         ),
         role_guide=load_role_guide("judge").strip(),
     )
@@ -477,6 +528,9 @@ def judge_brief(args: Any) -> WorkflowResult:
             "brief": str(brief_path),
             "executor": ec,
             "project_knowledge": _project_knowledge_summary(knowledge),
+            "recurrence_history": analysis["recurrence_history"],
+            "area_churn": analysis["area_churn"],
+            "requires_human_escalation": analysis["requires_human_escalation"],
         },
         lines=[f"Wrote judge brief (judge): {brief_path}"],
     )
@@ -635,24 +689,61 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
         if kind == "evidence-owed":
             if _open_fix(cycle):
                 raise RunweldError("fix-open", "cannot request evidence-owed while a fix is open")
+            reviewer_scope = getattr(args, "reviewer_scope", None)
+            if reviewer_scope is not None:
+                if reviewer_scope not in REVIEWER_SCOPES:
+                    raise RunweldError(
+                        "bad-reviewer-scope",
+                        f"invalid --reviewer-scope {reviewer_scope!r} (expected {', '.join(REVIEWER_SCOPES)})",
+                    )
+                if args.owed != "reviewer":
+                    raise RunweldError(
+                        "bad-reviewer-scope",
+                        "--reviewer-scope is only valid when --owed reviewer",
+                    )
             auto_cases = {c["n"] for c in st["plan"]["done_cases"] if not c["manual"]}
             invalid_cases = set(args.case or []) - auto_cases
             if invalid_cases:
                 raise RunweldError("unknown-case", f"no automated Done case(s) {sorted(invalid_cases)}")
-            verdict = {
+            ev_decisions = [{"id": d[0], "action": d[1], "reason": d[2]} for d in (getattr(args, "decide", None) or [])]
+            for dec in ev_decisions:
+                if dec["action"] not in JUDGE_DECISION_ACTIONS:
+                    raise RunweldError(
+                        "bad-decision",
+                        f"invalid decision action {dec['action']!r} (expected {', '.join(JUDGE_DECISION_ACTIONS)})",
+                    )
+            ev_open_items = open_defects_and_failures(st, cycle, cur_head)
+            ev_analysis = analyze_defect_history(st, cycle=cycle, head=cur_head)
+            default_ev_action = "full-review" if (args.owed == "reviewer" and reviewer_scope == "full") else "evidence-owed"
+            verdict: dict[str, Any] = {
                 "cycle": cycle["id"],
                 "head": cur_head,
                 "kind": "evidence-owed",
                 "owed": args.owed,
+                "reviewer_scope": reviewer_scope,
                 "cases": list(args.case or []),
                 "prior_reviews": len(cycle.get("reviews", [])),
                 "prior_results": len(cycle.get("results", [])),
                 "report": report,
                 "at": utc_now(),
             }
+            if ev_decisions:
+                verdict["decisions"] = ev_decisions
+            if ev_open_items:
+                verdict["dispositions"] = _build_verdict_dispositions(
+                    ev_open_items,
+                    ev_decisions,
+                    default_action=default_ev_action,
+                    default_reason=report,
+                )
+            if ev_analysis["recurrence_history"]:
+                verdict["recurrence_history"] = ev_analysis["recurrence_history"]
+            if ev_analysis["area_churn"]:
+                verdict["area_churn"] = ev_analysis["area_churn"]
             st["judge"]["verdicts"].append(verdict)
-            transition(st, "review", action="judge.verdict.evidence-owed", detail=f"owed={args.owed}")
-            return WorkflowResult(data=verdict, lines=[f"Recorded `evidence-owed` ({args.owed}) for `{tid}`."])
+            scope_detail = f"/{reviewer_scope}" if reviewer_scope else ""
+            transition(st, "review", action="judge.verdict.evidence-owed", detail=f"owed={args.owed}{scope_detail}")
+            return WorkflowResult(data=verdict, lines=[f"Recorded `evidence-owed` ({args.owed}{scope_detail}) for `{tid}`."])
 
         # Substantive verdicts (pass / round / question) require full current evidence
         cycle, cur_head = require_cycle_evidence_ready(
@@ -737,12 +828,18 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                 )
             first_engine = require_single_line(first_engine, "--engine")
 
-        # Check all open items have explicit --decide on pass/round
+        # Check all open items have explicit --decide on pass/round and enforce severity / recurrence guards
         decisions = [{"id": d[0], "action": d[1], "reason": d[2]} for d in (getattr(args, "decide", None) or [])]
+        for dec in decisions:
+            if dec["action"] not in JUDGE_DECISION_ACTIONS:
+                raise RunweldError(
+                    "bad-decision",
+                    f"invalid decision action {dec['action']!r} (expected {', '.join(JUDGE_DECISION_ACTIONS)})",
+                )
         decided_ids = {d["id"] for d in decisions}
-        open_items: list[dict[str, Any]] = []
+        open_items = open_defects_and_failures(st, cycle, cur_head)
+        analysis = analyze_defect_history(st, cycle=cycle, head=cur_head)
         if kind in ("pass", "round"):
-            open_items = open_defects_and_failures(st, cycle, cur_head)
             undecided = [i["id"] for i in open_items if i["id"] not in decided_ids]
             if round_override:
                 decisions.extend({"id": item_id, "action": "let-through", "reason": report} for item_id in undecided)
@@ -753,6 +850,36 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
                     f"verdict must decide open item(s): {', '.join(undecided)}",
                     "add `--decide ID let-through|round REASON` for each open item",
                 )
+        if kind == "pass" and not round_override:
+            blocking_open = [
+                i for i in open_items
+                if i.get("severity") in BLOCKING_SEVERITIES or i.get("kind") in ("check", "verify")
+            ]
+            if blocking_open:
+                ids_str = ", ".join(f"{i['id']} ({i.get('severity') or i['kind']})" for i in blocking_open)
+                raise RunweldError(
+                    "blocking-severity",
+                    f"cannot pass while critical/major open item(s) remain unresolved: {ids_str}",
+                    "fix blocking items via a round or escalate to the human owner",
+                )
+            bad_pass_decisions = [d for d in decisions if d["action"] != "let-through"]
+            if bad_pass_decisions:
+                raise RunweldError(
+                    "bad-decision",
+                    f"verdict `pass` cannot carry non-`let-through` decision(s): {', '.join(d['id'] for d in bad_pass_decisions)}",
+                    "use `let-through` with recorded risk only for deferred minor items, or issue `round`/`question`",
+                )
+        if kind == "round" and analysis["requires_human_escalation"] and not (pq and pq.get("answer")):
+            rec_ids = ", ".join(
+                f"{r['id']} ({r['occurrences']} occurrences)"
+                for r in analysis["recurrence_history"]
+                if r["occurrences"] >= 3
+            )
+            raise RunweldError(
+                "recurrence-escalation-required",
+                f"recurring blocking defect(s) hit 3+ occurrences ({rec_ids}); stop blind rounds and escalate to the human owner",
+                f"issue `runweld judge verdict question {tid} --report \"...\" --question \"...\"` with a revised approach (or request a Full re-review via `evidence-owed --owed reviewer --reviewer-scope full`)",
+            )
 
         # Store independent pending_question if asked (on EITHER `question` OR combined `round --question`)!
         q_text = getattr(args, "question", None)
@@ -815,6 +942,13 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
         )
         advisory_note = format_uncovered_diff_advisory(uncovered_diff_files)
 
+        default_disp_action = "escalate" if kind == "question" else ("let-through" if kind == "pass" else "round")
+        dispositions = _build_verdict_dispositions(
+            open_items,
+            decisions,
+            default_action=default_disp_action,
+            default_reason=report,
+        )
         verdict = {
             "cycle": cycle["id"],
             "head": cur_head,
@@ -825,6 +959,7 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
             "retro": retro,
             "retro_reason": retro_reason,
             "decisions": decisions,
+            "dispositions": dispositions,
             "changes": stored_changes,
             "notes": [n["n"] for n in added_notes],
             "question": q_text,
@@ -832,6 +967,10 @@ def judge_verdict(args: Any, *, kind: str) -> WorkflowResult:
             "stop_reason": stop_reason,
             "at": utc_now(),
         }
+        if analysis["recurrence_history"]:
+            verdict["recurrence_history"] = analysis["recurrence_history"]
+        if analysis["area_churn"]:
+            verdict["area_churn"] = analysis["area_churn"]
         if uncovered_diff_files and advisory_note:
             verdict["uncovered_diff_files"] = uncovered_diff_files
             verdict["advisory_notes"] = [advisory_note]

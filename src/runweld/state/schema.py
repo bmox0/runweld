@@ -1,15 +1,19 @@
 """Compatibility re-exports from `runweld.core.schema`."""
 
 from runweld.core.schema import (
+    DEFAULT_FINDING_SEVERITY,
     FINDING_KINDS,
+    FINDING_SEVERITIES,
     FINISH_MODES,
     NAMED_AGENT_ROLES,
     NOTE_CAUSES,
+    REVIEWER_SCOPES,
     SCHEMA_VERSION,
     STAGES,
     TASK_ID_RE,
     VERIFY_OUTCOMES,
     WORKSPACE_MODES,
+    default_finding_severity,
     initial_task_state,
     require_nonempty,
     require_single_line,
@@ -23,15 +27,19 @@ from runweld.core.schema import (
 )
 
 __all__ = [
+    "DEFAULT_FINDING_SEVERITY",
     "FINDING_KINDS",
+    "FINDING_SEVERITIES",
     "FINISH_MODES",
     "NAMED_AGENT_ROLES",
     "NOTE_CAUSES",
+    "REVIEWER_SCOPES",
     "SCHEMA_VERSION",
     "STAGES",
     "TASK_ID_RE",
     "VERIFY_OUTCOMES",
     "WORKSPACE_MODES",
+    "default_finding_severity",
     "initial_task_state",
     "require_nonempty",
     "require_single_line",

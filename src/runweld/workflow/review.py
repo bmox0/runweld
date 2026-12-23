@@ -23,6 +23,16 @@ from runweld.core.check_receipts import (
     find_reusable_check_receipt,
     format_brief_check_receipts,
 )
+from runweld.core.defect_history import (
+    BLOCKING_SEVERITIES,
+    analyze_defect_history,
+    finding_opens_fix,
+    finding_requires_judge_decision,
+    format_recurrence_brief_block,
+    mandatory_failure_reason,
+    normalize_finding_severity,
+    parse_where_location,
+)
 from runweld.core.fault_classifier import (
     CHECK_CLASSIFICATIONS,
     REVIEW_CHECK_BLOCKER_REASONS,
@@ -557,6 +567,27 @@ def _previous_cycle(st: dict[str, Any], cycle: dict[str, Any]) -> dict[str, Any]
     return None
 
 
+def pending_evidence_owed_on_head(
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    head: str,
+    *,
+    owed: str | None = None,
+) -> dict[str, Any] | None:
+    """Return the latest `evidence-owed` judge verdict when it targets `cycle` and `head`."""
+    verdicts = (st.get("judge") or {}).get("verdicts") or []
+    last = verdicts[-1] if verdicts else None
+    if (
+        isinstance(last, dict)
+        and last.get("kind") == "evidence-owed"
+        and last.get("cycle") == cycle.get("id")
+        and last.get("head") == head
+        and (owed is None or last.get("owed") == owed)
+    ):
+        return last
+    return None
+
+
 def _review_assignment(
     st: dict[str, Any],
     cycle: dict[str, Any],
@@ -577,6 +608,10 @@ def _review_assignment(
         prev_reviews = (prev_cycle or {}).get("reviews") or []
         if prev_reviews:
             baseline = prev_reviews[-1].get("head")
+
+    ev_owed = pending_evidence_owed_on_head(st, cycle, head, owed="reviewer")
+    if ev_owed and ev_owed.get("reviewer_scope") == "full":
+        return f"{assignment}-full", f"{task_base}..{head}", "full"
 
     if tree is None:
         raw_wt = st.get("worktree")
@@ -601,9 +636,12 @@ def prior_cycle_review_notes(st: dict[str, Any], cycle: dict[str, Any]) -> list[
     prev_cycle = _previous_cycle(st, cycle)
     if prev_cycle is not None:
         for f in prev_cycle.get("findings") or []:
-            if f.get("kind") in ("defect", "convention") and f.get("status", "open") == "open":
+            if f.get("status", "open") == "open" and finding_requires_judge_decision(f):
                 where = f"{f['where']} " if f.get("where") else ""
-                items.append(f"  - Prior Cycle {prev_cycle['id']} finding `{f['id']}` ({f['kind']}): {where}{f['text']}".strip())
+                sev = f.get("severity") or ("minor" if f.get("kind") == "unjudged" else "major")
+                items.append(
+                    f"  - Prior Cycle {prev_cycle['id']} finding `{f['id']}` ({f['kind']}, {sev}): {where}{f['text']}".strip()
+                )
     rnd_n = cycle.get("round")
     if rnd_n is not None:
         rnd = next((r for r in (st.get("rounds") or []) if r.get("n") == rnd_n), None)
@@ -1246,10 +1284,24 @@ def require_verifier_ready(st: dict[str, Any], tree: Path, artifacts: Path) -> t
     return cycle, head
 
 
-def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: str) -> list[dict[str, Any]]:
-    """Return the unified open fix list: fixable failed checks, open defects/conventions, failed verify cases."""
+def open_defects_and_failures(
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    head: str,
+    *,
+    for_fix: bool = False,
+) -> list[dict[str, Any]]:
+    """Return open items: fixable failed checks, open findings (filtered by severity/kind), failed verify cases."""
     items: list[dict[str, Any]] = []
     baseline = (st.get("plan") or {}).get("baseline")
+    req_checks = {
+        str(c).strip()
+        for c in ((st.get("run") or {}).get("checks") or {}).get("required") or []
+        if isinstance(c, str) and c.strip()
+    }
+    analysis = analyze_defect_history(st, cycle=cycle, head=head)
+    open_meta = analysis["open_by_id"]
+
     # Failed checks on current HEAD eligible for Fix (excludes env, transient, known_baseline, unbaselined unknown)
     latest_checks = latest_head_checks(cycle, head)
     for idx, (cmd, rec) in enumerate(latest_checks.items(), start=1):
@@ -1259,7 +1311,12 @@ def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: s
         if not check_failure_routes_to_fix(cls, baseline=baseline, cmd=cmd):
             continue
         summary = f"`{cmd}` exited {rec['exit_code']}"
-        item: dict[str, Any] = {"id": f"check-{idx}", "kind": "check", "summary": summary}
+        item: dict[str, Any] = {
+            "id": f"check-{idx}",
+            "kind": "check",
+            "severity": "major",
+            "summary": summary,
+        }
         if cls:
             item["classification"] = cls
         if cls == "unknown":
@@ -1269,10 +1326,44 @@ def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: s
         if rec.get("evidence"):
             item["evidence"] = rec["evidence"]
         items.append(item)
-    # Open defects and convention violations not closed by a later fix
+
+    # Open findings (respecting severity tiers and single-pass deduplication)
     for f in cycle.get("findings", []):
-        if f["kind"] in ("defect", "convention") and f.get("status", "open") == "open":
-            items.append({"id": f["id"], "kind": f["kind"], "summary": f"{f.get('where') or ''} {f['text']}".strip()})
+        if f.get("status", "open") != "open":
+            continue
+        fid = str(f.get("id") or "")
+        meta = open_meta.get(fid)
+        if meta and meta.get("is_duplicate"):
+            continue
+        eligible = (
+            finding_opens_fix(f, required_checks=req_checks)
+            if for_fix
+            else finding_requires_judge_decision(f, required_checks=req_checks)
+        )
+        if not eligible:
+            continue
+        sev = meta["severity"] if meta else normalize_finding_severity(str(f.get("kind") or ""), f.get("severity"))
+        f_item: dict[str, Any] = {
+            "id": fid,
+            "kind": f["kind"],
+            "severity": sev,
+            "summary": f"{f.get('where') or ''} {f['text']}".strip(),
+        }
+        if f.get("where"):
+            f_item["where"] = f["where"]
+        if f.get("source"):
+            f_item["source"] = f["source"]
+        if meta:
+            f_item["occurrences"] = meta["occurrences"]
+            f_item["failed_fixes"] = meta["failed_fixes"]
+            if meta.get("duplicate_ids"):
+                f_item["duplicate_ids"] = list(meta["duplicate_ids"])
+            if meta.get("prior_attempts"):
+                f_item["prior_attempts"] = list(meta["prior_attempts"])
+            if meta.get("area_churn"):
+                f_item["area_churn"] = list(meta["area_churn"])
+        items.append(f_item)
+
     # Latest verify outcome per case
     latest_res: dict[int, dict[str, Any]] = {}
     for r in cycle.get("results", []):
@@ -1280,8 +1371,32 @@ def open_defects_and_failures(st: dict[str, Any], cycle: dict[str, Any], head: s
             latest_res[r["case"]] = r
     for case_n, r in sorted(latest_res.items()):
         if r["outcome"] == "failed":
-            items.append({"id": f"done-{case_n}", "kind": "verify", "summary": r.get("detail") or f"Done #{case_n} failed"})
+            items.append(
+                {
+                    "id": f"done-{case_n}",
+                    "kind": "verify",
+                    "severity": "major",
+                    "summary": r.get("detail") or f"Done #{case_n} failed",
+                }
+            )
     return items
+
+
+def review_routing_analysis(st: dict[str, Any], cycle: dict[str, Any], head: str) -> dict[str, Any]:
+    """Return history-driven review routing analysis (recurrence, area churn, and fix eligibility)."""
+    analysis = analyze_defect_history(st, cycle=cycle, head=head)
+    fixable_items = open_defects_and_failures(st, cycle, head, for_fix=True)
+    ev_owed = pending_evidence_owed_on_head(st, cycle, head)
+    fixes_spent = len(cycle.get("fixes") or []) >= MAX_FIXES_PER_CYCLE
+    stop_local_fix = bool(analysis["stop_local_fix"] or ev_owed is not None)
+    return {
+        **analysis,
+        "fixable_items": fixable_items,
+        "pending_evidence_owed": ev_owed is not None,
+        "fixes_spent": fixes_spent,
+        "stop_local_fix": stop_local_fix,
+        "can_open_fix": bool(fixable_items) and not stop_local_fix and not fixes_spent,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1701,7 +1816,7 @@ def review_brief(args: Any) -> WorkflowResult:
         scope_block=scope_block,
         output_instructions=(
             f'- **Record finding:** `runweld review finding {tid} --assignment {assignment} --range {commit_range} '
-            f'--kind defect|convention|observation --where FILE:LINE --text "..."`\n'
+            f'--kind defect|convention|observation|unjudged --severity critical|major|minor|improvement --where FILE:LINE --text "..."`\n'
             f"- **Complete review:** `{complete_cmd}`"
         ),
         role_guide=load_role_guide("reviewer").strip(),
@@ -1731,6 +1846,11 @@ def review_finding(args: Any) -> WorkflowResult:
         raise RunweldError("bad-kind", f"invalid finding kind {args.kind!r}")
     if args.kind == "defect" and not args.where:
         raise RunweldError("missing-where", "defects require `--where FILE:LINE`")
+    try:
+        severity = normalize_finding_severity(args.kind, getattr(args, "severity", None))
+    except ValueError as exc:
+        raise RunweldError("bad-severity", str(exc)) from None
+    text = require_nonempty(args.text, "--text")
     with mutate_state(task_ref) as st:
         require_stage(st, "review")
         cycle = _current_cycle(st)
@@ -1745,15 +1865,32 @@ def review_finding(args: Any) -> WorkflowResult:
                 f"got ({args.assignment}, {args.range}), expected ({exp_assign}, {exp_range})",
                 "re-generate the current reviewer brief and use its exact --assignment and --range",
             )
+        req_checks = list(((st.get("run") or {}).get("checks") or {}).get("required") or [])
+        candidate = {
+            "kind": args.kind,
+            "severity": severity,
+            "where": args.where,
+            "source": args.source,
+            "text": text,
+        }
+        if severity not in BLOCKING_SEVERITIES:
+            mand_reason = mandatory_failure_reason(candidate, required_checks=req_checks)
+            if mand_reason:
+                raise RunweldError(
+                    "invalid-severity-downgrade",
+                    f"finding severity cannot be downgraded to {severity!r} because it {mand_reason}",
+                    "use `--severity major` or `--severity critical` for mandatory failures",
+                )
         prefix = {"defect": "D", "convention": "C", "observation": "O", "unjudged": "U"}[args.kind]
         count = sum(1 for f in cycle["findings"] if f["kind"] == args.kind) + 1
         fid = f"{prefix}{count}"
         finding = {
             "id": fid,
             "kind": args.kind,
+            "severity": severity,
             "where": args.where,
             "source": args.source,
-            "text": require_nonempty(args.text, "--text"),
+            "text": text,
             "again": args.again,
             "assignment": args.assignment,
             "range": args.range,
@@ -1761,10 +1898,10 @@ def review_finding(args: Any) -> WorkflowResult:
             "at": utc_now(),
         }
         cycle["findings"].append(finding)
-        record_history(st, "review.finding", f"{fid} ({args.kind})")
+        record_history(st, "review.finding", f"{fid} ({args.kind}/{severity})")
     return WorkflowResult(
         data=finding,
-        lines=[f"Recorded finding {fid} ({args.kind}) for `{tid}`."],
+        lines=[f"Recorded finding {fid} ({args.kind}, {severity}) for `{tid}`."],
     )
 
 
@@ -1989,6 +2126,50 @@ def review_verify_browser(args: Any) -> int:
 # ---------------------------------------------------------------------------
 
 
+def format_fix_items_block(items: list[dict[str, Any]]) -> str:
+    """Format open items for an implementer Fix brief including severity and recurrence tags."""
+    lines: list[str] = []
+    for item in items:
+        sev = item.get("severity")
+        occ = int(item.get("occurrences") or 1)
+        tags = [str(item.get("kind") or "")]
+        if sev:
+            tags.append(str(sev))
+        if occ >= 2:
+            tags.append(f"occurrence #{occ}")
+        lines.append(f"- `{item['id']}` ({', '.join(tags)}): {item['summary']}")
+    return "\n".join(lines)
+
+
+def render_fix_brief(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    fix: dict[str, Any],
+    *,
+    executor: str,
+    knowledge_block: str,
+    output_instructions: str,
+) -> str:
+    """Render a Fix brief (shared by CLI and autonomous engine), including recurrence history when present."""
+    analysis = analyze_defect_history(st, cycle=cycle)
+    history_block = format_recurrence_brief_block(analysis)
+    return render_prompt(
+        "implementer-fix",
+        task_id=task_ref.task_id,
+        cycle_id=cycle["id"],
+        fix_n=fix["n"],
+        executor=executor,
+        worktree=str(task_worktree_path(task_ref, st)),
+        branch=st["branch"],
+        knowledge_block=knowledge_block,
+        items_block=format_fix_items_block(fix["items"]),
+        history_block=history_block,
+        output_instructions=output_instructions,
+        role_guide=load_role_guide("implementer").strip(),
+    )
+
+
 def review_fix_start(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
     require_registered(task_ref)
@@ -2011,16 +2192,30 @@ def review_fix_start(args: Any) -> WorkflowResult:
                 f"cannot open a Fix while check(s) are blocked on non-code failures: {details}",
                 "resolve the environment/transient/unknown check blocker and rerun checks first",
             )
+        if pending_evidence_owed_on_head(st, cycle, cur_head):
+            raise RunweldError(
+                "evidence-owed-pending",
+                "cannot open a Fix while awaiting Judge evaluation of owed evidence",
+                f"hand off to judge via `runweld judge brief {tid}`",
+            )
+        routing = review_routing_analysis(st, cycle, cur_head)
+        if routing["stop_local_fix"]:
+            reasons = "; ".join(routing["escalation_reasons"]) or "defect recurrence or same-area churn"
+            raise RunweldError(
+                "anti-churn-escalate",
+                f"stopping blind local Fix loop ({reasons})",
+                f"hand off to judge with full defect & area history via `runweld judge brief {tid}`",
+            )
         if len(cycle["fixes"]) >= MAX_FIXES_PER_CYCLE:
             raise RunweldError(
                 "fixes-spent",
                 f"cycle {cycle['id']} has reached the limit of {MAX_FIXES_PER_CYCLE} fixes",
                 f"hand off to judge via `runweld judge brief {tid}`",
             )
-        items = open_defects_and_failures(st, cycle, cur_head)
+        items = routing["fixable_items"]
         if not items:
             raise RunweldError("nothing-open", "there are no open defects, convention violations, failed checks, or failed verify cases to fix")
-        fix = {
+        fix: dict[str, Any] = {
             "n": len(cycle["fixes"]) + 1,
             "items": items,
             "status": "open",
@@ -2028,6 +2223,8 @@ def review_fix_start(args: Any) -> WorkflowResult:
             "report": None,
             "at": utc_now(),
         }
+        if routing["recurrence_history"]:
+            fix["recurrence_history"] = routing["recurrence_history"]
         cycle["fixes"].append(fix)
         record_history(st, "review.fix.start", f"cycle {cycle['id']} fix {fix['n']} ({len(items)} item(s))")
     return WorkflowResult(
@@ -2047,23 +2244,18 @@ def review_fix_brief(args: Any) -> WorkflowResult:
     fix = _open_fix(cycle)
     if not fix:
         raise RunweldError("no-open-fix", "no open fix to brief")
-    tree = task_worktree_path(task_ref, st)
     ec = resolve_role_executor(st["run"], "implementer")
     knowledge = load_project_knowledge(task_ref.project)
     knowledge_lines = project_knowledge_lines(knowledge)
     brief_path = tdir / "briefs" / f"fix-c{cycle['id']}-{fix['n']}.md"
-    content = render_prompt(
-        "implementer-fix",
-        task_id=tid,
-        cycle_id=cycle["id"],
-        fix_n=fix["n"],
+    content = render_fix_brief(
+        task_ref,
+        st,
+        cycle,
+        fix,
         executor=fmt_exec(ec),
-        worktree=str(tree),
-        branch=st["branch"],
         knowledge_block="\n".join(knowledge_lines),
-        items_block="\n".join(f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in fix["items"]),
         output_instructions=f'Report with: `runweld review fix report {tid} --became "..." [--commit <sha>]`',
-        role_guide=load_role_guide("implementer").strip(),
     )
     atomic_write_text(brief_path, content)
     return WorkflowResult(
@@ -2111,14 +2303,37 @@ def review_fix_done(args: Any) -> WorkflowResult:
         for sha in fix["report"]["commits"]:
             if not is_ancestor(tree, resolve_commit(tree, sha), "HEAD"):
                 raise RunweldError("bad-commit", f"commit {sha} is not an ancestor of HEAD")
+        after_head = head_sha(tree)
         fix["status"] = "done"
-        fix["after_head"] = head_sha(tree)
-        # Mark addressed defects closed (re-review can reopen via --again)
-        taken_ids = {i["id"] for i in fix["items"]}
+        fix["after_head"] = after_head
+        # Mark addressed defects (plus any collapsed same-pass duplicates) closed
+        taken_ids: set[str] = set()
+        touched_files: set[str] = set()
+        for item in fix["items"]:
+            taken_ids.add(item["id"])
+            for dup_id in item.get("duplicate_ids") or []:
+                taken_ids.add(str(dup_id))
+            rel_w, _ = parse_where_location(item.get("where"))
+            if rel_w:
+                touched_files.add(rel_w)
         for f in cycle["findings"]:
             if f["id"] in taken_ids:
                 f["status"] = "fixed"
-        cycle["head"] = head_sha(tree)
+                rel_f, _ = parse_where_location(f.get("where"))
+                if rel_f:
+                    touched_files.add(rel_f)
+        before_head = str(fix.get("before_head") or "").strip()
+        if before_head and before_head != after_head:
+            try:
+                for changed in changed_files_range(tree, before_head, after_head):
+                    rel_c, _ = parse_where_location(changed)
+                    if rel_c:
+                        touched_files.add(rel_c)
+            except RunweldError:
+                pass
+        if touched_files:
+            fix["touched_files"] = sorted(touched_files)
+        cycle["head"] = after_head
         blocker = st.get("build_blocker") or {}
         if blocker.get("stage") == "review" and blocker.get("subkey") == f"fix-c{cycle['id']}-{fix['n']}":
             st["build_blocker"] = None

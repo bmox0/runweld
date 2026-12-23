@@ -14,20 +14,19 @@ Start each review fresh. Diagnostic scripts are allowed; never modify tracked fi
 
 ## Coverage & Classification
 
-On Full reviews, account for every expected requirement in `coverage[]` (`verified`, `missing`, `deferred_to_verifier`, `deferred_to_human`, `unverified`). Any `missing` item requires a matching `defect`; never mark runtime/E2E/manual checks `verified`. On Delta reviews, `coverage` is optional and delta-scoped.
+On Full reviews, account for every expected requirement in `coverage[]` (`verified`, `missing`, `deferred_to_verifier`, `deferred_to_human`, `unverified`). Any `missing` item requires a matching blocking `defect`; never mark runtime/E2E/manual checks `verified`. On Delta reviews, `coverage` is optional and delta-scoped.
 
-Classify every finding:
+Classify each finding's **kind** (`defect` with `where`, `convention` citing `source`, `observation`, `unjudged`) and **severity**:
 
-- **`defect`** — correctness, behavior, security/data-integrity bug, broken spec rule, absent planned item, unreachable Done case, or tautological test. Requires `where` (`path:line`).
-- **`convention`** — violation of an explicit written project rule (cite `source`).
-- **`observation`** — non-blocking note, smell, or risk.
-- **`unjudged`** — needs judge or human judgment.
+- **`critical`** / **`major`** — data loss, security/secret leak, or broken required behavior/spec/primary scenario. Always block; mandatory failures cannot be downgraded.
+- **`minor`** — non-critical issue requiring an explicit fix or deferred-risk decision.
+- **`improvement`** — out-of-scope polish; never opens Fix on its own.
 
 ## Recording output
 
 - **Autonomous (`runweld run`):** return the brief's JSON (`summary`, `findings`, `coverage`); the engine records it.
 - **Manual CLI:**
   ```sh
-  runweld review finding [TASK_ID] --assignment <id> --range <a..b> --kind <kind> --text "..." [--where path:line] [--source "..."]
+  runweld review finding [TASK_ID] --assignment <id> --range <a..b> --kind <kind> [--severity <tier>] --text "..." [--where path:line] [--source "..."]
   runweld review complete [TASK_ID] --assignment <id> --range <a..b> [--coverage-json '[...]']
   ```

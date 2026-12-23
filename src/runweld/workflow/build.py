@@ -7,6 +7,7 @@ from pathlib import Path
 from shlex import quote
 from typing import Any
 
+from runweld.core.defect_history import analyze_defect_history, format_recurrence_brief_block, parse_where_location
 from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.phase_checks import assigned_phase_checks, phase_report_problems
@@ -15,6 +16,7 @@ from runweld.errors import RunweldError
 from runweld.factory.config import factory_max_auto_rounds, load_project_knowledge
 from runweld.git_ops.verify import (
     changed_files_in_commit,
+    changed_files_range,
     commit_is_after_base,
     dirty_paths,
     git,
@@ -736,6 +738,8 @@ def render_round_brief(
         if n["n"] in rnd["notes"]
     ]
     owner_comment = rnd.get("owner_comment")
+    analysis = analyze_defect_history(st)
+    history_block = format_recurrence_brief_block(analysis)
     return render_prompt(
         "implementer-round",
         task_id=task_ref.task_id,
@@ -747,6 +751,7 @@ def render_round_brief(
         knowledge_block=knowledge_block,
         conflict_block=f"- **Conflict:** {rnd['conflict']}" if rnd.get("conflict") else "",
         items_block="\n".join(note_lines or ["- Resolve the merge conflict and verify behavior."]),
+        history_block=history_block,
         verbatim_block=f"## Owner comment\n\n{owner_comment}" if owner_comment is not None else None,
         output_instructions=output_instructions,
         role_guide=load_role_guide("implementer").strip(),
@@ -826,8 +831,21 @@ def build_round_done(args: Any) -> WorkflowResult:
         for sha in rnd["report"]["commits"]:
             if not is_ancestor(tree, resolve_commit(tree, sha), "HEAD"):
                 raise RunweldError("bad-commit", f"reported commit {sha} is not an ancestor of HEAD")
+        after_head = head_sha(tree)
         rnd["status"] = "done"
-        rnd["after_head"] = head_sha(tree)
+        rnd["after_head"] = after_head
+        before_head = str(rnd.get("before_head") or "").strip()
+        if before_head and before_head != after_head:
+            touched: set[str] = set()
+            try:
+                for changed in changed_files_range(tree, before_head, after_head):
+                    rel_c, _ = parse_where_location(changed)
+                    if rel_c:
+                        touched.add(rel_c)
+            except RunweldError:
+                pass
+            if touched:
+                rnd["touched_files"] = sorted(touched)
         for n in st["notes"]:
             if n["n"] in rnd["notes"]:
                 n["status"] = "resolved"

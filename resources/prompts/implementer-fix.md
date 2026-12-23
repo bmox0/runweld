@@ -8,6 +8,8 @@
 
 {{items_block}}
 
+{{history_block}}
+
 {{output_instructions}}
 
 ---

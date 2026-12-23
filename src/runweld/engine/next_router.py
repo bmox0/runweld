@@ -42,7 +42,6 @@ from runweld.workflow.human_gate import compute_live_human_gate_page_revision
 from runweld.workflow.judge import _current_land_backup, landing_record_matches
 from runweld.core.fault_classifier import REVIEW_CHECK_BLOCKER_REASONS
 from runweld.workflow.review import (
-    MAX_FIXES_PER_CYCLE,
     _open_fix,
     _review_assignment,
     blocking_check_failures,
@@ -51,8 +50,8 @@ from runweld.workflow.review import (
     inspect_check_integrity,
     known_baseline_check_failures,
     missing_verify_cases,
-    open_defects_and_failures,
     review_coverage_satisfied,
+    review_routing_analysis,
     should_skip_empty_diff_review,
 )
 from runweld.workflow.spec_plan import _is_placeholder_plan, plan_readiness
@@ -723,9 +722,19 @@ def _route_task(
                 actions.append(_act("run", f"Generate reviewer brief ({exp_assign})", command=f"runweld review brief {tid}", role="reviewer"))
                 actions.append(_act("work", f"Review `{exp_range}` and complete review", command=f"runweld review complete {tid} --assignment {exp_assign} --range {exp_range}", role="reviewer"))
             if all_chk and (reviewed or skip_empty_review):
-                open_items = open_defects_and_failures(st, cycle, cur_head)
-                if open_items and len(cycle["fixes"]) < MAX_FIXES_PER_CYCLE:
-                    actions.append(_act("run", f"Open Fix {len(cycle['fixes']) + 1} for {len(open_items)} open item(s)", command=f"runweld review fix start {tid}"))
+                routing = review_routing_analysis(st, cycle, cur_head)
+                if routing["recurrence_history"] or routing["area_churn"]:
+                    context["defect_routing"] = {
+                        "recurrence_history": routing["recurrence_history"],
+                        "area_churn": routing["area_churn"],
+                        "same_area_churn": routing["same_area_churn"],
+                        "stop_local_fix": routing["stop_local_fix"],
+                        "requires_human_escalation": routing["requires_human_escalation"],
+                        "escalation_reasons": routing["escalation_reasons"],
+                    }
+                if routing["can_open_fix"]:
+                    fix_items = routing["fixable_items"]
+                    actions.append(_act("run", f"Open Fix {len(cycle['fixes']) + 1} for {len(fix_items)} open item(s)", command=f"runweld review fix start {tid}"))
                 elif failed_req:
                     actions.append(_act("work", f"Mandatory check(s) failed ({', '.join(failed_req)}) — fix and re-record checks"))
                 else:
@@ -738,7 +747,12 @@ def _route_task(
                         if pq and not pq.get("answer"):
                             actions.append(_act("ask", f"Ask human pending judge question before next judge brief: {pq['text']}", command=f"runweld judge answer {tid} --text \"<answer>\" --run --detach", checkpoint="judge-question"))
                         else:
-                            actions.append(_act("run", "All verification evidence ready — brief fresh Judge", command=f"runweld judge brief {tid}", role="judge"))
+                            judge_summary = (
+                                "Local Fix loop stopped due to recurrence / same-area churn — hand off to fresh Judge"
+                                if routing["stop_local_fix"] and routing["fixable_items"] and not routing["pending_evidence_owed"]
+                                else "All verification evidence ready — brief fresh Judge"
+                            )
+                            actions.append(_act("run", judge_summary, command=f"runweld judge brief {tid}", role="judge"))
 
     # Stage 6: judge (verdict + hybrid land)
     elif stage == "judge":

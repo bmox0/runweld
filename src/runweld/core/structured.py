@@ -10,7 +10,21 @@ import shlex
 from typing import Any
 
 from runweld.core.baseline import FAULT_CATEGORIES
-from runweld.core.schema import FINDING_KINDS, NOTE_CAUSES, REVIEW_COVERAGE_STATUSES, VERIFY_OUTCOMES
+from runweld.core.defect_history import (
+    BLOCKING_SEVERITIES,
+    effective_finding_severity,
+    finding_references_req,
+    mandatory_failure_reason,
+)
+from runweld.core.schema import (
+    FINDING_KINDS,
+    FINDING_SEVERITIES,
+    NOTE_CAUSES,
+    REVIEW_COVERAGE_STATUSES,
+    REVIEWER_SCOPES,
+    VERIFY_OUTCOMES,
+    default_finding_severity,
+)
 from runweld.core.verification import case_outcome, normalize_steps
 from runweld.errors import RunweldError
 
@@ -124,7 +138,7 @@ def discover_worktree_cli_commands(worktree: Path | None) -> frozenset[str]:
 BLOCKED_REASONS = ("needs_grant", "question", "error")
 JUDGE_VERDICTS = ("pass", "round", "question", "evidence-owed")
 JUDGE_RETRO_VALUES = ("yes", "no")
-JUDGE_DECISION_ACTIONS = ("let-through", "round")
+JUDGE_DECISION_ACTIONS = ("let-through", "round", "escalate", "full-review")
 JUDGE_OWED_KINDS = ("reviewer", "verify")
 PLANNER_STAGE_ACTIONS = ("continue", "ready")
 PLANNER_ACTIONS = ("ask_human", "spawn_scouts", "spawn_prototyper", "ready_for_plan_gate")
@@ -511,34 +525,7 @@ def validate_implementer_round(
 
 def _finding_references_req(finding: dict[str, Any], req_id: str) -> bool:
     """Return True when a `defect` finding references `req_id` in its `source` or `text`."""
-    if finding.get("kind") != "defect":
-        return False
-    haystack = " ".join(
-        part.strip().lower()
-        for part in (finding.get("source"), finding.get("text"))
-        if isinstance(part, str) and part.strip()
-    )
-    if not haystack:
-        return False
-    req_low = req_id.strip().lower()
-    if not req_low:
-        return False
-
-    def _matches_token(tok: str) -> bool:
-        return bool(re.search(r"(?<![a-z0-9_#:-])" + re.escape(tok) + r"(?![a-z0-9_#:-])", haystack))
-
-    if _matches_token(req_low):
-        return True
-    if req_low.startswith("done:"):
-        suffix = req_low.removeprefix("done:").strip()
-        if suffix.isdigit():
-            if re.search(rf"\bdone(?:\s+case)?\s*#?\s*{re.escape(suffix)}\b", haystack):
-                return True
-    elif req_low.startswith("spec:"):
-        rule_ref = req_low.removeprefix("spec:").strip()
-        if rule_ref and _matches_token(rule_ref):
-            return True
-    return False
+    return finding_references_req(finding, req_id)
 
 
 def normalize_reviewer_coverage(
@@ -604,10 +591,19 @@ def normalize_reviewer_coverage(
     if findings is not None:
         for entry in normalized:
             if entry["status"] == "missing" and entry["req"]:
-                if not any(_finding_references_req(f, entry["req"]) for f in findings):
+                matching = [f for f in findings if _finding_references_req(f, entry["req"])]
+                if not matching:
                     errors.append(
                         f"coverage entry {entry['req']!r} has status 'missing' without a corresponding "
                         f"'defect' in findings referencing {entry['req']!r}"
+                    )
+                elif not any(
+                    effective_finding_severity(f) in BLOCKING_SEVERITIES
+                    for f in matching
+                ):
+                    errors.append(
+                        f"coverage entry {entry['req']!r} has status 'missing' and its matching defect "
+                        f"cannot be downgraded below 'major' (use 'major' or 'critical')"
                     )
 
     return normalized
@@ -618,6 +614,7 @@ def validate_reviewer(
     *,
     expected_reqs: list[str] | None = None,
     scope: str = "full",
+    required_checks: list[str] | None = None,
     raw_text: str = "",
 ) -> dict[str, Any]:
     """Validate and normalize code reviewer output."""
@@ -644,6 +641,17 @@ def validate_reviewer(
                 else:
                     kind_norm = kind
 
+                raw_severity = item.get("severity")
+                if raw_severity is None or raw_severity == "":
+                    severity_norm = default_finding_severity(kind_norm) if kind_norm else "major"
+                elif isinstance(raw_severity, str) and raw_severity.strip().lower() in FINDING_SEVERITIES:
+                    severity_norm = raw_severity.strip().lower()
+                else:
+                    errors.append(
+                        f"findings[{idx}].severity must be one of {', '.join(FINDING_SEVERITIES)} (got {raw_severity!r})"
+                    )
+                    severity_norm = default_finding_severity(kind_norm) if kind_norm else "major"
+
                 text = _check_nonempty_str(item.get("text"), f"findings[{idx}].text", errors)
                 where = _check_optional_str(item.get("where"), f"findings[{idx}].where", errors)
                 if kind_norm == "defect" and not where:
@@ -659,15 +667,22 @@ def validate_reviewer(
                 else:
                     errors.append(f"findings[{idx}].again must be a prior defect ID string or null")
 
-                normalized_findings.append(
-                    {
-                        "kind": kind_norm,
-                        "text": text,
-                        "where": where,
-                        "source": source,
-                        "again": again,
-                    }
-                )
+                entry = {
+                    "kind": kind_norm,
+                    "severity": severity_norm,
+                    "text": text,
+                    "where": where,
+                    "source": source,
+                    "again": again,
+                }
+                if severity_norm not in BLOCKING_SEVERITIES:
+                    mand_reason = mandatory_failure_reason(entry, required_checks=required_checks)
+                    if mand_reason:
+                        errors.append(
+                            f"findings[{idx}].severity cannot be downgraded to {severity_norm!r} "
+                            f"because it {mand_reason}; use 'major' or 'critical'"
+                        )
+                normalized_findings.append(entry)
 
     normalized_coverage = normalize_reviewer_coverage(
         data.get("coverage"),
@@ -950,11 +965,38 @@ def unplanned_accepted_changes(changes: list[dict[str, Any]] | None) -> list[dic
     ]
 
 
+def _normalize_judge_decisions(raw_decisions: Any, errors: list[str]) -> list[dict[str, str]]:
+    normalized_decisions: list[dict[str, str]] = []
+    if raw_decisions is None:
+        return normalized_decisions
+    if not isinstance(raw_decisions, list):
+        errors.append("'decisions' must be a list of {id, action, reason} objects")
+        return normalized_decisions
+    for idx, item in enumerate(raw_decisions):
+        if not isinstance(item, dict):
+            errors.append(f"decisions[{idx}] must be an object")
+            continue
+        item_id = _check_nonempty_str(item.get("id"), f"decisions[{idx}].id", errors, single_line=True)
+        action = item.get("action")
+        if not isinstance(action, str) or action not in JUDGE_DECISION_ACTIONS:
+            errors.append(
+                f"decisions[{idx}].action must be one of {', '.join(JUDGE_DECISION_ACTIONS)} (got {action!r})"
+            )
+            action_norm = ""
+        else:
+            action_norm = action
+        reason = _check_nonempty_str(item.get("reason"), f"decisions[{idx}].reason", errors)
+        normalized_decisions.append({"id": item_id, "action": action_norm, "reason": reason})
+    return normalized_decisions
+
+
 def validate_judge(
     data: Any,
     *,
     is_first: bool,
     open_item_ids: list[str],
+    blocking_item_ids: list[str] | None = None,
+    require_human_escalation: bool = False,
     raw_text: str = "",
 ) -> dict[str, Any]:
     """Validate and normalize judge verdict output."""
@@ -989,13 +1031,31 @@ def validate_judge(
                     else:
                         cases.append(int(c))
 
+        raw_scope = data.get("reviewer_scope")
+        reviewer_scope: str | None = None
+        if raw_scope is not None and raw_scope != "":
+            if not isinstance(raw_scope, str) or raw_scope.strip().lower() not in REVIEWER_SCOPES:
+                errors.append(
+                    f"'reviewer_scope' must be one of {', '.join(REVIEWER_SCOPES)} or null (got {raw_scope!r})"
+                )
+            else:
+                reviewer_scope = raw_scope.strip().lower()
+                if owed_norm and owed_norm != "reviewer":
+                    errors.append("'reviewer_scope' is only valid when 'owed' is 'reviewer'")
+
+        ev_decisions = _normalize_judge_decisions(data.get("decisions"), errors)
+
         _raise_if_errors(errors, raw_text)
-        return {
+        out: dict[str, Any] = {
             "verdict": "evidence-owed",
             "report": report,
             "owed": owed_norm,
             "cases": cases,
+            "reviewer_scope": reviewer_scope,
         }
+        if ev_decisions:
+            out["decisions"] = ev_decisions
+        return out
 
     # Substantive verdict: pass | round | question
     raw_predicted = data.get("predicted")
@@ -1011,33 +1071,32 @@ def validate_judge(
         else:
             predicted = raw_predicted
 
-    raw_decisions = data.get("decisions")
-    normalized_decisions: list[dict[str, str]] = []
-    if raw_decisions is not None:
-        if not isinstance(raw_decisions, list):
-            errors.append("'decisions' must be a list of {id, action, reason} objects")
-        else:
-            for idx, item in enumerate(raw_decisions):
-                if not isinstance(item, dict):
-                    errors.append(f"decisions[{idx}] must be an object")
-                    continue
-                item_id = _check_nonempty_str(item.get("id"), f"decisions[{idx}].id", errors, single_line=True)
-                action = item.get("action")
-                if not isinstance(action, str) or action not in JUDGE_DECISION_ACTIONS:
-                    errors.append(
-                        f"decisions[{idx}].action must be one of {', '.join(JUDGE_DECISION_ACTIONS)} (got {action!r})"
-                    )
-                    action_norm = ""
-                else:
-                    action_norm = action
-                reason = _check_nonempty_str(item.get("reason"), f"decisions[{idx}].reason", errors)
-                normalized_decisions.append({"id": item_id, "action": action_norm, "reason": reason})
+    normalized_decisions = _normalize_judge_decisions(data.get("decisions"), errors)
 
     if verdict in ("pass", "round"):
         decided_ids = {d["id"] for d in normalized_decisions if d["id"]}
         missing_ids = [oid for oid in open_item_ids if oid not in decided_ids]
         if missing_ids:
             errors.append(f"'decisions' missing open item(s): {', '.join(missing_ids)}")
+
+    if verdict == "pass":
+        if blocking_item_ids:
+            errors.append(
+                f"verdict 'pass' is blocked by critical/major open item(s): {', '.join(blocking_item_ids)}; "
+                "issue 'round', 'question', or 'evidence-owed' instead"
+            )
+        for dec in normalized_decisions:
+            if dec["action"] and dec["action"] != "let-through":
+                errors.append(
+                    f"verdict 'pass' cannot carry decision action {dec['action']!r} for {dec['id']!r}; "
+                    "only deferred minor items with action 'let-through' may accompany 'pass'"
+                )
+
+    if require_human_escalation and verdict in ("pass", "round"):
+        errors.append(
+            "recurring defect reached 3+ occurrences (2+ failed fixes); stop blind rounds and escalate "
+            "to the human owner with verdict 'question' and a revised approach (or 'evidence-owed' with reviewer_scope='full')"
+        )
 
     raw_notes = data.get("notes")
     normalized_notes: list[dict[str, str]] = []
@@ -1869,6 +1928,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
 
     if kind == "reviewer":
         kinds_str = " | ".join(FINDING_KINDS)
+        severities_str = " | ".join(FINDING_SEVERITIES)
         statuses_str = " | ".join(REVIEW_COVERAGE_STATUSES)
         scope = str(context.get("scope") or "full")
         expected_reqs = list(context.get("expected_reqs") or [])
@@ -1879,7 +1939,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
                 f"exactly once: {', '.join(f'`{r}`' for r in expected_reqs)}.\n"
                 "- Mark items requiring runtime/E2E/UI/manual verification as `\"deferred_to_verifier\"` or "
                 "`\"deferred_to_human\"` (never `\"verified\"`).\n"
-                "- Any `\"missing\"` entry MUST have a corresponding `\"defect\"` in `findings` referencing that requirement ID.\n"
+                "- Any `\"missing\"` entry MUST have a corresponding blocking `\"defect\"` (`major` or `critical`) in `findings` referencing that requirement ID.\n"
                 "- Finish one complete pass over the diff and report all independent findings together (do not stop after the first finding)."
             )
         else:
@@ -1887,10 +1947,10 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             coverage_req = (
                 "- On this Delta review, `coverage` is optional and scoped ONLY to items or open gaps touched by this delta "
                 "(do not re-audit untouched parts of the build).\n"
-                "- Any `\"missing\"` entry in `coverage` MUST have a corresponding `\"defect\"` in `findings` referencing that requirement ID."
+                "- Any `\"missing\"` entry in `coverage` MUST have a corresponding blocking `\"defect\"` (`major` or `critical`) in `findings` referencing that requirement ID."
                 if scope == "delta"
                 else "- `coverage` is optional (`[]` when no expected requirements apply). "
-                     "Any `\"missing\"` entry MUST have a corresponding `\"defect\"` in `findings` referencing that requirement ID."
+                     "Any `\"missing\"` entry MUST have a corresponding blocking `\"defect\"` (`major` or `critical`) in `findings` referencing that requirement ID."
             )
         return (
             "```json\n"
@@ -1899,6 +1959,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "findings": [\n'
             "    {\n"
             f'      "kind": "{kinds_str}",\n'
+            f'      "severity": "{severities_str}",\n'
             '      "text": "<clear description of the finding, impact, and reproduction details>",\n'
             '      "where": "path/to/file.py:42",\n'
             '      "source": "<requirement ID, phase, or written rule reference, or null>",\n'
@@ -1916,6 +1977,9 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "```\n"
             "- Use `\"findings\": []` when there are no findings.\n"
             "- `where` is REQUIRED and non-empty whenever `kind` is `\"defect\"`.\n"
+            "- `severity`: `critical` (data loss/security/secret leak) and `major` (broken required behavior/spec/primary path) always block; "
+            "`minor` requires explicit fix or deferred-risk decision; `improvement` is polish/out-of-scope and never opens Fix. "
+            "Mandatory failures (failed required check, missing Done item, broken spec rule) cannot be downgraded below `major`.\n"
             f"{coverage_req}"
         )
 
@@ -1991,16 +2055,24 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
     if kind == "judge":
         is_first = bool(context.get("is_first", False))
         open_item_ids = list(context.get("open_item_ids") or [])
+        require_escalation = bool(context.get("require_human_escalation", False))
         causes_str = " | ".join(NOTE_CAUSES)
+        actions_str = " | ".join(JUDGE_DECISION_ACTIONS)
         first_req = (
             "- This is the FIRST substantive verdict: `predicted` (`\"pass\"` or `\"round\"`) is REQUIRED for `pass`, `round`, and `question`."
             if is_first
             else "- `predicted` is optional on subsequent verdicts."
         )
         items_req = (
-            f"- For `pass` or `round`, `decisions` MUST explicitly cover EVERY open item ID: {', '.join(f'`{i}`' for i in open_item_ids)}."
+            f"- For `pass` or `round`, `decisions` MUST explicitly cover EVERY open item ID with clear justification: {', '.join(f'`{i}`' for i in open_item_ids)}."
             if open_item_ids
             else "- Use `\"decisions\": []` when there are no open items."
+        )
+        escalation_req = (
+            "- **ESCALATION REQUIRED:** A blocking defect reached 3+ occurrences (2+ failed fixes). "
+            "Emit `verdict: \"question\"` proposing a revised approach for the human owner (or `evidence-owed` with `reviewer_scope: \"full\"` first).\n"
+            if require_escalation
+            else ""
         )
         return (
             "For `pass`, `round`, or `question`:\n"
@@ -2012,7 +2084,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "retro": "yes | no",\n'
             '  "retro_reason": "<concise 1-line reason when retro is yes, else null>",\n'
             '  "decisions": [\n'
-            '    {"id": "<open-item-id>", "action": "let-through | round", "reason": "<why>"}\n'
+            f'    {{"id": "<open-item-id>", "action": "{actions_str}", "reason": "<fix / defer-with-risk / escalate / full-review justification>"}}\n'
             "  ],\n"
             '  "changes": [\n'
             "    {\n"
@@ -2031,19 +2103,23 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             f"{first_req}\n"
             '- `retro` (`"yes"` or `"no"`) is REQUIRED on `verdict="pass"` (optional on `round`/`question`). When `"yes"`, `retro_reason` MUST be a concise non-empty single-line reason; set `"no"` for clean, routine tasks.\n'
             f"{items_req}\n"
+            f"{escalation_req}"
+            "- `critical` and `major` open items ALWAYS block `pass`. Only `minor` items may be deferred via `let-through` with recorded risk.\n"
             "- `changes` is REQUIRED and MUST be non-empty for `verdict=\"pass\"`: enumerate every observable behavior change in the diff and cite an existing `plan.md` / `spec.md` item in `plan_ref` (`Phase <N>`, `Done #<N>`, `<area>#<rule>`, `Round <N>`, `Note #<N>`, or `Decision <ID>`), or `null` if unplanned.\n"
             "- Any unmapped change (`plan_ref: null`, `unplanned_ok: false`) mechanically converts `pass` into a `round`.\n"
             "- Only set `unplanned_ok: true` (with a required non-empty `why`) for clearly benign, strictly necessary incidental adjustments; they are always surfaced to the human at `human-gate`.\n"
             "- `notes` MUST be non-empty when `verdict` is `\"round\"`.\n\n"
-            "For `evidence-owed` (only when reviewer or verify evidence is genuinely missing/invalid):\n"
+            "For `evidence-owed` (when reviewer/verify evidence is missing, invalid, or same-area churn warrants a Full re-review from task base):\n"
             "```json\n"
             "{\n"
             '  "verdict": "evidence-owed",\n'
-            '  "report": "<why evidence is owed>",\n'
+            '  "report": "<why evidence or Full re-review is owed>",\n'
             '  "owed": "reviewer | verify",\n'
+            '  "reviewer_scope": "full | delta | null",\n'
             '  "cases": [1]\n'
             "}\n"
-            "```"
+            "```\n"
+            "- Set `\"reviewer_scope\": \"full\"` with `\"owed\": \"reviewer\"` to force a Full review from task base using the Primary reviewer."
         )
 
     if kind == "lander":

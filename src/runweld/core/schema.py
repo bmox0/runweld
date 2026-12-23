@@ -24,6 +24,21 @@ STAGES = (
 
 FINISH_MODES = ("ff-only", "no-ff", "merge-request")
 FINDING_KINDS = ("defect", "convention", "observation", "unjudged")
+FINDING_SEVERITIES = ("critical", "major", "minor", "improvement")
+DEFAULT_FINDING_SEVERITY: dict[str, str] = {
+    "defect": "major",
+    "convention": "major",
+    "observation": "improvement",
+    "unjudged": "minor",
+}
+REVIEWER_SCOPES = ("full", "delta")
+
+
+def default_finding_severity(kind: str) -> str:
+    """Return the default severity tier for a finding kind when omitted."""
+    return DEFAULT_FINDING_SEVERITY.get(kind, "major")
+
+
 REVIEW_COVERAGE_STATUSES = (
     "verified",
     "missing",

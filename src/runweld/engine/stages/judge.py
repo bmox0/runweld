@@ -8,6 +8,11 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+from runweld.core.defect_history import (
+    BLOCKING_SEVERITIES,
+    analyze_defect_history,
+    format_judge_history_lines,
+)
 from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor
@@ -32,7 +37,12 @@ from runweld.prompts import render_prompt
 from runweld.state import db
 from runweld.state.store import load_state, task_worktree_path
 from runweld.workflow.build import judge_round_count
-from runweld.workflow.judge import _current_land_backup, _require_judge_passed, validate_judge_plan_refs
+from runweld.workflow.judge import (
+    _current_land_backup,
+    _require_judge_passed,
+    format_judge_open_items,
+    validate_judge_plan_refs,
+)
 from runweld.workflow.review import (
     check_integrity_brief_lines,
     inspect_check_integrity,
@@ -100,6 +110,13 @@ class JudgeStageMixin:
             is_first = len(substantive) == 0
             open_items = open_defects_and_failures(st, cycle, cur_head)
             open_item_ids = [i["id"] for i in open_items]
+            blocking_item_ids = [
+                i["id"]
+                for i in open_items
+                if i.get("severity") in BLOCKING_SEVERITIES or i.get("kind") in ("check", "verify")
+            ]
+            analysis = analyze_defect_history(st, cycle=cycle, head=cur_head)
+            require_escalation = bool(analysis["requires_human_escalation"] and not (pq and pq.get("answer")))
             ec = resolve_role_executor(st["run"], "judge")
             verdict_seq = len(verdicts) + 1
             j_subkey = f"judge-c{cycle['id']}" if verdict_seq == 1 else f"judge-c{cycle['id']}-v{verdict_seq}"
@@ -125,11 +142,17 @@ class JudgeStageMixin:
                 question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
                 note_block="",
                 items_block="\n".join([
-                    *([f"- `{i['id']}` ({i['kind']}): {i['summary']}" for i in open_items] or ["- None"]),
+                    *format_judge_open_items(open_items),
+                    *format_judge_history_lines(analysis),
                     *judge_coverage_lines(st, cycle),
                     *judge_verify_lines(st, cycle, cur_head, tdir / "artifacts"),
                 ]),
-                output_instructions=format_output_schema("judge", is_first=is_first, open_item_ids=open_item_ids),
+                output_instructions=format_output_schema(
+                    "judge",
+                    is_first=is_first,
+                    open_item_ids=open_item_ids,
+                    require_human_escalation=require_escalation,
+                ),
                 role_guide=load_role_guide("judge").strip(),
             )
             atomic_write_text(j_brief_path, j_prompt)
@@ -172,7 +195,14 @@ class JudgeStageMixin:
                 schema_kind="judge",
                 prompt=j_prompt,
                 brief_path=j_brief_path,
-                validator=lambda d, r: validate_judge(d, is_first=is_first, open_item_ids=open_item_ids, raw_text=r),
+                validator=lambda d, r: validate_judge(
+                    d,
+                    is_first=is_first,
+                    open_item_ids=open_item_ids,
+                    blocking_item_ids=blocking_item_ids,
+                    require_human_escalation=require_escalation,
+                    raw_text=r,
+                ),
                 post_check=_check_judge_post,
                 read_only=False,
                 full_access=False,
@@ -249,8 +279,12 @@ class JudgeStageMixin:
             v_args = ["judge", "verdict", v_kind, tid, "--report", report_text]
             if v_kind == "evidence-owed":
                 v_args.extend(["--owed", parsed["owed"]])
+                if parsed.get("reviewer_scope"):
+                    v_args.extend(["--reviewer-scope", parsed["reviewer_scope"]])
                 for c_num in parsed.get("cases") or []:
                     v_args.extend(["--case", str(c_num)])
+                for dec in parsed.get("decisions") or []:
+                    v_args.extend(["--decide", dec["id"], dec["action"], dec["reason"]])
             else:
                 if is_first or parsed.get("predicted"):
                     engine_name = str(attempt.get("provider") or ec.get("provider") or "runweld")
