@@ -1,8 +1,7 @@
-#!/usr/bin/env bash
-set -euo pipefail
+"""Tests for notification lifecycle, staleness rules, coordinator delivery, and supervisor receipts."""
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - "$@" <<'PY'
+from __future__ import annotations
+
 import base64
 from contextlib import redirect_stderr
 import io
@@ -10,24 +9,19 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from v9_helpers import init_state_env, make_repo, onboard_repo, run_cli, complete_clarify
 from runweld.core.machine import record_history
 from runweld.engine import herdr, supervisor
 from runweld.engine.status import (
     is_notice_stale,
     queue_run_notice,
-    record_run_failure,
     record_run_waiting,
     recover_waiting_notice,
-    write_run_status,
 )
-from runweld.errors import RunweldError
 from runweld.state import db
 from runweld.state.notifications import (
     dismiss_task_notifications,
@@ -35,6 +29,7 @@ from runweld.state.notifications import (
     update_notification_if_pending,
 )
 from runweld.state.store import load_state, mutate_state
+from v9_helpers import complete_clarify, init_state_env, make_repo, onboard_repo, run_cli
 
 
 class NotificationLifecycleTests(unittest.TestCase):
@@ -43,7 +38,7 @@ class NotificationLifecycleTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.state = init_state_env(self.root)
-        fixture = Path(os.environ["PYTHONPATH"].split(os.pathsep)[-1])
+        fixture = Path(__file__).resolve().parent
         self.fake_hc = fixture / "fake_hc.py"
         env = patch.dict(
             os.environ,
@@ -302,7 +297,9 @@ class NotificationLifecycleTests(unittest.TestCase):
             "reply": long_reply,
             "questions": ["Q" * 230 + "?", "It's ready"],
             "next_action": "runweld next demo",
-            "worker_results": [{"attempt_id": 1, "stage": "plan", "worker_status": "done", "applied": True, "summary": "It's done"}],
+            "worker_results": [
+                {"attempt_id": 1, "stage": "plan", "worker_status": "done", "applied": True, "summary": "It's done"}
+            ],
         }
         msg = herdr._build_coordinator_message(receipt, task_ref=self.task)
         self.assertNotIn("\n", msg)
@@ -354,15 +351,17 @@ class NotificationLifecycleTests(unittest.TestCase):
         out_path = hc_root / "t7.out"
         pid = os.getpid()
         token = db.process_start_token(pid)
-        term_path.write_text(json.dumps({
-            "name": "coord-ag",
-            "address": "t7",
-            "state": "live",
-            "created_ms": 1700000000000,
-            "pid": pid,
-            "cwd": str(self.root),
-            "argv": ["ag"],
-        }))
+        term_path.write_text(
+            json.dumps({
+                "name": "coord-ag",
+                "address": "t7",
+                "state": "live",
+                "created_ms": 1700000000000,
+                "pid": pid,
+                "cwd": str(self.root),
+                "argv": ["ag"],
+            })
+        )
         # Emit antigravity blocked-without-kind status via OSC 7501.
         out_path.write_text("\x1b]7501;app=antigravity:state=blocked\x07")
         ps_out = subprocess.CompletedProcess([], 0, stdout=f"\n  bad line\n{pid} 1 {pid}\n", stderr="")
@@ -437,7 +436,9 @@ class NotificationLifecycleTests(unittest.TestCase):
                 herdr.deliver_coordinator_receipt(expected, receipt, task_ref=self.task, detail=diag_work),
                 "busy",
             )
-            self.assertEqual(diag_work, {"reason": "coordinator_status", "status": {"app": "antigravity", "state": "working"}})
+            self.assertEqual(
+                diag_work, {"reason": "coordinator_status", "status": {"app": "antigravity", "state": "working"}}
+            )
 
             # When status is working but foreground process token CHANGED -> "gone" (NOT "busy"!).
             stale_session = {**expected, "token": "different-start-token"}
@@ -469,7 +470,9 @@ class NotificationLifecycleTests(unittest.TestCase):
             with patch.object(
                 herdr,
                 "_run_bin",
-                return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=json.dumps({"error": {"kind": kind}})),
+                return_value=subprocess.CompletedProcess(
+                    [], 1, stdout="", stderr=json.dumps({"error": {"kind": kind}})
+                ),
             ):
                 self.assertEqual(herdr._send_coordinator_message("hc", "t7", "hi"), (False, expected_state))
         with patch.object(
@@ -494,13 +497,15 @@ class NotificationLifecycleTests(unittest.TestCase):
 
         # Write a legacy waiting notice without stage/history_revision while intent is running -> hidden.
         legacy_path = notifications_dir(self.task) / "legacy.json"
-        legacy_path.write_text(json.dumps({
-            "task_uid": self.task.full_id,
-            "outcome": "waiting",
-            "cause": "Legacy wait",
-            "next_action": "runweld next demo",
-            "delivered": False,
-        }))
+        legacy_path.write_text(
+            json.dumps({
+                "task_uid": self.task.full_id,
+                "outcome": "waiting",
+                "cause": "Legacy wait",
+                "next_action": "runweld next demo",
+                "delivered": False,
+            })
+        )
         supervisor._write(supervisor._intent_path(self.task), {"id": req_id, "phase": "running"})
         causes = [n["cause"] for n in supervisor.pending_notifications()]
         self.assertEqual(causes, ["Visible error"])
@@ -626,7 +631,8 @@ class NotificationLifecycleTests(unittest.TestCase):
         # Concurrent dismissal while notify_herdr is in flight must not be undone by _deliver_notices.
         queue_run_notice(self.task, "blocked", "Transient failure", "runweld run demo")
         op_path = next(
-            p for p in notifications_dir(self.task).glob("*.json")
+            p
+            for p in notifications_dir(self.task).glob("*.json")
             if json.loads(p.read_text()).get("cause") == "Transient failure"
         )
 
@@ -690,7 +696,12 @@ class NotificationLifecycleTests(unittest.TestCase):
             if detail is not None:
                 detail.update({
                     "reason": "coordinator_status",
-                    "status": {"app": "antigravity", "state": "blocked", "kind": "permission", "msg": "Bearer rwi_secret_12345"},
+                    "status": {
+                        "app": "antigravity",
+                        "state": "blocked",
+                        "kind": "permission",
+                        "msg": "Bearer rwi_secret_12345",
+                    },
                 })
             return "busy"
 
@@ -712,7 +723,9 @@ class NotificationLifecycleTests(unittest.TestCase):
                 detail.update({"reason": "coordinator_status", "status": {"app": "antigravity", "state": "working"}})
             return "busy"
 
-        with redirect_stderr(buf), patch.object(supervisor, "deliver_coordinator_receipt", side_effect=fake_busy_changed):
+        with redirect_stderr(buf), patch.object(
+            supervisor, "deliver_coordinator_receipt", side_effect=fake_busy_changed
+        ):
             supervisor._deliver_notices(self.task)
         lines = buf.getvalue().splitlines()
         self.assertEqual(len(lines), 2, lines)
@@ -755,5 +768,5 @@ class NotificationLifecycleTests(unittest.TestCase):
         self.assertNotIn((999999, "dead" * 8), supervisor._COORDINATOR_LOG_STATE)
 
 
-unittest.main()
-PY
+if __name__ == "__main__":
+    unittest.main()

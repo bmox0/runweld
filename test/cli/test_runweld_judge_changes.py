@@ -1,19 +1,16 @@
-#!/usr/bin/env bash
-set -euo pipefail
-python3 -B - <<'PY'
+"""Tests for judge changes schema validation, CLI guard, mechanical downgrade, and review serialization."""
+
+from __future__ import annotations
+
 import asyncio
 import json
 import os
 from pathlib import Path
 import shlex
 import stat
-import sys
 import tempfile
+import unittest
 
-sys.path.insert(0, str(Path("test/cli").resolve()))
-sys.path.insert(0, str(Path("src").resolve()))
-
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, complete_clarify, satisfy_baseline, write_run_contract
 from runweld.core.structured import (
     StructuredValidationError,
     dedupe_judge_changes,
@@ -24,19 +21,29 @@ from runweld.core.structured import (
     validate_judge,
 )
 from runweld.engine.results import assignment_scope
+from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.structured import (
     dedupe_judge_changes as engine_dedupe_judge_changes,
     normalize_judge_changes as engine_normalize_judge_changes,
     unplanned_accepted_changes as engine_unplanned_accepted_changes,
     unplanned_blocking_changes as engine_unplanned_blocking_changes,
 )
-from runweld.engine.runner import TaskOrchestrator
 from runweld.factory.config import read_factory_config, write_factory_config
 from runweld.state import db
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
 from runweld.ui.snapshot import build_global_snapshot
 from runweld.workflow.judge import MAX_CONSECUTIVE_JUDGE_ROUNDS
 from runweld.workflow.report import render_task_report
+from v9_helpers import (
+    complete_clarify,
+    git_run,
+    init_state_env,
+    make_repo,
+    onboard_repo,
+    run_cli,
+    satisfy_baseline,
+    write_run_contract,
+)
 
 
 def write_exec(path: Path, body: str) -> Path:
@@ -91,7 +98,7 @@ def setup_approved_task(repo: Path, sdir: Path, task_id: str, goal: str) -> tupl
     return tree, tdir, resolve_task_ref(cwd=tree, task_id=task_id)
 
 
-async def main() -> None:
+async def _run_judge_changes() -> None:
     # ------------------------------------------------------------------
     # 1. Pure schema validation & helper contracts (`core/structured.py`)
     # ------------------------------------------------------------------
@@ -202,7 +209,13 @@ async def main() -> None:
     )
     expect_validation_error(
         lambda: validate_judge(
-            {"verdict": "pass", "report": "ok", "predicted": "pass", "decisions": [], "changes": [{"behavior": 42, "plan_ref": "Phase 1"}]},
+            {
+                "verdict": "pass",
+                "report": "ok",
+                "predicted": "pass",
+                "decisions": [],
+                "changes": [{"behavior": 42, "plan_ref": "Phase 1"}],
+            },
             is_first=True,
             open_item_ids=[],
         ),
@@ -210,7 +223,13 @@ async def main() -> None:
     )
     expect_validation_error(
         lambda: validate_judge(
-            {"verdict": "pass", "report": "ok", "predicted": "pass", "decisions": [], "changes": [{"behavior": "x", "plan_ref": 99}]},
+            {
+                "verdict": "pass",
+                "report": "ok",
+                "predicted": "pass",
+                "decisions": [],
+                "changes": [{"behavior": "x", "plan_ref": 99}],
+            },
             is_first=True,
             open_item_ids=[],
         ),
@@ -218,7 +237,13 @@ async def main() -> None:
     )
     expect_validation_error(
         lambda: validate_judge(
-            {"verdict": "pass", "report": "ok", "predicted": "pass", "decisions": [], "changes": [{"behavior": "x", "plan_ref": None, "why": 99}]},
+            {
+                "verdict": "pass",
+                "report": "ok",
+                "predicted": "pass",
+                "decisions": [],
+                "changes": [{"behavior": "x", "plan_ref": None, "why": 99}],
+            },
             is_first=True,
             open_item_ids=[],
         ),
@@ -237,8 +262,18 @@ async def main() -> None:
             "changes": [
                 {"behavior": "  Updated greet() return value  ", "plan_ref": "  Phase 1  ", "unplanned_ok": True},
                 {"behavior": "Updated greet() return value", "plan_ref": "Phase 1"},
-                {"behavior": "  Added __all__ export  ", "plan_ref": "   ", "unplanned_ok": True, "why": "  Avoids wildcard import leak  "},
-                {"behavior": "Added __all__ export", "plan_ref": None, "unplanned_ok": True, "why": "Avoids wildcard import leak"},
+                {
+                    "behavior": "  Added __all__ export  ",
+                    "plan_ref": "   ",
+                    "unplanned_ok": True,
+                    "why": "  Avoids wildcard import leak  ",
+                },
+                {
+                    "behavior": "Added __all__ export",
+                    "plan_ref": None,
+                    "unplanned_ok": True,
+                    "why": "Avoids wildcard import leak",
+                },
             ],
         },
         is_first=True,
@@ -246,7 +281,12 @@ async def main() -> None:
     )
     assert valid_pass["changes"] == [
         {"behavior": "Updated greet() return value", "plan_ref": "Phase 1", "unplanned_ok": False, "why": None},
-        {"behavior": "Added __all__ export", "plan_ref": None, "unplanned_ok": True, "why": "Avoids wildcard import leak"},
+        {
+            "behavior": "Added __all__ export",
+            "plan_ref": None,
+            "unplanned_ok": True,
+            "why": "Avoids wildcard import leak",
+        },
     ], valid_pass["changes"]
     assert valid_pass["notes"] == [] and valid_pass["question"] is None, valid_pass
     assert unplanned_blocking_changes(valid_pass["changes"]) == []
@@ -311,7 +351,7 @@ async def main() -> None:
         tmp = Path(td).resolve()
         sdir = init_state_env(tmp)
         repo = make_repo(tmp)
-        fdir = onboard_repo(repo, state_dir=sdir)
+        onboard_repo(repo, state_dir=sdir)
         fref = db.get_factory("work")
         assert fref is not None
 
@@ -529,7 +569,7 @@ async def main() -> None:
         fcfg["pipeline"] = {"max_auto_rounds": 1}
         write_factory_config(fref, fcfg)
 
-        tree_dg, tdir_dg, ref_dg = setup_approved_task(repo, sdir, "mech-downgrade", "Test mechanical pass->round downgrade")
+        _, _, ref_dg = setup_approved_task(repo, sdir, "mech-downgrade", "Test mechanical pass->round downgrade")
         dg_codex = write_exec(
             bins / "fake-codex-downgrade",
             '''
@@ -818,14 +858,18 @@ out_file.write_text(reply, encoding="utf-8")
             in guide_ov
         ), guide_ov
         assert guide_ov.count("Added type hint on greet()") == 1, guide_ov
-        assert guide_ov.count("Exported extra DEBUG flag") == 2, f"expected 1 in Deferred note + 1 in Unplanned section:\n{guide_ov}"
+        assert guide_ov.count("Exported extra DEBUG flag") == 2, (
+            f"expected 1 in Deferred note + 1 in Unplanned section:\n{guide_ov}"
+        )
 
         snap_ov, _ = build_global_snapshot()
         ov_snap_task = next(t for p in snap_ov["projects"] for t in p["tasks"] if t["id"] == "cap-override")
         assert len(ov_snap_task["judge"]["latest_verdict"]["changes"]) == 3
 
         # Also test explicit `--changes-json` during `round_override` still merges `unplanned_ok: true` from overridden verdict (deduplicated)
-        tree_ove, tdir_ove, ref_ove = setup_approved_task(repo, sdir, "cap-override-explicit", "Test explicit changes-json on round override")
+        tree_ove, _, ref_ove = setup_approved_task(
+            repo, sdir, "cap-override-explicit", "Test explicit changes-json on round override"
+        )
         (tree_ove / "src" / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
         git_run(["add", "src/app.py"], cwd=tree_ove)
         git_run(["commit", "-m", "feat: greet"], cwd=tree_ove)
@@ -839,7 +883,12 @@ out_file.write_text(reply, encoding="utf-8")
             }]
         run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree_ove, state_dir=sdir, check=True)
         b_ove = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_ove, state_dir=sdir, check=True).stdout)
-        run_cli(["review", "complete", "--assignment", b_ove["assignment"], "--range", b_ove["range"]], cwd=tree_ove, state_dir=sdir, check=True)
+        run_cli(
+            ["review", "complete", "--assignment", b_ove["assignment"], "--range", b_ove["range"]],
+            cwd=tree_ove,
+            state_dir=sdir,
+            check=True,
+        )
         run_cli(
             [
                 "judge", "verdict", "round", "--report", "Downgraded", "--engine", "codex", "--predicted", "pass",
@@ -878,7 +927,9 @@ out_file.write_text(reply, encoding="utf-8")
         # ------------------------------------------------------------------
         # 6. `MAX_CONSECUTIVE_JUDGE_ROUNDS` (`stopped=True`) triggered by mechanically downgraded verdict
         # ------------------------------------------------------------------
-        tree_st, tdir_st, ref_st = setup_approved_task(repo, sdir, "cap-stopped", "Test stopped consecutive judge rounds on downgrade")
+        tree_st, tdir_st, ref_st = setup_approved_task(
+            repo, sdir, "cap-stopped", "Test stopped consecutive judge rounds on downgrade"
+        )
         (tree_st / "src" / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
         git_run(["add", "src/app.py"], cwd=tree_st)
         git_run(["commit", "-m", "feat: greet stopped"], cwd=tree_st)
@@ -893,7 +944,12 @@ out_file.write_text(reply, encoding="utf-8")
             st["judge"]["judge_rounds_streak"] = MAX_CONSECUTIVE_JUDGE_ROUNDS
         run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree_st, state_dir=sdir, check=True)
         b_st = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_st, state_dir=sdir, check=True).stdout)
-        run_cli(["review", "complete", "--assignment", b_st["assignment"], "--range", b_st["range"]], cwd=tree_st, state_dir=sdir, check=True)
+        run_cli(
+            ["review", "complete", "--assignment", b_st["assignment"], "--range", b_st["range"]],
+            cwd=tree_st,
+            state_dir=sdir,
+            check=True,
+        )
 
         st_codex = write_exec(
             bins / "fake-codex-stopped",
@@ -952,7 +1008,9 @@ out_file.write_text(reply, encoding="utf-8")
         # 7. Crash recovery on a mechanically downgraded judge attempt (`status='done'`, `applied_at IS NULL`)
         #    + defense-in-depth against raw saved stray `question`/`notes` on a `pass` verdict
         # ------------------------------------------------------------------
-        tree_rec, tdir_rec, ref_rec = setup_approved_task(repo, sdir, "crash-recover", "Test crash recovery of downgraded judge attempt")
+        tree_rec, _, ref_rec = setup_approved_task(
+            repo, sdir, "crash-recover", "Test crash recovery of downgraded judge attempt"
+        )
         (tree_rec / "src" / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
         git_run(["add", "src/app.py"], cwd=tree_rec)
         git_run(["commit", "-m", "feat: greet recover"], cwd=tree_rec)
@@ -966,7 +1024,12 @@ out_file.write_text(reply, encoding="utf-8")
             }]
         run_cli(["review", "checks", "record", "--cmd", "true", "--exit", "0"], cwd=tree_rec, state_dir=sdir, check=True)
         b_rec = json.loads(run_cli(["review", "brief", "--json"], cwd=tree_rec, state_dir=sdir, check=True).stdout)
-        run_cli(["review", "complete", "--assignment", b_rec["assignment"], "--range", b_rec["range"]], cwd=tree_rec, state_dir=sdir, check=True)
+        run_cli(
+            ["review", "complete", "--assignment", b_rec["assignment"], "--range", b_rec["range"]],
+            cwd=tree_rec,
+            state_dir=sdir,
+            check=True,
+        )
 
         st_rec_pre = load_state(ref_rec)
         rec_scope = assignment_scope(ref_rec, st_rec_pre, "judge", "judge-c1")
@@ -1034,7 +1097,9 @@ raise RuntimeError("Judge worker must NOT be re-invoked when recovering an unapp
         #    run with full diagnostic access (untracked fixture OK) while
         #    modifying tracked repo files is rejected cleanly!
         # ------------------------------------------------------------------
-        tree_imp, tdir_imp, ref_imp = setup_approved_task(repo, sdir, "guard-mut", "Verify judge ref repair & tracked immutability")
+        tree_imp, _, ref_imp = setup_approved_task(
+            repo, sdir, "guard-mut", "Verify judge ref repair & tracked immutability"
+        )
         (tree_imp / "src" / "app.py").write_text("def greet():\n    return 'guarded'\n", encoding="utf-8")
         git_run(["add", "src/app.py"], cwd=tree_imp)
         git_run(["commit", "-m", "feat: guarded greet"], cwd=tree_imp)
@@ -1238,7 +1303,7 @@ else:
 
         # 8b. A required check exiting 1 is recorded cleanly, Reviewer still runs next tick,
         #     and Fix 1 batches BOTH the failed check and the reviewer defect together.
-        tree_bf, tdir_bf, ref_bf = setup_approved_task(
+        tree_bf, _, ref_bf = setup_approved_task(
             repo, sdir, "review-batch-fix", "Verify failing check + reviewer defect batch into Fix 1",
         )
         (tree_bf / "src" / "app.py").write_text("def greet():\n    return 'broken'\n", encoding="utf-8")
@@ -1318,6 +1383,11 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         finally:
             db.release_task_lease(ref_bf.pk, owner_pid=os.getpid())
 
-asyncio.run(main())
-print("ok")
-PY
+
+class TestRunweldJudgeChanges(unittest.TestCase):
+    def test_judge_changes_contracts_and_workflow(self) -> None:
+        asyncio.run(_run_judge_changes())
+
+
+if __name__ == "__main__":
+    unittest.main()
