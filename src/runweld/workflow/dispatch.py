@@ -71,6 +71,7 @@ def register_stage_subparsers(
 
     p_cl_sv = s_cl.add_parser("save", help="save clarify progress, settled Q&A, or open questions")
     _add_opt_id(p_cl_sv)
+    p_cl_sv.add_argument("--title", help="refine short single-line task title (<= 100 chars)")
     p_cl_sv.add_argument("--result", help="summary of settled decisions")
     p_cl_sv.add_argument("--context", help="Markdown context or proposal shown to the human before the question")
     p_cl_sv.add_argument("--option", action="append", help="choice offered to the human (repeatable)")
@@ -103,6 +104,7 @@ def register_stage_subparsers(
 
     p_cb_sv = s_cb.add_parser("save", help="save bug investigation notes, settled Q&A, or open questions")
     _add_opt_id(p_cb_sv)
+    p_cb_sv.add_argument("--title", help="refine short single-line task title (<= 100 chars)")
     p_cb_sv.add_argument("--result", help="current hypothesis or findings")
     p_cb_sv.add_argument("--context", help="Markdown context or proposal shown to the human before the question")
     p_cb_sv.add_argument("--option", action="append", help="choice offered to the human (repeatable)")
@@ -137,6 +139,7 @@ def register_stage_subparsers(
 
     p_pr_sv = s_pr.add_parser("save", help="save prototype progress, artifact, settled Q&A, or open questions")
     _add_opt_id(p_pr_sv)
+    p_pr_sv.add_argument("--title", help="refine short single-line task title (<= 100 chars)")
     p_pr_sv.add_argument("--result", help="notes on prototype variants")
     p_pr_sv.add_argument("--context", help="Markdown context or proposal shown to the human before the question")
     p_pr_sv.add_argument("--option", action="append", help="choice offered to the human (repeatable)")

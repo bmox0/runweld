@@ -21,7 +21,7 @@ from runweld.core.final_report import (
 from runweld.core.io import atomic_write_text, sha256_text, toml_str, toml_val
 from runweld.core.models import host_inbox_path
 from runweld.core.phase_graph import phase_dependencies
-from runweld.core.schema import STAGES, utc_now
+from runweld.core.schema import MAX_TASK_TITLE_CHARS, STAGES, derive_task_title, utc_now
 from runweld.errors import RunweldError
 
 INBOX_CONTRACT_VERSION = 1
@@ -31,6 +31,7 @@ INBOX_HEADER_CONTRACT_VERSION = "X-Runweld-Contract-Version"
 INBOX_HEADER_DELIVERY_ID = "X-Runweld-Delivery-Id"
 
 INBOX_ALLOWED_FIELDS = (
+    "title",
     "goal",
     "reason",
     "progress",
@@ -932,6 +933,12 @@ def validate_session_payload(
         )
 
     # Validate optional allowlisted fields if present
+    if "title" in payload and payload["title"] is not None:
+        raw_title = payload["title"]
+        if not _is_single_line_str(raw_title):
+            errors.append("title: must be a non-empty single-line string or null")
+        elif len(raw_title.strip()) > MAX_TASK_TITLE_CHARS:
+            errors.append(f"title: must be at most {MAX_TASK_TITLE_CHARS} characters")
     for str_opt in ("goal", "reason", "summary"):
         if str_opt in payload and payload[str_opt] is not None and not isinstance(payload[str_opt], str):
             errors.append(f"{str_opt}: must be a string or null")
@@ -982,6 +989,7 @@ def build_session_payload(
     notify_hint: str | None = None,
     notify_key: str | None = None,
     selected_fields: list[str] | tuple[str, ...] | None = None,
+    title: str | None = None,
     goal: str | None = None,
     reason: str | None = None,
     progress: dict[str, Any] | None = None,
@@ -1005,6 +1013,16 @@ def build_session_payload(
         lid = letter_id
 
     fields = list(INBOX_DEFAULT_FIELDS if selected_fields is None else selected_fields)
+    raw_title_valid = (
+        isinstance(title, str)
+        and _is_single_line_str(title)
+        and len(title.strip()) <= MAX_TASK_TITLE_CHARS
+    )
+    sanitized_title = _sanitize_value(title, forbidden_roots=forbidden_roots, secrets=secrets) if title is not None else None
+    if isinstance(sanitized_title, str):
+        sanitized_title = sanitized_title.strip() or None
+        if raw_title_valid and sanitized_title is not None and len(sanitized_title) > MAX_TASK_TITLE_CHARS:
+            sanitized_title = derive_task_title(sanitized_title, fallback=task_id)
     sanitized_goal = _sanitize_value(goal, forbidden_roots=forbidden_roots, secrets=secrets) if goal is not None else None
     sanitized_reason = _sanitize_value(reason, forbidden_roots=forbidden_roots, secrets=secrets) if reason is not None else None
     sanitized_questions = [
@@ -1054,6 +1072,7 @@ def build_session_payload(
     }
 
     optional_values: dict[str, Any] = {
+        "title": sanitized_title,
         "goal": sanitized_goal,
         "reason": sanitized_reason,
         "progress": _sanitize_value(copy.deepcopy(progress), forbidden_roots=forbidden_roots, secrets=secrets)
@@ -1167,6 +1186,7 @@ def validate_final_report_envelope(
             expected_task_id=envelope["task_id"] if _is_nonempty_str(envelope["task_id"]) else None,
             expected_project=envelope["project"] if _is_nonempty_str(envelope["project"]) else None,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
         errors.extend(f"final_report.{err}" for err in report_errors)
 
@@ -1336,6 +1356,16 @@ def inbox_contract_schema() -> dict[str, Any]:
             },
         },
         "session_envelope_fields": list(INBOX_SESSION_ENVELOPE_FIELDS),
+        "session_title": {
+            "optional": True,
+            "type": ["string", "null"],
+            "single_line": True,
+            "max_chars": MAX_TASK_TITLE_CHARS,
+            "description": (
+                f"Short single-line task title (at most {MAX_TASK_TITLE_CHARS} characters). "
+                "Omitted when title is excluded from [inbox].fields."
+            ),
+        },
         "session_progress": {
             "optional": True,
             "description": "Omitted when progress is excluded from [inbox].fields.",

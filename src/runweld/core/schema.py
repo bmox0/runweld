@@ -72,6 +72,9 @@ TASK_TIER_KEYS = ("primary", "secondary")
 EXECUTOR_FIELDS = ("provider", "model", "effort")
 WORKSPACE_MODES = ("worktree", "branch")
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+MAX_TASK_TITLE_CHARS = 100
+_TITLE_PREFIX_RE = re.compile(r"^(?:#+\s+|[-*•]\s+|\d+[.)]\s+)")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 def utc_now() -> str:
@@ -90,6 +93,77 @@ def validate_task_id(task_id: str) -> str:
             "use a slug like `report-search`",
         )
     return task_id
+
+
+def validate_task_title(value: Any, *, field: str = "--title") -> str:
+    """Validate a short single-line task title (1..100 characters, no newlines or NUL bytes)."""
+    if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value or "\0" in value:
+        raise RunweldError(
+            "bad-title",
+            f"{field} must be a non-empty single-line string of at most {MAX_TASK_TITLE_CHARS} characters",
+            f"pass a single-line title of at most {MAX_TASK_TITLE_CHARS} characters",
+        )
+    cleaned = value.strip()
+    if len(cleaned) > MAX_TASK_TITLE_CHARS:
+        raise RunweldError(
+            "bad-title",
+            f"{field} must be at most {MAX_TASK_TITLE_CHARS} characters (got {len(cleaned)})",
+            f"shorten the title to {MAX_TASK_TITLE_CHARS} characters or fewer",
+        )
+    return cleaned
+
+
+def _bound_derived_title(text: str) -> str:
+    if len(text) <= MAX_TASK_TITLE_CHARS:
+        return text
+    first_sentence = _SENTENCE_SPLIT_RE.split(text, maxsplit=1)[0].strip()
+    if first_sentence and len(first_sentence) <= MAX_TASK_TITLE_CHARS:
+        return first_sentence
+    limit = MAX_TASK_TITLE_CHARS - 1
+    head = text[:limit]
+    cut = head.rfind(" ")
+    if cut >= limit // 2:
+        head = head[:cut]
+    cleaned = head.rstrip(" ,;:-")
+    if not cleaned:
+        cleaned = text[:limit]
+    return f"{cleaned}…"
+
+
+def derive_task_title(goal: Any, *, fallback: str = "") -> str:
+    """Deterministically derive a short single-line title (<= 100 chars) from a goal."""
+    candidates = [goal, fallback, "Untitled task"]
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        sanitized = raw.replace("\0", "")
+        for raw_line in sanitized.splitlines():
+            line = " ".join(raw_line.split()).strip()
+            if not line:
+                continue
+            line = _TITLE_PREFIX_RE.sub("", line).strip()
+            if not line:
+                continue
+            return _bound_derived_title(line)
+    return "Untitled task"
+
+
+def effective_task_title(st: dict[str, Any] | None) -> str:
+    """Return the task's validated short title, deriving deterministically from `goal` for legacy tasks."""
+    if not isinstance(st, dict):
+        return "Untitled task"
+    raw_title = st.get("title")
+    if (
+        isinstance(raw_title, str)
+        and raw_title.strip()
+        and "\n" not in raw_title
+        and "\r" not in raw_title
+        and "\0" not in raw_title
+        and len(raw_title.strip()) <= MAX_TASK_TITLE_CHARS
+    ):
+        return raw_title.strip()
+    fallback = str(st.get("id") or "Untitled task")
+    return derive_task_title(raw_title if isinstance(raw_title, str) and raw_title.strip() else st.get("goal"), fallback=fallback)
 
 
 def require_single_line(value: str, field: str) -> str:
@@ -299,6 +373,7 @@ def initial_task_state(
     task_id: str,
     folder: str,
     goal: str,
+    title: str | None = None,
     bug: bool,
     branch: str,
     base: str,
@@ -312,11 +387,17 @@ def initial_task_state(
     stage = "clarify"
     clarify_status = "pending"
     proto_status = "skipped" if bug else "pending"
+    resolved_title = (
+        validate_task_title(title, field="--title")
+        if title is not None
+        else derive_task_title(goal, fallback=task_id)
+    )
 
     return {
         "schema_version": SCHEMA_VERSION,
         "id": task_id,
         "folder": folder,
+        "title": resolved_title,
         "goal": goal,
         "bug": bug,
         "branch": branch,

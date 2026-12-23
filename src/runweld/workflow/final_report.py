@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 from typing import Any
 import uuid
 
@@ -19,16 +20,18 @@ from runweld.core.final_report import (
     MAX_IMAGE_BYTES,
     assemble_final_report,
     detect_image_mime,
+    redact_report_secrets,
     sanitize_text,
     validate_final_report,
 )
+from runweld.core.inbox import read_host_inbox_config
 from runweld.core.io import atomic_write_json, read_direct_bytes, read_direct_bytes_bounded
 from runweld.core.models import TaskRef, state_dir
 from runweld.core.phase_graph import phase_dependencies
-from runweld.core.schema import utc_now
+from runweld.core.schema import MAX_TASK_TITLE_CHARS, derive_task_title, effective_task_title, utc_now
 from runweld.errors import RunweldError
-from runweld.factory.config import factory_retention_days
-from runweld.git_ops.verify import current_branch, git, head_sha
+from runweld.factory.config import factory_retention_days, project_secret_values
+from runweld.git_ops.verify import _clean_git_env, current_branch, git, head_sha
 from runweld.state import db
 from runweld.state.store import task_worktree_path
 from runweld.workflow.report import (
@@ -64,6 +67,53 @@ def task_forbidden_roots(task_ref: TaskRef, st: dict[str, Any]) -> list[str]:
         if wt_str not in roots:
             roots.append(wt_str)
     return roots
+
+
+def task_report_secrets(task_ref: TaskRef) -> tuple[str, ...]:
+    """Collect project local secrets, factory inbox token, and host inbox token for report scrubbing."""
+    values: set[str] = set()
+    try:
+        values.update(project_secret_values(task_ref.project))
+    except (OSError, RunweldError, ValueError):
+        pass
+    try:
+        host_cfg = read_host_inbox_config(strict=False)
+    except (OSError, RunweldError, ValueError):
+        host_cfg = None
+    if isinstance(host_cfg, dict):
+        tok = host_cfg.get("bearer_token")
+        if isinstance(tok, str) and tok.strip():
+            values.add(tok.strip())
+    return tuple(sorted((v for v in values if isinstance(v, str) and v.strip()), key=len, reverse=True))
+
+
+def _scrub_text(
+    text: str,
+    *,
+    forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
+) -> str:
+    """Strip machine-local paths and scrub explicit/local/inbox secrets, bearer tokens, and private keys."""
+    return redact_report_secrets(sanitize_text(text, forbidden_roots=forbidden_roots), *secrets)
+
+
+def sanitized_task_title(
+    st: dict[str, Any],
+    *,
+    forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
+) -> str:
+    """Derive a portable, single-line task title (<= MAX_TASK_TITLE_CHARS) scrubbed of paths and secrets."""
+    raw = effective_task_title(st)
+    cleaned = _scrub_text(raw, forbidden_roots=forbidden_roots, secrets=secrets)
+    cleaned = " ".join(cleaned.replace("\0", "").splitlines()).strip()
+    fallback = str(st.get("id") or "Untitled task")
+    if not cleaned:
+        raw_goal = _scrub_text(str(st.get("goal") or ""), forbidden_roots=forbidden_roots, secrets=secrets)
+        cleaned = derive_task_title(raw_goal, fallback=fallback)
+    if len(cleaned) > MAX_TASK_TITLE_CHARS:
+        cleaned = derive_task_title(cleaned, fallback=fallback)
+    return cleaned
 
 
 def _rebase_without_resolving_tail(path: Path, bases: list[Path]) -> Path:
@@ -118,13 +168,14 @@ def _unavailable_candidate(
     source_case: str | None,
     reason: str,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     return {
         "id": candidate_id,
-        "name": sanitize_text(name, forbidden_roots=forbidden_roots) or "image",
+        "name": _scrub_text(name, forbidden_roots=forbidden_roots, secrets=secrets) or "image",
         "status": "unavailable",
         "source_case": source_case,
-        "unavailable_reason": sanitize_text(reason, forbidden_roots=forbidden_roots),
+        "unavailable_reason": _scrub_text(reason, forbidden_roots=forbidden_roots, secrets=secrets),
         "mime_type": None,
         "size_bytes": None,
         "sha256": None,
@@ -140,9 +191,10 @@ def _inspect_image_candidate(
     source_case: str | None,
     trusted_bases: list[Path],
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Inspect a candidate image file using bounded direct reads, rejecting symlinks, oversized or corrupt data."""
-    name = sanitize_text(raw_path.name or "image", forbidden_roots=forbidden_roots) or "image"
+    name = _scrub_text(raw_path.name or "image", forbidden_roots=forbidden_roots, secrets=secrets) or "image"
     path = _rebase_without_resolving_tail(raw_path, trusted_bases)
 
     # Check symlink explicitly (handles dangling symlinks too)
@@ -153,6 +205,7 @@ def _inspect_image_candidate(
             source_case=source_case,
             reason="symlink image paths are not allowed",
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
 
     ext = path.suffix.lower()
@@ -164,6 +217,7 @@ def _inspect_image_candidate(
                 source_case=source_case,
                 reason="source image file is missing",
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
             )
         return _unavailable_candidate(
             candidate_id=candidate_id,
@@ -171,6 +225,7 @@ def _inspect_image_candidate(
             source_case=source_case,
             reason=f"unsupported image format `{ext}` (only PNG, JPEG, and WebP are supported)",
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
 
     try:
@@ -183,6 +238,7 @@ def _inspect_image_candidate(
                 source_case=source_case,
                 reason=f"image exceeds 3 MiB limit ({MAX_IMAGE_BYTES} bytes)",
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
             )
         return _unavailable_candidate(
             candidate_id=candidate_id,
@@ -190,6 +246,7 @@ def _inspect_image_candidate(
             source_case=source_case,
             reason=str(exc.message),
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
     except FileNotFoundError:
         return _unavailable_candidate(
@@ -198,6 +255,7 @@ def _inspect_image_candidate(
             source_case=source_case,
             reason="source image file is missing",
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
     except OSError as exc:
         if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1), errno.ENOTDIR):
@@ -212,6 +270,7 @@ def _inspect_image_candidate(
             source_case=source_case,
             reason=reason,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
 
     if not raw:
@@ -221,6 +280,7 @@ def _inspect_image_candidate(
             source_case=source_case,
             reason="source image file is empty",
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
 
     mime = detect_image_mime(raw)
@@ -231,6 +291,7 @@ def _inspect_image_candidate(
             source_case=source_case,
             reason="corrupt or unsupported image data (expected PNG, JPEG, or WebP)",
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
 
     return {
@@ -339,17 +400,257 @@ def _numbered_phases(raw_phases: Any) -> list[tuple[int, dict[str, Any]]]:
     return sorted(phases, key=lambda item: item[0])
 
 
+_DIFF_STATUS_MAP: dict[str, str] = {
+    "A": "added",
+    "M": "modified",
+    "D": "deleted",
+    "R": "renamed",
+    "C": "copied",
+    "T": "type_changed",
+}
+_DIFF_BLOCK_SPLIT_RE = re.compile(r"(?m)^(?=diff --git )")
+
+
+def _git_bytes(*args: str, cwd: Path) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        env=_clean_git_env(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+
+
+def _lookup_sha_attr(mapping: dict[str, int], sha: str) -> int | None:
+    if sha in mapping:
+        return mapping[sha]
+    matches = [v for k, v in mapping.items() if k.startswith(sha) or sha.startswith(k)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _parse_name_status_z(raw: bytes) -> list[tuple[str, str | None, str]]:
+    """Parse NUL-delimited `git diff-tree --name-status -M -C -z` output into `(status, old_path, path)` tuples."""
+    if not raw:
+        return []
+    tokens = [tok.decode("utf-8", errors="replace") for tok in raw.split(b"\0")]
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+    entries: list[tuple[str, str | None, str]] = []
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        code = tokens[idx].strip()
+        if not code:
+            idx += 1
+            continue
+        letter = code[0].upper()
+        if letter in ("R", "C"):
+            if idx + 2 >= total:
+                break
+            old_path = tokens[idx + 1]
+            new_path = tokens[idx + 2]
+            status = "renamed" if letter == "R" else "copied"
+            entries.append((status, old_path, new_path))
+            idx += 3
+        else:
+            if idx + 1 >= total:
+                break
+            path = tokens[idx + 1]
+            status = _DIFF_STATUS_MAP.get(letter, "modified")
+            entries.append((status, None, path))
+            idx += 2
+    return entries
+
+
+def _parse_numstat_z(raw: bytes) -> tuple[dict[tuple[str, str | None], tuple[int, int, bool]], dict[str, tuple[int, int, bool]]]:
+    """Parse NUL-delimited `git diff-tree --numstat -M -C -z` output into per-file `(additions, deletions, binary)`."""
+    by_pair: dict[tuple[str, str | None], tuple[int, int, bool]] = {}
+    by_path: dict[str, tuple[int, int, bool]] = {}
+    if not raw:
+        return by_pair, by_path
+    tokens = [tok.decode("utf-8", errors="replace") for tok in raw.split(b"\0")]
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        tok = tokens[idx]
+        if not tok:
+            idx += 1
+            continue
+        parts = tok.split("\t", 2)
+        if len(parts) < 3:
+            idx += 1
+            continue
+        add_s, del_s, rest = parts
+        if rest == "":
+            if idx + 2 >= total:
+                break
+            old_path: str | None = tokens[idx + 1]
+            new_path = tokens[idx + 2]
+            idx += 3
+        else:
+            old_path = None
+            new_path = rest
+            idx += 1
+        binary = add_s == "-" and del_s == "-"
+        try:
+            additions = 0 if binary else max(0, int(add_s))
+            deletions = 0 if binary else max(0, int(del_s))
+        except ValueError:
+            additions, deletions = 0, 0
+        stat = (additions, deletions, binary)
+        by_pair[(new_path, old_path)] = stat
+        by_path.setdefault(new_path, stat)
+    return by_pair, by_path
+
+
+def _split_git_show_patches(patch_text: str) -> tuple[dict[str, str], list[str]]:
+    """Split `git show --patch` output into per-file diff blocks indexed by their `diff --git` header."""
+    if not patch_text:
+        return {}, []
+    raw_blocks = [blk for blk in _DIFF_BLOCK_SPLIT_RE.split(patch_text) if blk.startswith("diff --git ")]
+    by_header: dict[str, str] = {}
+    order: list[str] = []
+    for blk in raw_blocks:
+        header = blk.splitlines()[0] if blk else ""
+        if not header:
+            continue
+        if header in by_header:
+            sep = "" if by_header[header].endswith("\n") else "\n"
+            by_header[header] = by_header[header] + sep + blk
+        else:
+            by_header[header] = blk
+            order.append(header)
+    return by_header, [by_header[h] for h in order]
+
+
+def _capture_commit_files(
+    sha: str,
+    *,
+    git_cwd: Path,
+    forbidden_roots: list[str],
+    secrets: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    """Capture full sanitized per-file diffs for one commit before worktree cleanup (no byte truncation cap)."""
+    if not git_cwd.is_dir():
+        return []
+    try:
+        ns_proc = _git_bytes(
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-r",
+            "--diff-merges=first-parent",
+            "--name-status",
+            "-M",
+            "-C",
+            "-z",
+            sha,
+            cwd=git_cwd,
+        )
+        if ns_proc.returncode != 0 or not ns_proc.stdout:
+            return []
+        entries = _parse_name_status_z(ns_proc.stdout)
+        if not entries:
+            return []
+
+        num_proc = _git_bytes(
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-r",
+            "--diff-merges=first-parent",
+            "--numstat",
+            "-M",
+            "-C",
+            "-z",
+            sha,
+            cwd=git_cwd,
+        )
+        num_by_pair, num_by_path = _parse_numstat_z(num_proc.stdout if num_proc.returncode == 0 else b"")
+
+        show_proc = _git_bytes(
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "show",
+            "--format=",
+            "--patch",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-show-signature",
+            "--submodule=short",
+            "--diff-merges=first-parent",
+            "-M",
+            "-C",
+            sha,
+            cwd=git_cwd,
+        )
+        patch_text = show_proc.stdout.decode("utf-8", errors="replace") if show_proc.returncode == 0 else ""
+        patch_by_header, patch_blocks = _split_git_show_patches(patch_text)
+    except OSError:
+        return []
+
+    files_out: list[dict[str, Any]] = []
+    for idx, (status, old_path, path) in enumerate(entries):
+        additions, deletions, binary = num_by_pair.get(
+            (path, old_path),
+            num_by_path.get(path, (0, 0, False)),
+        )
+        clean_path = _scrub_text(path, forbidden_roots=forbidden_roots, secrets=secrets) or path
+        clean_old_path = (
+            _scrub_text(old_path, forbidden_roots=forbidden_roots, secrets=secrets) or old_path
+            if old_path is not None
+            else None
+        )
+        if binary:
+            patch_val: str | None = None
+        else:
+            header_key = f"diff --git a/{old_path or path} b/{path}"
+            raw_block = patch_by_header.get(header_key)
+            if raw_block is None and len(patch_blocks) == len(entries):
+                raw_block = patch_blocks[idx]
+            patch_val = _scrub_text(raw_block or "", forbidden_roots=forbidden_roots, secrets=secrets)
+
+        files_out.append(
+            {
+                "path": clean_path,
+                "old_path": clean_old_path,
+                "status": status,
+                "additions": additions,
+                "deletions": deletions,
+                "binary": binary,
+                "patch": patch_val,
+            }
+        )
+    return files_out
+
+
 def _collect_commits_for_snapshot(
     task_ref: TaskRef,
     state: dict[str, Any],
     *,
     worktree_head: str | None,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
-    """Collect recorded commits (with subjects and phase attribution) before branch deletion."""
+    """Collect chronological commits with phase/round attribution and full sanitized diffs before branch deletion."""
     plan = state.get("plan") if isinstance(state.get("plan"), dict) else {}
 
     phase_by_sha: dict[str, int] = {}
+    round_by_sha: dict[str, int] = {}
     fallback_shas: list[str] = []
     for ph_n, ph in _numbered_phases(plan.get("phases")):
         rep = ph.get("report") if isinstance(ph.get("report"), dict) else None
@@ -367,19 +668,37 @@ def _collect_commits_for_snapshot(
     for cyc in review_obj.get("cycles") or []:
         if not isinstance(cyc, dict):
             continue
+        cyc_round = cyc.get("round")
+        valid_round = (
+            cyc_round
+            if isinstance(cyc_round, int) and not isinstance(cyc_round, bool) and cyc_round >= 1
+            else None
+        )
         for fx in cyc.get("fixes") or []:
             rep = fx.get("report") if isinstance(fx, dict) and isinstance(fx.get("report"), dict) else None
             if rep:
                 for raw_sha in rep.get("commits") or []:
-                    if isinstance(raw_sha, str) and _HEX_SHA_RE.match(raw_sha.strip()) and raw_sha.strip() not in fallback_shas:
-                        fallback_shas.append(raw_sha.strip())
+                    if isinstance(raw_sha, str) and _HEX_SHA_RE.match(raw_sha.strip()):
+                        sha = raw_sha.strip()
+                        if valid_round is not None and sha not in round_by_sha:
+                            round_by_sha[sha] = valid_round
+                        if sha not in fallback_shas:
+                            fallback_shas.append(sha)
 
     for rnd in state.get("rounds") or []:
-        rep = rnd.get("report") if isinstance(rnd, dict) and isinstance(rnd.get("report"), dict) else None
+        if not isinstance(rnd, dict):
+            continue
+        raw_rn = rnd.get("n")
+        rn = raw_rn if isinstance(raw_rn, int) and not isinstance(raw_rn, bool) and raw_rn >= 1 else None
+        rep = rnd.get("report") if isinstance(rnd.get("report"), dict) else None
         if rep:
             for raw_sha in rep.get("commits") or []:
-                if isinstance(raw_sha, str) and _HEX_SHA_RE.match(raw_sha.strip()) and raw_sha.strip() not in fallback_shas:
-                    fallback_shas.append(raw_sha.strip())
+                if isinstance(raw_sha, str) and _HEX_SHA_RE.match(raw_sha.strip()):
+                    sha = raw_sha.strip()
+                    if rn is not None and sha not in round_by_sha:
+                        round_by_sha[sha] = rn
+                    if sha not in fallback_shas:
+                        fallback_shas.append(sha)
 
     # Determine tip commit to inspect `base..tip` via Git while still available
     base_sha = state.get("base") if isinstance(state.get("base"), str) else None
@@ -408,33 +727,58 @@ def _collect_commits_for_snapshot(
                     sha = sha.strip()
                     if not _HEX_SHA_RE.match(sha):
                         continue
-                    clean_subj = sanitize_text(subj.strip(), forbidden_roots=forbidden_roots) or f"Commit {sha[:12]}"
+                    clean_subj = _scrub_text(subj.strip(), forbidden_roots=forbidden_roots, secrets=secrets) or f"Commit {sha[:12]}"
                     commits.append(
                         {
                             "sha": sha,
                             "subject": clean_subj,
-                            "phase_id": phase_by_sha.get(sha),
+                            "phase_id": _lookup_sha_attr(phase_by_sha, sha),
+                            "round_id": _lookup_sha_attr(round_by_sha, sha),
+                            "files": _capture_commit_files(
+                                sha,
+                                git_cwd=git_cwd,
+                                forbidden_roots=forbidden_roots,
+                                secrets=secrets,
+                            ),
                         }
                     )
         except (RunweldError, OSError):
             commits = []
 
     if not commits and fallback_shas:
-        for sha in fallback_shas:
+        ordered_fallback: list[tuple[int, int, str, str]] = []
+        for idx, sha in enumerate(fallback_shas):
             subj = f"Commit {sha[:12]}"
+            ts = idx
             if git_cwd.is_dir():
                 try:
-                    proc = git("show", "-s", "--format=%s", sha, cwd=git_cwd, check=False)
-                    if proc.returncode == 0 and proc.stdout.strip():
-                        subj = proc.stdout.strip()
+                    proc = git("show", "-s", "--format=%ct\x1f%s", sha, cwd=git_cwd, check=False)
+                    if proc.returncode == 0 and "\x1f" in proc.stdout:
+                        ts_s, subj_s = proc.stdout.strip().split("\x1f", 1)
+                        if subj_s.strip():
+                            subj = subj_s.strip()
+                        try:
+                            ts = int(ts_s.strip())
+                        except ValueError:
+                            ts = idx
                 except (RunweldError, OSError):
                     pass
-            clean_subj = sanitize_text(subj, forbidden_roots=forbidden_roots) or f"Commit {sha[:12]}"
+            ordered_fallback.append((ts, idx, sha, subj))
+        ordered_fallback.sort(key=lambda item: (item[0], item[1]))
+        for _ts, _idx, sha, subj in ordered_fallback:
+            clean_subj = _scrub_text(subj, forbidden_roots=forbidden_roots, secrets=secrets) or f"Commit {sha[:12]}"
             commits.append(
                 {
                     "sha": sha,
                     "subject": clean_subj,
-                    "phase_id": phase_by_sha.get(sha),
+                    "phase_id": _lookup_sha_attr(phase_by_sha, sha),
+                    "round_id": _lookup_sha_attr(round_by_sha, sha),
+                    "files": _capture_commit_files(
+                        sha,
+                        git_cwd=git_cwd,
+                        forbidden_roots=forbidden_roots,
+                        secrets=secrets,
+                    ),
                 }
             )
     return commits
@@ -447,6 +791,7 @@ def _collect_candidates_and_attachments(
     applicable_cycle: dict[str, Any] | None,
     reviewed_head: str | None,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, Any]], dict[int, tuple[bool, str | None]]]:
     """Capture eligible screenshot candidates and per-case attachment availability before cleanup."""
     if applicable_cycle is None or not reviewed_head:
@@ -513,6 +858,7 @@ def _collect_candidates_and_attachments(
             source_case=str(case_n),
             trusted_bases=trusted_bases,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
         candidates.append(cand)
         admitted_paths.add(os.path.normpath(str(rebased)))
@@ -573,6 +919,7 @@ def _collect_candidates_and_attachments(
                 source_case=None,
                 trusted_bases=trusted_bases,
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
             )
             candidates.append(cand)
             admitted_paths.add(os.path.normpath(str(entry)))
@@ -589,6 +936,7 @@ def snapshot_evidence_before_cleanup(
     Never raises so a preparation error cannot abort a confirmed merge.
     """
     forbidden_roots = task_forbidden_roots(task_ref, state)
+    secrets = task_report_secrets(task_ref)
     try:
         wt_head = _safe_worktree_head(task_ref, state)
         applicable_cycle, reviewed_head = _resolve_applicable_review_cycle(state, wt_head)
@@ -597,6 +945,7 @@ def snapshot_evidence_before_cleanup(
             state,
             worktree_head=wt_head,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
         candidates, case_attachments = _collect_candidates_and_attachments(
             task_ref,
@@ -604,6 +953,7 @@ def snapshot_evidence_before_cleanup(
             applicable_cycle=applicable_cycle,
             reviewed_head=reviewed_head,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
         return {
             "ok": True,
@@ -618,7 +968,7 @@ def snapshot_evidence_before_cleanup(
     except Exception as exc:  # noqa: BLE001 — isolated from closure
         return {
             "ok": False,
-            "error": sanitize_text(f"evidence snapshot failed: {exc}", forbidden_roots=forbidden_roots),
+            "error": _scrub_text(f"evidence snapshot failed: {exc}", forbidden_roots=forbidden_roots, secrets=secrets),
             "worktree_head": None,
             "applicable_cycle_id": None,
             "reviewed_head": None,
@@ -632,6 +982,7 @@ def _build_integration_facts(
     state: dict[str, Any],
     *,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     status = str(state.get("status") or "cancelled")
     fin_state = state.get("finish") if isinstance(state.get("finish"), dict) else {}
@@ -652,7 +1003,7 @@ def _build_integration_facts(
         raw_pending = fin_state.get("cleanup_pending")
         if isinstance(raw_pending, list):
             cleanup_pending = [
-                sanitize_text(str(item).strip(), forbidden_roots=forbidden_roots)
+                _scrub_text(str(item).strip(), forbidden_roots=forbidden_roots, secrets=secrets)
                 for item in raw_pending
                 if str(item).strip()
             ]
@@ -663,7 +1014,7 @@ def _build_integration_facts(
 
         acc = (state.get("human_gate") or {}).get("acceptance") if isinstance(state.get("human_gate"), dict) else None
         accepted_by = (
-            sanitize_text(str(acc["by"]).strip(), forbidden_roots=forbidden_roots)
+            _scrub_text(str(acc["by"]).strip(), forbidden_roots=forbidden_roots, secrets=secrets)
             if isinstance(acc, dict) and isinstance(acc.get("by"), str) and acc["by"].strip()
             else None
         )
@@ -699,8 +1050,8 @@ def _build_integration_facts(
         "request_url": req_url_clean,
         "cleanup_status": "not_applicable",
         "cleanup_pending": [],
-        "by": sanitize_text(str(raw_by).strip(), forbidden_roots=forbidden_roots) if isinstance(raw_by, str) and raw_by.strip() else None,
-        "reason": sanitize_text(str(raw_reason).strip(), forbidden_roots=forbidden_roots) if isinstance(raw_reason, str) and raw_reason.strip() else None,
+        "by": _scrub_text(str(raw_by).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(raw_by, str) and raw_by.strip() else None,
+        "reason": _scrub_text(str(raw_reason).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(raw_reason, str) and raw_reason.strip() else None,
     }
 
 
@@ -710,6 +1061,7 @@ def _build_stats_facts(
     attempts: list[dict[str, Any]],
     closed_at: str | None,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Freeze elapsed time, summed agent time, models, tokens (cached separate from total), and counts."""
     run_attempts = [
@@ -740,7 +1092,7 @@ def _build_stats_facts(
 
         parts = [str(p).strip() for p in (att.get("provider"), att.get("model"), att.get("effort")) if p and str(p).strip()]
         if parts:
-            label = sanitize_text(" / ".join(parts), forbidden_roots=forbidden_roots)
+            label = _scrub_text(" / ".join(parts), forbidden_roots=forbidden_roots, secrets=secrets)
             if label and label not in models:
                 models.append(label)
 
@@ -778,13 +1130,17 @@ def build_recorded_facts(
 ) -> dict[str, Any]:
     """Derive deterministic, host-path-free `recorded_facts` from task records and pre-cleanup snapshot."""
     forbidden_roots = task_forbidden_roots(task_ref, state)
+    secrets = task_report_secrets(task_ref)
     resolved_attempts = db.list_attempts(task_ref.pk) if attempts is None else list(attempts)
 
     snap = snapshot if snapshot is not None else snapshot_evidence_before_cleanup(task_ref, state)
 
-    # 1. Goal (preserving original language, local paths stripped)
+    # 0. Short task title (sanitized, single-line <= 100 chars)
+    task_title = sanitized_task_title(state, forbidden_roots=forbidden_roots, secrets=secrets)
+
+    # 1. Goal (preserving original language, local paths and secrets stripped)
     raw_goal = str(state.get("goal") or "").strip()
-    goal = sanitize_text(raw_goal, forbidden_roots=forbidden_roots) if raw_goal else "(no goal recorded)"
+    goal = _scrub_text(raw_goal, forbidden_roots=forbidden_roots, secrets=secrets) if raw_goal else "(no goal recorded)"
 
     # 2. Phases
     plan = state.get("plan") if isinstance(state.get("plan"), dict) else {}
@@ -794,11 +1150,11 @@ def build_recorded_facts(
     for ph_n, ph in _numbered_phases(raw_phases):
         if ph_n < 1:
             continue
-        title = sanitize_text(str(ph.get("title") or f"Phase {ph_n}").strip(), forbidden_roots=forbidden_roots) or f"Phase {ph_n}"
+        title = _scrub_text(str(ph.get("title") or f"Phase {ph_n}").strip(), forbidden_roots=forbidden_roots, secrets=secrets) or f"Phase {ph_n}"
         ph_status = str(ph.get("status") or "waiting").strip() or "waiting"
         rep = ph.get("report") if isinstance(ph.get("report"), dict) else None
         became = rep.get("became") if rep else None
-        summary = sanitize_text(str(became).strip(), forbidden_roots=forbidden_roots) if isinstance(became, str) and became.strip() else None
+        summary = _scrub_text(str(became).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(became, str) and became.strip() else None
         ph_commits = [
             c.strip()
             for c in ((rep.get("commits") or []) if rep else [])
@@ -823,8 +1179,8 @@ def build_recorded_facts(
     for dec in state.get("decisions") or []:
         if not isinstance(dec, dict):
             continue
-        q = sanitize_text(str(dec.get("question") or "").strip(), forbidden_roots=forbidden_roots)
-        ans = sanitize_text(str(dec.get("answer") or "").strip(), forbidden_roots=forbidden_roots)
+        q = _scrub_text(str(dec.get("question") or "").strip(), forbidden_roots=forbidden_roots, secrets=secrets)
+        ans = _scrub_text(str(dec.get("answer") or "").strip(), forbidden_roots=forbidden_roots, secrets=secrets)
         if not q or not ans:
             continue
         why_raw = dec.get("why")
@@ -833,8 +1189,8 @@ def build_recorded_facts(
             {
                 "question": q,
                 "answer": ans,
-                "why": sanitize_text(str(why_raw).strip(), forbidden_roots=forbidden_roots) if isinstance(why_raw, str) and why_raw.strip() else None,
-                "source": sanitize_text(str(src_raw).strip(), forbidden_roots=forbidden_roots) if isinstance(src_raw, str) and src_raw.strip() else None,
+                "why": _scrub_text(str(why_raw).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(why_raw, str) and why_raw.strip() else None,
+                "source": _scrub_text(str(src_raw).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(src_raw, str) and src_raw.strip() else None,
             }
         )
 
@@ -861,7 +1217,7 @@ def build_recorded_facts(
                 note = notes_by_n.get(nn)
                 if note and isinstance(note.get("text"), str) and note["text"].strip():
                     summary_parts.append(note["text"].strip())
-        rsummary = sanitize_text("; ".join(summary_parts), forbidden_roots=forbidden_roots) if summary_parts else f"Round {rn} ({rsource}, {rstatus})"
+        rsummary = _scrub_text("; ".join(summary_parts), forbidden_roots=forbidden_roots, secrets=secrets) if summary_parts else f"Round {rn} ({rsource}, {rstatus})"
         rounds_out.append(
             {
                 "id": rn,
@@ -898,7 +1254,7 @@ def build_recorded_facts(
             code = int(rec["exit_code"])
             commands_out.append(
                 {
-                    "command": sanitize_text(cmd, forbidden_roots=forbidden_roots),
+                    "command": _scrub_text(cmd, forbidden_roots=forbidden_roots, secrets=secrets),
                     "in_full": cmd in full_set,
                     "in_required": cmd in req_set,
                     "status": "passed" if code == 0 else "failed",
@@ -909,7 +1265,7 @@ def build_recorded_facts(
         else:
             commands_out.append(
                 {
-                    "command": sanitize_text(cmd, forbidden_roots=forbidden_roots),
+                    "command": _scrub_text(cmd, forbidden_roots=forbidden_roots, secrets=secrets),
                     "in_full": cmd in full_set,
                     "in_required": cmd in req_set,
                     "status": "not_run",
@@ -935,7 +1291,7 @@ def build_recorded_facts(
         if not isinstance(dc, dict) or not isinstance(dc.get("n"), int):
             continue
         case_n = int(dc["n"])
-        label = sanitize_text(str(dc.get("text") or f"Done case #{case_n}").strip(), forbidden_roots=forbidden_roots) or f"Done case #{case_n}"
+        label = _scrub_text(str(dc.get("text") or f"Done case #{case_n}").strip(), forbidden_roots=forbidden_roots, secrets=secrets) or f"Done case #{case_n}"
         rec = latest_results.get(case_n)
         att_unavail, att_note = case_attachments.get(case_n, (False, None))
         if rec is not None:
@@ -944,7 +1300,7 @@ def build_recorded_facts(
             if mapped_status not in ("passed", "failed", "not_reached"):
                 mapped_status = "not_run"
             raw_detail = rec.get("detail")
-            detail = sanitize_text(str(raw_detail).strip(), forbidden_roots=forbidden_roots) if isinstance(raw_detail, str) and raw_detail.strip() else None
+            detail = _scrub_text(str(raw_detail).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(raw_detail, str) and raw_detail.strip() else None
             if mapped_status == "not_reached" and not detail:
                 detail = "not reached during verification"
             done_cases_out.append(
@@ -954,7 +1310,7 @@ def build_recorded_facts(
                     "status": mapped_status,
                     "detail": detail,
                     "attachment_unavailable": bool(att_unavail),
-                    "attachment_note": sanitize_text(att_note, forbidden_roots=forbidden_roots) if isinstance(att_note, str) and att_note.strip() else None,
+                    "attachment_note": _scrub_text(att_note, forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(att_note, str) and att_note.strip() else None,
                 }
             )
         else:
@@ -974,9 +1330,9 @@ def build_recorded_facts(
     seen_lims: set[tuple[str, str, str, str | None]] = set()
 
     def _add_lim(kind: str, title: str, detail: str, source: str | None) -> None:
-        t = sanitize_text(title.strip(), forbidden_roots=forbidden_roots)
-        d = sanitize_text(detail.strip(), forbidden_roots=forbidden_roots)
-        s = sanitize_text(source.strip(), forbidden_roots=forbidden_roots) if isinstance(source, str) and source.strip() else None
+        t = _scrub_text(title.strip(), forbidden_roots=forbidden_roots, secrets=secrets)
+        d = _scrub_text(detail.strip(), forbidden_roots=forbidden_roots, secrets=secrets)
+        s = _scrub_text(source.strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(source, str) and source.strip() else None
         if not t or not d:
             return
         key = (kind, t, d, s)
@@ -1036,7 +1392,7 @@ def build_recorded_facts(
             )
 
     # 8. Integration
-    integration_out = _build_integration_facts(state, forbidden_roots=forbidden_roots)
+    integration_out = _build_integration_facts(state, forbidden_roots=forbidden_roots, secrets=secrets)
 
     # 9. Stats
     stats_out = _build_stats_facts(
@@ -1044,9 +1400,11 @@ def build_recorded_facts(
         attempts=resolved_attempts,
         closed_at=integration_out.get("at"),
         forbidden_roots=forbidden_roots,
+        secrets=secrets,
     )
 
     return {
+        "title": task_title,
         "goal": goal,
         "phases": phases_out,
         "commits": commits_out,
@@ -1088,26 +1446,25 @@ def build_deterministic_cancellation_narrative(
     else:
         changes_narrative = "No implementation phases or commits were recorded before cancellation."
 
-    if candidates:
-        screenshots_note = "No screenshots were selected for this deterministic cancellation report."
-    else:
-        screenshots_note = "No final screenshots were captured before cancellation."
+    screenshots_note: str | None = (
+        "No screenshots were selected for this deterministic cancellation report." if candidates else None
+    )
 
     decisions = recorded_facts.get("decisions") or []
     rounds = recorded_facts.get("rounds") or []
     if decisions or rounds:
-        dr_narrative = (
+        dr_narrative: str | None = (
             f"Recorded {len(decisions)} decision(s) and {len(rounds)} follow-up round(s) "
             "before cancellation."
         )
     else:
-        dr_narrative = "No decisions or follow-up rounds were recorded before cancellation."
+        dr_narrative = None
 
     limitations = recorded_facts.get("limitations") or []
     if limitations:
-        lim_summary = "Recorded limitations and deferred items remain from before cancellation."
+        lim_summary: str | None = "Recorded limitations and deferred items remain from before cancellation."
     else:
-        lim_summary = "Task was cancelled early; no additional limitations were recorded."
+        lim_summary = None
 
     return {
         "summary": " ".join(summary_parts),
@@ -1136,6 +1493,7 @@ def publish_final_report_document(
     requested_at: str | None = None,
     attempt_id: int | None = None,
     forbidden_roots: list[str] | None = None,
+    secrets: tuple[str, ...] | list[str] | None = None,
     save_candidates: bool = False,
     mark_attempt_applied: int | None = None,
     db_file: Path | None = None,
@@ -1145,6 +1503,7 @@ def publish_final_report_document(
     Serialized via `db.transaction(db_file)` (`BEGIN IMMEDIATE`) so concurrent cleanup refresh
     and late publication cannot race or revert cleanup state.
     """
+    resolved_secrets = task_report_secrets(task_ref) if secrets is None else tuple(secrets)
     with db.transaction(db_file) as conn:
         # If publishing against an existing row (e.g. Phase 3 late publication), preserve any newer
         # cleanup state already recorded in DB so late results never revert cleanup.
@@ -1169,6 +1528,7 @@ def publish_final_report_document(
             generated_at=generated_at,
             error=error,
             forbidden_roots=forbidden_roots,
+            secrets=resolved_secrets,
         )
 
         if save_candidates and candidates is not None:
@@ -1211,6 +1571,7 @@ def request_final_report_generation(
             "confirm integration through Finish before requesting a generated report",
         )
     forbidden_roots = task_forbidden_roots(task_ref, state)
+    secrets = task_report_secrets(task_ref)
     report_path = task_ref.task_dir / FINAL_REPORT_FILENAME
     with db.transaction(db_file):
         existing = db.get_final_report_record(task_ref.pk, db_file=db_file)
@@ -1234,7 +1595,7 @@ def request_final_report_generation(
             if isinstance(integration, dict) and integration.get("outcome") == "merged":
                 # Task state records cleanup even when the ready artifact fails validation.
                 latest_state = db.load_task_state(task_ref.pk, db_file=db_file)
-                cleanup = _build_integration_facts(latest_state, forbidden_roots=forbidden_roots)
+                cleanup = _build_integration_facts(latest_state, forbidden_roots=forbidden_roots, secrets=secrets)
                 if cleanup["cleanup_status"] in ("pending", "completed"):
                     integration["cleanup_status"] = cleanup["cleanup_status"]
                     integration["cleanup_pending"] = cleanup["cleanup_pending"]
@@ -1261,6 +1622,7 @@ def request_final_report_generation(
             requested_at=now,
             attempt_id=None,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
             save_candidates=save_candidates,
             db_file=db_file,
         )
@@ -1288,9 +1650,10 @@ def refresh_final_report_cleanup(
     the transactional `db.upsert_final_report_record` call atomically coalesces Inbox outbox updates.
     """
     forbidden_roots = task_forbidden_roots(task_ref, state)
+    secrets = task_report_secrets(task_ref)
     raw_pending = (state.get("finish") or {}).get("cleanup_pending")
     cleanup_pending = [
-        sanitize_text(str(item).strip(), forbidden_roots=forbidden_roots)
+        _scrub_text(str(item).strip(), forbidden_roots=forbidden_roots, secrets=secrets)
         for item in (raw_pending or [])
         if str(item).strip()
     ]
@@ -1332,6 +1695,7 @@ def refresh_final_report_cleanup(
                     expected_task_id=task_ref.task_id,
                     expected_project=task_ref.project.key,
                     forbidden_roots=forbidden_roots,
+                    secrets=secrets,
                 )
                 if not errs:
                     atomic_write_json(report_path, doc)
@@ -1369,6 +1733,7 @@ def finalize_closed_task(
     3. Runs expired ephemeral file pruning (`briefs/`, `logs/`) while preserving durable reports.
     """
     forbidden_roots = task_forbidden_roots(task_ref, final_state)
+    secrets = task_report_secrets(task_ref)
     final_report_path = task_ref.task_dir / FINAL_REPORT_FILENAME
     final_report_status: str | None = None
     final_report_revision: int | None = None
@@ -1404,6 +1769,7 @@ def finalize_closed_task(
                 requested_at=None,
                 attempt_id=None,
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 save_candidates=True,
                 db_file=db_file,
             )
@@ -1423,6 +1789,7 @@ def finalize_closed_task(
                 requested_at=now,
                 attempt_id=None,
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 save_candidates=True,
                 db_file=db_file,
             )
@@ -1430,7 +1797,11 @@ def finalize_closed_task(
         final_report_revision = meta["revision"]
         final_report_generation_id = meta["generation_id"]
     except Exception as exc:  # noqa: BLE001 — preparation failure must never fail closure or pruning
-        safe_err = sanitize_text(str(exc) or "final report preparation failed", forbidden_roots=forbidden_roots)
+        safe_err = _scrub_text(
+            str(exc) or "final report preparation failed",
+            forbidden_roots=forbidden_roots,
+            secrets=secrets,
+        )
         final_report_status = "failed"
         final_report_revision = 1
         final_report_generation_id = ""
@@ -1460,6 +1831,7 @@ def finalize_closed_task(
                 generation_id="",
                 requested_at=None,
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 save_candidates=True,
                 db_file=db_file,
             )

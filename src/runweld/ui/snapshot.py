@@ -29,6 +29,7 @@ from runweld.core.models import TaskRef, state_dir
 from runweld.core.schema import (
     NAMED_AGENT_ROLES,
     STAGES,
+    effective_task_title,
     resolve_role_executor,
 )
 from runweld.engine.next_router import _route_task
@@ -920,6 +921,7 @@ def _summarize_task(
         "project_slug": task_ref.project.slug,
         "id": task_ref.task_id,
         "folder": st.get("folder"),
+        "title": effective_task_title(st),
         "goal": st.get("goal", ""),
         "bug": bool(st.get("bug", False)),
         "status": st.get("status", "active"),
@@ -1117,6 +1119,7 @@ def build_global_snapshot() -> tuple[dict[str, Any], str]:
                         "factory": pref.factory.name,
                         "project_slug": pref.slug,
                         "task_id": summary["id"],
+                        "title": summary["title"],
                         "goal": summary["goal"],
                         "stage": summary["stage"],
                         "checkpoint": summary["checkpoint"],

@@ -6100,10 +6100,10 @@
                         </div>
                       </section>
 
-                      <!-- 2. What Changed & Landed Commits (No +/- counts) -->
+                      <!-- 2. Build Report & Landed Commits (No +/- counts) -->
                       <section class="fr-card">
                         <div class="fr-sec-head">
-                          <span class="fr-sec-tag">What Changed <span v-if="frChangeLines.length > 1" class="fr-sec-count">{{ frChangeLines.length }}</span></span>
+                          <span class="fr-sec-tag">Build Report <span v-if="frChangeLines.length > 1" class="fr-sec-count">{{ frChangeLines.length }}</span></span>
                         </div>
                         <template v-if="frReady && frSections.changes">
                           <ul v-if="frChangeLines.length > 1" class="fr-change-list" style="margin-bottom:14px;">
@@ -6115,7 +6115,7 @@
                           <div class="fr-skel" style="width:90%;"></div>
                           <div class="fr-skel" style="width:68%;"></div>
                         </div>
-                        <p v-else class="fr-m-sub" style="margin-bottom:12px;">{{ frPlaceholderText('What Changed') }}</p>
+                        <p v-else class="fr-m-sub" style="margin-bottom:12px;">{{ frPlaceholderText('Build Report') }}</p>
 
                         <div v-if="frCommits.length" class="qa-group">
                           <div class="qa-group-head">
@@ -6126,6 +6126,7 @@
                             <button v-for="c in frCommits" :key="'dc-' + c.sha" type="button" class="commit-row" @click="inspectCommit(c.sha)">
                               <span class="rw-row" style="min-width:0;flex:1;flex-wrap:nowrap;">
                                 <span v-if="c.phase_id != null" class="tag tag-mono">P{{ c.phase_id }}</span>
+                                <span v-if="c.round_id != null" class="tag tag-lit tag-mono">R{{ c.round_id }}</span>
                                 <span class="commit-sha">{{ shortSha(c.sha) }}</span>
                                 <span class="ink-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ c.subject }}</span>
                               </span>
@@ -6240,7 +6241,8 @@
                               <p class="ink-muted md-inline" style="font-size:11.8px;" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
                             </div>
                           </div>
-                          <p v-if="!frScreenshots.length" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No screenshots recorded for this task.')"></p>
+                          <p v-if="frSections.screenshots?.note" class="fr-m-sub md-inline" :style="{ marginTop: frScreenshots.length ? '10px' : '0' }" v-html="renderInlineMarkdown(frSections.screenshots.note)"></p>
+                          <p v-else-if="!frScreenshots.length" class="fr-m-sub">No screenshots recorded for this task.</p>
                         </template>
                         <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;">
                           <div class="fr-skel" style="width:88%;"></div>
@@ -6303,6 +6305,7 @@
                           <span class="fr-sec-tag">Remaining Limitations <span v-if="frLimitations.length" class="fr-sec-count">{{ frLimitations.length }}</span></span>
                         </div>
                         <template v-if="frReady">
+                          <div v-if="frSections.limitations?.summary" class="fr-m-sub md-doc" :style="{ marginBottom: frLimitations.length ? '10px' : '0', color: frLimitations.length ? 'var(--c)' : undefined }" v-html="renderMarkdown(frSections.limitations.summary)"></div>
                           <div v-if="frLimitations.length" class="rw-col" style="gap:8px;">
                             <div v-for="(lim, idx) in frLimitations" :key="'dl-' + idx" class="fr-limit-item">
                               <div class="rw-row" style="margin-bottom:2px;">
@@ -6312,7 +6315,7 @@
                               <div class="md-inline" v-html="renderInlineMarkdown(lim.detail)"></div>
                             </div>
                           </div>
-                          <div v-else class="fr-m-sub md-doc" v-html="renderMarkdown(frSections.limitations?.summary || 'No remaining limitations recorded.')"></div>
+                          <p v-else-if="!frSections.limitations?.summary" class="fr-m-sub">No remaining limitations recorded.</p>
                         </template>
                         <div v-else-if="frLimitations.length" class="rw-col" style="gap:8px;">
                           <div v-for="(lim, idx) in frLimitations" :key="'dlf-' + idx" class="fr-limit-item md-inline">
@@ -6393,22 +6396,23 @@
                       </p>
                     </section>
 
-                    <!-- 3. What Changed -->
+                    <!-- 3. Build Report -->
                     <section class="fr-m-sec">
-                      <div class="fr-sec-head"><span class="fr-sec-tag">What Changed</span></div>
+                      <div class="fr-sec-head"><span class="fr-sec-tag">Build Report</span></div>
                       <template v-if="frReady && frSections.changes">
                         <ul v-if="frChangeLines.length > 1" class="fr-change-list">
                           <li v-for="(line, idx) in frChangeLines" :key="'mch-' + idx" class="md-inline" v-html="renderInlineMarkdown(line)"></li>
                         </ul>
                         <div v-else-if="frSections.changes.narrative" class="fr-m-lead md-doc" style="font-size:13.8px;" v-html="renderMarkdown(frSections.changes.narrative)"></div>
                       </template>
-                      <p v-else class="fr-m-sub">{{ frPlaceholderText('What Changed') }}</p>
+                      <p v-else class="fr-m-sub">{{ frPlaceholderText('Build Report') }}</p>
                       <div v-if="frCommits.length" class="fr-m-list">
                         <button v-for="c in frCommits" :key="'mc-' + c.sha" type="button" class="fr-m-commit-btn" @click="inspectCommit(c.sha)">
                           <div class="fr-m-row-top">
                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                               <span class="mono" style="color:var(--bl);font-size:12.5px;font-weight:600;">{{ shortSha(c.sha) }}</span>
                               <span v-if="c.phase_id != null" class="tag tag-mono">P{{ c.phase_id }}</span>
+                              <span v-if="c.round_id != null" class="tag tag-lit tag-mono">R{{ c.round_id }}</span>
                               <span v-if="commitStat(c.sha)" class="mono" style="font-size:11.5px;">
                                 <span class="diff-add">+{{ commitStat(c.sha).added }}</span>
                                 <span class="diff-delete">−{{ commitStat(c.sha).removed }}</span>
@@ -6447,7 +6451,8 @@
                           </div>
                           <p class="fr-m-sub md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
                         </div>
-                        <p v-if="!frScreenshots.length" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No screenshots recorded for this task.')"></p>
+                        <p v-if="frSections.screenshots?.note" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots.note)"></p>
+                        <p v-else-if="!frScreenshots.length" class="fr-m-sub">No screenshots recorded for this task.</p>
                       </template>
                       <p v-else class="fr-m-sub">{{ frPlaceholderText('Relevant Screenshots') }}</p>
                     </section>
@@ -6503,12 +6508,13 @@
                     <!-- 7. Remaining Limitations -->
                     <section class="fr-m-sec">
                       <div class="fr-sec-head"><span class="fr-sec-tag">Remaining Limitations</span></div>
+                      <div v-if="frReady && frSections.limitations?.summary" class="fr-m-sub md-doc" :style="frLimitations.length ? { color: 'var(--c)' } : undefined" v-html="renderMarkdown(frSections.limitations.summary)"></div>
                       <div v-if="frLimitations.length" style="display:flex;flex-direction:column;gap:8px;">
                         <div v-for="(lim, idx) in frLimitations" :key="'ml-' + idx" class="fr-limit-item md-inline">
                           <strong v-html="renderInlineMarkdown(lim.title)"></strong>: <span v-html="renderInlineMarkdown(lim.detail)"></span>
                         </div>
                       </div>
-                      <div v-else class="fr-m-sub md-doc" v-html="renderMarkdown(frSections.limitations?.summary || 'No remaining limitations recorded.')"></div>
+                      <p v-else-if="!frSections.limitations?.summary" class="fr-m-sub">No remaining limitations recorded.</p>
                     </section>
 
                     <!-- 8. Run Statistics (starts with Duration, Checks, Tokens cards + includes Retro link) -->
@@ -12047,7 +12053,7 @@
 
         const frTitle = computed(() => {
           const t = task.value;
-          return t?.plan?.title || frFacts.value?.goal || t?.goal || t?.id || '';
+          return activeFinalReport.value?.title || frFacts.value?.title || t?.title || t?.plan?.title || frFacts.value?.goal || t?.goal || t?.id || '';
         });
 
         const frTimestamp = computed(() => {
@@ -12095,6 +12101,7 @@
             sha: c.sha,
             subject: commitStat(c.sha)?.subject || c.label || c.sha,
             phase_id: null,
+            round_id: null,
           }));
         });
 

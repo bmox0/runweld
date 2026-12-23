@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from runweld.core.models import TaskRef
-from runweld.core.schema import require_nonempty
+from runweld.core.schema import require_nonempty, validate_task_title
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import head_sha, require_on_branch
 from runweld.guides.loader import load_stage_guide
@@ -186,6 +186,12 @@ def clarify_save(args: Any) -> WorkflowResult:
         bucket = st["discovery"]["clarify"]
         if bucket["status"] != "active":
             raise RunweldError("not-started", "clarify has not been started yet", f"run `runweld clarify start {tid}` first")
+        raw_title = getattr(args, "title", None)
+        if raw_title is not None:
+            new_title = validate_task_title(raw_title, field="--title")
+            if st.get("title") != new_title:
+                st["title"] = new_title
+                record_history(st, "task.title", new_title)
         raw_result = getattr(args, "result", None)
         if raw_result is not None:
             bucket["result"] = require_nonempty(raw_result, "--result")
@@ -293,6 +299,12 @@ def clarify_bug_save(args: Any) -> WorkflowResult:
         bucket = st["discovery"]["bug"]
         if bucket["status"] != "active":
             raise RunweldError("not-started", "bug reproduction has not been started", f"run `runweld clarify bug start {tid}` first")
+        raw_title = getattr(args, "title", None)
+        if raw_title is not None:
+            new_title = validate_task_title(raw_title, field="--title")
+            if st.get("title") != new_title:
+                st["title"] = new_title
+                record_history(st, "task.title", new_title)
         raw_result = getattr(args, "result", None)
         if raw_result is not None:
             bucket["result"] = require_nonempty(raw_result, "--result")
@@ -380,6 +392,12 @@ def prototype_save(args: Any) -> WorkflowResult:
         bucket = st["discovery"]["prototype"]
         if bucket["status"] != "active":
             raise RunweldError("not-started", "prototype has not been started", f"run `runweld prototype start {tid}` first")
+        raw_title = getattr(args, "title", None)
+        if raw_title is not None:
+            new_title = validate_task_title(raw_title, field="--title")
+            if st.get("title") != new_title:
+                st["title"] = new_title
+                record_history(st, "task.title", new_title)
         raw_result = getattr(args, "result", None)
         if raw_result is not None:
             bucket["result"] = require_nonempty(raw_result, "--result")

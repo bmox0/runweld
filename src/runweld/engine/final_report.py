@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, suppress
+import copy
 import fcntl
 import json
 import os
@@ -14,6 +15,7 @@ from typing import Any
 
 from runweld.core.final_report import (
     assemble_final_report,
+    redact_report_secrets,
     sanitize_text,
     validate_final_report,
     validate_reporter_narrative,
@@ -35,6 +37,7 @@ from runweld.state.store import effective_task_run, executor_selection, load_sta
 from runweld.workflow.final_report import (
     publish_final_report_document,
     task_forbidden_roots,
+    task_report_secrets,
 )
 from runweld.workflow.finish import _check_doc_against_task_state
 
@@ -109,7 +112,12 @@ def _reporter_env(task_ref: TaskRef) -> dict[str, str]:
     return env
 
 
-def _durable_context_block(task_ref: TaskRef, *, forbidden_roots: list[str]) -> str:
+def _durable_context_block(
+    task_ref: TaskRef,
+    *,
+    forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
+) -> str:
     """Collect sanitized excerpts from durable task markdown files only (no worktree/code/briefs/logs)."""
     blocks: list[str] = []
     for fname, heading in (
@@ -128,7 +136,10 @@ def _durable_context_block(task_ref: TaskRef, *, forbidden_roots: list[str]) -> 
             continue
         if not raw:
             continue
-        sanitized = sanitize_text(raw, forbidden_roots=forbidden_roots).strip()
+        sanitized = redact_report_secrets(
+            sanitize_text(raw, forbidden_roots=forbidden_roots),
+            *secrets,
+        ).strip()
         if len(sanitized) > _MAX_CONTEXT_FILE_CHARS:
             sanitized = sanitized[:_MAX_CONTEXT_FILE_CHARS].rstrip() + "\n...[truncated]"
         blocks.append(f"### {heading} (`{fname}`)\n\n{sanitized}")
@@ -181,11 +192,15 @@ def _fail_report(
     cause: str,
     *,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
     attempt_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Transition only the final report to `failed` with a sanitized cause and retry hint."""
     hint = f"Retry with `runweld finish report {task_ref.task_id}`."
-    clean = sanitize_text(str(cause or "Final report generation failed").strip(), forbidden_roots=forbidden_roots)
+    clean = redact_report_secrets(
+        sanitize_text(str(cause or "Final report generation failed").strip(), forbidden_roots=forbidden_roots),
+        *secrets,
+    )
     if f"finish report {task_ref.task_id}" not in clean:
         clean = f"{clean.rstrip('.')} — {hint}"
     with db.transaction():
@@ -206,6 +221,7 @@ def _fail_report(
             requested_at=rec["requested_at"],
             attempt_id=attempt_id if attempt_id is not None else rec["attempt_id"],
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
             save_candidates=False,
         )
         return meta
@@ -217,6 +233,7 @@ def _mark_report_running(
     attempt_id: int,
     *,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> None:
     """Set final report status to `running` ONLY after confirmed `hc` worker start."""
     with db.transaction():
@@ -241,8 +258,26 @@ def _mark_report_running(
             requested_at=rec["requested_at"],
             attempt_id=attempt_id,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
             save_candidates=False,
         )
+
+
+def _facts_for_reporter_prompt(recorded_facts: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of `recorded_facts` omitting raw `files[].patch` bodies for the Reporter LLM prompt."""
+    facts_copy = copy.deepcopy(recorded_facts)
+    commits = facts_copy.get("commits")
+    if isinstance(commits, list):
+        for commit in commits:
+            if not isinstance(commit, dict):
+                continue
+            files = commit.get("files")
+            if isinstance(files, list):
+                commit["files"] = [
+                    {k: v for k, v in f.items() if k != "patch"} if isinstance(f, dict) else f
+                    for f in files
+                ]
+    return facts_copy
 
 
 def _validate_candidate_narrative(
@@ -254,14 +289,17 @@ def _validate_candidate_narrative(
     candidates: list[dict[str, Any]],
     revision: int,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] | None = None,
     self_check: dict[str, Any] | None = None,
 ) -> list[str]:
     """Independently validate narrative, assembled draft, recorded facts, and candidate evidence."""
+    resolved_secrets = task_report_secrets(task_ref) if secrets is None else secrets
     cand_ids = {str(c["id"]) for c in candidates if isinstance(c, dict) and c.get("id")}
     errors = validate_reporter_narrative(
         narrative,
         candidate_ids=cand_ids,
         forbidden_roots=forbidden_roots,
+        secrets=resolved_secrets,
     )
     if not errors:
         try:
@@ -277,6 +315,7 @@ def _validate_candidate_narrative(
                 generated_at=utc_now(),
                 error=None,
                 forbidden_roots=forbidden_roots,
+                secrets=resolved_secrets,
             )
         except RunweldError as exc:
             errors.append(str(exc.message))
@@ -289,9 +328,17 @@ def _validate_candidate_narrative(
                     expected_task_id=task_ref.task_id,
                     expected_project=task_ref.project.key,
                     forbidden_roots=forbidden_roots,
+                    secrets=resolved_secrets,
                 )
             )
-            errors.extend(_check_doc_against_task_state(draft, st, forbidden_roots=forbidden_roots))
+            errors.extend(
+                _check_doc_against_task_state(
+                    draft,
+                    st,
+                    forbidden_roots=forbidden_roots,
+                    secrets=resolved_secrets,
+                )
+            )
     if isinstance(self_check, dict) and self_check.get("ok") is False:
         for err in self_check.get("errors") or []:
             s = str(err).strip()
@@ -308,6 +355,7 @@ def _publish_validated_result(
     *,
     candidates: list[dict[str, Any]],
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> dict[str, Any] | None:
     """Atomically publish the validated `ready` report and mark `attempt_id` applied once."""
     with db.transaction() as conn:
@@ -334,6 +382,7 @@ def _publish_validated_result(
             requested_at=cur_rec["requested_at"],
             attempt_id=attempt_id,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
             save_candidates=False,
             mark_attempt_applied=attempt_id,
         )
@@ -375,6 +424,7 @@ async def _drive_final_report_async(
     recover_unlaunched_agents(task_ref.pk)
 
     forbidden_roots = task_forbidden_roots(task_ref, st)
+    secrets = task_report_secrets(task_ref)
     recorded_facts = rec["recorded_facts"]
     candidates = db.list_final_report_candidates(task_ref.pk, include_data=True)
     cand_meta = [
@@ -401,9 +451,10 @@ async def _drive_final_report_async(
                     narrative,
                     candidates=candidates,
                     forbidden_roots=forbidden_roots,
+                    secrets=secrets,
                 )
 
-    durable_context = _durable_context_block(task_ref, forbidden_roots=forbidden_roots)
+    durable_context = _durable_context_block(task_ref, forbidden_roots=forbidden_roots, secrets=secrets)
     system_prompt = read_guide_file("agents/reporter.md")
     base_subkey = f"final-report-{generation_id[:12]}"
     scope = f"final-report:{generation_id}"
@@ -429,6 +480,7 @@ async def _drive_final_report_async(
                 generation_id,
                 prior.get("error") or "Reporter attempt failed",
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 attempt_id=int(prior["id"]),
             )
 
@@ -439,6 +491,7 @@ async def _drive_final_report_async(
                     generation_id,
                     "Reporter worker stopped before producing a result",
                     forbidden_roots=forbidden_roots,
+                    secrets=secrets,
                     attempt_id=int(prior["id"]),
                 )
 
@@ -470,6 +523,7 @@ async def _drive_final_report_async(
                     generation_id,
                     "Reporter cannot start because the task closed without an executor selection",
                     forbidden_roots=forbidden_roots,
+                    secrets=secrets,
                 )
             ec = resolve_role_executor(run_cfg, "reporter")
             provider = str(ec.get("provider") or "").strip()
@@ -483,6 +537,7 @@ async def _drive_final_report_async(
                     generation_id,
                     f"No CLI runner registered for reporter provider `{provider}`",
                     forbidden_roots=forbidden_roots,
+                    secrets=secrets,
                 )
             bin_override = (runner_bins or {}).get(runner.name)
             binary = resolve_binary(runner.binary, bin_override)
@@ -492,6 +547,7 @@ async def _drive_final_report_async(
                     generation_id,
                     f"Reporter CLI binary `{bin_override or runner.binary}` for provider `{runner.name}` not found in PATH",
                     forbidden_roots=forbidden_roots,
+                    secrets=secrets,
                 )
 
             host = ensure_hc_running(hc_bin)
@@ -502,9 +558,11 @@ async def _drive_final_report_async(
                     generation_id,
                     f"Local herdr-core (hc) is unavailable: {detail}",
                     forbidden_roots=forbidden_roots,
+                    secrets=secrets,
                 )
 
             correction_block = _format_correction_block(repair_errors, previous_text) if repair_errors else ""
+            prompt_facts = _facts_for_reporter_prompt(recorded_facts)
             prompt = render_prompt(
                 "reporter",
                 task_id=task_ref.task_id,
@@ -512,7 +570,7 @@ async def _drive_final_report_async(
                 executor=_fmt_executor(ec),
                 outcome=str((recorded_facts.get("integration") or {}).get("outcome") or st.get("status") or ""),
                 stage=str((recorded_facts.get("integration") or {}).get("stage") or st.get("stage") or ""),
-                recorded_facts_json=json.dumps(recorded_facts, indent=2, ensure_ascii=False),
+                recorded_facts_json=json.dumps(prompt_facts, indent=2, ensure_ascii=False),
                 candidates_json=json.dumps(cand_meta, indent=2, ensure_ascii=False),
                 durable_context=durable_context,
                 correction_block=correction_block,
@@ -606,7 +664,7 @@ async def _drive_final_report_async(
             log_handle = log_path.open("a", encoding="utf-8")
 
         def on_confirmed(att_id: int = int(attempt["id"])) -> None:
-            _mark_report_running(task_ref, generation_id, att_id, forbidden_roots=forbidden_roots)
+            _mark_report_running(task_ref, generation_id, att_id, forbidden_roots=forbidden_roots, secrets=secrets)
 
         def on_spawn(pid: int, pgid: int, att_id: int = int(attempt["id"])) -> None:
             db.update_attempt_process(att_id, worker_pid=pid, worker_pgid=pgid)
@@ -690,6 +748,7 @@ async def _drive_final_report_async(
                 generation_id,
                 str(exc.message),
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 attempt_id=int(attempt["id"]),
             )
         finally:
@@ -724,6 +783,7 @@ async def _drive_final_report_async(
                 generation_id,
                 res.error or f"Reporter provider {final_att_status}",
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 attempt_id=int(attempt["id"]),
             )
 
@@ -741,6 +801,7 @@ async def _drive_final_report_async(
                 candidates=candidates,
                 revision=int(cur_meta["revision"]) + 1,
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 self_check=self_check,
             )
 
@@ -779,6 +840,7 @@ async def _drive_final_report_async(
                 generation_id,
                 f"Final report validation failed after correction: {err_summary}",
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
                 attempt_id=int(attempt["id"]),
             )
 
@@ -814,6 +876,7 @@ async def _drive_final_report_async(
             narrative,
             candidates=candidates,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
         with suppress(Exception):
             cleanup_applied_worker(task_ref, int(attempt["id"]))

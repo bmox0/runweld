@@ -18,6 +18,7 @@ Clarify settles product behavior and scope with the human through focused questi
   - Answered Q&A in one step: `runweld clarify save [TASK_ID] --question "..." --answer "..." --result "..."` (or `--clear-questions --answer "..." --result "..."`)
   - Trade-offs: `runweld clarify save [TASK_ID] --context "<options, reasons and costs>" --question "..." --answer "<choice>"`
 - **Capture lasting domain terms.** When vocabulary settles, note terms for `CONTEXT.md` or offer an ADR via `runweld help guide domain-modeling`.
+- **Title.** Refine the short single-line title (<=100 chars) via `--title` or `runweld task title`.
 
 ## Completing Clarify
 

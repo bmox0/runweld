@@ -9,9 +9,10 @@ import datetime
 import hashlib
 import re
 from typing import Any
+import urllib.parse
 
 from runweld.core.phase_graph import phase_dependencies
-from runweld.core.schema import FINISH_MODES
+from runweld.core.schema import FINISH_MODES, MAX_TASK_TITLE_CHARS
 from runweld.errors import RunweldError
 
 FINAL_REPORT_SCHEMA_VERSION = 1
@@ -35,7 +36,7 @@ CANONICAL_SECTION_IDS = (
 CANONICAL_SECTION_TITLES: dict[str, str] = {
     "summary": "Summary",
     "goal": "Original Goal",
-    "changes": "What Changed",
+    "changes": "Build Report",
     "screenshots": "Relevant Screenshots",
     "decisions_and_rounds": "Key Decisions & Follow-up Rounds",
     "checks": "Checks & Done Cases",
@@ -47,6 +48,15 @@ CANONICAL_SECTION_TITLES: dict[str, str] = {
 ALLOWED_IMAGE_MIME_TYPES = ("image/png", "image/jpeg", "image/webp")
 MAX_IMAGE_BYTES = 3 * 1024 * 1024  # 3 MiB
 MAX_CAPTION_CHARS = 500
+MAX_CHANGES_NARRATIVE_CHARS = 600
+MAX_DECISIONS_NARRATIVE_CHARS = 400
+MAX_LIMITATIONS_SUMMARY_CHARS = 400
+MAX_SCREENSHOTS_NOTE_CHARS = 240
+
+COMMIT_FILE_STATUSES = ("added", "modified", "deleted", "renamed", "copied", "type_changed")
+COMMIT_FILE_FIELDS = ("path", "old_path", "status", "additions", "deletions", "binary", "patch")
+_COMMIT_REQUIRED_FIELDS = ("sha", "subject", "phase_id")
+_COMMIT_ALLOWED_FIELDS = (*_COMMIT_REQUIRED_FIELDS, "round_id", "files")
 
 SCREENSHOT_FIELDS = (
     "id",
@@ -113,13 +123,22 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # Patterns matching machine-local paths while avoiding false positives on URLs or repo-relative paths.
 _FILE_URI_RE = re.compile(r"file://[^\s\"'<>)\]]+", re.IGNORECASE)
 _POSIX_LOCAL_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_:/.-])"
+    r"(?<![A-Za-z0-9_:/.])"
     r"/(?:Users|home|private|tmp|var|opt|etc|root|Volumes|mnt|srv|Library|Applications|System|usr)"
     r"/[^\s\"'<>)\]]*"
 )
-_TILDE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_./-])~/[^\s\"'<>)\]]*")
+_TILDE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_./])~/[^\s\"'<>)\]]*")
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s\"'<>)\]]+")
 _WINDOWS_UNC_PATH_RE = re.compile(r"(?<!\\)\\\\[A-Za-z0-9_.-]+\\[^\s\"'<>)\]]+")
+
+_BEARER_HEADER_RE = re.compile(r"(Authorization\s*:\s*Bearer\s+)(\S+)", re.IGNORECASE)
+_BEARER_TOKEN_RE = re.compile(r"(\bBearer\s+)([A-Za-z0-9._~+/=-]{8,})", re.IGNORECASE)
+_PRIVATE_KEY_BLOCK_RE = re.compile(
+    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
+)
+
+_MARKDOWN_HEADING_RE = re.compile(r"^\s*#{1,6}\s+")
+_BULLET_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+•]\s+|\d+[.)]\s+)")
 
 
 def _is_int(val: Any) -> bool:
@@ -132,6 +151,47 @@ def _is_number(val: Any) -> bool:
 
 def _is_nonempty_str(val: Any) -> bool:
     return isinstance(val, str) and bool(val.strip())
+
+
+def _is_single_line_str(val: Any) -> bool:
+    return isinstance(val, str) and bool(val.strip()) and "\n" not in val and "\r" not in val and "\0" not in val
+
+
+def _validate_optional_title(value: Any, *, path: str) -> list[str]:
+    if not _is_single_line_str(value):
+        return [f"{path}: must be a non-empty single-line string of at most {MAX_TASK_TITLE_CHARS} characters"]
+    assert isinstance(value, str)
+    cleaned = value.strip()
+    if len(cleaned) > MAX_TASK_TITLE_CHARS:
+        return [f"{path}: exceeds {MAX_TASK_TITLE_CHARS} character limit (got {len(cleaned)})"]
+    return []
+
+
+def _validate_concise_text(
+    value: Any,
+    *,
+    path: str,
+    max_chars: int,
+    nullable: bool,
+    check_headings: bool,
+    unit: str = "single paragraph",
+) -> list[str]:
+    if value is None:
+        if nullable:
+            return []
+        return [f"{path}: must be a non-empty {unit} string"]
+    if not isinstance(value, str) or not value.strip():
+        return [f"{path}: must be a non-empty {unit} string{' or null' if nullable else ''}"]
+    errors: list[str] = []
+    if "\n" in value or "\r" in value or "\0" in value:
+        errors.append(f"{path}: must be a {unit} without newlines")
+    if check_headings and _MARKDOWN_HEADING_RE.match(value):
+        errors.append(f"{path}: must not contain markdown headings")
+    if _BULLET_LIST_PREFIX_RE.match(value) or "•" in value:
+        errors.append(f"{path}: must not contain bullet or numbered lists")
+    if len(value) > max_chars:
+        errors.append(f"{path}: exceeds {max_chars} character limit (got {len(value)})")
+    return errors
 
 
 def _is_iso_utc(val: Any) -> bool:
@@ -222,6 +282,100 @@ def sanitize_text(
     ):
         out = pattern.sub("[local-path]", out)
     return out
+
+
+def redact_report_secrets(text: Any, *secrets: str | None) -> str:
+    """Scrub explicit secrets, bearer tokens, and PEM private key blocks from report text or diffs."""
+    if text is None:
+        return ""
+    out = text if isinstance(text, str) else str(text)
+    if not out:
+        return ""
+    unique_secrets = sorted(
+        {s.strip() for s in secrets if isinstance(s, str) and s.strip()},
+        key=len,
+        reverse=True,
+    )
+    for sec in unique_secrets:
+        out = out.replace(sec, "[redacted]")
+        encoded = urllib.parse.quote(sec, safe="")
+        if encoded != sec:
+            out = out.replace(encoded, "[redacted]")
+    out = _PRIVATE_KEY_BLOCK_RE.sub("[redacted-private-key]", out)
+    out = _BEARER_HEADER_RE.sub(r"\1[redacted]", out)
+    out = _BEARER_TOKEN_RE.sub(r"\1[redacted]", out)
+    return out
+
+
+def find_report_secrets(
+    text: str,
+    *,
+    secrets: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    """Return non-leaking diagnostic reasons for any secret patterns detected in `text`."""
+    if not isinstance(text, str) or not text:
+        return []
+    reasons: list[str] = []
+    for sec in secrets or ():
+        if not isinstance(sec, str):
+            continue
+        clean = sec.strip()
+        if not clean:
+            continue
+        encoded = urllib.parse.quote(clean, safe="")
+        if clean in text or (encoded != clean and encoded in text):
+            reasons.append("forbidden local secret")
+            break
+    if _PRIVATE_KEY_BLOCK_RE.search(text):
+        reasons.append("forbidden PEM private key block")
+    has_bearer = any(
+        match.group(2).strip("\"'`.,;:()") != "[redacted]"
+        for match in _BEARER_HEADER_RE.finditer(text)
+    )
+    if not has_bearer and _BEARER_TOKEN_RE.search(text):
+        has_bearer = True
+    if has_bearer:
+        reasons.append("forbidden bearer token")
+    return reasons
+
+
+def _check_no_secrets_recursive(
+    value: Any,
+    *,
+    path: str,
+    secrets: list[str] | tuple[str, ...] | None = None,
+    skip_keys: frozenset[str] = frozenset({"data_base64"}),
+) -> list[str]:
+    errors: list[str] = []
+    if isinstance(value, str):
+        for reason in find_report_secrets(value, secrets=secrets):
+            errors.append(f"{path or 'document'}: contains {reason}")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                for reason in find_report_secrets(k, secrets=secrets):
+                    errors.append(f"{path or 'document'}: key contains {reason}")
+            if k in skip_keys:
+                continue
+            errors.extend(
+                _check_no_secrets_recursive(
+                    v,
+                    path=f"{path}.{k}" if path else str(k),
+                    secrets=secrets,
+                    skip_keys=skip_keys,
+                )
+            )
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            errors.extend(
+                _check_no_secrets_recursive(
+                    item,
+                    path=f"{path}[{idx}]",
+                    secrets=secrets,
+                    skip_keys=skip_keys,
+                )
+            )
+    return errors
 
 
 def detect_image_mime(raw: bytes) -> str | None:
@@ -407,6 +561,48 @@ def _validate_phases(phases: Any, *, path: str) -> list[str]:
     return errors
 
 
+def _validate_commit_files(files: Any, *, path: str) -> list[str]:
+    if not isinstance(files, list):
+        return [f"{path}: must be a list"]
+    errors: list[str] = []
+    for idx, f in enumerate(files):
+        fp = f"{path}[{idx}]"
+        if not isinstance(f, dict):
+            errors.append(f"{fp}: must be an object")
+            continue
+        key_errors = _check_exact_keys(f, COMMIT_FILE_FIELDS, path=fp)
+        if key_errors:
+            errors.extend(key_errors)
+            continue
+        if not _is_nonempty_str(f["path"]):
+            errors.append(f"{fp}.path: must be a non-empty string")
+        status = f["status"]
+        if status not in COMMIT_FILE_STATUSES:
+            errors.append(f"{fp}.status: must be one of {COMMIT_FILE_STATUSES}, got {status!r}")
+        old_path = f["old_path"]
+        if status in ("renamed", "copied"):
+            if not _is_nonempty_str(old_path):
+                errors.append(f"{fp}.old_path: required non-empty string when status is {status!r}")
+        elif old_path is not None:
+            errors.append(f"{fp}.old_path: must be null when status is {status!r}")
+        if not _is_int(f["additions"]) or f["additions"] < 0:
+            errors.append(f"{fp}.additions: must be an integer >= 0")
+        if not _is_int(f["deletions"]) or f["deletions"] < 0:
+            errors.append(f"{fp}.deletions: must be an integer >= 0")
+        binary = f["binary"]
+        if not isinstance(binary, bool):
+            errors.append(f"{fp}.binary: must be a boolean")
+        else:
+            patch = f["patch"]
+            if binary:
+                if patch is not None:
+                    errors.append(f"{fp}.patch: must be null when binary is true")
+            else:
+                if not isinstance(patch, str):
+                    errors.append(f"{fp}.patch: must be a string when binary is false")
+    return errors
+
+
 def _validate_commits(commits: Any, *, path: str) -> list[str]:
     if not isinstance(commits, list):
         return [f"{path}: must be a list"]
@@ -416,13 +612,17 @@ def _validate_commits(commits: Any, *, path: str) -> list[str]:
         if not isinstance(c, dict):
             errors.append(f"{cp}: must be an object")
             continue
-        errors.extend(_check_exact_keys(c, ("sha", "subject", "phase_id"), path=cp))
+        errors.extend(_check_exact_keys(c, _COMMIT_ALLOWED_FIELDS, required=_COMMIT_REQUIRED_FIELDS, path=cp))
         if not isinstance(c.get("sha"), str) or not _HEX_SHA_RE.match(c["sha"]):
             errors.append(f"{cp}.sha: invalid commit SHA {c.get('sha')!r}")
         if not _is_nonempty_str(c.get("subject")):
             errors.append(f"{cp}.subject: must be a non-empty string")
         if c.get("phase_id") is not None and (not _is_int(c.get("phase_id")) or c["phase_id"] < 1):
             errors.append(f"{cp}.phase_id: must be an integer >= 1 or null")
+        if "round_id" in c and c["round_id"] is not None and (not _is_int(c["round_id"]) or c["round_id"] < 1):
+            errors.append(f"{cp}.round_id: must be an integer >= 1 or null")
+        if "files" in c:
+            errors.extend(_validate_commit_files(c["files"], path=f"{cp}.files"))
     return errors
 
 
@@ -663,9 +863,16 @@ def _validate_stats_obj(stats: Any, *, path: str, include_section_meta: bool = F
 def _validate_recorded_facts(facts: Any, *, path: str = "recorded_facts") -> list[str]:
     if not isinstance(facts, dict):
         return [f"{path}: must be an object"]
-    errors = _check_exact_keys(facts, RECORDED_FACTS_FIELDS, path=path)
+    errors = _check_exact_keys(
+        facts,
+        (*RECORDED_FACTS_FIELDS, "title"),
+        required=RECORDED_FACTS_FIELDS,
+        path=path,
+    )
     if errors:
         return errors
+    if "title" in facts:
+        errors.extend(_validate_optional_title(facts["title"], path=f"{path}.title"))
     if not _is_nonempty_str(facts["goal"]):
         errors.append(f"{path}.goal: must be a non-empty string")
     errors.extend(_validate_phases(facts["phases"], path=f"{path}.phases"))
@@ -685,6 +892,7 @@ def validate_reporter_narrative(
     *,
     candidate_ids: set[str] | None = None,
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
     """Validate the reporter agent's strict narrative response before assembly."""
     if not isinstance(narrative, dict):
@@ -697,14 +905,43 @@ def validate_reporter_narrative(
         errors.append("narrative.summary: must be a non-empty string")
     if narrative["scope_note"] is not None and not _is_nonempty_str(narrative["scope_note"]):
         errors.append("narrative.scope_note: must be a non-empty string or null")
-    if not _is_nonempty_str(narrative["changes_narrative"]):
-        errors.append("narrative.changes_narrative: must be a non-empty string")
-    if narrative["screenshots_note"] is not None and not _is_nonempty_str(narrative["screenshots_note"]):
-        errors.append("narrative.screenshots_note: must be a non-empty string or null")
-    if not _is_nonempty_str(narrative["decisions_and_rounds_narrative"]):
-        errors.append("narrative.decisions_and_rounds_narrative: must be a non-empty string")
-    if not _is_nonempty_str(narrative["limitations_summary"]):
-        errors.append("narrative.limitations_summary: must be a non-empty string")
+    errors.extend(
+        _validate_concise_text(
+            narrative["changes_narrative"],
+            path="narrative.changes_narrative",
+            max_chars=MAX_CHANGES_NARRATIVE_CHARS,
+            nullable=False,
+            check_headings=True,
+        )
+    )
+    errors.extend(
+        _validate_concise_text(
+            narrative["screenshots_note"],
+            path="narrative.screenshots_note",
+            max_chars=MAX_SCREENSHOTS_NOTE_CHARS,
+            nullable=True,
+            check_headings=False,
+            unit="single line",
+        )
+    )
+    errors.extend(
+        _validate_concise_text(
+            narrative["decisions_and_rounds_narrative"],
+            path="narrative.decisions_and_rounds_narrative",
+            max_chars=MAX_DECISIONS_NARRATIVE_CHARS,
+            nullable=True,
+            check_headings=True,
+        )
+    )
+    errors.extend(
+        _validate_concise_text(
+            narrative["limitations_summary"],
+            path="narrative.limitations_summary",
+            max_chars=MAX_LIMITATIONS_SUMMARY_CHARS,
+            nullable=True,
+            check_headings=True,
+        )
+    )
 
     shots = narrative["screenshots"]
     if not isinstance(shots, list):
@@ -750,6 +987,7 @@ def validate_reporter_narrative(
                 errors.append(f"{cp}.detail: must be a non-empty string")
 
     errors.extend(_check_no_local_paths_recursive(narrative, path="narrative", forbidden_roots=forbidden_roots))
+    errors.extend(_check_no_secrets_recursive(narrative, path="narrative", secrets=secrets))
     return errors
 
 
@@ -809,8 +1047,15 @@ def _validate_sections(
     errors.extend(_check_exact_keys(s2, ("id", "title", "narrative", "phases", "commits"), path="sections[2]"))
     if s2.get("title") != CANONICAL_SECTION_TITLES["changes"]:
         errors.append(f"sections[2].title: expected {CANONICAL_SECTION_TITLES['changes']!r}")
-    if not _is_nonempty_str(s2.get("narrative")):
-        errors.append("sections[2].narrative: must be a non-empty string")
+    errors.extend(
+        _validate_concise_text(
+            s2.get("narrative"),
+            path="sections[2].narrative",
+            max_chars=MAX_CHANGES_NARRATIVE_CHARS,
+            nullable=False,
+            check_headings=True,
+        )
+    )
     errors.extend(_validate_phases(s2.get("phases"), path="sections[2].phases"))
     errors.extend(_validate_commits(s2.get("commits"), path="sections[2].commits"))
 
@@ -819,8 +1064,16 @@ def _validate_sections(
     errors.extend(_check_exact_keys(s3, ("id", "title", "items", "note"), path="sections[3]"))
     if s3.get("title") != CANONICAL_SECTION_TITLES["screenshots"]:
         errors.append(f"sections[3].title: expected {CANONICAL_SECTION_TITLES['screenshots']!r}")
-    if s3.get("note") is not None and not _is_nonempty_str(s3.get("note")):
-        errors.append("sections[3].note: must be a non-empty string or null")
+    errors.extend(
+        _validate_concise_text(
+            s3.get("note"),
+            path="sections[3].note",
+            max_chars=MAX_SCREENSHOTS_NOTE_CHARS,
+            nullable=True,
+            check_headings=False,
+            unit="single line",
+        )
+    )
     items = s3.get("items")
     if not isinstance(items, list):
         errors.append("sections[3].items: must be a list")
@@ -846,8 +1099,15 @@ def _validate_sections(
     )
     if s4.get("title") != CANONICAL_SECTION_TITLES["decisions_and_rounds"]:
         errors.append(f"sections[4].title: expected {CANONICAL_SECTION_TITLES['decisions_and_rounds']!r}")
-    if not _is_nonempty_str(s4.get("narrative")):
-        errors.append("sections[4].narrative: must be a non-empty string")
+    errors.extend(
+        _validate_concise_text(
+            s4.get("narrative"),
+            path="sections[4].narrative",
+            max_chars=MAX_DECISIONS_NARRATIVE_CHARS,
+            nullable=True,
+            check_headings=True,
+        )
+    )
     errors.extend(_validate_decisions(s4.get("decisions"), path="sections[4].decisions"))
     errors.extend(_validate_rounds(s4.get("rounds"), path="sections[4].rounds"))
 
@@ -868,8 +1128,15 @@ def _validate_sections(
         errors.append(f"sections[6].title: expected {CANONICAL_SECTION_TITLES['limitations']!r}")
     if not isinstance(s6.get("has_limitations"), bool):
         errors.append("sections[6].has_limitations: must be a boolean")
-    if not _is_nonempty_str(s6.get("summary")):
-        errors.append("sections[6].summary: must be a non-empty string")
+    errors.extend(
+        _validate_concise_text(
+            s6.get("summary"),
+            path="sections[6].summary",
+            max_chars=MAX_LIMITATIONS_SUMMARY_CHARS,
+            nullable=True,
+            check_headings=True,
+        )
+    )
     lim_items = s6.get("items")
     errors.extend(_validate_limitation_items(lim_items, path="sections[6].items"))
     if isinstance(s6.get("has_limitations"), bool) and isinstance(lim_items, list):
@@ -914,6 +1181,8 @@ def _validate_agreement_with_facts(
 ) -> list[str]:
     """Verify deterministic facts in `doc` match Runweld's `expected_facts` exactly."""
     errors: list[str] = []
+    if doc.get("title") != expected_facts.get("title"):
+        errors.append("title: altered deterministic title does not match recorded facts")
     status = doc.get("status")
     if status == "ready":
         sections = doc.get("sections")
@@ -1012,14 +1281,23 @@ def validate_final_report(
     expected_task_id: str | None = None,
     expected_project: str | None = None,
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
     """Validate a portable `final-report.json` document and return all violations."""
     if not isinstance(doc, dict):
         return ["document: must be a JSON object"]
 
-    errors = _check_exact_keys(doc, TOP_LEVEL_FIELDS, path="document")
+    errors = _check_exact_keys(
+        doc,
+        (*TOP_LEVEL_FIELDS, "title"),
+        required=TOP_LEVEL_FIELDS,
+        path="document",
+    )
     if errors:
         return errors
+
+    if "title" in doc:
+        errors.extend(_validate_optional_title(doc["title"], path="title"))
 
     if not _is_int(doc["schema_version"]) or doc["schema_version"] != FINAL_REPORT_SCHEMA_VERSION:
         errors.append(
@@ -1068,8 +1346,11 @@ def validate_final_report(
             if doc["error"] is not None:
                 errors.append(f"error: must be null when status is {status!r}")
         errors.extend(_validate_recorded_facts(doc["recorded_facts"], path="recorded_facts"))
+        if isinstance(doc.get("recorded_facts"), dict) and doc.get("title") != doc["recorded_facts"].get("title"):
+            errors.append("title: top-level title does not match recorded_facts.title")
 
     errors.extend(_check_no_local_paths_recursive(doc, path="", forbidden_roots=forbidden_roots))
+    errors.extend(_check_no_secrets_recursive(doc, path="", secrets=secrets))
 
     if expected_facts is not None and not errors:
         errors.extend(_validate_agreement_with_facts(doc, expected_facts))
@@ -1097,12 +1378,14 @@ def assemble_final_report(
     recorded_facts: dict[str, Any],
     candidates: list[dict[str, Any]] | None = None,
     narrative: dict[str, Any] | None = None,
+    title: str | None = None,
     status: str = "ready",
     revision: int = 1,
     mode: str | None = None,
     generated_at: str | None = None,
     error: str | None = None,
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Assemble and strictly validate a status-aware portable final report."""
     if status not in FINAL_REPORT_STATUSES:
@@ -1113,6 +1396,10 @@ def assemble_final_report(
         )
 
     facts_copy = copy.deepcopy(recorded_facts)
+    has_title = title is not None or "title" in facts_copy
+    resolved_title = title if title is not None else facts_copy.get("title")
+    if title is not None and "title" not in facts_copy:
+        facts_copy["title"] = title
     cand_list = copy.deepcopy(list(candidates or []))
     cand_by_id = {str(c["id"]): c for c in cand_list if isinstance(c, dict) and c.get("id")}
 
@@ -1125,16 +1412,23 @@ def assemble_final_report(
             "revision": revision,
             "generated_at": None,
             "mode": None,
-            "error": sanitize_text(error, forbidden_roots=forbidden_roots) if isinstance(error, str) else error,
+            "error": (
+                redact_report_secrets(sanitize_text(error, forbidden_roots=forbidden_roots), *(secrets or ()))
+                if isinstance(error, str)
+                else error
+            ),
             "recorded_facts": facts_copy,
             "sections": None,
         }
+        if has_title:
+            doc["title"] = resolved_title
         problems = validate_final_report(
             doc,
             expected_facts=facts_copy,
             expected_task_id=task_id,
             expected_project=project,
             forbidden_roots=forbidden_roots,
+            secrets=secrets,
         )
         if problems:
             raise RunweldError("invalid-final-report", "; ".join(problems))
@@ -1144,6 +1438,7 @@ def assemble_final_report(
         narrative,
         candidate_ids=set(cand_by_id.keys()),
         forbidden_roots=forbidden_roots,
+        secrets=secrets,
     )
     if narr_errors:
         raise RunweldError("invalid-final-report", "; ".join(narr_errors))
@@ -1247,6 +1542,8 @@ def assemble_final_report(
         "recorded_facts": None,
         "sections": sections,
     }
+    if has_title:
+        doc["title"] = resolved_title
     problems = validate_final_report(
         doc,
         expected_facts=facts_copy,
@@ -1254,6 +1551,7 @@ def assemble_final_report(
         expected_task_id=task_id,
         expected_project=project,
         forbidden_roots=forbidden_roots,
+        secrets=secrets,
     )
     if problems:
         raise RunweldError("invalid-final-report", "; ".join(problems))
@@ -1292,6 +1590,102 @@ def final_report_schema() -> dict[str, Any]:
             },
         },
     }
+    title_field = {
+        "type": "string",
+        "required": False,
+        "single_line": True,
+        "max_chars": MAX_TASK_TITLE_CHARS,
+        "description": (
+            f"Optional short single-line task title (at most {MAX_TASK_TITLE_CHARS} characters). "
+            "Emitted on newly generated reports; legacy reports without title remain valid."
+        ),
+    }
+    commit_file = {
+        "type": "object",
+        "required": list(COMMIT_FILE_FIELDS),
+        "additionalProperties": False,
+        "properties": {
+            "path": {"type": "string", "non_empty": True},
+            "old_path": {
+                "type": "string",
+                "nullable": True,
+                "description": "Previous path when status is renamed or copied; null otherwise.",
+            },
+            "status": {"type": "string", "enum": list(COMMIT_FILE_STATUSES)},
+            "additions": {"type": "integer", "minimum": 0},
+            "deletions": {"type": "integer", "minimum": 0},
+            "binary": {"type": "boolean"},
+            "patch": {
+                "type": "string",
+                "nullable": True,
+                "description": (
+                    "Full sanitized unified diff string when binary is false (no byte truncation cap); "
+                    "null when binary is true."
+                ),
+            },
+        },
+    }
+    commits = {
+        "type": "array",
+        "deterministic": True,
+        "order": "chronological_earliest_to_latest",
+        "description": (
+            "Commits in chronological earliest-to-latest order with phase_id and optional round_id attribution "
+            "and optional full sanitized per-file diffs (legacy reports without round_id or files remain valid)."
+        ),
+        "items": {
+            "type": "object",
+            "required": list(_COMMIT_REQUIRED_FIELDS),
+            "additionalProperties": False,
+            "properties": {
+                "sha": {"type": "string", "format": "git-sha"},
+                "subject": {"type": "string", "non_empty": True},
+                "phase_id": {"type": "integer", "minimum": 1, "nullable": True},
+                "round_id": {"type": "integer", "minimum": 1, "nullable": True},
+                "files": {
+                    "type": "array",
+                    "items": commit_file,
+                    "description": (
+                        "Full sanitized per-file diffs captured before worktree cleanup "
+                        "(no byte truncation cap)."
+                    ),
+                },
+            },
+        },
+    }
+    narrative_limits = {
+        "changes_narrative": {
+            "nullable": False,
+            "max_chars": MAX_CHANGES_NARRATIVE_CHARS,
+            "single_paragraph": True,
+            "forbids_newlines": True,
+            "forbids_headings": True,
+            "forbids_bullets": True,
+        },
+        "decisions_and_rounds_narrative": {
+            "nullable": True,
+            "max_chars": MAX_DECISIONS_NARRATIVE_CHARS,
+            "single_paragraph": True,
+            "forbids_newlines": True,
+            "forbids_headings": True,
+            "forbids_bullets": True,
+        },
+        "limitations_summary": {
+            "nullable": True,
+            "max_chars": MAX_LIMITATIONS_SUMMARY_CHARS,
+            "single_paragraph": True,
+            "forbids_newlines": True,
+            "forbids_headings": True,
+            "forbids_bullets": True,
+        },
+        "screenshots_note": {
+            "nullable": True,
+            "max_chars": MAX_SCREENSHOTS_NOTE_CHARS,
+            "single_line": True,
+            "forbids_newlines": True,
+            "forbids_bullets": True,
+        },
+    }
     return {
         "schema_version": FINAL_REPORT_SCHEMA_VERSION,
         "filename": FINAL_REPORT_FILENAME,
@@ -1302,13 +1696,21 @@ def final_report_schema() -> dict[str, Any]:
             "schema_version": {"type": "integer", "const": FINAL_REPORT_SCHEMA_VERSION, "required": True},
             "task_id": {"type": "string", "required": True},
             "project": {"type": "string", "pattern": "<factory>/<slug>", "required": True},
+            "title": title_field,
             "status": {"type": "string", "enum": list(FINAL_REPORT_STATUSES), "required": True},
             "revision": {"type": "integer", "minimum": 1, "required": True},
             "generated_at": {"type": "string", "format": "iso-8601-utc", "nullable": True, "required": True},
             "mode": {"type": "string", "enum": list(FINAL_REPORT_MODES), "nullable": True, "required": True},
             "error": {"type": "string", "nullable": True, "required": True},
             "recorded_facts": {
-                "type": "object", "nullable": True, "required": True, "properties": {"phases": phases},
+                "type": "object",
+                "nullable": True,
+                "required": True,
+                "properties": {
+                    "title": title_field,
+                    "phases": phases,
+                    "commits": commits,
+                },
             },
             "sections": {"type": "array", "nullable": True, "required": True},
         },
@@ -1367,13 +1769,20 @@ def final_report_schema() -> dict[str, Any]:
             "changes": {
                 "order": 3,
                 "title": CANONICAL_SECTION_TITLES["changes"],
-                "description": "Observable user and system changes alongside recorded phases and commits.",
+                "description": (
+                    "Concise single-paragraph overview of observable user and system changes "
+                    "alongside recorded phases and chronological commits."
+                ),
                 "fields": {
                     "id": {"const": "changes"},
                     "title": {"const": CANONICAL_SECTION_TITLES["changes"]},
-                    "narrative": {"type": "string", "non_empty": True},
+                    "narrative": {
+                        "type": "string",
+                        "non_empty": True,
+                        **narrative_limits["changes_narrative"],
+                    },
                     "phases": phases,
-                    "commits": {"type": "array", "deterministic": True},
+                    "commits": commits,
                 },
             },
             "screenshots": {
@@ -1384,7 +1793,10 @@ def final_report_schema() -> dict[str, Any]:
                     "id": {"const": "screenshots"},
                     "title": {"const": CANONICAL_SECTION_TITLES["screenshots"]},
                     "items": {"type": "array"},
-                    "note": {"type": "string", "nullable": True},
+                    "note": {
+                        "type": "string",
+                        **narrative_limits["screenshots_note"],
+                    },
                 },
             },
             "decisions_and_rounds": {
@@ -1394,7 +1806,10 @@ def final_report_schema() -> dict[str, Any]:
                 "fields": {
                     "id": {"const": "decisions_and_rounds"},
                     "title": {"const": CANONICAL_SECTION_TITLES["decisions_and_rounds"]},
-                    "narrative": {"type": "string", "non_empty": True},
+                    "narrative": {
+                        "type": "string",
+                        **narrative_limits["decisions_and_rounds_narrative"],
+                    },
                     "decisions": {"type": "array", "deterministic": True},
                     "rounds": {"type": "array", "deterministic": True},
                 },
@@ -1413,12 +1828,15 @@ def final_report_schema() -> dict[str, Any]:
             "limitations": {
                 "order": 7,
                 "title": CANONICAL_SECTION_TITLES["limitations"],
-                "description": "Unreached cases, deferred items and caveats, or explicit statement of none.",
+                "description": "Unreached cases, deferred items and caveats, plus optional concise summary.",
                 "fields": {
                     "id": {"const": "limitations"},
                     "title": {"const": CANONICAL_SECTION_TITLES["limitations"]},
                     "has_limitations": {"type": "boolean"},
-                    "summary": {"type": "string", "non_empty": True},
+                    "summary": {
+                        "type": "string",
+                        **narrative_limits["limitations_summary"],
+                    },
                     "items": {"type": "array", "kinds": list(LIMITATION_KINDS)},
                 },
             },
@@ -1471,9 +1889,11 @@ def final_report_schema() -> dict[str, Any]:
             "screenshot_selection_fields": ["id", "caption"],
             "caveat_fields": ["kind", "title", "detail"],
             "caveat_kinds": list(REPORTER_CAVEAT_KINDS),
+            "limits": narrative_limits,
         },
         "portability": {
             "forbids_local_paths": True,
+            "forbids_local_secrets": True,
             "default_language": "en",
             "preserves_quoted_language": True,
             "self_contained_offline": True,

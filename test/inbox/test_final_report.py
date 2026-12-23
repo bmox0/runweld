@@ -76,6 +76,11 @@ call_record = {
     "has_worktree_env": bool(os.environ.get("RUNWELD_WORKTREE")),
     "is_git_repo": (pathlib.Path.cwd() / ".git").exists(),
     "prompt_has_correction": "Validation errors to fix" in prompt or "outside the candidate set" in prompt,
+    "prompt_has_limits": all(
+        tok in prompt for tok in ("Build Report", "600", "400", "240", "500")
+    ),
+    "prompt_has_patch_key": '"patch":' in prompt,
+    "prompt_has_files_meta": '"files":' in prompt and '"additions":' in prompt and '"binary":' in prompt,
     "prompt_len": len(prompt),
 }
 with (ctrl_dir / "calls.jsonl").open("a", encoding="utf-8") as fh:
@@ -117,6 +122,17 @@ if mode == "bad_once" and not call_record["prompt_has_correction"]:
         "screenshots_note": None,
         "decisions_and_rounds_narrative": "No follow-up rounds were needed.",
         "limitations_summary": "No remaining limitations.",
+        "caveats": [],
+    }
+elif mode == "bullet_wall_once" and not call_record["prompt_has_correction"]:
+    narrative = {
+        "summary": "Task closed cleanly with a bullet-list dump in changes_narrative.",
+        "scope_note": None,
+        "changes_narrative": "- Phase 1: added file\n- Phase 2: verified everything",
+        "screenshots": [],
+        "screenshots_note": None,
+        "decisions_and_rounds_narrative": None,
+        "limitations_summary": None,
         "caveats": [],
     }
 elif mode == "always_bad":
@@ -431,7 +447,13 @@ class FinalReportEngineTests(unittest.TestCase):
         phases = db.get_final_report_record(tref.pk)["recorded_facts"]["phases"]
         self.assertEqual(phases[0]["waits"], [])
         ready = json.loads((tref.task_dir / "final-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(ready["sections"][2]["title"], "Build Report")
         self.assertEqual(ready["sections"][2]["phases"], phases)
+        self.assertEqual(ready["title"], "Ship t-merge")
+        # Full commit patches are retained in final-report.json even though omitted from Reporter prompt
+        ready_commits = ready["sections"][2]["commits"]
+        self.assertTrue(ready_commits and ready_commits[0]["files"], ready_commits)
+        self.assertIn("+t-merge", ready_commits[0]["files"][0]["patch"] or "")
 
         # Only ONE reporter invocation happened despite duplicate request + daemon restart
         calls = self._read_calls()
@@ -439,6 +461,9 @@ class FinalReportEngineTests(unittest.TestCase):
         self.assertFalse(calls[0]["has_secret"], "project credentials must not leak to reporter")
         self.assertFalse(calls[0]["has_worktree_env"], "RUNWELD_WORKTREE must not be passed to reporter")
         self.assertFalse(calls[0]["is_git_repo"], "reporter cwd must not be a git repo")
+        self.assertTrue(calls[0]["prompt_has_limits"], "reporter prompt must declare format/length limits upfront")
+        self.assertTrue(calls[0]["prompt_has_files_meta"], "reporter prompt must retain commit file metadata")
+        self.assertFalse(calls[0]["prompt_has_patch_key"], "reporter prompt must omit raw files[].patch bodies")
 
         # Strict offline check passes
         chk = json.loads(self.cli("finish", "report", "check", "t-merge", "--json").stdout)
@@ -537,6 +562,22 @@ class FinalReportEngineTests(unittest.TestCase):
         )
         self.assertIn("finish report", meta_fail["error"] or "")
         self.assertEqual(len(self._read_calls()), 2)
+
+        # Bullet-wall changes_narrative triggers repair and succeeds with Build Report
+        (self.ctrl_dir / "mode").write_text("bullet_wall_once", encoding="utf-8")
+        self._clear_calls()
+        self.cli("finish", "report", "t-corr", "--json")
+        meta_bw = self.wait_for(
+            lambda: m if (m := db.get_final_report_meta(tref.pk)) and m["status"] == "ready" else None,
+            "expected bullet_wall_once to repair to ready",
+            tref=tref,
+        )
+        self.assertEqual(meta_bw["mode"], "agent")
+        bw_calls = self._read_calls()
+        self.assertEqual(len(bw_calls), 2, f"expected 2 calls for bullet-wall repair, got {bw_calls}")
+        self.assertTrue(bw_calls[1]["prompt_has_correction"])
+        bw_doc = json.loads((tref.task_dir / "final-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(bw_doc["sections"][2]["title"], "Build Report")
 
     def test_4_generation_rejected_for_active_and_cancelled_tasks(self):
         self.cli("task", "start", "t-act", "--goal", "Active task")

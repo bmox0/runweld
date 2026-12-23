@@ -23,28 +23,31 @@ Done: Supply an invented commit, altered check outcome, or out-of-set screenshot
 
 ## portable-contract
 
-A single durable `<task>/final-report.json` identifies the task, schema version, and report status. It contains no machine-local paths anywhere (including copied text, captions, errors, or evidence references). A ready report is readable offline without companion files, external image URLs, or a running Runweld instance. Default generated prose is English, while recorded goals and quoted content stay in their original language with local paths stripped.
+A single durable `<task>/final-report.json` identifies the task, schema version, optional short single-line task `title` (at most 100 characters, emitted on newly generated reports while legacy reports without `title` remain valid), and report status. It contains no machine-local paths or local secrets anywhere (including copied text, captions, errors, diffs, or evidence references). A ready report is readable offline without companion files, external image URLs, or a running Runweld instance. Default generated prose is English, while recorded goals and quoted content stay in their original language with local paths stripped.
 
 A ready report has exactly nine structured sections in canonical order, independent of screen layout:
 1. `summary` — outcome in two to four sentences.
-2. `goal` — original goal and optional note on scope changes.
-3. `changes` — observable user and system changes alongside recorded phases and commits.
-4. `screenshots` — selected final images and explicit unavailable entries where appropriate.
-5. `decisions_and_rounds` — key decisions and follow-up rounds.
+2. `goal` — full original goal and optional note on scope changes.
+3. `changes` (titled `Build Report`) — concise single-paragraph overview (one to three sentences, no bullet-list phase dumps) of observable user and system changes alongside recorded phases and chronological commits.
+4. `screenshots` — selected final images, explicit unavailable entries where appropriate, and an optional single-line note (or `null` when absent).
+5. `decisions_and_rounds` — optional concise single-paragraph overview (or `null` when empty or unneeded) alongside recorded decisions and follow-up rounds.
 6. `checks` — configured commands and verification Done cases with their outcomes.
-7. `limitations` — unreached cases, deferred items, and caveats, or an explicit statement that none remain.
+7. `limitations` — unreached cases, deferred items, and caveats, plus an optional concise single-paragraph summary (or `null` when empty or unneeded).
 8. `integration` — confirmed merge or early closure details.
 9. `stats` — elapsed time, agent time, token usage, and work counts.
-Why: Readers and external tools need one predictable, self-contained document across projects and devices.
-Done: Prune expired `briefs/` and `logs/` under the default 30-day policy -> both reports survive; copy only `final-report.json` offline -> all nine sections and embedded images read cleanly with zero local paths.
-Done: Close a task with a non-English goal containing a local path and no changes or images -> the goal's language survives, generated prose defaults to English, absent evidence is explicit, and no host path survives.
+Why: Readers and mobile Inbox views need one predictable, self-contained document with scannable short titles, a clear `Build Report` section, and clean `null` empty states instead of repetitive prose walls.
+Done: Prune expired `briefs/` and `logs/` under the default 30-day policy -> both reports survive; copy only `final-report.json` offline -> top-level short `title`, all nine sections (with section 3 titled `Build Report`), clean `null` empty-state narratives, full sanitized commit diffs, and embedded images read cleanly with zero local paths or secrets.
+Done: Close a task with a non-English goal containing a local path and no changes, decisions, limitations, or images -> the full goal's language survives in section 2, generated prose defaults to English, absent optional narratives use clean `null` states, and no host path survives.
 
 ## recorded-facts
 
-Runweld derives the original goal, phases, commits, round history, checks, integration, and statistics from recorded task facts using the final applicable revision and verification cycle, never carrying forward a superseded pass or inferring success from a merge.
+Runweld derives the short task title, original goal, phases, chronological commits with full per-commit file diffs, round history, checks, integration, and statistics from recorded task facts using the final applicable revision and verification cycle, never carrying forward a superseded pass or inferring success from a merge.
+
+Commits are recorded in chronological earliest-to-latest order with `phase_id` and `round_id` attribution and full sanitized per-file diffs captured before worktree cleanup (`path`, `old_path`, `status`, `additions`, `deletions`, `binary`, and full unified `patch` for text files or `null` for binary files, scrubbed of machine-local paths and secrets with no byte truncation cap). Legacy facts and reports without `title`, `round_id`, or `files` remain valid across checks and cleanup refreshes.
 
 Checks list the union of full and required commands and every planned verification Done case, distinguishing `passed`, `failed`, `not_run`, and `not_reached`, flagging missing attachments (`attachment_unavailable`) separately from the case result, and explaining unreached cases in `limitations`. Integration records mode, target, merge SHA, PR/MR URL, and actual cleanup status for `merged` (or outcome, actor, reason, timestamp, and stage for `completed` or `cancelled`), marking unknown facts explicitly. Wall-clock duration through closure is reported separately from summed agent duration alongside token totals, models used, and phase/cycle/round/attempt counts; report generation and retries never inflate the completed run's figures.
-Why: Operators must distinguish failed checks, missing coverage, and missing captures, and see consistent run metrics across report retries.
+Why: Operators and mobile Inbox consumers need chronological commits, round attribution, and self-contained diffs after worktree deletion, alongside accurate check distinctions and consistent run metrics across report retries.
+Done: Merge a task with a Phase 1 commit (text file with a local path and secret, a binary PNG, and a rename) and a follow-up Round 1 commit, then delete the worktree -> commits appear earliest-to-latest with `phase_id` and `round_id`, text patches are full and scrubbed of paths and secrets, binary entries carry `binary: true` and `patch: null`, and renamed files preserve `old_path`.
 Done: Record a failed command, an unrun required-only command, a passed case with a missing capture, and an unreachable device case -> all four distinctions and the separate attachment flag appear accurately.
 Done: Follow a passing cycle with an unverified round -> no stale pass carries forward, and durations, counts, models, and token totals match task records before and after retry; confirm a PR with no merge SHA and pending cleanup -> URL and cleanup state appear without guessing a SHA.
 
@@ -59,12 +62,12 @@ Done: Accept a 3 MiB image with a 500-character caption; mark missing, unsupport
 
 ## contract-validation
 
-`runweld finish report schema --json` describes the versioned contract offline (section order, status rules, field types, and image limits). `runweld finish report check <id>` validates without mutating the task or launching generation, exiting nonzero with specific diagnostics on invalid input.
+`runweld finish report schema --json` describes the versioned contract offline (section order, canonical titles including `Build Report`, short title bounds, status rules, commit diff fields, narrative length and format limits, and image limits). `runweld finish report check <id>` validates without mutating the task or launching generation, exiting nonzero with specific diagnostics on invalid input.
 
-The reporter self-checks against the contract using `finish report check`, and Runweld independently validates every candidate before publication — including agreement with recorded facts and candidate evidence — requesting bounded corrections on error and marking the report failed when retries are exhausted. Only validated content can become `ready`, including deterministic cancellation reports.
-Why: Consumers must be able to trust every ready report and diagnose rejections offline without another model call.
-Done: Inspect the schema and validate a ready report offline -> missing, reordered, or extra sections, invalid types, local paths, overlong captions, malformed base64, mismatched digests, and altered deterministic facts are all rejected.
-Done: Return an invalid selection, then fix it from validation feedback -> only the corrected report becomes `ready`; repeat with persistently invalid output -> bounded failure leaves a usable manual retry.
+Agent prompts and schemas declare all length and format constraints upfront rather than silently truncating output. The reporter self-checks against the contract using `finish report check`, and Runweld independently validates every candidate before publication — including agreement with recorded facts, candidate evidence, concise single-paragraph narrative rules without bullet-list dumps, and valid commit diff structures — requesting bounded corrections on error and marking the report failed when retries are exhausted. Only validated content can become `ready`, including deterministic cancellation reports.
+Why: Telling agents format and length limits upfront and validating strictly before publication prevents silent truncation, prose walls, and fabricated claims while keeping offline diagnostics trustworthy.
+Done: Inspect the schema and validate a ready report offline -> wrong section titles (including `What Changed`), missing or reordered sections, overlong titles, bullet-list walls in narratives, invalid types, local paths in text or patches, non-null patches on binary files, overlong captions, malformed base64, mismatched digests, and altered deterministic facts are all rejected.
+Done: Return a bullet-list dump in `changes_narrative` or an invalid screenshot selection, then fix it from validation feedback -> only the corrected report becomes `ready`; repeat with persistently invalid output -> bounded failure leaves a usable manual retry.
 
 ## phase-dependencies
 

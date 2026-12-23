@@ -859,6 +859,91 @@ class InboxContractTests(unittest.TestCase):
                 assert is_inbox_enabled_for_paths(bare_fac.config_path, bare_proj_on.config_path) is False
                 assert resolve_effective_inbox_policy(bare_fac, bare_proj_on)["mode"] == "none"
 
+    def test_inbox_ingest_v1_contract_session_title_field(self) -> None:
+        assert "title" in INBOX_ALLOWED_FIELDS
+        assert "title" in INBOX_DEFAULT_FIELDS
+
+        schema = inbox_contract_schema()
+        assert "title" in schema["allowed_fields"]
+        assert "title" in schema["default_fields"]
+        assert schema["session_title"]["max_chars"] == 100
+        assert schema["session_title"]["single_line"] is True
+
+        base_kwargs = dict(
+            factory="personal",
+            project="personal/runweld",
+            task_id="inbox-title",
+            folder="2026-12-23-inbox-title",
+            recipient="oleg",
+            seq=1,
+            status="active",
+            stage="plan",
+            display_state="running",
+            created_at="2026-12-23T10:00:00Z",
+            sent_at="2026-12-23T10:01:00Z",
+            goal="Full multi-line goal\nwith /Users/olegato/secret/repo details",
+        )
+
+        # Default fields include sanitized title
+        session_with_title = build_session_payload(
+            **base_kwargs,
+            title="Short title for /Users/olegato/app",
+            forbidden_roots=["/Users/olegato/app"],
+        )
+        assert "title" in session_with_title
+        assert "/Users/olegato/app" not in session_with_title["title"]
+        assert validate_session_payload(session_with_title) == []
+
+        # Excluding title omits it cleanly
+        session_no_title = build_session_payload(
+            **base_kwargs,
+            title="Hidden title",
+            selected_fields=["goal", "summary"],
+        )
+        assert "title" not in session_no_title
+        assert validate_session_payload(session_no_title, allowed_fields=["goal", "summary"]) == []
+
+        # Reject overlong or multiline title in Session validation and builder
+        bad_long = copy.deepcopy(session_with_title)
+        bad_long["title"] = "X" * 101
+        long_errs = validate_session_payload(bad_long)
+        assert any("title" in e and "100" in e for e in long_errs), long_errs
+
+        bad_multi = copy.deepcopy(session_with_title)
+        bad_multi["title"] = "Line 1\nLine 2"
+        multi_errs = validate_session_payload(bad_multi)
+        assert any("title" in e for e in multi_errs), multi_errs
+
+        assert_raises_runweld(
+            lambda: build_session_payload(**base_kwargs, title="Y" * 101),
+            "invalid-inbox-payload",
+        )
+        assert_raises_runweld(
+            lambda: build_session_payload(**base_kwargs, title="First\nSecond"),
+            "invalid-inbox-payload",
+        )
+
+        # Valid <=100-char title whose redaction expands past 100 chars is re-bounded cleanly
+        expanded_path_title = ("A" * 90) + " /tmp/a"
+        assert len(expanded_path_title) <= 100
+        bounded_path_sess = build_session_payload(**base_kwargs, title=expanded_path_title)
+        assert isinstance(bounded_path_sess["title"], str)
+        assert len(bounded_path_sess["title"]) <= 100
+        assert "/tmp/a" not in bounded_path_sess["title"]
+        assert validate_session_payload(bounded_path_sess) == []
+
+        expanded_secret_title = ("B" * 94) + " tok1"
+        assert len(expanded_secret_title) <= 100
+        bounded_secret_sess = build_session_payload(
+            **base_kwargs,
+            title=expanded_secret_title,
+            secrets=["tok1"],
+        )
+        assert isinstance(bounded_secret_sess["title"], str)
+        assert len(bounded_secret_sess["title"]) <= 100
+        assert "tok1" not in bounded_secret_sess["title"]
+        assert validate_session_payload(bounded_secret_sess, secrets=["tok1"]) == []
+
 
 if __name__ == "__main__":
     unittest.main()

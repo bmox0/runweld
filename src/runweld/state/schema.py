@@ -5,6 +5,7 @@ from runweld.core.schema import (
     FINDING_KINDS,
     FINDING_SEVERITIES,
     FINISH_MODES,
+    MAX_TASK_TITLE_CHARS,
     NAMED_AGENT_ROLES,
     NOTE_CAUSES,
     REVIEWER_SCOPES,
@@ -14,6 +15,8 @@ from runweld.core.schema import (
     VERIFY_OUTCOMES,
     WORKSPACE_MODES,
     default_finding_severity,
+    derive_task_title,
+    effective_task_title,
     initial_task_state,
     require_nonempty,
     require_single_line,
@@ -23,6 +26,7 @@ from runweld.core.schema import (
     validate_env_files,
     validate_executors,
     validate_task_id,
+    validate_task_title,
     validate_workspace_mode,
 )
 
@@ -31,6 +35,7 @@ __all__ = [
     "FINDING_KINDS",
     "FINDING_SEVERITIES",
     "FINISH_MODES",
+    "MAX_TASK_TITLE_CHARS",
     "NAMED_AGENT_ROLES",
     "NOTE_CAUSES",
     "REVIEWER_SCOPES",
@@ -40,6 +45,8 @@ __all__ = [
     "VERIFY_OUTCOMES",
     "WORKSPACE_MODES",
     "default_finding_severity",
+    "derive_task_title",
+    "effective_task_title",
     "initial_task_state",
     "require_nonempty",
     "require_single_line",
@@ -49,5 +56,6 @@ __all__ = [
     "validate_env_files",
     "validate_executors",
     "validate_task_id",
+    "validate_task_title",
     "validate_workspace_mode",
 ]

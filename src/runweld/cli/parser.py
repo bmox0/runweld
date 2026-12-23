@@ -9,7 +9,7 @@ from typing import Any, Callable
 from runweld import __version__
 from runweld.cli.help import TreeParser, cmd_help
 from runweld.core.inbox import INBOX_ALLOWED_FIELDS, INBOX_ATTACHMENT_MODES
-from runweld.core.schema import FINISH_MODES, NAMED_AGENT_ROLES, WORKSPACE_MODES
+from runweld.core.schema import FINISH_MODES, MAX_TASK_TITLE_CHARS, NAMED_AGENT_ROLES, WORKSPACE_MODES
 from runweld.workflow.dispatch import register_stage_subparsers
 
 
@@ -286,7 +286,7 @@ Examples:
     _add_json(p_next)
     p_next.set_defaults(handler=_lazy("runweld.cli.commands.next", "cmd_next"))
 
-    # 5. task {start|list|status|setup|path|config|executors|complete|cancel}
+    # 5. task {start|list|status|title|setup|path|config|executors|cancel}
     p_task = top.add_parser("task", help="manage isolated tasks, run configs, executors, and external worktrees")
     s_task = p_task.add_subparsers(dest="l2", metavar="ACTION", required=True)
 
@@ -294,6 +294,7 @@ Examples:
     p_ts.add_argument("id", metavar="TASK_ID", help="lowercase task slug (e.g. report-search)")
     _add_project_flags(p_ts)
     p_ts.add_argument("--goal", required=True, help="clear description of what the task achieves")
+    p_ts.add_argument("--title", default=None, help=f"optional short single-line task title (<= {MAX_TASK_TITLE_CHARS} chars; derived from --goal when omitted)")
     p_ts.add_argument("--bug", action="store_true", help="start as a bug-reproduction task (`clarify bug`)")
     p_ts.add_argument("--base", help="base Git commit/ref (default: HEAD)")
     p_ts.add_argument("--workspace", choices=WORKSPACE_MODES, help="workspace isolation mode (worktree|branch)")
@@ -323,6 +324,12 @@ Examples:
     p_tst.add_argument("--wait", metavar="REQUEST_ID", help="wait for one detached run and return its final result")
     _add_json(p_tst)
     p_tst.set_defaults(handler=_lazy("runweld.cli.commands.base", "cmd_task_status"))
+
+    p_tt = s_task.add_parser("title", help="set or refine the short single-line task title (clarify/prototype/plan)")
+    _add_opt_id(p_tt)
+    p_tt.add_argument("--title", required=True, help=f"short single-line task title (<= {MAX_TASK_TITLE_CHARS} chars)")
+    _add_json(p_tt)
+    p_tt.set_defaults(handler=_lazy("runweld.cli.commands.base", "cmd_task_title"))
 
     p_tsu = s_task.add_parser("setup", help="preview or execute worktree setup")
     _add_opt_id(p_tsu)

@@ -32,9 +32,28 @@ def make_task_state(task_id: str, folder: str, goal: str, worktree: Path) -> dic
 
 def make_recorded_facts(*, cleanup_status: str = "pending", cleanup_pending: list[str] | None = None) -> dict:
     return {
+        "title": "Test inbox outbox hooks",
         "goal": "Test inbox outbox hooks",
         "phases": [],
-        "commits": [],
+        "commits": [
+            {
+                "sha": "abcdef1234567890abcdef1234567890abcdef12",
+                "subject": "feat: add outbox hook",
+                "phase_id": 1,
+                "round_id": None,
+                "files": [
+                    {
+                        "path": "outbox.py",
+                        "old_path": None,
+                        "status": "added",
+                        "additions": 1,
+                        "deletions": 0,
+                        "binary": False,
+                        "patch": "diff --git a/outbox.py b/outbox.py\n--- /dev/null\n+++ b/outbox.py\n@@ -0,0 +1 @@\n+pass\n",
+                    }
+                ],
+            }
+        ],
         "decisions": [],
         "rounds": [],
         "commands": [],

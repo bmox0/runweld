@@ -12,6 +12,7 @@ from runweld.core.final_report import (
     FINAL_REPORT_FILENAME,
     FINAL_REPORT_SCHEMA_VERSION,
     final_report_schema,
+    redact_report_secrets,
     sanitize_text,
     validate_final_report,
 )
@@ -43,8 +44,10 @@ from runweld.workflow.final_report import (
     finalize_closed_task,
     refresh_final_report_cleanup,
     request_final_report_generation,
+    sanitized_task_title,
     snapshot_evidence_before_cleanup,
     task_forbidden_roots,
+    task_report_secrets,
 )
 from runweld.workflow.guards import record_history, require_registered, require_stage
 from runweld.workflow.human_gate import compute_live_human_gate_page_revision
@@ -435,6 +438,7 @@ def _check_doc_against_task_state(
     st: dict[str, Any],
     *,
     forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
 ) -> list[str]:
     """Check task-level deterministic facts from SQLite task state against `doc`."""
     errors: list[str] = []
@@ -455,12 +459,27 @@ def _check_doc_against_task_state(
     else:
         return errors
 
+    if "title" in doc:
+        expected_title = sanitized_task_title(st, forbidden_roots=forbidden_roots, secrets=secrets)
+        if doc.get("title") != expected_title:
+            errors.append(
+                f"title: recorded title does not match task state (expected {expected_title!r}, got {doc.get('title')!r})"
+            )
+
     raw_goal = st.get("goal")
     if isinstance(raw_goal, str) and raw_goal.strip():
-        expected_goal = sanitize_text(raw_goal.strip(), forbidden_roots=forbidden_roots)
+        expected_goal = redact_report_secrets(
+            sanitize_text(raw_goal.strip(), forbidden_roots=forbidden_roots),
+            *secrets,
+        )
         if goal_actual != expected_goal:
+            safe_actual = (
+                redact_report_secrets(goal_actual, *secrets)
+                if isinstance(goal_actual, str)
+                else goal_actual
+            )
             errors.append(
-                f"goal: recorded goal does not match task state (expected {expected_goal!r}, got {goal_actual!r})"
+                f"goal: recorded goal does not match task state (expected {expected_goal!r}, got {safe_actual!r})"
             )
 
     if not isinstance(integ, dict):
@@ -504,15 +523,35 @@ def _check_doc_against_task_state(
                 errors.append(
                     f"integration.stage: expected {outcome_rec['stage']!r}, got {integ.get('stage')!r}"
                 )
-            if outcome_rec.get("by") and integ.get("by") != outcome_rec["by"]:
-                errors.append(
-                    f"integration.by: expected {outcome_rec['by']!r}, got {integ.get('by')!r}"
+            raw_by = outcome_rec.get("by")
+            if isinstance(raw_by, str) and raw_by.strip():
+                exp_by = redact_report_secrets(
+                    sanitize_text(raw_by.strip(), forbidden_roots=forbidden_roots),
+                    *secrets,
                 )
-            if outcome_rec.get("reason"):
-                exp_reason = sanitize_text(str(outcome_rec["reason"]), forbidden_roots=forbidden_roots)
-                if integ.get("reason") != exp_reason:
+                if integ.get("by") != exp_by:
+                    safe_by = (
+                        redact_report_secrets(integ.get("by"), *secrets)
+                        if isinstance(integ.get("by"), str)
+                        else integ.get("by")
+                    )
                     errors.append(
-                        f"integration.reason: expected {exp_reason!r}, got {integ.get('reason')!r}"
+                        f"integration.by: expected {exp_by!r}, got {safe_by!r}"
+                    )
+            raw_reason = outcome_rec.get("reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                exp_reason = redact_report_secrets(
+                    sanitize_text(raw_reason.strip(), forbidden_roots=forbidden_roots),
+                    *secrets,
+                )
+                if integ.get("reason") != exp_reason:
+                    safe_reason = (
+                        redact_report_secrets(integ.get("reason"), *secrets)
+                        if isinstance(integ.get("reason"), str)
+                        else integ.get("reason")
+                    )
+                    errors.append(
+                        f"integration.reason: expected {exp_reason!r}, got {safe_reason!r}"
                     )
             if outcome_rec.get("at") and integ.get("at") != outcome_rec["at"]:
                 errors.append(
@@ -582,6 +621,7 @@ def finish_report_check(args: Any) -> WorkflowResult:
             if stored_rec is not None
             else None
         )
+        secrets = task_report_secrets(task_ref)
         errors.extend(
             validate_final_report(
                 doc,
@@ -590,10 +630,18 @@ def finish_report_check(args: Any) -> WorkflowResult:
                 expected_task_id=tid,
                 expected_project=task_ref.project.key,
                 forbidden_roots=forbidden_roots,
+                secrets=secrets,
             )
         )
         if isinstance(doc, dict):
-            errors.extend(_check_doc_against_task_state(doc, st, forbidden_roots=forbidden_roots))
+            errors.extend(
+                _check_doc_against_task_state(
+                    doc,
+                    st,
+                    forbidden_roots=forbidden_roots,
+                    secrets=secrets,
+                )
+            )
 
     valid = len(errors) == 0
     payload: dict[str, Any] = {

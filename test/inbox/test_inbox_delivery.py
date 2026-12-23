@@ -1072,6 +1072,95 @@ Waits: 2, 3
             else:
                 os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = old_disable_wake
 
+    def test_inbox_ingest_v1_contract_session_title_delivery(self) -> None:
+        old_state_dir = os.environ.get("RUNWELD_STATE_DIR")
+        old_disable_wake = os.environ.get("RUNWELD_DISABLE_INBOX_WAKE")
+        server = MockInboxServer()
+        server.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                state_dir = tmp_path / "state"
+                os.environ["RUNWELD_STATE_DIR"] = str(state_dir)
+                os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = "1"
+                db_file = state_dir / "runweld.db"
+
+                fac_root = state_dir / "factories" / "personal"
+                fac_root.mkdir(parents=True, exist_ok=True)
+                fac = db.register_factory("personal", fac_root, db_file=db_file)
+                write_factory_config(
+                    fac,
+                    {
+                        "name": "personal",
+                        "inbox": {
+                            "enabled": True,
+                            "url": server.url,
+                            "recipient": "oleg",
+                            "attachments": "inline",
+                        },
+                    },
+                )
+                write_factory_inbox_secret(fac, TOKEN)
+
+                checkout = tmp_path / "repo"
+                checkout.mkdir()
+                proj = db.register_project(fac.name, "app", checkout, db_file=db_file)
+                write_project_file(proj, {"slug": "app"})
+
+                task_dir = state_dir / "tasks" / "personal" / "app" / "2026-12-23-title-delivery"
+                wt = tmp_path / "wt-title"
+                task_dir.mkdir(parents=True, exist_ok=True)
+                wt.mkdir(parents=True, exist_ok=True)
+
+                st = make_task_state(
+                    "title-delivery",
+                    "2026-12-23-title-delivery",
+                    f"Short title line for {checkout}\nSecond paragraph with full goal details.",
+                    wt,
+                )
+                tref = db.insert_task(
+                    proj,
+                    task_id="title-delivery",
+                    folder="2026-12-23-title-delivery",
+                    task_dir=task_dir,
+                    worktree=wt,
+                    state=st,
+                    db_file=db_file,
+                )
+
+                # Default [inbox].fields includes sanitized title
+                res = flush_inbox_outbox(task_pk=tref.pk, kind="session", db_file=db_file)
+                self.assertEqual(res["delivered"], 1, res)
+                self.assertEqual(len(server.requests), 1)
+                body = server.requests[0]["body"]
+                self.assertIn("title", body)
+                self.assertNotIn(str(checkout), body["title"])
+                self.assertLessEqual(len(body["title"]), 100)
+                self.assertNotIn("\n", body["title"])
+
+                # Restricted [inbox].fields without `title` omits it
+                cfg = read_factory_config(fac)
+                cfg["inbox"]["fields"] = ["goal", "summary"]
+                write_factory_config(fac, cfg)
+                server.clear()
+                assert db.enqueue_inbox_for_task(tref.pk, kind="session", db_file=db_file)
+                res2 = flush_inbox_outbox(task_pk=tref.pk, kind="session", db_file=db_file)
+                self.assertEqual(res2["delivered"], 1, res2)
+                self.assertEqual(len(server.requests), 1)
+                body2 = server.requests[0]["body"]
+                self.assertNotIn("title", body2)
+                self.assertIn("goal", body2)
+        finally:
+            server.stop()
+            if old_state_dir is None:
+                os.environ.pop("RUNWELD_STATE_DIR", None)
+            else:
+                os.environ["RUNWELD_STATE_DIR"] = old_state_dir
+            if old_disable_wake is None:
+                os.environ.pop("RUNWELD_DISABLE_INBOX_WAKE", None)
+            else:
+                os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = old_disable_wake
+
 
 if __name__ == "__main__":
     unittest.main()

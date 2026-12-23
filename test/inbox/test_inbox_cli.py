@@ -134,9 +134,37 @@ def init_git_repo(path: Path) -> None:
 
 def make_recorded_facts() -> dict[str, Any]:
     return {
+        "title": "Ship inbox CLI commands",
         "goal": "Ship inbox CLI commands",
         "phases": [],
-        "commits": [],
+        "commits": [
+            {
+                "sha": "1234567890abcdef1234567890abcdef12345678",
+                "subject": "feat: add inbox CLI commands",
+                "phase_id": 1,
+                "round_id": 1,
+                "files": [
+                    {
+                        "path": "src/inbox.py",
+                        "old_path": None,
+                        "status": "added",
+                        "additions": 2,
+                        "deletions": 0,
+                        "binary": False,
+                        "patch": "diff --git a/src/inbox.py b/src/inbox.py\n--- /dev/null\n+++ b/src/inbox.py\n@@ -0,0 +1,2 @@\n+def ping():\n+    return True\n",
+                    },
+                    {
+                        "path": "assets/icon.png",
+                        "old_path": None,
+                        "status": "added",
+                        "additions": 0,
+                        "deletions": 0,
+                        "binary": True,
+                        "patch": None,
+                    },
+                ],
+            }
+        ],
         "decisions": [],
         "rounds": [],
         "commands": [],
@@ -588,6 +616,13 @@ class InboxCliTests(unittest.TestCase):
                     shot = none_shot_sec["items"][0]
                     assert shot["status"] == "unavailable"
                     assert shot["data_base64"] is None
+                    # Commit diffs MUST remain intact when attachments = "none"
+                    none_changes_sec = next(s for s in none_body["final_report"]["sections"] if s["id"] == "changes")
+                    assert none_changes_sec["title"] == "Build Report"
+                    assert none_changes_sec["commits"][0]["round_id"] == 1
+                    assert "+def ping():" in (none_changes_sec["commits"][0]["files"][0]["patch"] or "")
+                    assert none_changes_sec["commits"][0]["files"][1]["binary"] is True
+                    assert none_changes_sec["commits"][0]["files"][1]["patch"] is None
                     assert (
                         validate_final_report_envelope(none_body, forbidden_roots=[str(tmp)], secrets=[TOKEN_1]) == []
                     )

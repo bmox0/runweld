@@ -19,6 +19,7 @@ from runweld.core.defect_history import (
 from runweld.core.schema import (
     FINDING_KINDS,
     FINDING_SEVERITIES,
+    MAX_TASK_TITLE_CHARS,
     NOTE_CAUSES,
     REVIEW_COVERAGE_STATUSES,
     REVIEWER_SCOPES,
@@ -1784,6 +1785,27 @@ def validate_planner_turn(
     artifact = _check_optional_str(data.get("artifact"), "artifact", errors)
     repro_command = _check_optional_str(data.get("repro_command"), "repro_command", errors)
 
+    raw_title = data.get("title")
+    title: str | None = None
+    if raw_title is not None:
+        if not isinstance(raw_title, str) or "\0" in raw_title:
+            errors.append(
+                f"'title' must be a single-line string of at most {MAX_TASK_TITLE_CHARS} characters, or null"
+            )
+        elif "\n" in raw_title or "\r" in raw_title:
+            errors.append(
+                f"'title' must be a single-line string with no newlines (at most {MAX_TASK_TITLE_CHARS} characters)"
+            )
+        else:
+            cleaned_title = raw_title.strip()
+            if len(cleaned_title) > MAX_TASK_TITLE_CHARS:
+                errors.append(
+                    f"'title' must be at most {MAX_TASK_TITLE_CHARS} characters (got {len(cleaned_title)}); "
+                    "shorten it without truncation"
+                )
+            elif cleaned_title:
+                title = cleaned_title
+
     raw_no_spec = data.get("no_spec_changes")
     if raw_no_spec is None:
         no_spec_changes = False
@@ -1805,6 +1827,7 @@ def validate_planner_turn(
         "question_items": question_items,
         "scouts": scouts,
         "prototyper": prototyper,
+        "title": title,
         "settled": settled,
         "artifact": artifact,
         "repro_command": repro_command,
@@ -2224,6 +2247,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '    {"label": "<short-slug>", "focus": "<area to inspect>", "prompt": "<specific read-only investigation question>"}\n'
             "  ],\n"
             '  "prototyper": {"brief": "<throwaway prototype brief>", "kind": "ui | logic", "artifact_name": "preview.html"},\n'
+            f'  "title": "<optional refined short single-line task title (<= {MAX_TASK_TITLE_CHARS} chars), or null>",\n'
             '  "settled": "<concise summary of settled decisions, or null>",\n'
             '  "artifact": "<path to prototype or bug red-test artifact, or null>",\n'
             '  "repro_command": "<command reproducing the bug, or null>",\n'
@@ -2234,6 +2258,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "- `action` selects what happens next: `\"ask_human\"` (pause for human reply), `\"spawn_scouts\"` (run parallel read-only scouts listed in `scouts`), `\"spawn_prototyper\"` (run a throwaway prototyper described in `prototyper`), or `\"ready_for_plan_gate\"` (validate `spec.md` + `plan.md` + `summary.md` and pause at Iron Gate #1).\n"
             "- `questions` entries may be either structured objects `{question, context?, options?}` or plain strings (`[]` when none remain). Omit `scouts` unless `action` is `\"spawn_scouts\"`, and omit `prototyper` unless `action` is `\"spawn_prototyper\"`.\n"
             "- `stage_action` defaults to `\"continue\"` and must not be `\"ready\"` while `questions` is non-empty or while spawning scouts/prototyper.\n"
+            f"- `title` is optional (single-line string of at most {MAX_TASK_TITLE_CHARS} characters with no newlines, or `null` to keep the current title); overlong or multiline titles are rejected rather than truncated.\n"
             "- `settled`, `artifact`, and `repro_command` are optional strings or `null`; `no_spec_changes` is an optional boolean (default `false`).\n"
             f"{stage_notes}\n"
             "- **Never self-approve** — wait for explicit human approval."

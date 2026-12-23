@@ -112,6 +112,7 @@ Before showing it:
 
 - **The spec.** If product rules change, write `<task>/spec.md` and verify it passes
   `runweld spec check`; otherwise write `none` or omit it.
+- **Short title.** Refine the single-line task title (<=100 chars) with `runweld task title [TASK_ID] --title "..."` without altering `goal`.
 - **What e2e cannot do.** Every automated (non-manual) Done case is verified by
   `verifier` in Review. A case judged by its look alone is marked
   `— you check`: the human checks it at the human gate. What e2e needs goes into

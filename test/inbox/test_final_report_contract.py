@@ -20,8 +20,15 @@ from cli_helpers import BIN_RUNWELD, clean_env, init_factory, init_state_env, ma
 
 from runweld.core.final_report import (
     FINAL_REPORT_SCHEMA_VERSION,
+    MAX_CHANGES_NARRATIVE_CHARS,
+    MAX_DECISIONS_NARRATIVE_CHARS,
+    MAX_LIMITATIONS_SUMMARY_CHARS,
+    MAX_SCREENSHOTS_NOTE_CHARS,
     assemble_final_report,
+    redact_report_secrets,
+    sanitize_text,
     validate_final_report,
+    validate_reporter_narrative,
 )
 from runweld.core.schema import NAMED_AGENT_ROLES, resolve_role_executor
 from runweld.state import store
@@ -812,6 +819,357 @@ class FinalReportContractTests(unittest.TestCase):
 
             # State still untouched after all checks
             assert store.load_state(tref_chk) == state_before, "finish report check mutated state"
+
+            # ------------------------------------------------------------------
+            # 5. Phase 2 v1 contract: Build Report, title, commit diffs, narratives, secrets
+            # ------------------------------------------------------------------
+            assert schema["sections"]["changes"]["title"] == "Build Report", schema["sections"]["changes"]
+            assert schema["sections"]["changes"]["fields"]["title"] == {"const": "Build Report"}
+            assert schema["top_level_fields"]["title"]["required"] is False
+            assert schema["top_level_fields"]["title"]["max_chars"] == 100
+            assert schema["top_level_fields"]["recorded_facts"]["properties"]["title"]["max_chars"] == 100
+            report_commits = schema["sections"]["changes"]["fields"]["commits"]
+            assert schema["top_level_fields"]["recorded_facts"]["properties"]["commits"] == report_commits
+            commit_props = report_commits["items"]["properties"]
+            assert commit_props["round_id"] == {"type": "integer", "minimum": 1, "nullable": True}
+            assert commit_props["files"]["items"]["properties"]["status"]["enum"] == [
+                "added",
+                "modified",
+                "deleted",
+                "renamed",
+                "copied",
+                "type_changed",
+            ]
+            assert schema["narrative_response"]["limits"]["changes_narrative"]["max_chars"] == 600
+            assert schema["narrative_response"]["limits"]["decisions_and_rounds_narrative"]["max_chars"] == 400
+            assert schema["narrative_response"]["limits"]["decisions_and_rounds_narrative"]["nullable"] is True
+            assert schema["narrative_response"]["limits"]["limitations_summary"]["max_chars"] == 400
+            assert schema["narrative_response"]["limits"]["limitations_summary"]["nullable"] is True
+            assert schema["narrative_response"]["limits"]["screenshots_note"]["max_chars"] == 240
+            assert schema["narrative_response"]["limits"]["screenshots_note"]["nullable"] is True
+            assert schema["portability"]["forbids_local_secrets"] is True
+
+            # Ready report uses Build Report and rejects legacy "What Changed"
+            assert ready_doc["sections"][2]["title"] == "Build Report"
+            assert_tampered(
+                "wrong-changes-title",
+                lambda d: d["sections"][2].__setitem__("title", "What Changed"),
+                "Build Report",
+            )
+
+            # Optional short task title (<= 100 chars single-line) on ready and non-ready reports
+            titled_facts = copy.deepcopy(facts)
+            titled_facts["title"] = "Ship portable final reports"
+            titled_ready = assemble_final_report(
+                task_id="rep-check",
+                project=f"work/{repo.name}",
+                recorded_facts=titled_facts,
+                candidates=candidates,
+                narrative=narrative,
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-16T10:05:00Z",
+            )
+            assert titled_ready["title"] == "Ship portable final reports"
+            assert validate_final_report(titled_ready, expected_facts=titled_facts, candidates=candidates) == []
+
+            titled_pending = assemble_final_report(
+                task_id="rep-check",
+                project=f"work/{repo.name}",
+                recorded_facts=titled_facts,
+                candidates=candidates,
+                narrative=None,
+                status="pending",
+                revision=1,
+            )
+            assert titled_pending["title"] == "Ship portable final reports"
+            assert validate_final_report(titled_pending, expected_facts=titled_facts) == []
+
+            # Reject bad titles and altered title vs recorded facts
+            for bad_title, expected_err in [
+                ("T" * 101, "100"),
+                ("Line 1\nLine 2", "single-line"),
+                ("   ", "single-line"),
+                (None, "single-line"),
+                ("Fix /Users/alice/app.py", "local path"),
+            ]:
+                bad_doc = copy.deepcopy(titled_ready)
+                bad_doc["title"] = bad_title
+                errs = validate_final_report(bad_doc)
+                assert any(expected_err.lower() in e.lower() for e in errs), (bad_title, errs)
+
+            altered_title_doc = copy.deepcopy(titled_ready)
+            altered_title_doc["title"] = "Different short title"
+            errs = validate_final_report(altered_title_doc, expected_facts=titled_facts)
+            assert any("title" in e.lower() and "recorded facts" in e.lower() for e in errs), errs
+
+            mismatched_pending = copy.deepcopy(titled_pending)
+            mismatched_pending["title"] = "Out of sync"
+            errs = validate_final_report(mismatched_pending)
+            assert any("title" in e.lower() for e in errs), errs
+
+            # Commits with round_id and full per-file diffs (all statuses, binary, large uncapped patch)
+            big_patch = "--- /dev/null\n+++ b/src/large.txt\n@@ -0,0 +1,2000 @@\n" + ("+line of text\n" * 2000)
+            diff_facts = copy.deepcopy(titled_facts)
+            diff_facts["commits"] = [
+                {
+                    "sha": "1111111222222233333334444444555555566666",
+                    "subject": "feat: add large text, rename, and png",
+                    "phase_id": 1,
+                    "round_id": None,
+                    "files": [
+                        {
+                            "path": "src/large.txt",
+                            "old_path": None,
+                            "status": "added",
+                            "additions": 2000,
+                            "deletions": 0,
+                            "binary": False,
+                            "patch": big_patch,
+                        },
+                        {
+                            "path": "assets/logo.png",
+                            "old_path": None,
+                            "status": "added",
+                            "additions": 0,
+                            "deletions": 0,
+                            "binary": True,
+                            "patch": None,
+                        },
+                        {
+                            "path": "src/new_name.py",
+                            "old_path": "src/old_name.py",
+                            "status": "renamed",
+                            "additions": 1,
+                            "deletions": 1,
+                            "binary": False,
+                            "patch": "--- a/src/old_name.py\n+++ b/src/new_name.py\n@@ -1 +1 @@\n-old\n+new\n",
+                        },
+                    ],
+                },
+                {
+                    "sha": "aaaaaaa222222233333334444444555555566666",
+                    "subject": "fix: round 1 follow-up",
+                    "phase_id": None,
+                    "round_id": 1,
+                    "files": [
+                        {
+                            "path": "src/copied.py",
+                            "old_path": "src/new_name.py",
+                            "status": "copied",
+                            "additions": 0,
+                            "deletions": 0,
+                            "binary": False,
+                            "patch": "diff --git a/src/new_name.py b/src/copied.py\n",
+                        },
+                        {
+                            "path": "src/link",
+                            "old_path": None,
+                            "status": "type_changed",
+                            "additions": 1,
+                            "deletions": 1,
+                            "binary": False,
+                            "patch": "--- a/src/link\n+++ b/src/link\n@@ -1 +1 @@\n-a\n+b\n",
+                        },
+                        {
+                            "path": "src/removed.py",
+                            "old_path": None,
+                            "status": "deleted",
+                            "additions": 0,
+                            "deletions": 3,
+                            "binary": False,
+                            "patch": "--- a/src/removed.py\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-1\n-2\n-3\n",
+                        },
+                    ],
+                },
+            ]
+            diff_doc = assemble_final_report(
+                task_id="rep-check",
+                project=f"work/{repo.name}",
+                recorded_facts=diff_facts,
+                candidates=candidates,
+                narrative=narrative,
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-16T10:05:00Z",
+            )
+            assert validate_final_report(diff_doc, expected_facts=diff_facts, candidates=candidates) == []
+
+            # Commit diff validation failures
+            for label, mutate_commits, expected_err in [
+                ("bad-round-id-zero", lambda c: c[1].__setitem__("round_id", 0), "round_id"),
+                ("bad-round-id-bool", lambda c: c[1].__setitem__("round_id", True), "round_id"),
+                ("bad-file-status", lambda c: c[0]["files"][0].__setitem__("status", "unknown"), "status"),
+                ("binary-with-patch", lambda c: c[0]["files"][1].__setitem__("patch", "diff"), "patch"),
+                ("text-with-null-patch", lambda c: c[0]["files"][0].__setitem__("patch", None), "patch"),
+                ("rename-without-old-path", lambda c: c[0]["files"][2].__setitem__("old_path", None), "old_path"),
+                ("added-with-old-path", lambda c: c[0]["files"][0].__setitem__("old_path", "x.py"), "old_path"),
+                ("neg-additions", lambda c: c[0]["files"][0].__setitem__("additions", -1), "additions"),
+                (
+                    "local-path-in-patch-del-line",
+                    lambda c: c[0]["files"][0].__setitem__("patch", "--- a/x\n+++ b/x\n-/Users/alice/secret.py\n"),
+                    "local path",
+                ),
+            ]:
+                bad_diff = copy.deepcopy(diff_doc)
+                mutate_commits(bad_diff["sections"][2]["commits"])
+                errs = validate_final_report(bad_diff)
+                assert any(expected_err.lower() in e.lower() for e in errs), (label, errs)
+
+            # Secret redaction and diff-safe local path sanitization
+            raw_secret_text = (
+                "Authorization: Bearer topsecret123456\n"
+                "Header Bearer anothersecret999\n"
+                "Raw secret: my-api-key-val and url my-api-key-val%2Fsub\n"
+                "+-----BEGIN RSA PRIVATE KEY-----\n"
+                "+MIIEowIBAAKCAQEAtokenbody\n"
+                "+-----END RSA PRIVATE KEY-----\n"
+            )
+            redacted = redact_report_secrets(raw_secret_text, "my-api-key-val", "my-api-key-val/sub")
+            assert "topsecret123456" not in redacted, redacted
+            assert "anothersecret999" not in redacted, redacted
+            assert "my-api-key-val" not in redacted, redacted
+            assert "MIIEowIBAAKCAQEAtokenbody" not in redacted, redacted
+            assert "BEGIN RSA PRIVATE KEY" not in redacted, redacted
+
+            sanitized_diff = sanitize_text(
+                "--- /dev/null\n+++ b/src/app.py\n-/Users/alice/secret.py\n-~/dotfile\n",
+            )
+            assert "/dev/null" in sanitized_diff, sanitized_diff
+            assert "/Users/alice" not in sanitized_diff, sanitized_diff
+            assert "~/dotfile" not in sanitized_diff, sanitized_diff
+            assert "-[local-path]" in sanitized_diff, sanitized_diff
+
+            # Nullable empty-state narratives and exact length boundaries pass
+            null_narr = {
+                "summary": "Task closed cleanly with no extra decisions or limitations.",
+                "scope_note": None,
+                "changes_narrative": "C" * MAX_CHANGES_NARRATIVE_CHARS,
+                "screenshots": [],
+                "screenshots_note": None,
+                "decisions_and_rounds_narrative": None,
+                "limitations_summary": None,
+                "caveats": [],
+            }
+            assert validate_reporter_narrative(null_narr, candidate_ids=set()) == []
+            null_doc = assemble_final_report(
+                task_id="rep-check",
+                project=f"work/{repo.name}",
+                recorded_facts=titled_facts,
+                candidates=[],
+                narrative=null_narr,
+                status="ready",
+                revision=1,
+                mode="deterministic",
+                generated_at="2026-12-16T10:05:00Z",
+            )
+            assert null_doc["sections"][3]["note"] is None
+            assert null_doc["sections"][4]["narrative"] is None
+            assert null_doc["sections"][6]["summary"] is None
+            assert validate_final_report(null_doc, expected_facts=titled_facts, candidates=[]) == []
+
+            boundary_narr = {
+                **null_narr,
+                "screenshots_note": "S" * MAX_SCREENSHOTS_NOTE_CHARS,
+                "decisions_and_rounds_narrative": "D" * MAX_DECISIONS_NARRATIVE_CHARS,
+                "limitations_summary": "L" * MAX_LIMITATIONS_SUMMARY_CHARS,
+            }
+            assert validate_reporter_narrative(boundary_narr, candidate_ids=set()) == []
+
+            # Narrative format & length rejections (in both validate_reporter_narrative and validate_final_report)
+            for label, field, bad_val, expected_err in [
+                ("changes-null", "changes_narrative", None, "changes_narrative"),
+                ("changes-overlong", "changes_narrative", "C" * (MAX_CHANGES_NARRATIVE_CHARS + 1), "600"),
+                ("changes-newline", "changes_narrative", "Line 1\nLine 2", "newline"),
+                ("changes-heading", "changes_narrative", "## Phase 1 summary", "heading"),
+                ("changes-bullet-dash", "changes_narrative", "- Phase 1: did X", "bullet"),
+                ("changes-bullet-num", "changes_narrative", "1. Phase 1: did X", "bullet"),
+                ("changes-bullet-dot", "changes_narrative", "Phase 1 • Phase 2", "bullet"),
+                ("decisions-empty", "decisions_and_rounds_narrative", "   ", "decisions_and_rounds_narrative"),
+                (
+                    "decisions-overlong",
+                    "decisions_and_rounds_narrative",
+                    "D" * (MAX_DECISIONS_NARRATIVE_CHARS + 1),
+                    "400",
+                ),
+                ("decisions-bullet", "decisions_and_rounds_narrative", "* Chose JSON", "bullet"),
+                ("limitations-empty", "limitations_summary", "", "limitations_summary"),
+                (
+                    "limitations-overlong",
+                    "limitations_summary",
+                    "L" * (MAX_LIMITATIONS_SUMMARY_CHARS + 1),
+                    "400",
+                ),
+                ("limitations-heading", "limitations_summary", "# Caveats", "heading"),
+                ("screenshots-note-overlong", "screenshots_note", "S" * (MAX_SCREENSHOTS_NOTE_CHARS + 1), "240"),
+                ("screenshots-note-newline", "screenshots_note", "Note 1\nNote 2", "newline"),
+                ("screenshots-note-bullet", "screenshots_note", "- shot 1", "bullet"),
+            ]:
+                bad_n = {**null_narr, field: bad_val}
+                n_errs = validate_reporter_narrative(bad_n, candidate_ids=set())
+                assert any(expected_err.lower() in e.lower() for e in n_errs), (label, n_errs)
+
+            # Also verify finish report check rejects bullet-list walls in sections[2].narrative
+            assert_tampered(
+                "bullet-wall-changes",
+                lambda d: d["sections"][2].__setitem__("narrative", "- Phase 1: did A\n- Phase 2: did B"),
+                "newline",
+            )
+
+            # Secret validation in validate_reporter_narrative, validate_final_report, and assemble_final_report
+            bearer_narr = {**null_narr, "summary": "Called API with Authorization: Bearer supersecret_token_1234567890"}
+            bearer_narr_errs = validate_reporter_narrative(bearer_narr, candidate_ids=set())
+            assert any("bearer" in e.lower() for e in bearer_narr_errs), bearer_narr_errs
+            assert all("supersecret_token_1234567890" not in e for e in bearer_narr_errs), bearer_narr_errs
+
+            explicit_sec = "proj-secret-val-9999"
+            explicit_narr = {**null_narr, "summary": f"Rotated {explicit_sec} cleanly."}
+            explicit_narr_errs = validate_reporter_narrative(
+                explicit_narr,
+                candidate_ids=set(),
+                secrets=[explicit_sec],
+            )
+            assert any("secret" in e.lower() for e in explicit_narr_errs), explicit_narr_errs
+            assert all(explicit_sec not in e for e in explicit_narr_errs), explicit_narr_errs
+
+            # Properly redacted bearer header is accepted (no false positive on [redacted])
+            redacted_narr = {**null_narr, "summary": "Called API with Authorization: Bearer [redacted]"}
+            assert validate_reporter_narrative(redacted_narr, candidate_ids=set()) == []
+
+            # Ready report with leaked Bearer token in summary or PEM block in commit patch is rejected
+            bad_bearer_doc = copy.deepcopy(diff_doc)
+            bad_bearer_doc["sections"][0]["text"] = "Authorization: Bearer supersecret_token_1234567890"
+            bearer_doc_errs = validate_final_report(bad_bearer_doc)
+            assert any("bearer" in e.lower() for e in bearer_doc_errs), bearer_doc_errs
+
+            bad_pem_doc = copy.deepcopy(diff_doc)
+            bad_pem_doc["sections"][2]["commits"][0]["files"][0]["patch"] = (
+                "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecret\n-----END PRIVATE KEY-----\n"
+            )
+            pem_doc_errs = validate_final_report(bad_pem_doc)
+            assert any("private key" in e.lower() for e in pem_doc_errs), pem_doc_errs
+
+            bad_explicit_doc = copy.deepcopy(diff_doc)
+            bad_explicit_doc["sections"][0]["text"] = f"Leaked {explicit_sec} in summary"
+            explicit_doc_errs = validate_final_report(bad_explicit_doc, secrets=[explicit_sec])
+            assert any("secret" in e.lower() for e in explicit_doc_errs), explicit_doc_errs
+            assert all(explicit_sec not in e for e in explicit_doc_errs), explicit_doc_errs
+
+            # assemble_final_report scrubs explicit secrets from failed error messages
+            failed_sec_doc = assemble_final_report(
+                task_id="rep-check",
+                project=f"work/{repo.name}",
+                recorded_facts=titled_facts,
+                status="failed",
+                revision=2,
+                error=f"Failed using {explicit_sec} and Bearer tok_1234567890abcd",
+                secrets=[explicit_sec],
+            )
+            assert explicit_sec not in (failed_sec_doc["error"] or "")
+            assert "tok_1234567890abcd" not in (failed_sec_doc["error"] or "")
+            assert validate_final_report(failed_sec_doc, expected_facts=titled_facts, secrets=[explicit_sec]) == []
 
 
 if __name__ == "__main__":

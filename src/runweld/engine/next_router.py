@@ -7,7 +7,7 @@ from typing import Any
 from runweld.core.io import read_task_text, sha256_text
 from runweld.core.machine import has_open_questions
 from runweld.core.models import TaskRef
-from runweld.core.schema import NAMED_AGENT_ROLES, resolve_role_executor, validate_run_executors
+from runweld.core.schema import NAMED_AGENT_ROLES, effective_task_title, resolve_role_executor, validate_run_executors
 from runweld.engine.status import (
     active_workers_for_task, classify_task_status, last_worker_result, resource_counts, task_dashboard_url,
 )
@@ -194,6 +194,7 @@ def _route_task(
     tdir = task_ref.task_dir
     tree = task_worktree_path(task_ref, st)
     tid = st["id"]
+    title = effective_task_title(st)
     goal = st.get("goal", "")
     stage = st["stage"]
     status = st["status"]
@@ -261,6 +262,7 @@ def _route_task(
             "scope": "task",
             "project": task_ref.project.key,
             "id": tid,
+            "title": title,
             "goal": goal,
             "status": status,
             "state": display["state"],
@@ -285,6 +287,7 @@ def _route_task(
             "scope": "task",
             "project": task_ref.project.key,
             "id": tid,
+            "title": title,
             "goal": goal,
             "status": status,
             "state": display["state"],
@@ -879,6 +882,7 @@ def _route_task(
         "scope": "task",
         "project": task_ref.project.key,
         "id": tid,
+        "title": title,
         "goal": goal,
         "status": status,
         "state": display["state"],
@@ -986,6 +990,7 @@ def build_next_payload(
             open_tasks.append({
                 "project": tref.project.key,
                 "id": tref.task_id,
+                "title": effective_task_title(st),
                 "stage": st["stage"],
                 "status": st["status"],
                 "state": disp["state"],
@@ -1038,6 +1043,7 @@ def build_next_payload(
         last_activity_at = ts.get("last_activity_at") or updated_at
         open_tasks.append({
             "id": tref.task_id,
+            "title": effective_task_title(st),
             "stage": st["stage"],
             "status": st["status"],
             "state": disp["state"],

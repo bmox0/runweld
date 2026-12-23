@@ -42,12 +42,15 @@ from runweld.state.repos.resource_slots import slot_snapshot
 from runweld.state.schema import (
     FINISH_MODES,
     NAMED_AGENT_ROLES,
+    derive_task_title,
+    effective_task_title,
     initial_task_state,
     require_nonempty,
     require_single_line,
     resolve_role_executor,
     today_utc,
     validate_task_id,
+    validate_task_title,
     validate_workspace_mode,
 )
 from runweld.state.store import (
@@ -190,6 +193,8 @@ def cmd_task_start(args: Any) -> int:
 
     task_id = validate_task_id(args.id)
     goal = require_nonempty(args.goal, "--goal")
+    raw_title = getattr(args, "title", None)
+    title = validate_task_title(raw_title, field="--title") if raw_title is not None else derive_task_title(goal, fallback=task_id)
     base_sha = resolve_commit(pref.checkout, args.base or "HEAD")
 
     existing = db.get_task(pref.id, task_id)
@@ -253,6 +258,7 @@ def cmd_task_start(args: Any) -> int:
         task_id=task_id,
         folder=folder,
         goal=goal,
+        title=title,
         bug=bool(args.bug),
         branch=branch,
         base=base_sha,
@@ -281,6 +287,7 @@ def cmd_task_start(args: Any) -> int:
     payload = {
         "project": pref.key,
         "id": task_id,
+        "title": state["title"],
         "folder": folder,
         "task_dir": str(task_dir),
         "run_file": str(run_file),
@@ -301,6 +308,7 @@ def cmd_task_start(args: Any) -> int:
         as_json=args.json,
         lines=[
             f"Started task `{task_id}` in `{pref.key}` ({'bug' if state['bug'] else 'feature'})",
+            f"  title: {state['title']}",
             f"  stage: {state['stage']}",
             f"  branch: {branch}",
             f"  worktree: {tree}",
@@ -363,6 +371,7 @@ def cmd_task_list(args: Any) -> int:
                 "bug": st["bug"],
                 "branch": st["branch"],
                 "worktree": str(task_worktree_path(tref, st)),
+                "title": effective_task_title(st),
                 "goal": st["goal"],
                 "created_at": created_at,
                 "updated_at": updated_at,
@@ -404,8 +413,10 @@ def cmd_task_status(args: Any) -> int:
     dashboard_url = task_dashboard_url(tref)
     active_workers = active_workers_for_task(tref, attempts=attempts)
     tree = task_worktree_path(tref, st)
+    task_title = effective_task_title(st)
     lines = [
         f"Task: {tref.task_id} ({'bug' if st['bug'] else 'feature'}) · Project: {tref.project.key}",
+        f"Title: {task_title}",
         f"Status: {st['status']} · State: {disp['label']} · Stage: {st['stage']}",
         f"Reason: {disp['reason']}",
         f"Goal: {st['goal']}",
@@ -458,6 +469,7 @@ def cmd_task_status(args: Any) -> int:
         lines.append(f"Outcome: {o['kind']} by {o['by']} — {o['reason']}")
     payload: dict[str, Any] = {
         **st,
+        "title": task_title,
         "plan": {**st["plan"], "phases": phases},
         "created_at": created_at,
         "updated_at": updated_at,
@@ -493,6 +505,43 @@ def cmd_task_status(args: Any) -> int:
                 detail_tag = f" — {detail}" if detail else ""
                 lines.append(f"  #{att['id']} {label} [{att['status']}{applied_tag}]{term}{detail_tag}")
     return _emit(payload, as_json=args.json, lines=lines)
+
+
+def cmd_task_title(args: Any) -> int:
+    tref = resolve_task_ref(
+        factory_name=getattr(args, "factory", None),
+        project_slug=getattr(args, "project", None),
+        task_id=args.id,
+    )
+    require_registered(tref)
+    new_title = validate_task_title(args.title, field="--title")
+    with mutate_state(tref) as st:
+        require_active_task(st)
+        if st["stage"] not in ("clarify", "prototype", "plan"):
+            raise RunweldError(
+                "wrong-stage",
+                f"task title can only be edited during clarify, prototype, or plan (current stage: `{st['stage']}`)",
+                "refine the task title before approving the plan",
+            )
+        previous_title = effective_task_title(st)
+        if st.get("title") != new_title:
+            st["title"] = new_title
+            record_history(st, "task.title", new_title)
+        stage = st["stage"]
+        goal = st["goal"]
+    payload = {
+        "project": tref.project.key,
+        "id": tref.task_id,
+        "stage": stage,
+        "title": new_title,
+        "previous_title": previous_title,
+        "goal": goal,
+    }
+    return _emit(
+        payload,
+        as_json=args.json,
+        lines=[f"Updated title for `{tref.task_id}`: {new_title}"],
+    )
 
 
 def cmd_task_setup(args: Any) -> int:

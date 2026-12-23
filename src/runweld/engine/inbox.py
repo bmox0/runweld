@@ -39,7 +39,7 @@ from runweld.core.inbox import (
 from runweld.core.io import read_direct_bytes, sha256_text
 from runweld.core.models import FactoryRef, ProjectRef, TaskRef, state_dir
 from runweld.core.phase_graph import phase_dependencies
-from runweld.core.schema import utc_now
+from runweld.core.schema import effective_task_title, utc_now
 from runweld.engine.status import classify_task_status, last_worker_result, queue_lines
 from runweld.errors import RunweldError
 from runweld.factory.config import (
@@ -535,6 +535,7 @@ def _assemble_session_for_delivery(
         checkpoint=disp.get("checkpoint"),
         outcome=disp.get("outcome"),
         selected_fields=policy["fields"],
+        title=effective_task_title(st),
         goal=str(st.get("goal") or "").strip() or None,
         reason=reason or None,
         progress=_build_session_progress(st, attempts),

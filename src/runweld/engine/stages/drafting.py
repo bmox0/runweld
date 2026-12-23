@@ -12,7 +12,7 @@ from typing import Any
 from runweld.core.io import atomic_write_text, read_task_text
 from runweld.core.machine import has_open_questions, question_text, record_history, transition
 from runweld.core.models import TaskRef
-from runweld.core.schema import resolve_role_executor, utc_now
+from runweld.core.schema import effective_task_title, resolve_role_executor, utc_now, validate_task_title
 from runweld.core.structured import (
     format_output_schema,
     validate_planner_turn,
@@ -964,6 +964,7 @@ class DraftingStageMixin:
                     "planner",
                     task_id=tid,
                     project=task_ref.project.key,
+                    title=effective_task_title(st),
                     goal=st["goal"],
                     stage=cur_stage,
                     worktree=str(tree),
@@ -1160,14 +1161,24 @@ class DraftingStageMixin:
                     err_text = res.error or "planner runner failed"
                     return _fail_turn(err_text, attempt_obj=attempt, stage_name=cur_stage)
 
+                def _apply_planner_title(mst: dict[str, Any], parsed_obj: dict[str, Any]) -> None:
+                    raw_title = parsed_obj.get("title")
+                    if isinstance(raw_title, str) and raw_title.strip():
+                        new_title = validate_task_title(raw_title, field="title")
+                        if mst.get("title") != new_title:
+                            mst["title"] = new_title
+                            record_history(mst, "task.title", new_title)
+
                 def _record_planner_session(
                     target_stage: str | None = None,
                     *,
                     mark_completed: bool = False,
                     _attempt: dict[str, Any] = attempt,
+                    _parsed: dict[str, Any] = parsed,
                 ) -> None:
                     sid = str(_attempt.get("session_id") or "")
                     with mutate_state(task_ref) as mst:
+                        _apply_planner_title(mst, _parsed)
                         ps = self._planner_session(mst)
                         ps["stage"] = target_stage or mst["stage"]
                         if sid:
@@ -1506,6 +1517,7 @@ class DraftingStageMixin:
                     _attempt: dict[str, Any] = attempt,
                 ) -> None:
                     with mutate_state(task_ref) as mst:
+                        _apply_planner_title(mst, _parsed)
                         settled_text = (_parsed.get("settled") or _parsed["reply"]).strip()
                         if _cur_stage == "clarify":
                             if mst["bug"]:

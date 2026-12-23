@@ -126,14 +126,22 @@ class UiFinalReportTests(unittest.TestCase):
             onboard_repo(repo, factory_name="work", slug="project", state_dir=sdir)
             project_key = "work/project"
 
-            def start_task(task_id: str, goal: str):
+            def start_task(task_id: str, goal: str, *, title: str | None = None):
+                args = ["task", "start", task_id, "--goal", goal]
+                if title is not None:
+                    args.extend(["--title", title])
+                args.append("--json")
                 out = json.loads(
-                    run_cli(["task", "start", task_id, "--goal", goal, "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+                    run_cli(args, cwd=repo, state_dir=sdir, check=True).stdout
                 )
                 return resolve_task_ref(cwd=repo, task_id=task_id), Path(out["task_dir"]), Path(out["worktree"])
 
             # Task A: merged with ready image-heavy final report + report.md + recorded commit
-            tref_a, tdir_a, tree_a = start_task("report-a", "Ship portable Finish report <img src=x onerror=alert(1)>")
+            tref_a, tdir_a, tree_a = start_task(
+                "report-a",
+                "Ship portable Finish report <img src=x onerror=alert(1)>",
+                title="Portable Finish report reader",
+            )
             (tree_a / "src" / "spec_applied.py").write_text("print('spec')\n", encoding="utf-8")
             git_run(["add", "src/spec_applied.py"], cwd=tree_a)
             git_run(["commit", "-m", "docs(spec): apply spec for report-a"], cwd=tree_a)
@@ -170,10 +178,11 @@ class UiFinalReportTests(unittest.TestCase):
                 sha=sha_a,
                 request_url="https://github.com/example/runweld/pull/142",
             )
+            facts_a["title"] = "Portable Finish report reader"
             facts_a["commits"] = [
-                {"sha": spec_applied_sha, "subject": "docs(spec): apply spec for report-a", "phase_id": None},
-                {"sha": nontip_sha, "subject": "feat: non-tip rewritten commit", "phase_id": None},
-                {"sha": sha_a, "subject": "feat: add report-a", "phase_id": 1},
+                {"sha": spec_applied_sha, "subject": "docs(spec): apply spec for report-a", "phase_id": None, "round_id": None},
+                {"sha": nontip_sha, "subject": "feat: non-tip rewritten commit", "phase_id": None, "round_id": 1},
+                {"sha": sha_a, "subject": "feat: add report-a", "phase_id": 1, "round_id": None},
             ]
             cands_a = [
                 make_candidate("shot-1", "case-1-dark.png", png_a, source_case="1"),
@@ -275,14 +284,19 @@ class UiFinalReportTests(unittest.TestCase):
                 by="Oleg",
                 reason="Scope changed",
             )
+            facts_e["title"] = "Cancelled at Prototype"
+            facts_e["decisions"] = []
+            facts_e["rounds"] = []
+            facts_e["done_cases"] = []
+            facts_e["limitations"] = []
             narr_e = {
                 "summary": "Task early-cancel was cancelled at Prototype by Oleg: Scope changed.",
                 "scope_note": None,
                 "changes_narrative": "No implementation phases or commits were recorded before cancellation.",
                 "screenshots": [],
-                "screenshots_note": "No screenshots captured before cancellation.",
-                "decisions_and_rounds_narrative": "Cancelled before follow-up rounds.",
-                "limitations_summary": "Task ended at Prototype without build or verification.",
+                "screenshots_note": None,
+                "decisions_and_rounds_narrative": None,
+                "limitations_summary": None,
                 "caveats": [],
             }
             doc_e = assemble_final_report(
@@ -297,6 +311,7 @@ class UiFinalReportTests(unittest.TestCase):
                 generated_at="2026-12-16T01:58:01Z",
                 error=None,
             )
+            assert validate_final_report(doc_e) == []
             (tdir_e / FINAL_REPORT_FILENAME).write_text(json.dumps(doc_e), encoding="utf-8")
             db.upsert_final_report_record(
                 tref_e.pk,
@@ -377,6 +392,9 @@ class UiFinalReportTests(unittest.TestCase):
 
                 state_json = json.loads(state_text)
                 tasks_by_id = {t["id"]: t for p in state_json["projects"] for t in p["tasks"]}
+                assert tasks_by_id["report-a"]["title"] == "Portable Finish report reader"
+                assert tasks_by_id["report-b"]["title"] == "Second heavy report"
+                assert tasks_by_id["early-cancel"]["title"] == "Cancelled at Prototype"
 
                 meta_a = tasks_by_id["report-a"]["final_report"]
                 assert isinstance(meta_a, dict)
@@ -462,7 +480,7 @@ class UiFinalReportTests(unittest.TestCase):
                 assert ">Link ↗</a>" in html_text, "Note #1: PR / MR must render compact 'Link ↗' anchor"
                 assert "{{ frIntegration.request_url }}" not in html_text, "Note #1: must not render raw long request_url text"
                 # Round 1 Note #2: v3 visual parity assertions
-                assert 'v-for="p in frPhases"' not in html_text, "Note #2(1): Desktop What Changed must not render extra Phase summary cards"
+                assert 'v-for="p in frPhases"' not in html_text, "Note #2(1): Desktop Build Report must not render extra Phase summary cards"
                 assert "frCheckStatusBadges" in html_text, "Note #2(2): Desktop Checks & Done Cases must render summary status badge strip"
                 assert "flex: 0 0 88%" in html_text and "margin: 0 -16px" in html_text, "Note #2(3): Mobile carousel must match v3 88% edge-bleed peeking layout"
                 assert ".fr-btn {" in html_text and ".fr-btn-ghost {" in html_text, "Note #2(4): Final Report must use v3 subtle rectangular .fr-btn / .fr-btn-ghost styles"
@@ -470,6 +488,10 @@ class UiFinalReportTests(unittest.TestCase):
                 # Phase 3 desktop 3-column Finish layout & Mobile M1 preservation
                 assert '<div class="fr-desk-cards">' in html_text, "ui#finish-layout: Desktop Finish renders inside 3-column .fr-desk-cards"
                 desk_block = html_text.split('<div class="fr-desk-cards">', 1)[1].split("<!-- MOBILE: Settled M1 Clean Reader", 1)[0]
+                assert '<span class="fr-sec-tag">Build Report' in desk_block, "ui#finish-layout: Desktop Finish renders Build Report heading"
+                assert "frPlaceholderText('Build Report')" in desk_block, "ui#finish-layout: Desktop Finish placeholder uses Build Report"
+                assert "What Changed" not in desk_block, "ui#finish-layout: Desktop Finish must not render legacy What Changed heading"
+                assert "c.round_id != null" in desk_block and "R{{ c.round_id }}" in desk_block, "ui#finish-layout: Desktop Finish commits render R<n> badge"
                 assert "Checks &amp; Done Cases" in desk_block, "ui#finish-layout: Desktop Checks & Done Cases sits in center column"
                 assert "shot-gallery" in desk_block, "ui#finish-layout: Desktop Relevant Screenshots uses scalable .shot-gallery"
                 assert "commit-counts" not in desk_block and "diff-add" not in desk_block, "ui#finish-layout: Desktop Finish commit rows omit +/- line counts"
@@ -480,23 +502,29 @@ class UiFinalReportTests(unittest.TestCase):
                 assert "Open report.md" in finish_rail, "ui#finish-layout: Finish right rail includes Retro link"
                 mobile_block = html_text.split("<!-- MOBILE: Settled M1 Clean Reader", 1)[1].split("<!-- Legacy Finish View", 1)[0]
                 m_order = [
-                    "Summary", "Original Goal", "What Changed", "Relevant Screenshots",
+                    "Summary", "Original Goal", "Build Report", "Relevant Screenshots",
                     "Checks &amp; Done Cases", "Key Decisions &amp; Follow-up Rounds",
                     "Remaining Limitations", "Run Statistics",
                 ]
                 m_positions = [mobile_block.index(f'<span class="fr-sec-tag">{sec}</span>') for sec in m_order]
                 assert m_positions == sorted(m_positions), f"ui#finish-layout: Mobile M1 section order must be preserved, got {m_positions}"
+                assert "frPlaceholderText('Build Report')" in mobile_block, "ui#finish-layout: Mobile Finish placeholder uses Build Report"
+                assert "What Changed" not in mobile_block, "ui#finish-layout: Mobile Finish must not render legacy What Changed heading"
+                assert "c.round_id != null" in mobile_block and "R{{ c.round_id }}" in mobile_block, "ui#finish-layout: Mobile Finish commits render R<n> badge"
                 # Markdown rendering across Desktop Finish and Mobile M1 Clean Reader prose slots (keeping commands/branches literal)
                 for label, block in (("desktop", desk_block), ("mobile", mobile_block)):
                     assert "renderMarkdown(frSections.summary.text)" in block, f"{label}: Summary must render Markdown"
                     assert "renderMarkdown(frGoalOriginal)" in block, f"{label}: Original Goal must render Markdown"
-                    assert "renderInlineMarkdown(line)" in block, f"{label}: What Changed bullets must render inline Markdown"
-                    assert "renderMarkdown(frSections.changes.narrative)" in block, f"{label}: What Changed narrative must render Markdown"
+                    assert "renderInlineMarkdown(line)" in block, f"{label}: Build Report bullets must render inline Markdown"
+                    assert "renderMarkdown(frSections.changes.narrative)" in block, f"{label}: Build Report narrative must render Markdown"
                     assert "renderInlineMarkdown(v.label)" in block and "renderInlineMarkdown(v.detail)" in block, f"{label}: Done Cases must render inline Markdown"
                     assert "renderInlineMarkdown(d.question)" in block and "renderMarkdown(d.answer)" in block, f"{label}: Decisions must render Markdown"
                     assert "renderInlineMarkdown(r.summary)" in block, f"{label}: Follow-up Rounds must render inline Markdown"
                     assert "renderInlineMarkdown(lim.title)" in block and "renderInlineMarkdown(lim.detail)" in block, f"{label}: Limitations must render inline Markdown"
                     assert "renderInlineMarkdown(shot.unavailable_reason" in block, f"{label}: unavailable screenshot reason must render inline Markdown"
+                    assert "No screenshots recorded for this task." in block, f"{label}: null screenshots.note falls back cleanly"
+                    assert "No decisions or follow-up rounds recorded." in block, f"{label}: null decisions_and_rounds.narrative falls back cleanly"
+                    assert "No remaining limitations recorded." in block, f"{label}: null limitations.summary falls back cleanly"
                     assert "{{ frSections.summary.text }}" not in block and "{{ frGoalOriginal }}" not in block, f"{label}: no raw Summary/Goal interpolation"
                     assert "{{ v.label }}" not in block and "{{ v.detail }}" not in block, f"{label}: no raw Done Case interpolation"
                     assert "{{ c.command }}" in block, f"{label}: check commands must remain literal"
@@ -617,6 +645,10 @@ vm.runInContext(mainScript, sandbox);
   assert.ok(reportFetches[0].includes('task=report-a'));
   assert.equal(exposed.activeFinalReport.value?.task_id, 'report-a');
   assert.equal(exposed.activeFinalReport.value?.revision, 1);
+  assert.equal(exposed.frTitle.value, 'Portable Finish report reader');
+  assert.equal(exposed.frSections.value.changes?.title, 'Build Report');
+  assert.equal(exposed.frCommits.value.find(c => c.round_id === 1)?.round_id, 1);
+  assert.equal(exposed.frCommits.value.find(c => c.phase_id === 1)?.phase_id, 1);
 
   // Unchanged poll must NOT refetch
   await exposed.pollState(true);
@@ -650,6 +682,17 @@ vm.runInContext(mainScript, sandbox);
   assert.equal(exposed.task.value.stage, 'prototype', 'early cancellation keeps its actual stage');
   assert.equal(exposed.viewedStage.value, 'finish', 'opening archived early cancellation with report shows Finish');
   assert.equal(exposed.activeFinalReport.value?.task_id, 'early-cancel');
+  assert.equal(exposed.frTitle.value, 'Cancelled at Prototype');
+  assert.equal(exposed.frSections.value.changes?.title, 'Build Report');
+  assert.equal(exposed.frSections.value.screenshots?.note, null);
+  assert.equal(exposed.frSections.value.decisions_and_rounds?.narrative, null);
+  assert.equal(exposed.frSections.value.limitations?.summary, null);
+  assert.equal(exposed.frScreenshots.value.length, 0);
+  assert.equal(exposed.frDecisions.value.length, 0);
+  assert.equal(exposed.frRounds.value.length, 0);
+  assert.equal(exposed.frLimitations.value.length, 0);
+  assert.equal(exposed.renderMarkdown(null), '');
+  assert.equal(exposed.renderInlineMarkdown(null), '');
   assert.deepEqual(exposed.frHeaderBadges.value, [{ label: 'Cancelled', cls: 'tag-del' }]);
 
   // D2: Cancelled task with explicit report generation in pending/running/failed keeps Cancelled (tag-del) primary badge
