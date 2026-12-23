@@ -6,7 +6,7 @@ status: accepted
 
 As Runweld grew through v11, domain rules, CLI command handlers, execution runtime, SQLite persistence, and Git helpers accumulated mutual imports across packages (`cli <-> engine`, `cli <-> ui`, `engine <-> ui`, `factory <-> state`, `factory <-> git_ops`, `git_ops <-> state`). `engine/runner.py` reached over 3,000 lines, `state/db.py` combined DDL, OS process probing, and all entity repositories, and `engine/results.py` imported `cli.parser.build_parser` to apply guarded stage results.
 
-We separate `src/runweld/` into five strictly unidirectional layers enforced by an automated AST test (`test/cli/architecture-layers.test.sh`):
+We separate `src/runweld/` into five strictly unidirectional layers enforced by an automated AST test (`test/cli/test_architecture_layers.py`):
 
 1. **Layer 0 — Core (`errors.py`, `core/`):** Pure domain primitives (`models`, `schema`, `io`, `machine`, `structured`). Imports only the Python standard library and `errors.py`.
 2. **Layer 1 — Infrastructure (`guides/`, `prompts.py`, `runners/`, `git_ops/`, `factory/`, `state/`, `spec/`):** External adapters and storage depending only on Layer 0 (plus strictly one-way `git_ops <- factory`, `git_ops <- state`, `git_ops <- spec`). `state/` is decomposed into `connection.py`, `process.py`, `ui_meta.py`, `repos/{registry,tasks,runtime}.py`, `store.py`, and the thin `db.py` facade. `runners/` and `guides/` remain self-contained public extension points.

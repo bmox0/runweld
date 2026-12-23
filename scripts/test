@@ -133,8 +133,13 @@ def run(path):
         if path.endswith(".py"):
             p = Path(path)
             env = os.environ.copy()
-            src_dir = str((Path.cwd() / "src").resolve())
-            env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_dir
+            extra_paths = [str((Path.cwd() / "src").resolve())]
+            cli_dir = (Path.cwd() / "test" / "cli").resolve()
+            if cli_dir.is_dir():
+                extra_paths.append(str(cli_dir))
+            if env.get("PYTHONPATH"):
+                extra_paths.append(env["PYTHONPATH"])
+            env["PYTHONPATH"] = os.pathsep.join(extra_paths)
             result = subprocess.run(
                 [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(p.parent), "-p", p.name, "-v"],
                 stdout=subprocess.PIPE,
@@ -143,6 +148,8 @@ def run(path):
                 errors="replace",
                 env=env,
             )
+            if result.returncode == 0 and "\nRan 0 tests" in f"\n{result.stdout}":
+                return False, f"{result.stdout.rstrip()}\nscripts/test: {path} discovered 0 unittest cases"
         else:
             result = subprocess.run([path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, errors="replace")
@@ -158,8 +165,13 @@ def main():
         for p in (Path("test") / "unit").rglob("test_*.py")
         if p.is_file() and not p.is_symlink()
     ) if (Path("test") / "unit").is_dir() else []
+    py_files = sorted(
+        p.as_posix()
+        for p in Path("test").rglob("test_*.py")
+        if p.is_file() and not p.is_symlink()
+    )
     shell_files = sorted(p.as_posix() for p in Path("test").rglob("*.test.sh") if p.is_file() and not p.is_symlink())
-    files = [*unit_files, *shell_files]
+    files = [*py_files, *shell_files]
     if len(sys.argv) > 1:
         target = sys.argv[1]
         if target == "--unit":

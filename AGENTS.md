@@ -3,7 +3,7 @@
 **Build.** none
 **Typecheck.** `scripts/check` (`pyright` on `core/` and `state/`)
 **Lint.** `scripts/check` (`check-links.py` + `ruff`)
-**Tests.** `scripts/test` (`test/unit/test_*.py` + `test/**/*.test.sh`; use `scripts/test --unit` for Python unit tests only)
+**Tests.** `scripts/test` (`test/**/test_*.py` + shell-only `test/**/*.test.sh`; use `scripts/test --unit` for `test/unit/` only)
 **Phase checks.** Use a scoped `scripts/test <path>` or a focused check for the phase territory. The unfiltered `scripts/check` runs in integrated Review.
 **Full checks.** `scripts/check`, `scripts/test`
 **Required checks.** `scripts/check`, `scripts/test`

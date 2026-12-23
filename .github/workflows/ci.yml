@@ -78,15 +78,15 @@ jobs:
             exec scripts/test
           fi
 
-          # The harness reruns the entire fixture suite by design.
-          files=$(find test -type f -name '*.test.sh' ! -path 'test/cli/harness.test.sh' | LC_ALL=C sort)
+          # The harness reruns the entire fixture suite by design; test/unit runs in the check job.
+          files=$(find test -type f \( -name '*.test.sh' -o -path 'test/cli/test_*.py' \) ! -path 'test/cli/harness.test.sh' | LC_ALL=C sort)
           test -n "$files"
           status=0
           while IFS= read -r file; do
             case "${file##*/}" in
-              runweld-ui*.test.sh | stage3-ui-api.test.sh)
+              runweld-ui*.test.sh | stage3-ui-api.test.sh | test_runweld_ui*.py | test_stage3_ui_api.py)
                 group=uix ;;
-              runweld-*.test.sh)
+              runweld-*.test.sh | test_runweld_*.py)
                 group=e2e ;;
               *)
                 group=functional ;;
