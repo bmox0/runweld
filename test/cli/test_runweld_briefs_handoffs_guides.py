@@ -1,8 +1,6 @@
-#!/usr/bin/env bash
-set -euo pipefail
+"""Tests for planner briefs, handoff synthesis/deduplication, guide command validation, result summaries, and failure diagnostics."""
+from __future__ import annotations
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - "$ROOT" <<'PY'
 import argparse
 import asyncio
 from contextlib import ExitStack
@@ -11,8 +9,8 @@ import json
 import os
 from pathlib import Path
 import stat
-import sys
 import tempfile
+import unittest
 from unittest.mock import patch
 
 from runweld.cli.commands.runtime_ops import _fmt_run_lines
@@ -42,7 +40,7 @@ from runweld.git_ops.verify import head_sha
 from runweld.prompts import render_prompt
 from runweld.runners import RunResult
 from runweld.state import db
-from runweld.state.store import load_state, mutate_state, resolve_task_ref
+from runweld.state.store import load_state, resolve_task_ref
 from v9_helpers import complete_clarify, init_state_env, make_repo, onboard_repo, run_cli, stop_test_runtime
 
 
@@ -52,7 +50,7 @@ def write_exec(path: Path, body: str) -> Path:
     return path
 
 
-async def main() -> None:
+async def _run_suite() -> None:
     # ------------------------------------------------------------------
     # Part 3: validate_guide_commands, validate_lander, and lander prompt
     # ------------------------------------------------------------------
@@ -62,7 +60,7 @@ async def main() -> None:
     assert engine_structured.summarize_structured_result is summarize_structured_result
 
     # Sync check: parser top-level commands == GUIDE_CLI_COMMANDS == check-links.py CLI_COMMANDS == AST discovery
-    repo_root = Path(sys.argv[1]).resolve()
+    repo_root = Path(__file__).resolve().parents[2]
     parser = build_parser()
     subparsers_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     parser_cmds = frozenset(subparsers_action.choices.keys())
@@ -581,8 +579,11 @@ runweld human-gate note add my-task --text "Fix spacing" --cause feel-ui; runwel
         assert "(0 workers started)" not in disp_insp["reason"], disp_insp
         assert "workers_started" not in disp_insp, disp_insp
 
-    print("ok")
+
+class TestRunweldBriefsHandoffsGuides(unittest.TestCase):
+    def test_briefs_handoffs_and_guides(self) -> None:
+        asyncio.run(_run_suite())
 
 
-asyncio.run(main())
-PY
+if __name__ == "__main__":
+    unittest.main()

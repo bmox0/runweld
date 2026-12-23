@@ -1,6 +1,6 @@
-#!/usr/bin/env bash
-set -euo pipefail
-python3 -B - <<'PY'
+"""Tests for engine decisions, round grants, owner comments, recovery, and mandatory check guards."""
+from __future__ import annotations
+
 import asyncio
 from contextlib import chdir, redirect_stdout
 from io import StringIO
@@ -8,20 +8,15 @@ import json
 import os
 from pathlib import Path
 import socket
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path("test/cli").resolve()))
-sys.path.insert(0, str(Path("src").resolve()))
-
-from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
 from runweld.cli.main import main
 from runweld.core.structured import format_output_schema
+from runweld.engine import supervisor
 from runweld.engine.runner import TaskOrchestrator
 from runweld.engine.status import read_run_status, write_run_status
-from runweld.engine import supervisor
 from runweld.engine.worker import worker_result_path
 from runweld.errors import RunweldError
 from runweld.guides.loader import load_role_guide
@@ -29,14 +24,16 @@ from runweld.runners import RunResult
 from runweld.state import db
 from runweld.state.store import load_state, mutate_state, resolve_task_ref
 from runweld.workflow.build import start_feedback_round
+from v9_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli
 
 
 class Decisions(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cli_dir = Path(__file__).resolve().parent
         self.enterContext(patch.dict(os.environ, {
-            "RUNWELD_HC_BIN": str(Path("test/cli/fake_hc.py").resolve()),
-            "RUNWELD_HERDR_BIN": str(Path("test/cli/disabled-herdr").resolve()),
+            "RUNWELD_HC_BIN": str((cli_dir / "fake_hc.py").resolve()),
+            "RUNWELD_HERDR_BIN": str((cli_dir / "disabled-herdr").resolve()),
         }))
         self.state_dir = init_state_env(tmp)
         repo = make_repo(tmp)
@@ -121,8 +118,10 @@ class Decisions(unittest.TestCase):
         guided_expected = (
             f'Report with: `runweld build round report {self.ref.task_id} --became "..." [--commit <sha>]`'
         )
-        self.assertEqual(brief.read_bytes().split(b"## Items to address", 1)[1],
-                         (expected + guided_expected + suffix).removeprefix("## Items to address").encode())
+        self.assertEqual(
+            brief.read_bytes().split(b"## Items to address", 1)[1],
+            (expected + guided_expected + suffix).removeprefix("## Items to address").encode(),
+        )
         seen = []
 
         async def worker(_task, attempt, req, _event):
@@ -422,5 +421,5 @@ class Decisions(unittest.TestCase):
         self.assertEqual(db.list_attempts(self.ref.pk), [])
 
 
-unittest.main()
-PY
+if __name__ == "__main__":
+    unittest.main()

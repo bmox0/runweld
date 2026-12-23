@@ -1,23 +1,18 @@
-#!/usr/bin/env bash
-set -euo pipefail
+"""Tests for engine attempt results, atomic application, reviewer tiering, recovery, and --clear-blocker."""
+from __future__ import annotations
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PYTHONPATH="$ROOT/src:$ROOT/test/cli" python3 -B - <<'PY'
 import asyncio
+from contextlib import closing
 import json
 import os
-from contextlib import closing
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
 from types import SimpleNamespace
-from unittest.mock import patch
 import unittest
+from unittest.mock import patch
 
-from v9_helpers import clean_env, git_run, init_state_env, make_repo, onboard_repo, REPO_ROOT, run_cli
-
-from runweld.workflow import build as wf_build, review as wf_review
 from runweld.engine import worker as engine_worker
 from runweld.engine.results import apply_result, assignment_scope
 from runweld.engine.runner import TaskOrchestrator
@@ -31,6 +26,8 @@ from runweld.runners.base import RunnerCapabilities
 from runweld.state import db
 from runweld.state.repos.resource_slots import mark_launch
 from runweld.state.store import load_state, mutate_state, write_task_run_toml
+from runweld.workflow import build as wf_build, review as wf_review
+from v9_helpers import REPO_ROOT, clean_env, git_run, init_state_env, make_repo, onboard_repo, run_cli
 
 
 class Crash(Exception):
@@ -186,8 +183,10 @@ class ResultsTests(unittest.TestCase):
                     review(orchestrator)
             self.assertEqual(load_state(self.task)["review"]["cycles"][0]["findings"], [])
             saved = db.list_attempts(self.task.pk)[0]
-            self.assertEqual(json.loads(saved["assignment_json"])["review"]["executor"],
-                             {"provider": "openai", "model": "gpt-5"})
+            self.assertEqual(
+                json.loads(saved["assignment_json"])["review"]["executor"],
+                {"provider": "openai", "model": "gpt-5"},
+            )
             self.assertEqual(review(TaskOrchestrator(registry=registry)), "continue")
         state = load_state(self.task)
         cycle = state["review"]["cycles"][0]
@@ -213,8 +212,10 @@ class ResultsTests(unittest.TestCase):
             return RunResult(ok=True, text='{"summary":"Reviewed","findings":[]}')
 
         registry = RunnerRegistry()
-        registry.register(SimpleNamespace(name="codex", binary="true", capabilities=RunnerCapabilities(), run=run),
-                          aliases=("openai",))
+        registry.register(
+            SimpleNamespace(name="codex", binary="true", capabilities=RunnerCapabilities(), run=run),
+            aliases=("openai",),
+        )
         orchestrator = TaskOrchestrator(registry=registry)
         raw = self.task.task_dir / "raw.json"
         worker = SimpleNamespace(run_worker=run, worker_result_path=lambda *_args: raw)
@@ -254,12 +255,16 @@ class ResultsTests(unittest.TestCase):
             self.assertIn(scope.title(), request.prompt)
             events = map(json.loads, task_timeline_path(self.task).read_text().splitlines())
             event = [event for event in events if event["kind"] == "worker.started"][-1]
-            self.assertEqual((event["assignment"], event["range"], event["review_scope"], event["model"]),
-                             (assignment, commit_range, scope, model))
+            self.assertEqual(
+                (event["assignment"], event["range"], event["review_scope"], event["model"]),
+                (assignment, commit_range, scope, model),
+            )
             cycle = load_state(self.task)["review"]["cycles"][-1]
             completion = cycle["reviews"][-1]
-            self.assertEqual((completion["range"], completion["scope"], completion["executor"]),
-                             (commit_range, scope, guided["executor"]))
+            self.assertEqual(
+                (completion["range"], completion["scope"], completion["executor"]),
+                (commit_range, scope, guided["executor"]),
+            )
 
         def open_cycle():
             with mutate_state(self.task) as state:
@@ -291,8 +296,12 @@ class ResultsTests(unittest.TestCase):
             review("cycle-3-fix-1", base, "full", "pinned")
             git_run(["commit", "--allow-empty", "-m", "More feedback"], cwd=self.tree)
             open_cycle()
-            review("cycle-4-initial", load_state(self.task)["review"]["cycles"][-2]["reviews"][-1]["head"],
-                   "delta", "pinned")
+            review(
+                "cycle-4-initial",
+                load_state(self.task)["review"]["cycles"][-2]["reviews"][-1]["head"],
+                "delta",
+                "pinned",
+            )
         self.assertEqual(len(requests), 6)
 
     def test_reviewer_repair_and_replay_keep_delta_build_reviewer_by_range(self):
@@ -328,6 +337,7 @@ class ResultsTests(unittest.TestCase):
             name="codex", binary="true", capabilities=RunnerCapabilities(supports_resume=True), run=run,
         ), aliases=("team-codex",))
         raw = self.task.task_dir / "raw.json"
+
         def review():
             orchestrator = TaskOrchestrator(registry=registry)
             return asyncio.run(orchestrator._drive_review_step(self.task, load_state(self.task), asyncio.Event()))
@@ -355,8 +365,10 @@ class ResultsTests(unittest.TestCase):
             ):
                 outcome = asyncio.run(TaskOrchestrator(registry=registry).drive_task(self.task))
             self.assertEqual(outcome["outcome"], "failed")
-            self.assertIn("review assignment, range or executor changed",
-                          read_run_status_record(self.task)["inspection"]["error"])
+            self.assertIn(
+                "review assignment, range or executor changed",
+                read_run_status_record(self.task)["inspection"]["error"],
+            )
             brief = self.task.task_dir / "briefs" / "reviewer-cycle-2-initial.md"
             self.assertIn(commit_range, brief.read_text())
             self.assertFalse(db.list_attempts(self.task.pk)[-1]["applied_at"])
@@ -850,4 +862,3 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", 
 
 if __name__ == "__main__":
     unittest.main()
-PY
