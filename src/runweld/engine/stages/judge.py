@@ -40,6 +40,7 @@ from runweld.workflow.review import (
     judge_verify_lines,
     open_defects_and_failures,
     review_check_notes,
+    verified_passing_check_lines,
 )
 
 
@@ -108,6 +109,7 @@ class JudgeStageMixin:
                 ([kn_block] if kn_block else [])
                 + review_check_notes(st, cycle, cur_head)
                 + check_integrity_brief_lines(st, tdir, tree, head=cur_head, report=j_integrity)
+                + verified_passing_check_lines(cycle, cur_head, task_dir=tdir)
             )
             j_prompt = render_prompt(
                 "judge",

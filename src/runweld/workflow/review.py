@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 import json
 import os
 from pathlib import Path
+import re
+import shlex
+import shutil
 import subprocess
 from typing import Any
 
 from runweld.core.check_guard import (
     analyze_check_integrity,
     evaluate_check_deviations,
+)
+from runweld.core.check_receipts import (
+    check_receipt_eligible_for_reuse,
+    compute_check_equivalence_key,
+    compute_env_digest,
+    find_reusable_check_receipt,
+    format_brief_check_receipts,
 )
 from runweld.core.fault_classifier import (
     CHECK_CLASSIFICATIONS,
@@ -35,6 +46,7 @@ from runweld.factory.config import env_value_is_secret, load_project_knowledge, 
 from runweld.git_ops.verify import (
     changed_files_range,
     diff_range,
+    dirty_paths,
     git,
     head_sha,
     is_ancestor,
@@ -42,8 +54,9 @@ from runweld.git_ops.verify import (
     require_on_branch,
     resolve_commit,
     tracked_dirty_paths,
+    tracked_worktree_fingerprint,
 )
-from runweld.guides.loader import browser_tab_script, load_role_guide, load_stage_guide
+from runweld.guides.loader import browser_tab_script, load_role_guide, load_stage_guide, package_repo_root
 from runweld.prompts import render_prompt
 from runweld.spec.engine import apply_spec_draft, parse_spec_draft, verify_approved_spec_digest
 from runweld.state.store import load_state, mutate_state, task_worktree_path
@@ -64,6 +77,467 @@ from runweld.workflow.guards import (
 )
 
 MAX_FIXES_PER_CYCLE = 2
+
+_CHECK_CORE_TOOLS: tuple[str, ...] = ("git", "bash", "python3", "node")
+_CHECK_SKIP_PROGS = frozenset({
+    "sh", "bash", "zsh", "dash", "test", "[", "cd", "true", "false", ":",
+    "echo", "printf", "export", "set", "unset", "env", "exec", "command", "eval",
+})
+_CHECK_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+
+
+def _probe_runtime_tool(tool: str, *, cwd: Path, env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """Probe `(version_line, resolved_path)` for `tool` using `env['PATH']`."""
+    path_str = env.get("PATH")
+    resolved = shutil.which(tool, path=path_str)
+    if not resolved:
+        return None, None
+    if tool == "go":
+        argv = [resolved, "version"]
+    elif tool == "java":
+        argv = [resolved, "-version"]
+    else:
+        argv = [resolved, "--version"]
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=str(cwd),
+            env=dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "present", resolved
+    for line in (proc.stdout or "").splitlines():
+        cleaned = line.strip()
+        if cleaned:
+            return cleaned[:120], resolved
+    return "present", resolved
+
+
+def _check_stack_tools(tree: Path) -> list[str]:
+    tools: list[str] = []
+    if not tree.is_dir():
+        return tools
+    if (tree / "package.json").is_file():
+        tools.extend(["node", "npm"])
+        if (tree / "pnpm-lock.yaml").is_file():
+            tools.append("pnpm")
+        if (tree / "yarn.lock").is_file():
+            tools.append("yarn")
+        if (tree / "bun.lock").is_file() or (tree / "bun.lockb").is_file():
+            tools.append("bun")
+    if (tree / "Cargo.toml").is_file():
+        tools.extend(["cargo", "rustc"])
+    if (tree / "go.mod").is_file():
+        tools.append("go")
+    if (tree / "uv.lock").is_file():
+        tools.append("uv")
+    if (tree / "poetry.lock").is_file():
+        tools.append("poetry")
+    if (tree / "Gemfile").is_file():
+        tools.extend(["ruby", "bundle"])
+    if (tree / "Package.swift").is_file():
+        tools.append("swift")
+    return tools
+
+
+def _extract_cmd_executable(cmd: str) -> str | None:
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return None
+    idx = 0
+    while idx < len(tokens) and _CHECK_ENV_ASSIGN_RE.match(tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return None
+    prog = tokens[idx]
+    if "/" in prog or prog.startswith(".") or prog in _CHECK_SKIP_PROGS:
+        return None
+    return prog
+
+
+def _normalize_path_for_digest(raw_path: str) -> str:
+    """Strip Runweld's own bin dir from PATH so engine and CLI invocations hash identically."""
+    try:
+        rw_bin = str((package_repo_root() / "bin").resolve())
+    except (OSError, RunweldError):
+        rw_bin = ""
+    if not raw_path:
+        return ""
+    parts = [p for p in raw_path.split(os.pathsep) if p and p != rw_bin]
+    return os.pathsep.join(parts)
+
+
+def _normalize_pythonpath_for_digest(raw_pythonpath: str) -> str:
+    """Strip Runweld's own package/test directories from PYTHONPATH so engine and CLI hash identically."""
+    if not raw_pythonpath:
+        return ""
+    try:
+        root = package_repo_root().resolve()
+        internal = {str(root), str(root / "src"), str(root / "test" / "helpers")}
+    except (OSError, RunweldError):
+        internal = set()
+    kept: list[str] = []
+    for entry in raw_pythonpath.split(os.pathsep):
+        cleaned = entry.strip()
+        if not cleaned:
+            continue
+        try:
+            resolved = str(Path(cleaned).resolve())
+        except OSError:
+            resolved = cleaned
+        if cleaned in internal or resolved in internal:
+            continue
+        kept.append(cleaned)
+    return os.pathsep.join(kept)
+
+
+def probe_check_environment(
+    tree: Path,
+    cmd: str,
+    *,
+    run_cfg: dict[str, Any] | None = None,
+    env: Mapping[str, str] | None = None,
+    state: dict[str, Any] | None = None,
+    local_env_keys: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Probe runtime/tool versions and compute a secret-free `env_digest` for check equivalence."""
+    del run_cfg
+    probe_env: dict[str, str] = dict(os.environ if env is None else env)
+    if "PATH" not in probe_env and "PATH" in os.environ:
+        probe_env["PATH"] = os.environ["PATH"]
+    local_key_set = {str(k).strip() for k in (local_env_keys or ()) if str(k).strip()}
+
+    candidates: list[str] = list(_CHECK_CORE_TOOLS)
+    for t in _check_stack_tools(tree):
+        if t not in candidates:
+            candidates.append(t)
+    cmd_prog = _extract_cmd_executable(cmd)
+    if cmd_prog and cmd_prog not in candidates:
+        candidates.append(cmd_prog)
+
+    cwd = tree if tree.is_dir() else Path.cwd()
+    tool_versions: dict[str, str] = {}
+    tool_paths: dict[str, str] = {}
+    for tool in candidates:
+        ver, resolved = _probe_runtime_tool(tool, cwd=cwd, env=probe_env)
+        if ver is not None:
+            tool_versions[tool] = ver
+        elif tool == cmd_prog:
+            tool_versions[tool] = "missing"
+        if resolved:
+            tool_paths[tool] = resolved
+
+    safe_env: dict[str, str] = {}
+    for key, val in probe_env.items():
+        if not isinstance(val, str):
+            continue
+        if env_value_is_secret(key, val, local=(key in local_key_set)):
+            continue
+        if key == "PATH":
+            safe_env[key] = _normalize_path_for_digest(val)
+        elif key == "PYTHONPATH":
+            norm_pp = _normalize_pythonpath_for_digest(val)
+            if norm_pp:
+                safe_env[key] = norm_pp
+        else:
+            safe_env[key] = val
+
+    if isinstance(state, dict):
+        alloc = state.get("alloc") or {}
+        runtime = (state.get("run") or {}).get("runtime") or {}
+        if alloc.get("port") is not None and runtime.get("port") and "RUNWELD_PORT" not in safe_env:
+            safe_env["RUNWELD_PORT"] = str(alloc["port"])
+        if alloc.get("data_dir") and runtime.get("data_dir") and "RUNWELD_DATA_DIR" not in safe_env:
+            safe_env["RUNWELD_DATA_DIR"] = str(alloc["data_dir"])
+
+    env_digest = compute_env_digest(
+        tool_versions=tool_versions,
+        env=safe_env,
+        env_keys=sorted(local_key_set),
+        extra_tool_paths=tool_paths,
+    )
+    return {
+        "env_digest": env_digest,
+        "tool_versions": tool_versions,
+    }
+
+
+def _parse_optional_params(raw_params: Any) -> Any:
+    if raw_params is None:
+        return None
+    if isinstance(raw_params, Mapping):
+        return dict(raw_params)
+    if isinstance(raw_params, str):
+        text = raw_params.strip()
+        if not text:
+            return None
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return text
+            if isinstance(parsed, dict):
+                return parsed
+        return text
+    return str(raw_params)
+
+
+def build_check_equivalence_context(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    tree: Path,
+    *,
+    cmd: str,
+    head: str,
+    env: Mapping[str, str] | None = None,
+    params: Any = None,
+    fixture: str | None = None,
+    clean_override: bool | None = None,
+) -> dict[str, Any]:
+    """Compute the full equivalence context (`clean`, `tracked_fingerprint`, `env_digest`, `equivalence_key`)."""
+    try:
+        local = read_local_secrets(task_ref.project)
+    except (OSError, RunweldError, ValueError):
+        local = {}
+    local_env_keys = sorted(str(k) for k in (local.get("env") or {}).keys())
+    is_clean = (not dirty_paths(tree)) if clean_override is None else bool(clean_override)
+    tracked_fp = tracked_worktree_fingerprint(tree)
+    env_probe = probe_check_environment(
+        tree,
+        cmd,
+        run_cfg=st.get("run"),
+        env=env,
+        state=st,
+        local_env_keys=local_env_keys,
+    )
+    norm_params = _parse_optional_params(params)
+    norm_fixture = fixture.strip() if isinstance(fixture, str) and fixture.strip() else None
+    eq_key = compute_check_equivalence_key(
+        cmd=cmd,
+        head=head,
+        clean=is_clean,
+        tracked_fingerprint=tracked_fp,
+        env_digest=env_probe["env_digest"],
+        params=norm_params,
+        fixture=norm_fixture,
+    )
+    return {
+        "cmd": cmd,
+        "head": head,
+        "clean": is_clean,
+        "tracked_fingerprint": list(tracked_fp),
+        "env_digest": env_probe["env_digest"],
+        "equivalence_key": eq_key,
+        "params": norm_params,
+        "fixture": norm_fixture,
+    }
+
+
+def all_review_check_records(st: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return all recorded review check receipts across cycles (never baseline preflight)."""
+    out: list[dict[str, Any]] = []
+    for cyc in (st.get("review") or {}).get("cycles") or []:
+        if isinstance(cyc, dict):
+            for rec in cyc.get("checks") or []:
+                if isinstance(rec, dict):
+                    out.append(rec)
+    return out
+
+
+def lookup_reusable_check(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    *,
+    cmd: str,
+    head: str | None = None,
+    env: Mapping[str, str] | None = None,
+    params: Any = None,
+    fixture: str | None = None,
+    force: bool = False,
+    rerun_reason: str | None = None,
+    eq_ctx: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
+    """Look up an eligible passing check receipt for reuse.
+
+    Returns `(matched_receipt_or_none, equivalence_context, reason)`.
+    """
+    tree = task_worktree_path(task_ref, st)
+    cur_head = head_sha(tree) if head is None else head
+    ctx = (
+        eq_ctx
+        if eq_ctx is not None
+        else build_check_equivalence_context(
+            task_ref, st, tree, cmd=cmd, head=cur_head, env=env, params=params, fixture=fixture,
+        )
+    )
+    if force or (isinstance(rerun_reason, str) and rerun_reason.strip()):
+        return None, ctx, "forced_rerun"
+    if not ctx["clean"]:
+        return None, ctx, "current_tree_dirty"
+    records = all_review_check_records(st)
+    matched = find_reusable_check_receipt(
+        records,
+        cmd=cmd,
+        head=ctx["head"],
+        clean=ctx["clean"],
+        equivalence_key=ctx["equivalence_key"],
+        base_sha=st.get("base"),
+        force=force,
+        rerun_reason=rerun_reason,
+    )
+    if matched is not None:
+        return matched, ctx, "matched"
+    for rec in reversed(records):
+        if rec.get("cmd") == cmd:
+            _, reason = check_receipt_eligible_for_reuse(
+                rec,
+                cmd=cmd,
+                head=ctx["head"],
+                clean=ctx["clean"],
+                equivalence_key=ctx["equivalence_key"],
+                base_sha=st.get("base"),
+                force=force,
+                rerun_reason=rerun_reason,
+            )
+            return None, ctx, reason
+    return None, ctx, "no_matching_receipt"
+
+
+def record_check_reuse(
+    task_ref: TaskRef,
+    *,
+    cmd: str,
+    role: str = "agent",
+    head: str | None = None,
+    cycle_id: int | None = None,
+    env: Mapping[str, str] | None = None,
+    params: Any = None,
+    fixture: str | None = None,
+    force: bool = False,
+    rerun_reason: str | None = None,
+    eq_ctx: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Atomically verify and record reuse of a passing check receipt for `role`, or return None."""
+    norm_role = str(role or "agent").strip() or "agent"
+    if force or (isinstance(rerun_reason, str) and rerun_reason.strip()):
+        return None
+    with mutate_state(task_ref) as st:
+        require_stage(st, "review", "judge")
+        cycles = (st.get("review") or {}).get("cycles") or []
+        if not cycles:
+            raise RunweldError("no-cycle", "review has not been started yet", f"run `runweld review start {st['id']}`")
+        cycle = (
+            next((c for c in reversed(cycles) if c.get("id") == cycle_id), None)
+            if cycle_id is not None
+            else cycles[-1]
+        )
+        if cycle is None:
+            raise RunweldError("no-cycle", f"review cycle {cycle_id} not found")
+        if _open_fix(cycle):
+            return None
+        tree = task_worktree_path(task_ref, st)
+        require_on_branch(tree, st["branch"])
+        cur_head = head_sha(tree)
+        if head is not None and head != cur_head:
+            return None
+        matched, ctx, _reason = lookup_reusable_check(
+            task_ref,
+            st,
+            cmd=cmd,
+            head=cur_head,
+            env=env,
+            params=params,
+            fixture=fixture,
+            force=force,
+            rerun_reason=rerun_reason,
+            eq_ctx=eq_ctx,
+        )
+        if matched is None:
+            return None
+
+        source_rec: dict[str, Any] | None = None
+        for cyc in reversed(cycles):
+            for rec in reversed(cyc.get("checks") or []):
+                if (
+                    isinstance(rec, dict)
+                    and not rec.get("reused")
+                    and rec.get("equivalence_key") == ctx["equivalence_key"]
+                    and rec.get("cmd") == cmd
+                    and rec.get("head") == cur_head
+                    and rec.get("exit_code") == 0
+                    and rec.get("clean") is True
+                    and not rec.get("cleared_at")
+                ):
+                    source_rec = rec
+                    break
+            if source_rec is not None:
+                break
+
+        src_reused_by: list[str] = []
+        same_cycle_already_recorded = False
+        if source_rec is not None:
+            in_current_cycle = any(rec is source_rec for rec in (cycle.get("checks") or []))
+            existing = [str(r) for r in (source_rec.get("reused_by") or []) if r]
+            if in_current_cycle and (
+                source_rec.get("role") == norm_role or norm_role in existing
+            ):
+                same_cycle_already_recorded = True
+            elif norm_role not in existing:
+                existing.append(norm_role)
+                source_rec["reused_by"] = existing
+            src_reused_by = list(existing)
+            src_attempt_id = source_rec.get("attempt_id")
+            src_executed_at = source_rec.get("executed_at") or source_rec.get("at")
+            src_log = source_rec.get("log")
+        else:
+            src_reused_by = [norm_role]
+            src_attempt_id = matched.get("reused_from_attempt") if matched.get("reused") else matched.get("attempt_id")
+            src_executed_at = matched.get("executed_at") or matched.get("at")
+            src_log = matched.get("log")
+
+        reuse_rec: dict[str, Any] = {
+            "cmd": cmd,
+            "exit_code": 0,
+            "head": cur_head,
+            "log": src_log,
+            "at": utc_now(),
+            "executed_at": src_executed_at,
+            "attempt_id": None,
+            "equivalence_key": ctx["equivalence_key"],
+            "env_digest": ctx["env_digest"],
+            "clean": True,
+            "reused": True,
+            "reused_from_attempt": src_attempt_id,
+            "reused_by": [norm_role],
+            "role": norm_role,
+        }
+        if ctx.get("params") is not None:
+            reuse_rec["params"] = ctx["params"]
+        if ctx.get("fixture") is not None:
+            reuse_rec["fixture"] = ctx["fixture"]
+
+        if not same_cycle_already_recorded:
+            cycle["checks"].append(reuse_rec)
+            cycle["head"] = cur_head
+            record_history(st, "review.checks.reuse", f"{cmd} reused by {norm_role}")
+
+    return {**reuse_rec, "source_reused_by": src_reused_by}
+
+
+def verified_passing_check_lines(
+    cycle: dict[str, Any],
+    head: str,
+    *,
+    task_dir: Path | None = None,
+) -> list[str]:
+    """Return ultra-compact passing check receipt lines for Reviewer, Verifier, and Judge briefs."""
+    return format_brief_check_receipts(cycle.get("checks") or [], head=head, task_dir=task_dir)
 
 
 def _open_fix(cycle: dict[str, Any]) -> dict[str, Any] | None:
@@ -935,7 +1409,7 @@ def review_checks_record(args: Any) -> WorkflowResult:
         raise RunweldError("bad-value", "--retry-count must be non-negative")
 
     with mutate_state(task_ref) as st:
-        require_stage(st, "review")
+        require_stage(st, "review", "judge")
         cycle = _current_cycle(st)
         if _open_fix(cycle):
             raise RunweldError("fix-open", "cannot record cycle checks while a fix is still open", f"close the fix via `runweld review fix done {tid}` first")
@@ -957,13 +1431,72 @@ def review_checks_record(args: Any) -> WorkflowResult:
         if args.log and not Path(args.log).is_file():
             raise RunweldError("missing-log", f"check log file {args.log!r} does not exist")
 
+        raw_eq_key = getattr(args, "equivalence_key", None)
+        raw_env_digest = getattr(args, "env_digest", None)
+        raw_clean_flag = getattr(args, "clean_flag", None)
+        raw_attempt_id = getattr(args, "attempt_id", None)
+        raw_role = getattr(args, "role", None)
+        raw_params = _parse_optional_params(getattr(args, "params", None))
+        raw_fixture = getattr(args, "fixture", None)
+        norm_fixture = raw_fixture.strip() if isinstance(raw_fixture, str) and raw_fixture.strip() else None
+        forced_flag = bool(getattr(args, "force", False))
+        raw_rerun_reason = getattr(args, "rerun_reason", None)
+        norm_rerun_reason = (
+            redact_secret_text(task_ref.project, raw_rerun_reason.strip())
+            if isinstance(raw_rerun_reason, str) and raw_rerun_reason.strip()
+            else None
+        )
+
+        if (
+            isinstance(raw_eq_key, str)
+            and raw_eq_key.strip()
+            and isinstance(raw_env_digest, str)
+            and raw_env_digest.strip()
+        ):
+            eq_key = raw_eq_key.strip()
+            env_digest = raw_env_digest.strip()
+            is_clean = (not dirty_paths(tree)) if raw_clean_flag is None else bool(raw_clean_flag)
+        else:
+            eq_ctx = build_check_equivalence_context(
+                task_ref,
+                st,
+                tree,
+                cmd=cmd_str,
+                head=cur_head,
+                params=raw_params,
+                fixture=norm_fixture,
+                clean_override=raw_clean_flag,
+            )
+            eq_key = eq_ctx["equivalence_key"]
+            env_digest = eq_ctx["env_digest"]
+            is_clean = bool(eq_ctx["clean"])
+
+        now = utc_now()
         rec: dict[str, Any] = {
             "cmd": cmd_str,
             "exit_code": exit_code,
             "head": cur_head,
             "log": args.log,
-            "at": utc_now(),
+            "at": now,
+            "executed_at": now,
+            "attempt_id": int(raw_attempt_id) if raw_attempt_id is not None else None,
+            "equivalence_key": eq_key,
+            "env_digest": env_digest,
+            "clean": is_clean,
+            "reused": False,
+            "reused_from_attempt": None,
+            "reused_by": [],
         }
+        if isinstance(raw_role, str) and raw_role.strip():
+            rec["role"] = raw_role.strip()
+        if raw_params is not None:
+            rec["params"] = raw_params
+        if norm_fixture is not None:
+            rec["fixture"] = norm_fixture
+        if forced_flag:
+            rec["forced"] = True
+        if norm_rerun_reason is not None:
+            rec["rerun_reason"] = norm_rerun_reason
         if retry_count is not None:
             rec["retry_count"] = int(retry_count)
 
@@ -1031,6 +1564,92 @@ def review_checks_record(args: Any) -> WorkflowResult:
     )
 
 
+def review_checks_reuse(args: Any) -> WorkflowResult:
+    """Look up and record reuse of a verified passing check receipt when inputs/environment match."""
+    task_ref = resolve_task(args)
+    require_registered(task_ref)
+    tid = task_ref.task_id
+    cmd_str = require_nonempty(args.cmd, "--cmd")
+    role = str(getattr(args, "role", None) or "agent").strip() or "agent"
+    force = bool(getattr(args, "force", False))
+    rerun_reason = getattr(args, "rerun_reason", None)
+    params = _parse_optional_params(getattr(args, "params", None))
+    fixture = getattr(args, "fixture", None)
+
+    st = load_state(task_ref)
+    require_stage(st, "review", "judge")
+    tree = task_worktree_path(task_ref, st)
+    require_on_branch(tree, st["branch"])
+    cur_head = head_sha(tree)
+    req_head = resolve_commit(tree, args.head) if getattr(args, "head", None) else cur_head
+    if req_head != cur_head:
+        raise RunweldError(
+            "stale-head",
+            f"--head {req_head[:12]} does not match current HEAD {cur_head[:12]}",
+            "rerun the check on the current HEAD",
+        )
+
+    matched, ctx, reason = lookup_reusable_check(
+        task_ref,
+        st,
+        cmd=cmd_str,
+        head=cur_head,
+        params=params,
+        fixture=fixture,
+        force=force,
+        rerun_reason=rerun_reason,
+    )
+    if matched is None:
+        payload: dict[str, Any] = {
+            "cmd": cmd_str,
+            "head": cur_head,
+            "role": role,
+            "reused": False,
+            "reason": reason,
+            "equivalence_key": ctx["equivalence_key"],
+            "env_digest": ctx["env_digest"],
+            "clean": ctx["clean"],
+        }
+        return WorkflowResult(
+            data=payload,
+            lines=[f"No reusable passing receipt for `{cmd_str}` at {cur_head[:12]} ({reason}); fresh execution required."],
+        )
+
+    reused = record_check_reuse(
+        task_ref,
+        cmd=cmd_str,
+        role=role,
+        head=cur_head,
+        params=params,
+        fixture=fixture,
+        force=force,
+        rerun_reason=rerun_reason,
+        eq_ctx=ctx,
+    )
+    if reused is None:
+        payload = {
+            "cmd": cmd_str,
+            "head": cur_head,
+            "role": role,
+            "reused": False,
+            "reason": "no_matching_receipt",
+            "equivalence_key": ctx["equivalence_key"],
+            "env_digest": ctx["env_digest"],
+            "clean": ctx["clean"],
+        }
+        return WorkflowResult(
+            data=payload,
+            lines=[f"No reusable passing receipt for `{cmd_str}` at {cur_head[:12]}; fresh execution required."],
+        )
+
+    src_att = reused.get("reused_from_attempt")
+    from_txt = f" (attempt #{src_att})" if src_att is not None else ""
+    return WorkflowResult(
+        data=reused,
+        lines=[f"Reused passing check `{cmd_str}` for `{tid}` as `{role}` at {cur_head[:12]}{from_txt}."],
+    )
+
+
 def review_brief(args: Any) -> WorkflowResult:
     task_ref = resolve_task(args)
     require_registered(task_ref)
@@ -1049,6 +1668,7 @@ def review_brief(args: Any) -> WorkflowResult:
         *prior_cycle_review_notes(st, cycle),
         *review_check_notes(st, cycle, cur_head),
         *check_integrity_brief_lines(st, tdir, tree, head=cur_head),
+        *verified_passing_check_lines(cycle, cur_head, task_dir=tdir),
     ]
     expected_reqs = expected_review_requirements(st, tdir) if scope == "full" else []
     expected_req_ids = [item["id"] for item in expected_reqs]
@@ -1255,6 +1875,7 @@ def review_verify_brief(args: Any) -> WorkflowResult:
     brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
     context, case_lines = verify_brief_lines(st, auto_cases)
     knowledge_lines.extend(context)
+    knowledge_lines.extend(verified_passing_check_lines(cycle, cur_head, task_dir=tdir))
     content = render_prompt(
         "verifier",
         task_id=tid,

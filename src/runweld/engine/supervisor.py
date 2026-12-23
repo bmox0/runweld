@@ -37,7 +37,14 @@ from runweld.engine.status import (
     worker_result, write_run_status,
 )
 from runweld.errors import RunweldError
-from runweld.git_ops.verify import GIT_REPO_ENV_VARS, head_sha, require_clean_tree, require_on_branch, tracked_dirty_paths
+from runweld.git_ops.verify import (
+    GIT_REPO_ENV_VARS,
+    dirty_paths,
+    head_sha,
+    require_clean_tree,
+    require_on_branch,
+    tracked_dirty_paths,
+)
 from runweld.runners import DEFAULT_REGISTRY
 from runweld.runners.base import resolve_binary, terminate_process_group
 from runweld.state import db
@@ -1747,6 +1754,9 @@ def _check_inputs_unchanged(before: _CheckInputStamp, after: _CheckInputStamp) -
 def apply_shell_check(
     task_ref: TaskRef, attempt: dict[str, Any], *, cwd: Path, cycle_id: int,
     cmd: str, head: str, log_path: Path, retry_count: int = 0,
+    equivalence_key: str | None = None, env_digest: str | None = None,
+    role: str | None = None, params: Any = None, fixture: str | None = None,
+    rerun_reason: str | None = None, force: bool = False,
 ) -> None:
     from runweld.engine.results import recovery_error, run_commands
 
@@ -1760,7 +1770,7 @@ def apply_shell_check(
         saved = dict(row)
         state = load_state(task_ref)
         cycles = state["review"]["cycles"]
-        if state["stage"] != "review" or not cycles or cycles[-1]["id"] != cycle_id:
+        if state["stage"] not in ("review", "judge") or not cycles or cycles[-1]["id"] != cycle_id:
             raise recovery_error(saved, "the review cycle changed")
         if task_worktree_path(task_ref, state).resolve() != cwd.resolve():
             raise recovery_error(saved, "the check worktree changed")
@@ -1777,9 +1787,26 @@ def apply_shell_check(
         record_cmd = [
             "review", "checks", "record", task_ref.task_id, "--cmd", cmd,
             "--exit", str(result["exit_code"]), "--head", head, "--log", str(log_path),
+            "--attempt-id", str(saved["id"]),
+            "--clean" if result.get("clean") is True else "--dirty",
         ]
         if retry_count > 0:
             record_cmd.extend(["--retry-count", str(retry_count)])
+        if equivalence_key:
+            record_cmd.extend(["--equivalence-key", equivalence_key])
+        if env_digest:
+            record_cmd.extend(["--env-digest", env_digest])
+        if role:
+            record_cmd.extend(["--role", role])
+        if params is not None:
+            params_arg = json.dumps(params, sort_keys=True, ensure_ascii=False) if isinstance(params, dict) else str(params)
+            record_cmd.extend(["--params", params_arg])
+        if fixture:
+            record_cmd.extend(["--fixture", fixture])
+        if force:
+            record_cmd.append("--force")
+        if rerun_reason:
+            record_cmd.extend(["--rerun-reason", rerun_reason])
         run_commands(task_ref, [record_cmd])
         require_shell_check_head(cwd, head, required=required)
         conn.execute("UPDATE task_attempts SET applied_at = ? WHERE id = ?", (utc_now(), saved["id"]))
@@ -1922,7 +1949,8 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
         else:
             required = cmd in (state["run"]["checks"].get("required") or [])
             require_shell_check_head(cwd, head, required=required)
-            before = _check_input_stamp(cwd) if required else None
+            was_clean = not dirty_paths(cwd)
+            before = _check_input_stamp(cwd) if (required or was_clean) else None
         with dispatch_permit(task_ref) if task_ref is not None else nullcontext():
             process = subprocess.Popen(cmd, shell=True)
         with process:
@@ -1941,9 +1969,10 @@ def _shell_check_main(attempt_id: int, cmd: str, head: str, task_ref: TaskRef | 
             clean_flag = True
         else:
             require_shell_check_head(cwd, head, required=required)
-            if required and before is not None and not _check_inputs_unchanged(before, _check_input_stamp(cwd)):
+            inputs_unchanged = before is None or _check_inputs_unchanged(before, _check_input_stamp(cwd))
+            if required and before is not None and not inputs_unchanged:
                 raise RunweldError("check-input-changed", "Worktree inputs changed while the required check was running")
-            clean_flag = required
+            clean_flag = bool(was_clean and not dirty_paths(cwd) and inputs_unchanged)
         db.finish_attempt(
             attempt_id, status="done" if code == 0 else "failed", summary=f"exit {code}: {cmd}",
             result_json={"cmd": cmd, "head": head, "exit_code": code, "clean": clean_flag},

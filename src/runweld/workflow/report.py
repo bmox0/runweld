@@ -504,7 +504,22 @@ def render_task_report(
                     code = chk.get("exit_code")
                     badge = "PASS" if code == 0 else f"FAIL (exit {code})"
                     head_part = f" @ `{_short_sha(chk.get('head'))}`" if chk.get("head") else ""
-                    lines.append(f"- `{chk.get('cmd') or '-'}`: {badge}{head_part}")
+                    if chk.get("reused") is True:
+                        reused_by = [str(r) for r in (chk.get("reused_by") or []) if r]
+                        by_str = f" by {', '.join(f'`{r}`' for r in reused_by)}" if reused_by else ""
+                        src_att = chk.get("reused_from_attempt")
+                        from_str = f", from attempt #{src_att}" if src_att is not None else ""
+                        mode_tag = f" [reused{by_str}{from_str}]"
+                    else:
+                        exec_parts = ["executed"]
+                        if chk.get("attempt_id") is not None:
+                            exec_parts.append(f"attempt #{chk['attempt_id']}")
+                        if chk.get("rerun_reason"):
+                            exec_parts.append(f"forced: {chk['rerun_reason']}")
+                        elif chk.get("forced"):
+                            exec_parts.append("forced")
+                        mode_tag = f" [{', '.join(exec_parts)}]"
+                    lines.append(f"- `{chk.get('cmd') or '-'}`: {badge}{mode_tag}{head_part}")
             else:
                 lines.append("**Checks:** none")
             lines.append("")

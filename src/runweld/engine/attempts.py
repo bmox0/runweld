@@ -60,6 +60,7 @@ from runweld.state.store import (
     task_worktree_path,
 )
 from runweld.workflow.build import require_round_limit_verdict, start_feedback_round
+from runweld.workflow.review import build_check_equivalence_context, record_check_reuse
 
 def guard_branch_divergence(
     orchestrator: Any,
@@ -1200,6 +1201,70 @@ class AttemptMixin:
                 return ""
         return redact_secret_text(task_ref.project, raw.decode("utf-8", errors="replace"))
 
+    async def run_review_check(
+        self,
+        task_ref: TaskRef,
+        *,
+        cmd: str,
+        role: str = "engine",
+        cycle_id: int | None = None,
+        head: str | None = None,
+        params: str | dict[str, Any] | None = None,
+        fixture: str | None = None,
+        force: bool = False,
+        reason: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> dict[str, Any]:
+        """Run or reuse a review check for `role`, coalescing identical in-flight checks.
+
+        Reuses a verified passing receipt when `cmd`, exact `HEAD`, clean worktree fingerprint,
+        runtime/environment digest, and optional `params`/`fixture` match — unless `force=True`
+        or an explicit `reason` is provided.
+        """
+        st = load_state(task_ref)
+        cycles = (st.get("review") or {}).get("cycles") or []
+        if not cycles:
+            raise RunweldError("no-cycle", "review has not been started yet", f"run `runweld review start {st['id']}`")
+        resolved_cycle_id = int(cycles[-1]["id"]) if cycle_id is None else int(cycle_id)
+        tree = task_worktree_path(task_ref, st)
+        cur_head = head_sha(tree) if head is None else head
+        cancel = cancel_event if cancel_event is not None else asyncio.Event()
+        return await self._run_shell_check(
+            task_ref,
+            st,
+            cycle_id=resolved_cycle_id,
+            cmd_str=cmd,
+            cur_head=cur_head,
+            cancel_event=cancel,
+            role=role,
+            params=params,
+            fixture=fixture,
+            force=force,
+            rerun_reason=reason,
+        )
+
+    async def _await_inflight_check(
+        self,
+        future: asyncio.Future[dict[str, Any]],
+        cancel_event: asyncio.Event,
+    ) -> dict[str, Any]:
+        if future.done():
+            return future.result()
+        cancel_task = asyncio.create_task(cancel_event.wait())
+        shielded = asyncio.shield(future)
+        try:
+            done, _pending = await asyncio.wait(
+                {shielded, cancel_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancel_task in done and not shielded.done():
+                shielded.cancel()
+                raise asyncio.CancelledError
+            return shielded.result()
+        finally:
+            if not cancel_task.done():
+                cancel_task.cancel()
+
     async def _run_shell_check(
         self,
         task_ref: TaskRef,
@@ -1210,6 +1275,11 @@ class AttemptMixin:
         cur_head: str,
         cancel_event: asyncio.Event,
         transient_retry: int = 0,
+        role: str = "engine",
+        params: str | dict[str, Any] | None = None,
+        fixture: str | None = None,
+        force: bool = False,
+        rerun_reason: str | None = None,
     ) -> dict[str, Any]:
         from runweld.engine.supervisor import (
             LOST_CHECK, DaemonPaused, apply_shell_check, is_unstarted_dispatch, require_shell_check_head, run_shell_check,
@@ -1222,128 +1292,354 @@ class AttemptMixin:
         tree = task_worktree_path(task_ref, st)
         required = cmd_str in (st["run"]["checks"].get("required") or [])
         require_shell_check_head(tree, cur_head, required=required)
-        digest = sha256_text(f"{cur_head}\0{cmd_str}")
-        cycles = (st.get("review") or {}).get("cycles") or []
-        cur_cycle = next((c for c in reversed(cycles) if c.get("id") == cycle_id), None)
-        rerun_n = sum(
-            1
-            for rec in ((cur_cycle or {}).get("checks") or [])
-            if rec.get("head") == cur_head and rec.get("cmd") == cmd_str and rec.get("cleared_at")
+
+        norm_role = str(role or "engine").strip() or "engine"
+        norm_rerun_reason = rerun_reason.strip() if isinstance(rerun_reason, str) and rerun_reason.strip() else None
+        effective_env = clean_subprocess_env(self._runner_env(task_ref, st))
+        eq_ctx = build_check_equivalence_context(
+            task_ref,
+            st,
+            tree,
+            cmd=cmd_str,
+            head=cur_head,
+            env=effective_env,
+            params=params,
+            fixture=fixture,
         )
-        base_assignment = f"check-v11-{cycle_id}-{digest}" + (f"-r{rerun_n}" if rerun_n else "")
-        assignment = f"{base_assignment}-transient-{transient_retry}" if transient_retry else base_assignment
-        attempts = [
-            a for a in db.list_attempts(task_ref.pk) if a["provider"] == "shell" and a["subkey"] == assignment
-        ]
-        attempt = attempts[-1] if attempts else None
-        lost = sum(a["status"] == "stopped" and a["error"] == LOST_CHECK for a in attempts)
-        if attempt is not None and attempt["error"] == LOST_CHECK and lost > 1:
-            raise RunweldError("check-outcome-unknown", f"Check #{attempt['id']} was lost after one retry")
-        if attempt is not None and (
-            is_unstarted_dispatch(attempt)
-            or attempt["status"] == "stopped" and attempt["error"] in (LOST_CHECK, "stopped by user")
-        ):
-            attempt = None
-        if attempt is not None and attempt["status"] in ("done", "failed"):
-            result = shell_check_result(attempt, cmd=cmd_str, head=cur_head)
-            if result.get("invalidated") is True or (
-                required and type(result.get("exit_code")) is int and result.get("clean") is not True
-            ):
-                attempt = None
-        new_attempt = attempt is None
-        if attempt is None:
-            from runweld.engine.slots import reserve_slot
+        eq_key = eq_ctx["equivalence_key"]
+        env_digest = eq_ctx["env_digest"]
+        is_clean = bool(eq_ctx["clean"])
+        allow_reuse = (not force) and (norm_rerun_reason is None) and transient_retry == 0 and is_clean
 
-            def reserve() -> dict[str, Any]:
-                current = load_state(task_ref)
-                if current["status"] != "active" or current["stage"] != st["stage"]:
-                    raise RunweldError("check-stage-changed", "The workflow stage changed before check admission")
-                return db.insert_attempt(
-                    task_ref.pk, stage="review", subkey=assignment, role="checks", provider="shell",
-                    model=cmd_str[:80], status="running", owner_pid=os.getpid(),
-                )
-            attempt = await reserve_slot(
-                task_ref, kind="checks", stage="review", role="checks", subkey=assignment,
-                permit=lambda: self._dispatch_permit(task_ref), reserve=reserve, cancel=cancel_event,
-            )
-        logs_dir = task_ref.task_dir / "logs"
-        logs_dir.mkdir(exist_ok=True)
-        log_path = logs_dir / f"attempt-{attempt['id']}.log"
-        if new_attempt:
-            with db.transaction() as conn:
-                conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
-            attempt["log_path"] = str(log_path)
-            self._emit("attempt.started", {"task_uid": task_ref.full_id, "attempt": attempt})
-
-        try:
-            finished = await run_shell_check(
-                task_ref, attempt, cwd=tree, env=clean_subprocess_env(self._runner_env(task_ref, st)),
-                log_path=log_path, cmd=cmd_str, head=cur_head, launch=new_attempt, cancel=cancel_event,
-                supervised=self.owner_kind == "supervisor",
-            )
-        except DaemonPaused:
-            self._paused_dispatch.add(task_ref.full_id)
-            raise
-        except RunweldError as exc:
-            if exc.code != "check-lost" or lost:
-                raise
-            return await self._run_shell_check(
-                task_ref, st, cycle_id=cycle_id, cmd_str=cmd_str, cur_head=cur_head,
-                cancel_event=cancel_event, transient_retry=transient_retry,
-            )
-        code = int(shell_check_result(finished, cmd=cmd_str, head=cur_head)["exit_code"])
-        self._emit("attempt.finished", {"task_uid": task_ref.full_id, "attempt": finished})
-
-        cls_meta: dict[str, Any] | None = None
-        if code != 0 and not cancel_event.is_set():
-            redacted_out = self._read_redacted_check_log(task_ref, log_path)
-            cls_meta = classify_check_failure(
+        if allow_reuse:
+            reused = record_check_reuse(
+                task_ref,
                 cmd=cmd_str,
-                exit_code=code,
-                output=redacted_out,
-                log_path=str(log_path),
-                baseline=(st.get("plan") or {}).get("baseline"),
+                role=norm_role,
+                head=cur_head,
+                cycle_id=cycle_id,
+                env=effective_env,
+                params=params,
+                fixture=fixture,
+                eq_ctx=eq_ctx,
             )
-            if cls_meta["classification"] == "transient_error" and transient_retry == 0:
-                with db.transaction() as conn:
-                    conn.execute(
-                        "UPDATE task_attempts SET applied_at = ? WHERE id = ? AND applied_at IS NULL",
-                        (utc_now(), finished["id"]),
-                    )
+            if reused is not None:
                 append_task_timeline(
                     task_ref,
                     {
-                        "kind": "check.retrying",
-                        "attempt_id": finished["id"],
+                        "kind": "check.reused",
                         "cmd": cmd_str,
                         "head": cur_head[:12],
-                        "classification": "transient_error",
-                        "reason": cls_meta["reason"],
-                        "msg": f"Transient check error ({cls_meta['reason']}); retrying once: {cmd_str}",
+                        "role": norm_role,
+                        "reused_from_attempt": reused.get("reused_from_attempt"),
+                        "msg": f"Check reused ({norm_role}): {cmd_str}",
                     },
                 )
-                return await self._run_shell_check(
-                    task_ref,
-                    st,
-                    cycle_id=cycle_id,
-                    cmd_str=cmd_str,
-                    cur_head=cur_head,
-                    cancel_event=cancel_event,
-                    transient_retry=1,
-                )
+                return {
+                    "kind": "check",
+                    "cmd": cmd_str,
+                    "exit": 0,
+                    "classification": None,
+                    "retry_count": 0,
+                    "reused": True,
+                    "coalesced": False,
+                    "reused_from_attempt": reused.get("reused_from_attempt"),
+                    "reused_by": list(reused.get("source_reused_by") or reused.get("reused_by") or [norm_role]),
+                    "attempt_id": None,
+                    "equivalence_key": eq_key,
+                    "env_digest": env_digest,
+                    "clean": True,
+                    "log": reused.get("log"),
+                    "role": norm_role,
+                }
 
-        if not cancel_event.is_set():
-            apply_shell_check(
-                task_ref, finished, cwd=tree, cycle_id=cycle_id, cmd=cmd_str, head=cur_head,
-                log_path=log_path, retry_count=transient_retry,
+        inflight_map: dict[tuple[str, str, str], asyncio.Future[dict[str, Any]]] | None = getattr(
+            self, "_inflight_checks", None,
+        )
+        if inflight_map is None:
+            inflight_map = {}
+            self._inflight_checks = inflight_map
+        inflight_key = (task_ref.full_id, cur_head, eq_key)
+        leader_fut: asyncio.Future[dict[str, Any]] | None = None
+
+        if allow_reuse:
+            existing_fut = inflight_map.get(inflight_key)
+            if existing_fut is not None and not existing_fut.done():
+                try:
+                    leader_res = await self._await_inflight_check(existing_fut, cancel_event)
+                except asyncio.CancelledError:
+                    if cancel_event.is_set():
+                        raise
+                    leader_res = None
+                if leader_res is not None:
+                    if leader_res.get("exit") == 0 and leader_res.get("clean") is True:
+                        if head_sha(tree) == cur_head and not dirty_paths(tree):
+                            reused = record_check_reuse(
+                                task_ref,
+                                cmd=cmd_str,
+                                role=norm_role,
+                                head=cur_head,
+                                cycle_id=cycle_id,
+                                env=effective_env,
+                                params=params,
+                                fixture=fixture,
+                                eq_ctx=eq_ctx,
+                            )
+                            if reused is not None:
+                                append_task_timeline(
+                                    task_ref,
+                                    {
+                                        "kind": "check.reused",
+                                        "cmd": cmd_str,
+                                        "head": cur_head[:12],
+                                        "role": norm_role,
+                                        "coalesced": True,
+                                        "reused_from_attempt": reused.get("reused_from_attempt"),
+                                        "msg": f"Check coalesced & reused ({norm_role}): {cmd_str}",
+                                    },
+                                )
+                                return {
+                                    "kind": "check",
+                                    "cmd": cmd_str,
+                                    "exit": 0,
+                                    "classification": None,
+                                    "retry_count": 0,
+                                    "reused": True,
+                                    "coalesced": True,
+                                    "reused_from_attempt": reused.get("reused_from_attempt"),
+                                    "reused_by": list(
+                                        reused.get("source_reused_by") or reused.get("reused_by") or [norm_role]
+                                    ),
+                                    "attempt_id": None,
+                                    "equivalence_key": eq_key,
+                                    "env_digest": env_digest,
+                                    "clean": True,
+                                    "log": reused.get("log"),
+                                    "role": norm_role,
+                                }
+                    else:
+                        return {
+                            "kind": "check",
+                            "cmd": cmd_str,
+                            "exit": int(leader_res.get("exit", 1)),
+                            "classification": leader_res.get("classification"),
+                            "retry_count": int(leader_res.get("retry_count", 0)),
+                            "reused": False,
+                            "coalesced": True,
+                            "reused_from_attempt": None,
+                            "reused_by": [],
+                            "attempt_id": leader_res.get("attempt_id"),
+                            "equivalence_key": eq_key,
+                            "env_digest": env_digest,
+                            "clean": bool(leader_res.get("clean")),
+                            "log": leader_res.get("log"),
+                            "role": norm_role,
+                        }
+            leader_fut = asyncio.get_running_loop().create_future()
+            leader_fut.add_done_callback(lambda f: None if f.cancelled() else f.exception())
+            inflight_map[inflight_key] = leader_fut
+
+        try:
+            digest = sha256_text(f"{cur_head}\0{cmd_str}")
+            cycles = (st.get("review") or {}).get("cycles") or []
+            cur_cycle = next((c for c in reversed(cycles) if c.get("id") == cycle_id), None)
+            rerun_n = sum(
+                1
+                for rec in ((cur_cycle or {}).get("checks") or [])
+                if rec.get("head") == cur_head and rec.get("cmd") == cmd_str and rec.get("cleared_at")
             )
-        return {
-            "kind": "check",
-            "cmd": cmd_str,
-            "exit": code,
-            "classification": cls_meta["classification"] if cls_meta is not None else None,
-            "retry_count": transient_retry,
-        }
+            eq_tag = eq_key[:12]
+            base_assignment = f"check-v11-{cycle_id}-{digest[:16]}-eq{eq_tag}" + (f"-r{rerun_n}" if rerun_n else "")
+            assignment = f"{base_assignment}-transient-{transient_retry}" if transient_retry else base_assignment
+            all_shell = [a for a in db.list_attempts(task_ref.pk) if a["provider"] == "shell"]
+            attempt: dict[str, Any] | None = None
+            lost = 0
+
+            # Cross-process coalescing: adopt an already running shell attempt with identical equivalence key.
+            if allow_reuse:
+                running_match = [
+                    a
+                    for a in all_shell
+                    if a["status"] == "running"
+                    and not is_unstarted_dispatch(a)
+                    and a["subkey"] == assignment
+                ]
+                if running_match:
+                    attempt = running_match[-1]
+
+            if attempt is None:
+                attempts = [a for a in all_shell if a["subkey"] == assignment]
+                attempt = attempts[-1] if attempts else None
+                lost = sum(a["status"] == "stopped" and a["error"] == LOST_CHECK for a in attempts)
+                if attempt is not None and attempt["error"] == LOST_CHECK and lost > 1:
+                    raise RunweldError("check-outcome-unknown", f"Check #{attempt['id']} was lost after one retry")
+                if attempt is not None and (
+                    is_unstarted_dispatch(attempt)
+                    or (attempt["status"] == "stopped" and attempt["error"] in (LOST_CHECK, "stopped by user"))
+                ):
+                    attempt = None
+                if attempt is not None and attempt["status"] in ("done", "failed"):
+                    needs_fresh = (
+                        force
+                        or norm_rerun_reason is not None
+                        or bool(attempt.get("applied_at"))
+                    )
+                    if needs_fresh:
+                        prior_count = sum(
+                            1 for a in all_shell if str(a["subkey"]).startswith(base_assignment)
+                        )
+                        fresh_base = f"{base_assignment}-run-{prior_count + 1}"
+                        assignment = (
+                            f"{fresh_base}-transient-{transient_retry}" if transient_retry else fresh_base
+                        )
+                        attempt = None
+                    else:
+                        result = shell_check_result(attempt, cmd=cmd_str, head=cur_head)
+                        if result.get("invalidated") is True or (
+                            required and type(result.get("exit_code")) is int and result.get("clean") is not True
+                        ):
+                            attempt = None
+
+            new_attempt = attempt is None
+            if attempt is None:
+                from runweld.engine.slots import reserve_slot
+
+                def reserve() -> dict[str, Any]:
+                    current = load_state(task_ref)
+                    if current["status"] != "active" or current["stage"] != st["stage"]:
+                        raise RunweldError("check-stage-changed", "The workflow stage changed before check admission")
+                    return db.insert_attempt(
+                        task_ref.pk, stage="review", subkey=assignment, role="checks", provider="shell",
+                        model=cmd_str[:80], status="running", owner_pid=os.getpid(),
+                    )
+                attempt = await reserve_slot(
+                    task_ref, kind="checks", stage="review", role="checks", subkey=assignment,
+                    permit=lambda: self._dispatch_permit(task_ref), reserve=reserve, cancel=cancel_event,
+                )
+            logs_dir = task_ref.task_dir / "logs"
+            logs_dir.mkdir(exist_ok=True)
+            log_path = logs_dir / f"attempt-{attempt['id']}.log"
+            if new_attempt:
+                with db.transaction() as conn:
+                    conn.execute("UPDATE task_attempts SET log_path = ? WHERE id = ?", (str(log_path), attempt["id"]))
+                attempt["log_path"] = str(log_path)
+                self._emit("attempt.started", {"task_uid": task_ref.full_id, "attempt": attempt})
+
+            try:
+                finished = await run_shell_check(
+                    task_ref, attempt, cwd=tree, env=effective_env,
+                    log_path=log_path, cmd=cmd_str, head=cur_head, launch=new_attempt, cancel=cancel_event,
+                    supervised=self.owner_kind == "supervisor",
+                )
+            except DaemonPaused:
+                self._paused_dispatch.add(task_ref.full_id)
+                raise
+            except RunweldError as exc:
+                if exc.code != "check-lost" or lost:
+                    raise
+                if leader_fut is not None and inflight_map.get(inflight_key) is leader_fut:
+                    inflight_map.pop(inflight_key, None)
+                retried = await self._run_shell_check(
+                    task_ref, st, cycle_id=cycle_id, cmd_str=cmd_str, cur_head=cur_head,
+                    cancel_event=cancel_event, transient_retry=transient_retry,
+                    role=norm_role, params=params, fixture=fixture, force=force, rerun_reason=norm_rerun_reason,
+                )
+                if leader_fut is not None and not leader_fut.done():
+                    leader_fut.set_result(retried)
+                return retried
+
+            res_meta = shell_check_result(finished, cmd=cmd_str, head=cur_head)
+            code = int(res_meta["exit_code"])
+            actual_clean = res_meta.get("clean") is True
+            self._emit("attempt.finished", {"task_uid": task_ref.full_id, "attempt": finished})
+
+            cls_meta: dict[str, Any] | None = None
+            if code != 0 and not cancel_event.is_set():
+                redacted_out = self._read_redacted_check_log(task_ref, log_path)
+                cls_meta = classify_check_failure(
+                    cmd=cmd_str,
+                    exit_code=code,
+                    output=redacted_out,
+                    log_path=str(log_path),
+                    baseline=(st.get("plan") or {}).get("baseline"),
+                )
+                if cls_meta["classification"] == "transient_error" and transient_retry == 0:
+                    with db.transaction() as conn:
+                        conn.execute(
+                            "UPDATE task_attempts SET applied_at = ? WHERE id = ? AND applied_at IS NULL",
+                            (utc_now(), finished["id"]),
+                        )
+                    append_task_timeline(
+                        task_ref,
+                        {
+                            "kind": "check.retrying",
+                            "attempt_id": finished["id"],
+                            "cmd": cmd_str,
+                            "head": cur_head[:12],
+                            "classification": "transient_error",
+                            "reason": cls_meta["reason"],
+                            "msg": f"Transient check error ({cls_meta['reason']}); retrying once: {cmd_str}",
+                        },
+                    )
+                    if leader_fut is not None and inflight_map.get(inflight_key) is leader_fut:
+                        inflight_map.pop(inflight_key, None)
+                    retried = await self._run_shell_check(
+                        task_ref,
+                        st,
+                        cycle_id=cycle_id,
+                        cmd_str=cmd_str,
+                        cur_head=cur_head,
+                        cancel_event=cancel_event,
+                        transient_retry=1,
+                        role=norm_role,
+                        params=params,
+                        fixture=fixture,
+                        force=force,
+                        rerun_reason=norm_rerun_reason,
+                    )
+                    if leader_fut is not None and not leader_fut.done():
+                        leader_fut.set_result(retried)
+                    return retried
+
+            if not cancel_event.is_set():
+                apply_shell_check(
+                    task_ref, finished, cwd=tree, cycle_id=cycle_id, cmd=cmd_str, head=cur_head,
+                    log_path=log_path, retry_count=transient_retry,
+                    equivalence_key=eq_key, env_digest=env_digest, role=norm_role,
+                    params=eq_ctx.get("params"), fixture=eq_ctx.get("fixture"),
+                    rerun_reason=norm_rerun_reason, force=force,
+                )
+            outcome = {
+                "kind": "check",
+                "cmd": cmd_str,
+                "exit": code,
+                "classification": cls_meta["classification"] if cls_meta is not None else None,
+                "retry_count": transient_retry,
+                "reused": False,
+                "coalesced": False,
+                "reused_from_attempt": None,
+                "reused_by": [],
+                "attempt_id": int(finished["id"]),
+                "equivalence_key": eq_key,
+                "env_digest": env_digest,
+                "clean": actual_clean,
+                "log": str(log_path),
+                "role": norm_role,
+            }
+            if leader_fut is not None and not leader_fut.done():
+                leader_fut.set_result(outcome)
+            return outcome
+        except asyncio.CancelledError:
+            if leader_fut is not None and not leader_fut.done():
+                leader_fut.cancel()
+            raise
+        except BaseException as exc:
+            if leader_fut is not None and not leader_fut.done():
+                leader_fut.set_exception(exc)
+            raise
+        finally:
+            if leader_fut is not None and inflight_map.get(inflight_key) is leader_fut:
+                inflight_map.pop(inflight_key, None)
 
     async def _run_baseline_shell_check(
         self,

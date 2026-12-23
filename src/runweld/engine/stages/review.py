@@ -52,6 +52,7 @@ from runweld.workflow.review import (
     reviewer_scope_block,
     should_skip_empty_diff_review,
     verification_history,
+    verified_passing_check_lines,
     verify_brief_lines,
     verify_secret_values,
 )
@@ -345,6 +346,7 @@ class ReviewStageMixin:
                 + prior_cycle_review_notes(st, cycle)
                 + review_check_notes(st, cycle, cur_head)
                 + check_integrity_brief_lines(st, tdir, tree, head=cur_head, report=integrity_rep)
+                + verified_passing_check_lines(cycle, cur_head, task_dir=tdir)
             )
             expected_req_items = expected_review_requirements(st, tdir) if scope == "full" else []
             expected_req_ids = [item["id"] for item in expected_req_items]
@@ -472,7 +474,11 @@ class ReviewStageMixin:
             v_ec = resolve_role_executor(st["run"], "verifier")
             v_brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
             runtime_lines, case_lines = verify_brief_lines(st, missing_case_objs)
-            v_kn_lines = ([kn_block] if kn_block else []) + runtime_lines
+            v_kn_lines = (
+                ([kn_block] if kn_block else [])
+                + runtime_lines
+                + verified_passing_check_lines(cycle, cur_head, task_dir=tdir)
+            )
             v_prompt = render_prompt(
                 "verifier",
                 task_id=tid,
