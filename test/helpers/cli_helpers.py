@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import tomllib
+from types import SimpleNamespace
+from typing import Iterator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HELPERS_DIR = Path(__file__).resolve().parent
 FAKE_HC_PATH = (HELPERS_DIR / "fake_hc.py").resolve()
 DISABLED_HERDR_PATH = (HELPERS_DIR / "disabled-herdr").resolve()
 BIN_RUNWELD = REPO_ROOT / "bin" / "runweld"
+_IN_PROCESS_LOCK = threading.RLock()
 os.environ["RUNWELD_HC_BIN"] = str(FAKE_HC_PATH)
 os.environ["RUNWELD_HERDR_BIN"] = str(DISABLED_HERDR_PATH)
 os.environ.setdefault("RUNWELD_DISABLE_FINAL_REPORT_WAKE", "1")
@@ -68,15 +75,118 @@ def run_cli(
     return proc
 
 
+def _can_run_in_process(binary: Path) -> bool:
+    try:
+        return binary.resolve() == BIN_RUNWELD.resolve()
+    except OSError:
+        return binary == BIN_RUNWELD
+
+
+def _ensure_src_on_path() -> None:
+    src_dir = str(REPO_ROOT / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+
+
+def _apply_env(target: dict[str, str]) -> None:
+    for key in list(os.environ):
+        if key not in target:
+            os.environ.pop(key, None)
+    for key, val in target.items():
+        if os.environ.get(key) != val:
+            os.environ[key] = val
+
+
+def _flush_inbox_wake() -> None:
+    from runweld.engine.supervisor import wake_inbox_daemon
+    from runweld.state import db
+
+    if db.consume_inbox_wake_needed():
+        wake_inbox_daemon()
+
+
+def _format_in_process_failure(
+    binary: Path,
+    cmd_desc: str,
+    exit_code: int,
+    stdout: str,
+    stderr: str,
+) -> AssertionError:
+    return AssertionError(
+        f"CLI failed (exit {exit_code}): {binary} {cmd_desc}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    )
+
+
+@contextlib.contextmanager
+def _in_process_cli_context(
+    *,
+    cwd: Path,
+    state_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> Iterator[tuple[io.StringIO, io.StringIO]]:
+    with _IN_PROCESS_LOCK:
+        _ensure_src_on_path()
+        prev_env = os.environ.copy()
+        prev_cwd = os.getcwd()
+        target_env = clean_env(env, state_dir=state_dir)
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        _apply_env(target_env)
+        os.chdir(cwd)
+        try:
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                yield stdout_buf, stderr_buf
+        finally:
+            os.chdir(prev_cwd)
+            _apply_env(prev_env)
+
+
 def complete_clarify(
     task_id: str | None = None, *, result: str, cwd: Path,
     state_dir: Path | None = None, binary: Path = BIN_RUNWELD,
 ) -> None:
-    selector = [task_id] if task_id else []
-    options = dict(cwd=cwd, state_dir=state_dir, binary=binary, check=True)
-    run_cli(["clarify", "start", *selector], **options)
-    run_cli(["clarify", "done", *selector, "--result", result,
-             "--by", "Fixture", "--words", "Confirmed task intent"], **options)
+    if not _can_run_in_process(binary):
+        selector = [task_id] if task_id else []
+        options = dict(cwd=cwd, state_dir=state_dir, binary=binary, check=True)
+        run_cli(["clarify", "start", *selector], **options)
+        run_cli(["clarify", "done", *selector, "--result", result,
+                 "--by", "Fixture", "--words", "Confirmed task intent"], **options)
+        return
+
+    with _in_process_cli_context(cwd=cwd, state_dir=state_dir) as (stdout_buf, stderr_buf):
+        from runweld.errors import RunweldError
+        from runweld.state import db
+        from runweld.workflow.common import resolve_task
+        from runweld.workflow.discovery import clarify_done, clarify_start
+
+        try:
+            with db.transaction():
+                task_ref = resolve_task(SimpleNamespace(id=task_id, project=None, factory=None))
+                resolved_factory = task_ref.project.factory.name
+                resolved_project = task_ref.project.slug
+                resolved_id = task_ref.task_id
+                clarify_start(
+                    SimpleNamespace(id=resolved_id, project=resolved_project, factory=resolved_factory)
+                )
+                clarify_done(
+                    SimpleNamespace(
+                        id=resolved_id,
+                        project=resolved_project,
+                        factory=resolved_factory,
+                        result=result,
+                        by="Fixture",
+                        words="Confirmed task intent",
+                    )
+                )
+            _flush_inbox_wake()
+        except RunweldError as exc:
+            raise _format_in_process_failure(
+                binary,
+                f"clarify {task_id or ''}".strip(),
+                exc.exit_code,
+                stdout_buf.getvalue(),
+                stderr_buf.getvalue() + exc.format(),
+            ) from None
 
 
 def satisfy_baseline(
@@ -89,44 +199,95 @@ def satisfy_baseline(
     project: str | None = None,
 ) -> dict:
     """Record every pending baseline step as passed (or not_applicable) for tests exercising Iron Gate #1."""
-    selector = [task_id] if task_id else []
-    if project:
-        selector.extend(["-p", project])
-    status_proc = run_cli(
-        ["plan", "baseline", "status", *selector, "--json"],
-        cwd=cwd,
-        binary=binary,
-        state_dir=state_dir,
-        env=env,
-        check=True,
-    )
-    bl = json.loads(status_proc.stdout)["baseline"]
-    env_json = json.dumps(bl["env"])
-    base_sha = bl.get("base_sha") or ""
-    for step in bl.get("steps") or []:
-        if not step.get("needs_run"):
-            continue
-        st_val = "not_applicable" if not step.get("applicable", True) else "passed"
-        cmd = [
-            "plan", "baseline", "record", *selector,
-            "--step", step["id"],
-            "--status", st_val,
-            "--env-json", env_json,
-            "--json",
-        ]
-        if base_sha:
-            cmd.extend(["--base", base_sha])
-        run_cli(cmd, cwd=cwd, binary=binary, state_dir=state_dir, env=env, check=True)
-    return json.loads(
-        run_cli(
+    if not _can_run_in_process(binary):
+        selector = [task_id] if task_id else []
+        if project:
+            selector.extend(["-p", project])
+        status_proc = run_cli(
             ["plan", "baseline", "status", *selector, "--json"],
             cwd=cwd,
             binary=binary,
             state_dir=state_dir,
             env=env,
             check=True,
-        ).stdout
-    )["baseline"]
+        )
+        bl = json.loads(status_proc.stdout)["baseline"]
+        env_json = json.dumps(bl["env"])
+        base_sha = bl.get("base_sha") or ""
+        for step in bl.get("steps") or []:
+            if not step.get("needs_run"):
+                continue
+            st_val = "not_applicable" if not step.get("applicable", True) else "passed"
+            cmd = [
+                "plan", "baseline", "record", *selector,
+                "--step", step["id"],
+                "--status", st_val,
+                "--env-json", env_json,
+                "--json",
+            ]
+            if base_sha:
+                cmd.extend(["--base", base_sha])
+            run_cli(cmd, cwd=cwd, binary=binary, state_dir=state_dir, env=env, check=True)
+        return json.loads(
+            run_cli(
+                ["plan", "baseline", "status", *selector, "--json"],
+                cwd=cwd,
+                binary=binary,
+                state_dir=state_dir,
+                env=env,
+                check=True,
+            ).stdout
+        )["baseline"]
+
+    with _in_process_cli_context(cwd=cwd, state_dir=state_dir, env=env) as (stdout_buf, stderr_buf):
+        from runweld.errors import RunweldError
+        from runweld.state import db
+        from runweld.state.store import load_state, read_task_run_toml
+        from runweld.workflow.baseline import baseline_record, baseline_status, evaluate_task_baseline
+        from runweld.workflow.common import resolve_task
+
+        status_args = SimpleNamespace(id=task_id, project=project, factory=None, json=True)
+        try:
+            task_ref = resolve_task(status_args)
+            resolved_factory = task_ref.project.factory.name
+            resolved_project = task_ref.project.slug
+            resolved_id = task_ref.task_id
+            resolved_status_args = SimpleNamespace(
+                id=resolved_id, project=resolved_project, factory=resolved_factory, json=True
+            )
+            bl = baseline_status(resolved_status_args).data["baseline"]
+            pending = [step for step in (bl.get("steps") or []) if step.get("needs_run")]
+            if not pending:
+                return bl
+            env_json = json.dumps(bl["env"])
+            base_sha = bl.get("base_sha") or None
+            with db.transaction():
+                for step in pending:
+                    st_val = "not_applicable" if not step.get("applicable", True) else "passed"
+                    baseline_record(
+                        SimpleNamespace(
+                            id=resolved_id,
+                            project=resolved_project,
+                            factory=resolved_factory,
+                            step=step["id"],
+                            status=st_val,
+                            env_json=env_json,
+                            base=base_sha,
+                            json=True,
+                        )
+                    )
+            _flush_inbox_wake()
+            st = load_state(task_ref)
+            live_run, _ = read_task_run_toml(task_ref.task_dir, fallback=st["run"], allow_pending=True)
+            return evaluate_task_baseline(st, live_run, probe_tools=False, env_fingerprint=bl["env"])
+        except RunweldError as exc:
+            raise _format_in_process_failure(
+                binary,
+                f"plan baseline {task_id or ''}".strip(),
+                exc.exit_code,
+                stdout_buf.getvalue(),
+                stderr_buf.getvalue() + exc.format(),
+            ) from None
 
 
 def write_run_contract(task_dir: Path, *, phase_checks: dict, verification: dict | None = None,
@@ -216,16 +377,60 @@ def init_factory(
     state_dir: Path | None = None,
 ) -> Path:
     fdir = (tmp / f"{name}-factory").resolve()
-    run_cli(["factory", "init", name, str(fdir)], cwd=tmp, binary=binary, state_dir=state_dir, check=True)
-    run_cli(
-        ["profile", "add", "fixture", "--factory", name,
-         "--primary", "gpt-5", "--primary-provider", "openai",
-         "--secondary", "gpt-5-mini", "--secondary-provider", "openai"],
-        cwd=tmp,
-        binary=binary,
-        state_dir=state_dir,
-        check=True,
-    )
+    if not _can_run_in_process(binary):
+        run_cli(["factory", "init", name, str(fdir)], cwd=tmp, binary=binary, state_dir=state_dir, check=True)
+        run_cli(
+            ["profile", "add", "fixture", "--factory", name,
+             "--primary", "gpt-5", "--primary-provider", "openai",
+             "--secondary", "gpt-5-mini", "--secondary-provider", "openai"],
+            cwd=tmp,
+            binary=binary,
+            state_dir=state_dir,
+            check=True,
+        )
+        return fdir
+
+    with _in_process_cli_context(cwd=tmp, state_dir=state_dir) as (stdout_buf, stderr_buf):
+        from runweld.cli.commands.factory import cmd_factory_init
+        from runweld.cli.commands.runtime_ops import cmd_profile_add
+        from runweld.errors import RunweldError
+        from runweld.state import db
+
+        try:
+            with db.transaction():
+                rc = cmd_factory_init(
+                    SimpleNamespace(name=name, path=str(fdir), remote=None, git=False, json=False)
+                )
+                if rc:
+                    raise _format_in_process_failure(
+                        binary, f"factory init {name} {fdir}", rc, stdout_buf.getvalue(), stderr_buf.getvalue()
+                    )
+                rc = cmd_profile_add(
+                    SimpleNamespace(
+                        factory=name,
+                        name="fixture",
+                        primary="gpt-5",
+                        primary_provider="openai",
+                        primary_effort=None,
+                        secondary="gpt-5-mini",
+                        secondary_provider="openai",
+                        secondary_effort=None,
+                        json=False,
+                    )
+                )
+                if rc:
+                    raise _format_in_process_failure(
+                        binary, f"profile add fixture --factory {name}", rc, stdout_buf.getvalue(), stderr_buf.getvalue()
+                    )
+            _flush_inbox_wake()
+        except RunweldError as exc:
+            raise _format_in_process_failure(
+                binary,
+                f"factory init {name}",
+                exc.exit_code,
+                stdout_buf.getvalue(),
+                stderr_buf.getvalue() + exc.format(),
+            ) from None
     return fdir
 
 
@@ -243,24 +448,79 @@ def onboard_repo(
     fdir = (tmp / f"{factory_name}-factory").resolve()
     if not (fdir / "factory.toml").is_file():
         init_factory(tmp, factory_name, binary=binary, state_dir=state_dir)
-    cmd = [
-        "project",
-        "onboard",
-        "--factory",
-        factory_name,
-        "--profile",
-        "fixture",
-        "--port",
-        "--data-dir",
-        "--finish-how",
-        finish_how,
-        "--finish-target",
-        "main",
-        "--delete-backups",
-    ]
-    if slug:
-        cmd.extend(["--slug", slug])
-    run_cli(cmd, cwd=repo, binary=binary, state_dir=state_dir, check=True)
+    if not _can_run_in_process(binary):
+        cmd = [
+            "project",
+            "onboard",
+            "--factory",
+            factory_name,
+            "--profile",
+            "fixture",
+            "--port",
+            "--data-dir",
+            "--finish-how",
+            finish_how,
+            "--finish-target",
+            "main",
+            "--delete-backups",
+        ]
+        if slug:
+            cmd.extend(["--slug", slug])
+        run_cli(cmd, cwd=repo, binary=binary, state_dir=state_dir, check=True)
+    else:
+        with _in_process_cli_context(cwd=repo, state_dir=state_dir) as (stdout_buf, stderr_buf):
+            from runweld.cli.commands.factory import cmd_project_onboard
+            from runweld.errors import RunweldError
+            from runweld.state import db
+
+            try:
+                with db.transaction():
+                    rc = cmd_project_onboard(
+                        SimpleNamespace(
+                            factory=factory_name,
+                            slug=slug,
+                            check=False,
+                            json=False,
+                            profile="fixture",
+                            capability=None,
+                            phase_check=None,
+                            full_check=None,
+                            required_check=None,
+                            no_required_checks=False,
+                            build=None,
+                            port=True,
+                            data_dir=True,
+                            workspace=None,
+                            env_file=None,
+                            no_env_files=False,
+                            dev=None,
+                            url=None,
+                            e2e=None,
+                            setup=None,
+                            no_setup=False,
+                            finish_how=finish_how,
+                            finish_target="main",
+                            delete_backups=True,
+                            delete_branch=None,
+                        )
+                    )
+                    if rc:
+                        raise _format_in_process_failure(
+                            binary,
+                            f"project onboard --factory {factory_name}",
+                            rc,
+                            stdout_buf.getvalue(),
+                            stderr_buf.getvalue(),
+                        )
+                _flush_inbox_wake()
+            except RunweldError as exc:
+                raise _format_in_process_failure(
+                    binary,
+                    f"project onboard --factory {factory_name}",
+                    exc.exit_code,
+                    stdout_buf.getvalue(),
+                    stderr_buf.getvalue() + exc.format(),
+                ) from None
     # Zero-footprint invariant: target repo MUST remain completely untouched!
     assert git_run(["status", "--porcelain"], cwd=repo) == ""
     assert not (repo / "runweld.lock").exists()
