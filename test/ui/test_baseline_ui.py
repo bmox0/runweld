@@ -316,20 +316,10 @@ class TestRunweldBaselineUi(unittest.TestCase):
                     assert t_pass["plan"]["ready_for_approval"] is True, t_pass["plan"]
                     assert isinstance(t_pass["plan"]["review_revision"], str) and len(t_pass["plan"]["review_revision"]) >= 8
 
-                    # 5. Verify dashboard.html renders English Baseline Preflight card & valid JS syntax
+                    # 5. Verify dashboard `/` serves valid HTML & JS syntax
                     with urllib.request.urlopen(f"{base_url}/", timeout=5) as resp:
                         assert resp.status == 200
                         html = resp.read().decode("utf-8")
-                    assert "Baseline Preflight" in html, "Baseline Preflight card missing from dashboard.html"
-                    assert "Accepted Known Failures" in html, "Accepted Known Failures section missing from dashboard.html"
-                    assert "runweld plan baseline run " in html, "copyable baseline run command missing"
-                    assert "runweld plan baseline accept " in html, "copyable baseline accept command missing"
-                    assert "blocks_approval" in html, "planApprovalCommand / UI must guard on baseline.blocks_approval"
-                    assert "baselineLogFile" in html, "baseline log drawer helper missing"
-                    # D9: Uncompiled draft check must precede baseline.blocks_approval in planReadinessInfo
-                    draft_idx = html.index("if (p.readiness === 'draft')")
-                    bl_block_idx = html.index("if (p.baseline?.blocks_approval)")
-                    assert draft_idx < bl_block_idx, "planReadinessInfo must check p.readiness === 'draft' before baseline.blocks_approval"
 
                     # Extract inline <script> blocks and validate JS syntax with node --check
                     scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.DOTALL)

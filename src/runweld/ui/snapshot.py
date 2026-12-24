@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timezone
 import json
 import os
@@ -193,7 +194,11 @@ def _read_commit_meta(repo_dir: Path, sha: str) -> dict[str, Any] | None:
     return meta
 
 
-def _collect_task_commit_stats(repo_dir: Path, st: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _collect_task_commit_stats(
+    repo_dir: Path,
+    st: dict[str, Any],
+    extra_shas: Iterable[str] | None = None,
+) -> dict[str, dict[str, Any]]:
     raw_shas: list[str] = []
     for phase in (st.get("plan") or {}).get("phases") or []:
         for sha in (phase.get("report") or {}).get("commits") or []:
@@ -208,12 +213,31 @@ def _collect_task_commit_stats(repo_dir: Path, st: dict[str, Any]) -> dict[str, 
             for sha in (fix.get("report") or {}).get("commits") or []:
                 if isinstance(sha, str) and _HEX_SHA_RE.match(sha):
                     raw_shas.append(sha)
+    spec_applied = (st.get("spec") or {}).get("applied_commit")
+    if isinstance(spec_applied, str) and _HEX_SHA_RE.match(spec_applied):
+        raw_shas.append(spec_applied)
     land_head = (((st.get("judge") or {}).get("land") or {}).get("verified") or {}).get("head")
     if isinstance(land_head, str) and _HEX_SHA_RE.match(land_head):
         raw_shas.append(land_head)
     merged_commit = (st.get("finish") or {}).get("merged_commit")
     if isinstance(merged_commit, str) and _HEX_SHA_RE.match(merged_commit):
         raw_shas.append(merged_commit)
+    final_report_state = st.get("final_report")
+    if isinstance(final_report_state, dict):
+        recorded_facts = final_report_state.get("recorded_facts")
+        fr_commits = (
+            recorded_facts.get("commits")
+            if isinstance(recorded_facts, dict)
+            else final_report_state.get("commits")
+        )
+        for item in fr_commits or []:
+            sha = item.get("sha") if isinstance(item, dict) else item
+            if isinstance(sha, str) and _HEX_SHA_RE.match(sha):
+                raw_shas.append(sha)
+    if extra_shas is not None:
+        for sha in extra_shas:
+            if isinstance(sha, str) and _HEX_SHA_RE.match(sha):
+                raw_shas.append(sha)
 
     unique_shas = list(dict.fromkeys(raw_shas))
     if not unique_shas or not repo_dir.is_dir():
@@ -863,9 +887,13 @@ def _summarize_task(
     )
     needs_human = bool(display["needs_human"])
     git_dir = task_ref.project.checkout if task_ref.project.checkout.is_dir() else tree
-    commit_stats = _collect_task_commit_stats(git_dir, st)
-    landed_commit = _build_landed_commit(git_dir, st, commit_stats)
     landed_commits = list_landed_commits(git_dir, st)
+    commit_stats = _collect_task_commit_stats(
+        git_dir,
+        st,
+        extra_shas=[c["sha"] for c in landed_commits if c.get("sha")],
+    )
+    landed_commit = _build_landed_commit(git_dir, st, commit_stats)
     finish_payload = dict(st.get("finish") or {})
     if landed_commit is not None:
         finish_payload["landed_commit"] = landed_commit

@@ -4,3 +4,4 @@ thoughts/*
 /.runweld/
 __pycache__/
 *.pyc
+/.prototypes/
