@@ -8,6 +8,8 @@
 - **Suggested filename:** `{{artifact_name}}`
 {{knowledge_block}}
 
+{{skills_block}}
+
 ## Prototype Brief
 
 {{prototype_brief}}

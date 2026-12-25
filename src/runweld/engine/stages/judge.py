@@ -16,6 +16,7 @@ from runweld.core.defect_history import (
 from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor
+from runweld.core.skills import format_task_skills_block
 from runweld.core.structured import (
     discover_worktree_cli_commands,
     format_output_schema,
@@ -139,6 +140,7 @@ class JudgeStageMixin:
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
                 knowledge_block="\n".join(j_kn_lines),
+                skills_block=format_task_skills_block(st["run"].get("skills") or [], role="judge"),
                 question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
                 note_block="",
                 items_block="\n".join([

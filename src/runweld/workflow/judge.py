@@ -22,6 +22,7 @@ from runweld.core.schema import (
     resolve_role_executor,
     utc_now,
 )
+from runweld.core.skills import format_task_skills_block
 from runweld.core.structured import (
     JUDGE_DECISION_ACTIONS,
     dedupe_judge_changes,
@@ -502,6 +503,7 @@ def judge_brief(args: Any) -> WorkflowResult:
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
+        skills_block=format_task_skills_block(st["run"].get("skills") or [], role="judge"),
         question_answer_block=(f"- **Human answer to question:** {pq['answer']}" if pq and pq.get("answer") else ""),
         note_block=(f"- **Evidence note:** {note}" if note else ""),
         items_block="\n".join([

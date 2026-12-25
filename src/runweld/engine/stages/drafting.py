@@ -13,6 +13,12 @@ from runweld.core.io import atomic_write_text, read_task_text
 from runweld.core.machine import has_open_questions, question_text, record_history, transition
 from runweld.core.models import TaskRef
 from runweld.core.schema import effective_task_title, resolve_role_executor, utc_now, validate_task_title
+from runweld.core.skills import (
+    discover_skills,
+    format_available_skills_block,
+    format_task_skills_block,
+    resolve_requested_skills,
+)
 from runweld.core.structured import (
     format_output_schema,
     validate_planner_turn,
@@ -947,17 +953,23 @@ class DraftingStageMixin:
                     **(st.get("project_requirements") or {}),
                     "check_candidates": (st["run"].get("checks") or {}).get("phase", []),
                 }
+                available_skills = discover_skills(tree)
+                skills_context_block = format_available_skills_block(available_skills, stage=cur_stage)
                 project_context = (
                     f"{knowledge_block}\n\n## Project execution catalog\n\n"
                     f"```json\n{json.dumps(catalog, indent=2)}\n```\n\n"
                     "Scope `<task>/run.toml` to this task: keep every mandatory project check in `[checks].required`, "
                     "select the task-relevant commands in `[checks].full`, optionally add `[checks.phases]` and "
                     "`[checks.rationale]` hints using `[checks].phase` candidates (implementers pick and run local "
-                    "checks covering their territory during Build), and configure task-scoped `[requirements]` recipes "
-                    "plus `[runtime]` (`setup`, `dev`, `url`, `e2e`) harness settings. Define observable outcomes in "
-                    "`plan.md` under `## Done` for `verifier` in Review. Keep the summary's sections and list planned "
-                    "checks, selected requirements, and gaps under Checks."
+                    "checks covering their territory during Build), configure task-scoped `[requirements]` recipes "
+                    "plus `[runtime]` (`setup`, `dev`, `url`, `e2e`) harness settings, and curate only Build+Review "
+                    "skills into `[[skills]]` (never carry clarify-only or prototype-only skills into Build/Review). "
+                    "Define observable outcomes in `plan.md` under `## Done` for `verifier` in Review. Keep the "
+                    "summary's sections and list planned checks, selected requirements, selected skills, and gaps "
+                    "under Checks."
                 )
+                if skills_context_block:
+                    project_context = f"{project_context}\n\n{skills_context_block}"
 
                 prompt = render_prompt(
                     "planner",
@@ -1297,6 +1309,8 @@ class DraftingStageMixin:
                     suggested_name = proto_spec.get("artifact_name") or (
                         "preview.html" if p_kind == "ui" else "prototype.md"
                     )
+                    proto_available_skills = discover_skills(tree)
+                    proto_skills = resolve_requested_skills(proto_spec.get("skills"), proto_available_skills)
                     p_prompt = render_prompt(
                         "prototyper",
                         task_id=tid,
@@ -1309,6 +1323,7 @@ class DraftingStageMixin:
                         artifact_name=suggested_name,
                         prototype_brief=proto_spec["brief"],
                         knowledge_block=knowledge_block,
+                        skills_block=format_task_skills_block(proto_skills, role="prototyper"),
                         output_instructions=format_output_schema("prototyper"),
                         role_guide=load_role_guide("prototyper"),
                     )

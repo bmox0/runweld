@@ -5,6 +5,8 @@
 {{knowledge_block}}
 {{conflict_block}}
 
+{{skills_block}}
+
 ## Items to address
 
 {{items_block}}

@@ -981,6 +981,7 @@ def _summarize_task(
         "requirements": run.get("requirements") or {},
         "runtime": run.get("runtime"),
         "finish_settings": run.get("finish"),
+        "skills": list(run.get("skills") or []),
         "scouts": scouts,
         "live_workers": live_workers,
         "attempts": attempts,

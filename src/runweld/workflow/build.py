@@ -12,6 +12,7 @@ from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.phase_checks import assigned_phase_checks, phase_report_problems
 from runweld.core.schema import require_nonempty, resolve_role_executor, utc_now, validate_owner_comment
+from runweld.core.skills import format_task_skills_block
 from runweld.errors import RunweldError
 from runweld.factory.config import factory_max_auto_rounds, load_project_knowledge
 from runweld.git_ops.verify import (
@@ -307,6 +308,7 @@ def build_phase_brief(args: Any) -> WorkflowResult:
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
+        skills_block=format_task_skills_block(st["run"].get("skills") or [], role="implementer"),
         phase_checks=phase_checks_text,
         output_instructions=f'- **Report command:** `runweld build phase report {args.n} {tid} --became "..." --commit <sha> {report_args}`',
         note_block=f"Note: {args.note}" if args.note else "",
@@ -775,6 +777,7 @@ def render_round_brief(
         worktree=str(task_worktree_path(task_ref, st)),
         branch=st["branch"],
         knowledge_block=knowledge_block,
+        skills_block=format_task_skills_block(st["run"].get("skills") or [], role="implementer"),
         conflict_block=f"- **Conflict:** {rnd['conflict']}" if rnd.get("conflict") else "",
         items_block="\n".join(note_lines or ["- Resolve the merge conflict and verify behavior."]),
         history_block=history_block,

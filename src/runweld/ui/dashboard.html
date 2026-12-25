@@ -801,6 +801,10 @@
     .fr-stat-k { font-size: 11.5px; color: var(--muted); }
     .fr-stat-v { font-size: 17px; font-weight: 620; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--ink); }
     .fr-stat-sub { font-size: 11.5px; color: var(--faint); }
+    .skill-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .skill-scope { font-family: var(--sans); font-size: 10.5px; color: var(--faint); font-weight: 500; }
+    .fr-skills-strip { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+    .fr-skills-label { font-size: 11.5px; font-weight: 560; color: var(--muted); }
 
     /* Phase Dependency Graph (Clean Canvas Surface, Zero Dot-Grid Noise) */
     .dag-box {
@@ -4067,7 +4071,17 @@
                         <tbody>
                           <tr v-for="setting in planExecutionSettings" :key="setting.label">
                             <td class="key-cell">{{ setting.label }}</td>
-                            <td :class="{
+                            <td v-if="setting.skills && setting.skills.length" style="font-size:13px;">
+                              <div class="skill-tags">
+                                <span
+                                  v-for="sk in setting.skills"
+                                  :key="sk.name + ':' + sk.scope"
+                                  class="tag tag-mono"
+                                  :title="skillTooltip(sk, true)"
+                                >{{ sk.name }}<span v-if="sk.scope" class="skill-scope">{{ sk.scope }}</span></span>
+                              </div>
+                            </td>
+                            <td v-else :class="{
                               'tone-green': setting.value === 'Enabled',
                               'muted': setting.value === 'Disabled' || setting.value === 'None configured',
                               'mono': ['Setup command', 'Dev command', 'Dev URL', 'E2E command', 'Environment files', 'Integration'].includes(setting.label) && setting.value !== 'None configured'
@@ -5841,6 +5855,17 @@
                         <div v-if="frVisibleModels.length" style="display:flex;gap:5px;flex-wrap:wrap;">
                           <span v-for="(m, idx) in frVisibleModels" :key="'mm-' + idx" class="tag tag-mono">{{ m }}</span>
                         </div>
+                        <div v-if="taskSkills.length" class="fr-skills-strip" style="margin-top:8px;">
+                          <span class="fr-skills-label">Skills</span>
+                          <div class="skill-tags">
+                            <span
+                              v-for="sk in taskSkills"
+                              :key="'ms-' + sk.name + ':' + sk.scope"
+                              class="tag tag-mono"
+                              :title="skillTooltip(sk)"
+                            >{{ sk.name }}<span v-if="sk.scope" class="skill-scope">{{ sk.scope }}</span></span>
+                          </div>
+                        </div>
                         <button v-if="retroReportFile" type="button" class="btn btn-sm" style="margin-top:6px;width:100%;" @click="openRetroReport()">Open Technical report (Retro) →</button>
                       </section>
                     </div>
@@ -6199,6 +6224,17 @@
                       <span class="fr-stat-sub">{{ runStats.fourthSub }}</span>
                     </div>
                   </div>
+                  <div v-if="taskSkills.length" class="fr-skills-strip">
+                    <span class="fr-skills-label">Skills</span>
+                    <div class="skill-tags">
+                      <span
+                        v-for="sk in taskSkills"
+                        :key="'rs-' + sk.name + ':' + sk.scope"
+                        class="tag tag-mono"
+                        :title="skillTooltip(sk)"
+                      >{{ sk.name }}<span v-if="sk.scope" class="skill-scope">{{ sk.scope }}</span></span>
+                    </div>
+                  </div>
                 </section>
 
                 <!-- Finish Right Rail: Integration Outcome + Run Statistics -->
@@ -6278,6 +6314,17 @@
                     </div>
                     <div v-if="frVisibleModels.length" style="display:flex;gap:6px;flex-wrap:wrap;">
                       <span v-for="(m, idx) in frVisibleModels" :key="'dm-' + idx" class="tag tag-mono">{{ m }}</span>
+                    </div>
+                    <div v-if="taskSkills.length" class="fr-skills-strip">
+                      <span class="fr-skills-label">Skills</span>
+                      <div class="skill-tags">
+                        <span
+                          v-for="sk in taskSkills"
+                          :key="'fs-' + sk.name + ':' + sk.scope"
+                          class="tag tag-mono"
+                          :title="skillTooltip(sk)"
+                        >{{ sk.name }}<span v-if="sk.scope" class="skill-scope">{{ sk.scope }}</span></span>
+                      </div>
                     </div>
                     <div v-if="retroReportFile" style="padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;">
                       <button type="button" class="btn btn-sm" @click="openRetroReport()">Open report.md →</button>
@@ -9372,6 +9419,27 @@
           }
           return ordered;
         });
+        const taskSkills = computed(() =>
+          (Array.isArray(task.value?.skills) ? task.value.skills : [])
+            .filter(s => s && typeof s.name === 'string' && s.name.trim())
+            .map(s => ({
+              name: s.name.trim(),
+              scope: typeof s.scope === 'string' && s.scope.trim() ? s.scope.trim() : '',
+              path: typeof s.path === 'string' ? s.path : '',
+              description: typeof s.description === 'string' ? s.description.trim() : '',
+            }))
+        );
+        function skillTooltip(skill, includePath = false) {
+          if (!skill) return '';
+          const parts = [];
+          if (skill.scope) parts.push(skill.scope);
+          if (skill.description) parts.push(skill.description);
+          const head = parts.join(' · ');
+          if (includePath && skill.path) {
+            return head ? (head + '\n' + skill.path) : skill.path;
+          }
+          return head || skill.name;
+        }
         const planExecutionSettings = computed(() => {
           const r = task.value?.runtime;
           const f = task.value?.finish_settings;
@@ -9385,6 +9453,13 @@
             { label: 'Environment files', value: r.env_files.join(', ') || 'None configured' },
             { label: 'Isolated port', value: r.port ? 'Enabled' : 'Disabled' },
             { label: 'Isolated data directory', value: r.data_dir ? 'Enabled' : 'Disabled' },
+            {
+              label: 'Skills',
+              value: taskSkills.value.length
+                ? taskSkills.value.map(s => s.scope ? (s.name + ' (' + s.scope + ')') : s.name).join(', ')
+                : 'None configured',
+              skills: taskSkills.value,
+            },
             { label: 'Integration', value: f.how + ' → ' + f.target },
             { label: 'Delete backup refs', value: f.delete_backups ? 'Enabled' : 'Disabled' },
             { label: 'Delete merged branch', value: f.delete_branch ? 'Enabled' : 'Disabled' },
@@ -11996,7 +12071,7 @@
           isProtoFullBleed, showRightRail, effectiveRightStage, showExecutorsInRightRail, stageExecutorRows, executorSourceLabel,
           clarifyOpenQuestions, clarifyAnsweredItems, clarifyOptionEntries,
           prototypeHtmlFiles, activeHtmlPrototype, prototypeOpenQuestions, prototypeAnsweredItems,
-          specHasChanges, planDisplayRev, planDoneCases, planDoneCounts, configuredChecksList, planExecutionSettings,
+          specHasChanges, planDisplayRev, planDoneCases, planDoneCounts, configuredChecksList, taskSkills, skillTooltip, planExecutionSettings,
           scoutsList, scoutsSummary, findScoutReportFile,
           buildLiveWorkers, liveWorkerForPhase, unmatchedBuildWorkers, phaseChecksList, phaseChecksPassedCount, phaseDurationLabel, buildDecisions, buildProgressSummary, runStats,
           activeModal, closeModal, briefModalData, openBriefModal, openRoundBrief, openStageBrief,

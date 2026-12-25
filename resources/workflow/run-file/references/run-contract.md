@@ -9,6 +9,7 @@ Use `runweld project onboard --factory <name> --check --json` for a new checkout
 - **Requirements and runtime.** Declare task-scoped `[requirements]` recipes and `[runtime]` settings (`setup`, `dev`, `url`, `e2e`) for the subsystems this task touches. Map each selected `[requirements]` entry to concrete setup, data, or launch steps, referencing local credentials while keeping secret values out of task files.
 - **Checks.** Keep mandatory entries in `[checks].required`; integrated Review runs `[checks].full` ∪ `[checks].required`. `[checks].phase` lists local check candidates, and `[checks.phases]` holds optional advisory hints. Implementers choose and run real local checks covering their Territory (from `[checks].phase` or optional `[checks.phases]` hints); the Engine requires non-empty passing checks scoped to the phase's Territory and completed dependencies.
 - **Verification.** `## Done` in `plan.md` defines observable behavior, and `[runtime]` + `[requirements]` provide the harness. In Review, `verifier` inspects `## Done`, the implementation, and the harness, then authors and runs ordered step evidence with fresh captures and logs. Manual cases use `— you check`.
+- **Skills.** Optionally curate Build+Review task skills in `[[skills]]` (each entry specifying `name`, `scope`, `path`, and `description`) from freshly discovered project/global skills. Keep selection stage-specific: never carry clarify-only or prototype-only skills into `[[skills]]` for Build/Review. List selected skills in `summary.md` under Checks.
 
 ## Review and approve
 

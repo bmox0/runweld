@@ -32,7 +32,7 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
   committing to a risky design (`runweld prototype guide`).
 - Inspect the affected codebase paths, interfaces, relevant guides, and
   `runweld spec list` areas before splitting work into phases.
-- Inspect `<task>/run.toml` (`runweld task config show`, `runweld task config check`; see `runweld help guide run-file`) before approval freezes it: keep mandatory/full checks, configure only task-needed `[requirements]` and `[runtime]` settings, and add optional `[checks.phases]` hints only when helpful. Keep local secret values out of drafts and artifacts.
+- Inspect `<task>/run.toml` (`runweld task config show`, `runweld task config check`; see `runweld help guide run-file`) before approval freezes it: keep mandatory/full checks, configure only task-needed `[requirements]` and `[runtime]` settings, add optional `[checks.phases]` hints only when helpful, and curate only Build+Review skills into `[[skills]]` (do not carry discovery-only or prototype-only skills into Build/Review). Keep local secret values out of drafts and artifacts.
 - Write `<task>/spec.md` and `<task>/plan.md` in the project's document language from
   [environment-contract.md](references/environment-contract.md). Use the original
   conversation language for human messages and the gate guide, per
@@ -119,7 +119,7 @@ includes the recorded prototype or bug cause, red command and evidence. Attach
 available screenshots. On reapproval, explain the diff. Under Your approval,
 give the finish method, target and executors and ask for one decision.
 
-Under Checks, list full/required commands, optional phase hints, runtime setup, and task-scoped E2E requirements. Under Your approval, give provider, exact model, and effort for each assignment (including Reviewer Full/Delta and role exceptions), grouping identical roles and showing changed settings.
+Under Checks, list full/required commands, optional phase hints, runtime setup, task-scoped E2E requirements, and selected `[[skills]]` (if any). Under Your approval, give provider, exact model, and effort for each assignment (including Reviewer Full/Delta and role exceptions), grouping identical roles and showing changed settings.
 
 Present the saved summary, `execution_summary`, and baseline status from `runweld plan review --json`. Baseline runs task-scoped smoke readiness on clean `base` (`setup`, `full ∪ required`, and for tasks with automated `## Done` cases, task-selected `[requirements]` and `[runtime]`/`e2e` smoke readiness) via `runweld plan baseline run` / `accept` before Iron Gate #1 opens. Link the task files and attach evidence. Record the human's unchanged words:
 `runweld plan approve [TASK_ID] --revision <revision> --by <name> --words "<unchanged approval>"`.

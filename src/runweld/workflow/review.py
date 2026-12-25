@@ -49,6 +49,7 @@ from runweld.core.schema import (
     resolve_role_executor,
     utc_now,
 )
+from runweld.core.skills import format_task_skills_block
 from runweld.core.structured import normalize_reviewer_coverage
 from runweld.core.verification import case_outcome, normalize_steps, verification_problems
 from runweld.errors import RunweldError
@@ -1810,6 +1811,7 @@ def review_brief(args: Any) -> WorkflowResult:
         spec_file=str(tdir / "spec.md"),
         plan_file=str(tdir / "plan.md"),
         knowledge_block="\n".join(knowledge_lines),
+        skills_block=format_task_skills_block(st["run"].get("skills") or [], role="reviewer"),
         scope_block=scope_block,
         output_instructions=(
             f'- **Record finding:** `runweld review finding {tid} --assignment {assignment} --range {commit_range} '
@@ -2019,6 +2021,7 @@ def review_verify_brief(args: Any) -> WorkflowResult:
         head=cur_head,
         artifacts_dir=str(tdir / "artifacts"),
         knowledge_block="\n".join(knowledge_lines),
+        skills_block=format_task_skills_block(st["run"].get("skills") or [], role="verifier"),
         output_instructions=(
             f"- **Record result:** `runweld review verify result {tid} --cycle {cycle['id']} --head {cur_head} "
             f"--case N --steps-json '[{{\"step\":\"setup\",\"outcome\":\"passed\",\"capture\":\"seed.log\"}}, ...]'`\n"
@@ -2170,6 +2173,7 @@ def render_fix_brief(
         worktree=str(task_worktree_path(task_ref, st)),
         branch=st["branch"],
         knowledge_block=knowledge_block,
+        skills_block=format_task_skills_block(st["run"].get("skills") or [], role="implementer"),
         items_block=format_fix_items_block(fix["items"]),
         history_block=history_block,
         output_instructions=output_instructions,

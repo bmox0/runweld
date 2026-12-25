@@ -4,6 +4,8 @@
 - **Worktree:** `{{worktree}}` (branch `{{branch}}`)
 {{knowledge_block}}
 
+{{skills_block}}
+
 ## Open items
 
 {{items_block}}

@@ -36,6 +36,7 @@ from runweld.core.schema import (
     validate_task_id,
     validate_workspace_mode,
 )
+from runweld.core.skills import normalize_run_skills, validate_run_skills
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import current_checkout_root, project_root
 from runweld.state import db
@@ -54,6 +55,7 @@ _VALID_RUN_KEYS = frozenset({
     "runtime",
     "finish",
     "run",
+    "skills",
 })
 _IGNORED_RUN_KEYS = frozenset({"route"})
 _PROJECT_INHERITED_RUN_KEYS = frozenset({
@@ -139,6 +141,14 @@ def format_task_run_toml(cfg: dict[str, Any], *, release: str | None = None) -> 
             lines.append(f"{_toml_str(k)} = {_toml_val(v)}")
         lines.append("")
 
+    for skill in normalize_run_skills(cfg.get("skills")):
+        lines.append("[[skills]]")
+        lines.append(f"name = {_toml_val(skill['name'])}")
+        lines.append(f"scope = {_toml_val(skill['scope'])}")
+        lines.append(f"path = {_toml_val(skill['path'])}")
+        lines.append(f"description = {_toml_val(skill['description'])}")
+        lines.append("")
+
     return "\n".join(lines)
 
 
@@ -201,6 +211,8 @@ def _normalize_run_dict(
     if not isinstance(runtime, dict):
         problems.append("[runtime] must be a table")
 
+    problems.extend(validate_run_skills(data.get("skills")))
+
     if problems:
         raise RunweldError(
             "bad-run-config",
@@ -242,6 +254,7 @@ def _normalize_run_dict(
             "delete_backups": bool(finish.get("delete_backups", True)),
             "delete_branch": bool(finish.get("delete_branch", True)),
         },
+        "skills": normalize_run_skills(data.get("skills")),
     }
     if isinstance(data.get("run"), dict) and data["run"]:
         out["run"] = dict(data["run"])

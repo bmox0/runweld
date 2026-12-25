@@ -19,6 +19,7 @@ from runweld.core.schema import (
     resolve_role_executor,
     utc_now,
 )
+from runweld.core.skills import run_skill_contract_problems
 from runweld.core.verification import concrete_instructions, duplicate_done_problems, verification_problems
 from runweld.errors import RunweldError
 from runweld.git_ops.verify import (
@@ -444,14 +445,22 @@ def parse_plan_markdown(text: str) -> dict[str, Any]:
     }
 
 
+def _format_skills_summary(skills: list[dict[str, Any]]) -> str:
+    if not skills:
+        return "none"
+    return ", ".join(f"{s['name']} ({s['scope']})" for s in skills)
+
+
 def executor_change_lines(changes: list[dict[str, Any]]) -> list[str]:
-    def setting(value: Any) -> str:
+    def setting(field: str, value: Any) -> str:
+        if field == "skills" and isinstance(value, list):
+            return _format_skills_summary(value)
         if isinstance(value, dict):
             return ", ".join(f"{key}={val}" for key, val in value.items())
         return "(unset)" if value is None else str(value)
 
     return [
-        f"  {row['field']}: {setting(row['before'])} → {setting(row['after'])}"
+        f"  {row['field']}: {setting(str(row['field']), row['before'])} → {setting(str(row['field']), row['after'])}"
         for row in changes
     ]
 
@@ -499,6 +508,7 @@ def run_contract_problems(
         f"mandatory project check {cmd!r} is missing from [checks].required"
         for cmd in mandatory if cmd not in checks.get("required", [])
     )
+    problems.extend(run_skill_contract_problems(run_cfg.get("skills") or []))
     if plan is None:
         return problems
     problems.extend(phase_binding_problems(tree, run_cfg, plan["phases"], state["run"].get("checks", {})))
@@ -946,6 +956,10 @@ def plan_review(args: Any) -> WorkflowResult:
             {"field": f"{section}.{name}", "before": before.get(name), "after": after.get(name)}
             for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)
         )
+    before_skills = list(st["run"].get("skills") or [])
+    after_skills = list(live_run.get("skills") or [])
+    if before_skills != after_skills:
+        changes.append({"field": "skills", "before": before_skills, "after": after_skills})
     checks = live_run["checks"]
     requirements = live_run.get("requirements", {})
     phase_bindings = [
@@ -981,6 +995,7 @@ def plan_review(args: Any) -> WorkflowResult:
         f"  Required review checks: {checks['required']}",
         f"  Runtime: {live_run['runtime']}",
         f"  Finish: {fin['how']} -> {fin['target']} (delete_backups={fin.get('delete_backups', True)}, delete_branch={fin.get('delete_branch', True)})",
+        f"  Skills: {_format_skills_summary(after_skills)}",
     ])
     if changes:
         execution.extend(["Draft settings changes", *executor_change_lines(changes)])
@@ -1014,6 +1029,7 @@ def plan_review(args: Any) -> WorkflowResult:
         "execution_summary": "\n".join(execution),
         "runtime": live_run["runtime"],
         "finish": fin,
+        "skills": after_skills,
         "phases": len(st["plan"]["phases"]),
         "done_cases": len(st["plan"]["done_cases"]),
         **({"approve_command": approve_command} if can_approve else {}),

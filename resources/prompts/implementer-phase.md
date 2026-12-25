@@ -11,6 +11,8 @@
 - Run and report real local check command(s) covering your territory (you may adapt suggested commands or use project candidates; do not target an unwaited sibling phase's territory).
 {{output_instructions}}
 
+{{skills_block}}
+
 ## Blocking & territory grants
 
 - Use `status: "blocked"` with `reason: "question"` **ONLY** for genuine **product ambiguity** that the spec and plan do not settle — never for routine engineering, refactoring, or test mechanics (make a sound engineering choice and record it in `decisions`).

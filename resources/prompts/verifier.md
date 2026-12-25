@@ -6,6 +6,8 @@
 {{knowledge_block}}
 {{output_instructions}}
 
+{{skills_block}}
+
 ## Verification Approach & Evidence
 
 - Read each `## Done` case below and inspect the actual implementation in `{{worktree}}`. Use the configured `[runtime]` (`dev`, `url`, `e2e`) and `[requirements]` harness to design and execute clear, ordered verification steps against the real running system at the assigned revision.

@@ -8,6 +8,7 @@ from runweld.core.io import read_task_text, sha256_text
 from runweld.core.machine import has_open_questions
 from runweld.core.models import TaskRef
 from runweld.core.schema import NAMED_AGENT_ROLES, effective_task_title, resolve_role_executor, validate_run_executors
+from runweld.core.skills import discover_skills
 from runweld.engine.status import (
     active_workers_for_task, classify_task_status, last_worker_result, resource_counts, task_dashboard_url,
 )
@@ -247,6 +248,10 @@ def _route_task(
         human_gate_revision=human_gate_revision,
         live_proc=live_proc,
     )
+    run_skills = eff_run.get("skills") if not run_error else (st.get("run") or {}).get("skills")
+    context["skills"] = list(run_skills or [])
+    if status == "active" and stage in ("clarify", "prototype", "plan"):
+        context["available_skills"] = discover_skills(tree)
     ts = db.task_activity_timestamps([task_ref.pk]).get(task_ref.pk, {})
     created_at = ts.get("created_at") or str(st.get("created_at") or "")
     updated_at = ts.get("updated_at") or created_at

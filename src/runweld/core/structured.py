@@ -1705,7 +1705,7 @@ def validate_planner_turn(
     prototyper: dict[str, Any] | None = None
     if raw_proto is not None:
         if not isinstance(raw_proto, dict):
-            errors.append("'prototyper' must be an object with {brief, kind?, artifact_name?}")
+            errors.append("'prototyper' must be an object with {brief, kind?, artifact_name?, skills?}")
         else:
             brief = _check_nonempty_str(raw_proto.get("brief"), "prototyper.brief", errors)
             raw_kind = raw_proto.get("kind")
@@ -1726,7 +1726,15 @@ def validate_planner_turn(
                     errors.append(
                         f"'prototyper.artifact_name' must be a safe basename without '/' or '..' (got {artifact_name!r})"
                     )
-            prototyper = {"brief": brief, "kind": p_kind, "artifact_name": artifact_name}
+            proto_skills = _check_string_list(
+                raw_proto.get("skills"), "prototyper.skills", errors, required=False, single_line=True
+            )
+            prototyper = {
+                "brief": brief,
+                "kind": p_kind,
+                "artifact_name": artifact_name,
+                **({"skills": proto_skills} if proto_skills else {}),
+            }
 
     raw_action = data.get("action")
     if raw_action is None:
@@ -2244,7 +2252,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             '  "scouts": [\n'
             '    {"label": "<short-slug>", "focus": "<area to inspect>", "prompt": "<specific read-only investigation question>"}\n'
             "  ],\n"
-            '  "prototyper": {"brief": "<throwaway prototype brief>", "kind": "ui | logic", "artifact_name": "preview.html"},\n'
+            '  "prototyper": {"brief": "<throwaway prototype brief>", "kind": "ui | logic", "artifact_name": "preview.html", "skills": ["skill-name"]},\n'
             f'  "title": "<optional refined short single-line task title (<= {MAX_TASK_TITLE_CHARS} chars), or null>",\n'
             '  "settled": "<concise summary of settled decisions, or null>",\n'
             '  "artifact": "<path to prototype or bug red-test artifact, or null>",\n'
@@ -2255,6 +2263,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "- `reply` is REQUIRED and must be a non-empty Markdown string written for the human.\n"
             "- `action` selects what happens next: `\"ask_human\"` (pause for human reply), `\"spawn_scouts\"` (run parallel read-only scouts listed in `scouts`), `\"spawn_prototyper\"` (run a throwaway prototyper described in `prototyper`), or `\"ready_for_plan_gate\"` (validate `spec.md` + `plan.md` + `summary.md` and pause at Iron Gate #1).\n"
             "- `questions` entries may be either structured objects `{question, context?, options?}` or plain strings (`[]` when none remain). Omit `scouts` unless `action` is `\"spawn_scouts\"`, and omit `prototyper` unless `action` is `\"spawn_prototyper\"`.\n"
+            "- `prototyper.skills` is optional (list of single-line skill names from Available Skills; omit or use `[]` when unused).\n"
             "- `stage_action` defaults to `\"continue\"` and must not be `\"ready\"` while `questions` is non-empty or while spawning scouts/prototyper.\n"
             f"- `title` is optional (single-line string of at most {MAX_TASK_TITLE_CHARS} characters with no newlines, or `null` to keep the current title); overlong or multiline titles are rejected rather than truncated.\n"
             "- `settled`, `artifact`, and `repro_command` are optional strings or `null`; `no_spec_changes` is an optional boolean (default `false`).\n"

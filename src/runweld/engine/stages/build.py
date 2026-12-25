@@ -11,6 +11,7 @@ from runweld.core.io import atomic_write_text
 from runweld.core.models import TaskRef
 from runweld.core.phase_checks import assigned_phase_checks, phase_report_problems
 from runweld.core.schema import resolve_role_executor
+from runweld.core.skills import format_task_skills_block
 from runweld.core.structured import (
     format_output_schema,
     validate_implementer_phase,
@@ -320,6 +321,7 @@ class BuildStageMixin:
                     spec_file=str(tdir / "spec.md"),
                     plan_file=str(tdir / "plan.md"),
                     knowledge_block=kn_block,
+                    skills_block=format_task_skills_block(cur_st["run"].get("skills") or [], role="implementer"),
                     phase_checks=phase_checks_text,
                     note_block="",
                     output_instructions=format_output_schema("implementer_phase", configured_checks=configured_phase_checks),

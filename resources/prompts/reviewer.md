@@ -7,6 +7,8 @@
 - **Plan file:** `{{plan_file}}`
 {{knowledge_block}}
 
+{{skills_block}}
+
 {{scope_block}}
 
 {{output_instructions}}

@@ -12,6 +12,7 @@ from runweld.core.io import atomic_write_text
 from runweld.core.machine import active_round_number
 from runweld.core.models import TaskRef
 from runweld.core.schema import resolve_role_executor
+from runweld.core.skills import format_task_skills_block
 from runweld.core.structured import (
     format_output_schema,
     validate_implementer_fix,
@@ -362,6 +363,7 @@ class ReviewStageMixin:
                 spec_file=str(tdir / "spec.md"),
                 plan_file=str(tdir / "plan.md"),
                 knowledge_block="\n".join(r_kn_lines),
+                skills_block=format_task_skills_block(st["run"].get("skills") or [], role="reviewer"),
                 scope_block=scope_block,
                 output_instructions=format_output_schema("reviewer", scope=scope, expected_reqs=expected_req_ids),
                 role_guide=load_role_guide("reviewer").strip(),
@@ -502,6 +504,7 @@ class ReviewStageMixin:
                 head=cur_head,
                 artifacts_dir=str(artifacts_dir),
                 knowledge_block="\n".join(v_kn_lines),
+                skills_block=format_task_skills_block(st["run"].get("skills") or [], role="verifier"),
                 output_instructions=format_output_schema("verifier", expected_cases=missing_cases),
                 cases_block="\n".join(case_lines),
             )

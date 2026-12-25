@@ -85,7 +85,7 @@ def _print_next(payload: dict[str, Any], *, as_json: bool, details: bool) -> int
                 }
             if isinstance(out.get("context"), dict):
                 out["context"] = {
-                    k: v for k, v in out["context"].items() if k != "handoff_md"
+                    k: v for k, v in out["context"].items() if k not in ("handoff_md", "available_skills")
                 }
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0

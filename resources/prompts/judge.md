@@ -8,6 +8,8 @@
 {{question_answer_block}}
 {{note_block}}
 
+{{skills_block}}
+
 ## Open items requiring decision
 
 {{items_block}}
