@@ -1195,7 +1195,7 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
         self.assertEqual(display_stage_for_state(st_b), "round-1")
         self.assertEqual(
             display_stages_for_state(st_b),
-            ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "human-gate", "finish"],
+            ["clarify", "prototype", "plan", "build", "round-1", "review", "judge", "human-gate", "finish"],
         )
 
         # Round 1 in review & judge (Cycle 2 explicit round=1 and legacy fallback omitting round key)
@@ -1209,6 +1209,41 @@ class HerdrHierarchyAndTimelineTests(unittest.TestCase):
                 st_rj = {"stage": stage_name, "rounds": [{"n": 1, "status": "done"}], "review": {"cycles": cycles}}
                 self.assertEqual(active_round_number(st_rj), 1)
                 self.assertEqual(display_stage_for_state(st_rj), "round-1")
+                self.assertEqual(
+                    display_stages_for_state(st_rj),
+                    ["clarify", "prototype", "plan", "build", "round-1", "review", "judge", "human-gate", "finish"],
+                )
+
+        # Multiple rounds (unsorted, duplicate, and invalid entries filtered) and human-gate
+        st_multi = {
+            "stage": "build",
+            "rounds": [
+                {"n": 2, "status": "open"},
+                {"n": 1, "status": "done"},
+                {"n": 1, "status": "done"},
+                {"n": 0, "status": "done"},
+                {"n": True, "status": "done"},
+                {"n": "3", "status": "done"},
+            ],
+            "review": {"cycles": cycles_explicit},
+        }
+        self.assertEqual(active_round_number(st_multi), 2)
+        self.assertEqual(display_stage_for_state(st_multi), "round-2")
+        self.assertEqual(
+            display_stages_for_state(st_multi),
+            ["clarify", "prototype", "plan", "build", "round-1", "round-2", "review", "judge", "human-gate", "finish"],
+        )
+        st_hg = {
+            "stage": "human-gate",
+            "rounds": [{"n": 1, "status": "done"}, {"n": 2, "status": "done"}],
+            "review": {"cycles": cycles_explicit},
+        }
+        self.assertIsNone(active_round_number(st_hg))
+        self.assertEqual(display_stage_for_state(st_hg), "human-gate")
+        self.assertEqual(
+            display_stages_for_state(st_hg),
+            ["clarify", "prototype", "plan", "build", "round-1", "round-2", "review", "judge", "human-gate", "finish"],
+        )
 
         # Attempt subkey round attribution (including -repair-1 suffixes)
         st_full = {

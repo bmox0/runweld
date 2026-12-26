@@ -466,7 +466,7 @@ class TestStage3UiApi(unittest.TestCase):
             assert rt["stage"] == "build"
             assert rt["display_stage"] == "round-1"
             assert rt["active_round"] == 1
-            assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "human-gate", "finish"]
+            assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "round-1", "review", "judge", "human-gate", "finish"]
 
             # Round 1 in review & judge (Cycle 2 linked to round 1)
             with db.mutate_task_state(rounds_tref.pk) as r_state:
@@ -480,6 +480,7 @@ class TestStage3UiApi(unittest.TestCase):
                 assert rt["stage"] == st_name
                 assert rt["display_stage"] == "round-1"
                 assert rt["active_round"] == 1
+                assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "round-1", "review", "judge", "human-gate", "finish"]
 
             # Round 2 active in build, then all rounds done at human-gate
             with db.mutate_task_state(rounds_tref.pk) as r_state:
@@ -490,7 +491,7 @@ class TestStage3UiApi(unittest.TestCase):
             assert rt["stage"] == "build"
             assert rt["display_stage"] == "round-2"
             assert rt["active_round"] == 2
-            assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "round-2", "human-gate", "finish"]
+            assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "round-1", "round-2", "review", "judge", "human-gate", "finish"]
 
             with db.mutate_task_state(rounds_tref.pk) as r_state:
                 r_state["rounds"][1]["status"] = "done"
@@ -500,7 +501,7 @@ class TestStage3UiApi(unittest.TestCase):
             assert rt["stage"] == "human-gate"
             assert rt["display_stage"] == "human-gate"
             assert rt["active_round"] is None
-            assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "review", "judge", "round-1", "round-2", "human-gate", "finish"]
+            assert rt["display_stages"] == ["clarify", "prototype", "plan", "build", "round-1", "round-2", "review", "judge", "human-gate", "finish"]
 
             # 7. Shipped dashboard HTML is strictly English, read-only, no CSRF, no SSE
             assert DASHBOARD_HTML_PATH.is_file(), f"missing dashboard at {DASHBOARD_HTML_PATH}"

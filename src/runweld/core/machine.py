@@ -145,13 +145,13 @@ def display_stage_for_state(state: dict[str, Any]) -> str:
 
 
 def display_stages_for_state(state: dict[str, Any]) -> list[str]:
-    """Return the ordered stage IDs for a task, inserting `round-N` dynamically after `judge` when rounds exist."""
+    """Return the ordered stage IDs for a task, inserting `round-N` dynamically after `build` when rounds exist."""
     stages: list[str] = list(STAGES)
     rounds = _valid_rounds(state.get("rounds") if isinstance(state, dict) else None)
     if not rounds:
         return stages
     round_nums = sorted({r["n"] for r in rounds})
-    insert_at = stages.index("judge") + 1
+    insert_at = stages.index("build") + 1
     return [*stages[:insert_at], *(f"round-{n}" for n in round_nums), *stages[insert_at:]]
 
 

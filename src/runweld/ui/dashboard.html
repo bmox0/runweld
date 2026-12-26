@@ -6814,11 +6814,11 @@
           roundKind: r?.kind || '',
         };
       });
-      const judgeIdx = STAGES.findIndex(s => s.id === 'judge');
+      const buildIdx = STAGES.findIndex(s => s.id === 'build');
       return [
-        ...STAGES.slice(0, judgeIdx + 1),
+        ...STAGES.slice(0, buildIdx + 1),
         ...roundStages,
-        ...STAGES.slice(judgeIdx + 1),
+        ...STAGES.slice(buildIdx + 1),
       ];
     }
     function isValidStageForTask(t, id) {
