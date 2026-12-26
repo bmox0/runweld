@@ -90,11 +90,12 @@ def make_sample_facts(goal: str, *, outcome: str = "merged", stage: str = "finis
 
 
 def make_candidate(cid: str, name: str, raw: bytes | None, *, source_case: str | None = "1",
-                   unavailable_reason: str | None = None) -> dict:
+                   unavailable_reason: str | None = None, kind: str = "final") -> dict:
     if raw is None:
         return {
             "id": cid,
             "name": name,
+            "kind": kind,
             "status": "unavailable",
             "source_case": source_case,
             "unavailable_reason": unavailable_reason or "Capture file missing before snapshot",
@@ -106,6 +107,7 @@ def make_candidate(cid: str, name: str, raw: bytes | None, *, source_case: str |
     return {
         "id": cid,
         "name": name,
+        "kind": kind,
         "status": "available",
         "source_case": source_case,
         "unavailable_reason": None,
@@ -471,6 +473,241 @@ class UiFinalReportTests(unittest.TestCase):
                 assert st_html == 200
                 html_text = html_bytes.decode("utf-8")
                 assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped UI must be English"
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    def test_finish_shots_tabs_legacy_kind_and_standalone_commits(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            sdir = init_state_env(root)
+            repo = make_repo(root, "project")
+            onboard_repo(repo, factory_name="work", slug="project", state_dir=sdir)
+            project_key = "work/project"
+
+            def start_task(task_id: str, goal: str, *, title: str | None = None):
+                args = ["task", "start", task_id, "--goal", goal]
+                if title is not None:
+                    args.extend(["--title", title])
+                args.append("--json")
+                out = json.loads(
+                    run_cli(args, cwd=repo, state_dir=sdir, check=True).stdout
+                )
+                return resolve_task_ref(cwd=repo, task_id=task_id), Path(out["task_dir"]), Path(out["worktree"])
+
+            # Task 1: mixed final + prototype screenshots (available and unavailable)
+            tref_mix, tdir_mix, tree_mix = start_task("report-mixed", "Mixed final and prototype shots", title="Mixed shots")
+            (tree_mix / "src" / "mix.py").write_text("print('mix')\n", encoding="utf-8")
+            git_run(["add", "src/mix.py"], cwd=tree_mix)
+            git_run(["commit", "-m", "feat: add mixed shots"], cwd=tree_mix)
+            sha_mix = git_run(["rev-parse", "HEAD"], cwd=tree_mix)
+            with mutate_state(tref_mix) as st:
+                st["status"] = "merged"
+                st["stage"] = "finish"
+                st["finish"]["merged_at"] = "2026-12-26T04:00:00Z"
+                st["finish"]["merged_commit"] = sha_mix
+
+            png_final = make_png_bytes(b"FINAL_SHOT_MARKER")
+            png_proto = make_png_bytes(b"PROTO_SHOT_MARKER")
+            facts_mix = make_sample_facts("Mixed final and prototype shots", outcome="merged", stage="finish", sha=sha_mix)
+            cands_mix = [
+                make_candidate("shot-1", "final-desktop.png", png_final, source_case="1", kind="final"),
+                make_candidate("shot-2", "final-missing.png", None, source_case="2", kind="final", unavailable_reason="Final capture missing"),
+                make_candidate("proto-1", "proto-desktop.png", png_proto, source_case=None, kind="prototype"),
+                make_candidate("proto-2", "proto-missing.png", None, source_case=None, kind="prototype", unavailable_reason="Prototype file missing"),
+            ]
+            narr_mix = {
+                "summary": "Delivered Finish layout with Final and Proto screenshot tabs.",
+                "scope_note": None,
+                "changes_narrative": "Promoted Commits and added borderless screenshot tabs.",
+                "screenshots": [
+                    {"id": "shot-1", "caption": "Final desktop capture"},
+                    {"id": "shot-2", "caption": "Missing final capture"},
+                    {"id": "proto-1", "caption": "Approved prototype mockup"},
+                    {"id": "proto-2", "caption": "Missing prototype mockup"},
+                ],
+                "screenshots_note": None,
+                "decisions_and_rounds_narrative": None,
+                "limitations_summary": None,
+                "caveats": [],
+            }
+            doc_mix = assemble_final_report(
+                task_id="report-mixed",
+                project=project_key,
+                recorded_facts=facts_mix,
+                candidates=cands_mix,
+                narrative=narr_mix,
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-26T04:01:00Z",
+                error=None,
+            )
+            assert validate_final_report(doc_mix) == []
+            (tdir_mix / FINAL_REPORT_FILENAME).write_text(json.dumps(doc_mix), encoding="utf-8")
+            db.upsert_final_report_record(
+                tref_mix.pk,
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-26T04:01:00Z",
+                error=None,
+                generation_id="gen-mix-1",
+                requested_at="2026-12-26T04:00:05Z",
+                recorded_facts=facts_mix,
+            )
+
+            # Task 2: legacy report whose screenshot entries omit `kind`
+            tref_leg, tdir_leg, _ = start_task("report-legacy-shots", "Legacy shots without kind", title="Legacy shots")
+            with mutate_state(tref_leg) as st:
+                st["status"] = "merged"
+                st["stage"] = "finish"
+                st["finish"]["merged_at"] = "2026-12-26T04:05:00Z"
+            facts_leg = make_sample_facts("Legacy shots without kind", outcome="merged", stage="finish", sha=None)
+            cands_leg = [make_candidate("shot-legacy-1", "legacy-ui.png", png_final, source_case="1", kind="final")]
+            narr_leg = {
+                **narr_mix,
+                "summary": "Legacy report without screenshot kind.",
+                "screenshots": [{"id": "shot-legacy-1", "caption": "Legacy final capture"}],
+            }
+            doc_leg = assemble_final_report(
+                task_id="report-legacy-shots",
+                project=project_key,
+                recorded_facts=facts_leg,
+                candidates=cands_leg,
+                narrative=narr_leg,
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-26T04:06:00Z",
+                error=None,
+            )
+            # Strip `kind` to simulate a legacy report generated before screenshot kind existed
+            for item in doc_leg["sections"][3]["items"]:
+                item.pop("kind", None)
+            assert validate_final_report(doc_leg) == []
+            (tdir_leg / FINAL_REPORT_FILENAME).write_text(json.dumps(doc_leg), encoding="utf-8")
+            db.upsert_final_report_record(
+                tref_leg.pk,
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-26T04:06:00Z",
+                error=None,
+                generation_id="gen-leg-1",
+                requested_at="2026-12-26T04:05:05Z",
+                recorded_facts=facts_leg,
+            )
+
+            proc = subprocess.Popen(
+                [str(BIN_RUNWELD), "ui", "serve", "--port", "0"],
+                cwd=str(root),
+                env=clean_env({}, state_dir=sdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert proc.stdout is not None
+                line = proc.stdout.readline().strip()
+                m = re.search(r"(http://127\.0\.0\.1:\d+)", line)
+                assert m, f"expected loopback URL, got {line!r}"
+                base_url = m.group(1)
+
+                # Verify mixed report preserves final and prototype kinds over API
+                q_mix = urllib.parse.urlencode({"project": project_key, "task": "report-mixed"})
+                st_mix, _, body_mix = http_req(f"{base_url}/api/task/final-report?{q_mix}")
+                assert st_mix == 200
+                rep_mix = json.loads(body_mix)
+                shots_mix = rep_mix["sections"][3]["items"]
+                assert [s["kind"] for s in shots_mix] == ["final", "final", "prototype", "prototype"]
+
+                # Verify legacy report omitting kind is served cleanly over API
+                q_leg = urllib.parse.urlencode({"project": project_key, "task": "report-legacy-shots"})
+                st_leg, _, body_leg = http_req(f"{base_url}/api/task/final-report?{q_leg}")
+                assert st_leg == 200
+                rep_leg = json.loads(body_leg)
+                shots_leg = rep_leg["sections"][3]["items"]
+                assert len(shots_leg) == 1 and "kind" not in shots_leg[0]
+
+                # Verify dashboard HTML / Finish VM structure
+                st_html, _, html_bytes = http_req(f"{base_url}/")
+                assert st_html == 200
+                html_text = html_bytes.decode("utf-8")
+                assert not re.search(r"[\u0400-\u04ff]", html_text), "ui#english-interface: shipped UI must be English"
+
+                # Reactive finishShotsTab state + reset on task switch + computed splits
+                assert "const finishShotsTab = ref('final');" in html_text
+                assert "finishShotsTab.value = 'final';" in html_text
+                assert "const frFinalScreenshots = computed(" in html_text
+                assert "const frProtoScreenshots = computed(" in html_text
+                assert "s.kind !== 'prototype'" in html_text
+                assert "s.kind === 'prototype'" in html_text
+                assert "const frProtoGalleryShots = computed(" in html_text
+
+                # No stale "Relevant Screenshots" heading in Finish view
+                assert "Relevant Screenshots" not in html_text
+
+                # Desktop Finish layout: standalone Commits section after Build Report + Final/Proto tabs
+                desk_start = html_text.index('<div class="fr-desk-cards">')
+                mob_start = html_text.index('<div class="fr-mobile">')
+                desk_html = html_text[desk_start:mob_start]
+                build_idx = desk_html.index('<h2 class="stream-title">Build Report</h2>')
+                commits_idx = desk_html.index('<h2 class="stream-title">Commits')
+                checks_idx = desk_html.index('<h2 class="stream-title">Checks &amp; Done Cases</h2>')
+                final_tab_idx = desk_html.index("Final Shots")
+                proto_tab_idx = desk_html.index("Proto Shots")
+                assert build_idx < commits_idx < checks_idx < final_tab_idx < proto_tab_idx
+                # Build Report section must not embed Commits inside it
+                build_sec_end = desk_html.index("</section>", build_idx)
+                assert "frCommits" not in desk_html[build_idx:build_sec_end]
+                assert "class=\"stream-count\"" in desk_html[commits_idx:checks_idx]
+                assert "openReportLightbox(sh, filteredFrShots)" in desk_html
+                assert "openReportLightbox(sh, frProtoGalleryShots)" in desk_html
+
+                # Mobile Finish layout: standalone Commits section after Build Report + Final/Proto tabs
+                leg_start = html_text.index("<!-- Legacy Finish View")
+                mob_html = html_text[mob_start:leg_start]
+                m_build_idx = mob_html.index('<h2 class="stream-title">Build Report</h2>')
+                m_commits_idx = mob_html.index('<h2 class="stream-title">Commits')
+                m_final_tab_idx = mob_html.index("Final Shots")
+                m_proto_tab_idx = mob_html.index("Proto Shots")
+                assert m_build_idx < m_commits_idx < m_final_tab_idx < m_proto_tab_idx
+                m_build_sec_end = mob_html.index("</section>", m_build_idx)
+                assert "frCommits" not in mob_html[m_build_idx:m_build_sec_end]
+                assert "fr-m-carousel" in mob_html
+                assert "openReportLightbox(shot, frFinalAvailableScreenshots)" in mob_html
+                assert "openReportLightbox(shot, frProtoAvailableScreenshots)" in mob_html
+                m_media = re.search(r"@media \(max-width: 760px\)\s*\{(.*?)\n\}", html_text, re.DOTALL)
+                assert m_media is not None, "expected @media (max-width: 760px) block"
+                mobile_css = m_media.group(1)
+                assert re.search(
+                    r"\.topbar-left\s*\{[^}]*flex:\s*1;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;",
+                    mobile_css,
+                ), "mobile .topbar-left must constrain flex: 1; min-width: 0; overflow: hidden;"
+                assert re.search(
+                    r"\.crumbs\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;",
+                    mobile_css,
+                ), "mobile .crumbs must set min-width: 0 and overflow: hidden"
+                assert re.search(
+                    r"\.crumb-brand-text\s*,\s*\.crumb-factory-seg\s*\{[^}]*display:\s*none;",
+                    mobile_css,
+                ), "mobile topbar must hide redundant .crumb-brand-text and .crumb-factory-seg"
+                assert re.search(
+                    r"\.crumb-btn\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;",
+                    mobile_css,
+                ), "mobile .crumb-btn must truncate long labels with ellipsis"
+                assert re.search(
+                    r"\.topbar-right\s*\{[^}]*flex-shrink:\s*0;",
+                    mobile_css,
+                ), "mobile .topbar-right must keep flex-shrink: 0"
+                assert re.search(
+                    r"\.crumb-drop-menu\s*\{[^}]*position:\s*fixed;[^}]*top:\s*58px;",
+                    mobile_css,
+                ), "mobile .crumb-drop-menu must use fixed positioning below the 52px topbar so ancestor overflow: hidden does not clip it"
             finally:
                 proc.terminate()
                 try:

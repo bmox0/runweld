@@ -1769,6 +1769,47 @@
   .telemetry-rail { position: static; max-height: none; grid-column: 1 / -1; }
 }
 
+.fr-m-hero {
+  display: flex; flex-direction: column; gap: 10px; padding: 16px;
+  border-radius: 14px; background: var(--paper); border: 1px solid var(--line);
+  min-width: 0;
+}
+.fr-m-hero-int { border-top: 1px solid var(--line); padding-top: 10px; min-width: 0; }
+.fr-m-title { font-size: 19px; font-weight: 660; letter-spacing: -0.025em; line-height: 1.25; color: var(--ink); overflow-wrap: anywhere; }
+.fr-m-sec { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.fr-m-carousel {
+  display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch; scrollbar-width: none; min-width: 0; max-width: 100%;
+}
+.fr-m-carousel::-webkit-scrollbar { display: none; }
+.fr-m-slide { flex: 0 0 100%; min-width: 0; scroll-snap-align: start; }
+
+@media (max-width: 760px) {
+  .work-pane { overflow-x: hidden; }
+  .report-shell { padding: 12px 14px 48px; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .report-shell.is-finish-stage .stages-rail,
+  .report-shell.is-finish-stage .telemetry-rail { display: none; }
+  .fr-desk-cards { display: none; }
+  .fr-mobile { display: flex; flex-direction: column; gap: 22px; width: 100%; min-width: 0; }
+  .fr-mobile .kv-row { flex-wrap: wrap; gap: 4px 10px; }
+  .fr-mobile .kv-v { overflow-wrap: anywhere; text-align: right; }
+  .fr-mobile .hairline-row { min-width: 0; }
+  .fr-mobile .hairline-row code { overflow-wrap: anywhere; white-space: normal; }
+  .topbar { padding: 0 10px; gap: 6px; }
+  .topbar-left { flex: 1; min-width: 0; overflow: hidden; }
+  .topbar-right { gap: 4px; flex-shrink: 0; }
+  .crumbs { flex: 1; min-width: 0; overflow: hidden; }
+  .crumb-brand-text, .crumb-factory-seg { display: none; }
+  .crumb-slash, .crumb-drop-btn { flex-shrink: 0; }
+  .crumbs > .crumb-btn:first-child { flex-shrink: 0; }
+  .crumb-project-group { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  .crumb-drop-menu { position: fixed; top: 58px; left: 10px; max-width: calc(100vw - 20px); }
+  .crumb-btn { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 6px; }
+  .crumb-btn > span:not(.proj-tile) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .crumb-btn.crumb-task-seg { display: block; flex: 1 1 48px; min-width: 0; }
+  .work-head-inner { padding: 10px 14px 8px; }
+}
+
   </style>
 </head>
 <body>
@@ -5478,7 +5519,7 @@
                         </template>
                       </section>
 
-                      <!-- 2. Build Report (Phase Graph + Narrative + Commits) -->
+                      <!-- 2. Build Report (Phase Graph + Narrative) -->
                       <section class="stream-section">
                         <div class="stream-head">
                           <h2 class="stream-title">Build Report</h2>
@@ -5497,26 +5538,29 @@
                           <div class="fr-skel" style="width:68%;"></div>
                         </div>
                         <p v-else class="fr-sub">{{ frPlaceholderText('Build Report') }}</p>
+                      </section>
 
-                        <div v-if="frCommits.length">
-                          <div class="phase-sub-label">Commits ({{ frCommits.length }})</div>
-                          <div class="hairline-list">
-                            <div v-for="c in frCommits" :key="'dc-' + c.sha" class="hairline-row" style="padding:3px 0;">
-                              <button type="button" class="commit-btn" @click="inspectCommit(c.sha)">
-                                <span v-if="c.phase_id != null" class="tag tag-mono">P{{ c.phase_id }}</span>
-                                <span v-if="c.round_id != null" class="tag tag-lit tag-mono">R{{ c.round_id }}</span>
-                                <span class="commit-sha">{{ shortSha(c.sha) }}</span>
-                                <span v-if="commitStat(c.sha)" class="commit-stat">
-                                  <span class="tone-green">+{{ commitStat(c.sha).added }}</span>
-                                  <span class="tone-red">-{{ commitStat(c.sha).removed }}</span>
-                                </span>
-                                <span class="truncate" style="flex:1;font-size:13.5px;color:var(--ink);">{{ c.subject }}</span>
-                                <svg width="15" height="15" class="faint" style="flex:none;" aria-hidden="true"><use href="#i-chevron"></use></svg>
-                              </button>
-                            </div>
+                      <!-- 3. Commits (Standalone section immediately after Build Report) -->
+                      <section v-if="frCommits.length || frReady" class="stream-section">
+                        <div class="stream-head">
+                          <h2 class="stream-title">Commits <span v-if="frCommits.length" class="stream-count">{{ frCommits.length }}</span></h2>
+                        </div>
+                        <div v-if="frCommits.length" class="hairline-list">
+                          <div v-for="c in frCommits" :key="'dc-' + c.sha" class="hairline-row" style="padding:3px 0;">
+                            <button type="button" class="commit-btn" @click="inspectCommit(c.sha)">
+                              <span v-if="c.phase_id != null" class="tag tag-mono">P{{ c.phase_id }}</span>
+                              <span v-if="c.round_id != null" class="tag tag-lit tag-mono">R{{ c.round_id }}</span>
+                              <span class="commit-sha">{{ shortSha(c.sha) }}</span>
+                              <span v-if="commitStat(c.sha)" class="commit-stat">
+                                <span class="tone-green">+{{ commitStat(c.sha).added }}</span>
+                                <span class="tone-red">-{{ commitStat(c.sha).removed }}</span>
+                              </span>
+                              <span class="truncate" style="flex:1;font-size:13.5px;color:var(--ink);">{{ c.subject }}</span>
+                              <svg width="15" height="15" class="faint" style="flex:none;" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                            </button>
                           </div>
                         </div>
-                        <p v-else-if="frReady" class="muted" style="font-size:13px;">No commits recorded.</p>
+                        <p v-else class="muted" style="font-size:13px;">No commits recorded.</p>
                       </section>
 
                       <!-- 3. Checks & Done Cases -->
@@ -5567,56 +5611,98 @@
                         </div>
                       </section>
 
-                      <!-- 4. Relevant Screenshots (ALWAYS rendered when frReady or generating; Runweld Inbox parity) -->
+                      <!-- 5. Screenshots (Final Shots / Proto Shots Borderless Tabs) -->
                       <section v-if="frReady || frLifecycle === 'generating' || finalReportLoading" class="stream-section">
                         <div class="stream-head">
-                          <h2 class="stream-title">Relevant Screenshots <span v-if="frReady && (filteredFrShots.length + (activeFrShotFilter === 'all' ? frUnavailableScreenshots.length : 0))" class="stream-count">{{ filteredFrShots.length + (activeFrShotFilter === 'all' ? frUnavailableScreenshots.length : 0) }}</span></h2>
-                          <div v-if="frReady && frShotCases.length > 1" class="segmented" role="group" aria-label="Filter screenshots by case">
+                          <div class="tabs-bar" style="border-bottom:0;gap:20px;">
+                            <button type="button" class="tab-btn" :class="{ active: finishShotsTab === 'final' }"
+                              style="font-size:18px;padding-top:0;" @click="finishShotsTab = 'final'">
+                              Final Shots <span v-if="frReady && frFinalScreenshots.length" class="tab-count">{{ frFinalScreenshots.length }}</span>
+                            </button>
+                            <button type="button" class="tab-btn" :class="{ active: finishShotsTab === 'proto' }"
+                              style="font-size:18px;padding-top:0;" @click="finishShotsTab = 'proto'">
+                              Proto Shots <span v-if="frReady && frProtoScreenshots.length" class="tab-count">{{ frProtoScreenshots.length }}</span>
+                            </button>
+                          </div>
+                          <div v-if="frReady && finishShotsTab === 'final' && frShotCases.length > 1" class="segmented" role="group" aria-label="Filter screenshots by case">
                             <button type="button" class="seg-btn" :class="{ active: activeFrShotFilter === 'all' }" @click="setShotFilter('all')">All ({{ frGalleryShots.length }})</button>
                             <button v-for="cid in frShotCases" :key="'frcf-' + cid" type="button" class="seg-btn"
                               :class="{ active: activeFrShotFilter === cid }" @click="setShotFilter(cid)">Case #{{ cid }}</button>
                           </div>
                         </div>
                         <template v-if="frReady">
-                          <div v-if="frScreenshots.length === 0" class="fr-shots-empty">
-                            <svg width="36" height="36" class="fr-shots-empty-icon" aria-hidden="true"><use href="#i-image"></use></svg>
-                            <p class="fr-shots-empty-title">No screenshots</p>
-                            <p class="fr-shots-empty-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No UI screenshots were captured for this report.')"></p>
-                          </div>
-                          <template v-else>
-                            <div class="shot-gallery">
-                              <button v-for="sh in visibleFrShots" :key="'ds-' + sh.id" type="button" class="shot-tile"
-                                :aria-label="'Zoom screenshot ' + sh.caption" @click="openReportLightbox(sh, filteredFrShots)">
-                                <div class="shot-tile-media">
-                                  <img :src="sh.src" :alt="sh.caption" />
-                                  <span v-if="sh.caseId" class="shot-case-badge">Case #{{ sh.caseId }}</span>
+                          <template v-if="finishShotsTab === 'final'">
+                            <div v-if="frFinalScreenshots.length === 0" class="fr-shots-empty">
+                              <svg width="36" height="36" class="fr-shots-empty-icon" aria-hidden="true"><use href="#i-image"></use></svg>
+                              <p class="fr-shots-empty-title">No final screenshots</p>
+                              <p class="fr-shots-empty-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No final UI screenshots were captured for this report.')"></p>
+                            </div>
+                            <template v-else>
+                              <div class="shot-gallery">
+                                <button v-for="sh in visibleFrShots" :key="'ds-' + sh.id" type="button" class="shot-tile"
+                                  :aria-label="'Zoom screenshot ' + sh.caption" @click="openReportLightbox(sh, filteredFrShots)">
+                                  <div class="shot-tile-media">
+                                    <img :src="sh.src" :alt="sh.caption" />
+                                    <span v-if="sh.caseId" class="shot-case-badge">Case #{{ sh.caseId }}</span>
+                                  </div>
+                                  <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(sh.caption, false)"></div>
+                                </button>
+                                <div v-for="(shot, idx) in (activeFrShotFilter === 'all' ? frFinalUnavailableScreenshots : frFinalUnavailableScreenshots.filter(s => String(s.source_case ?? '') === activeFrShotFilter))"
+                                  :key="'dsu-' + (shot.id || idx)" class="shot-tile-unavail">
+                                  <div class="rw-row" style="gap:6px;">
+                                    <span class="shot-tile-unavail-title">Unavailable</span>
+                                    <span v-if="shot.source_case" class="tag tag-mono">Case #{{ shot.source_case }}</span>
+                                  </div>
+                                  <p v-if="shot.caption" class="shot-tile-unavail-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></p>
+                                  <p class="shot-tile-unavail-reason md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
                                 </div>
-                                <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(sh.caption, false)"></div>
-                              </button>
-                              <div v-for="(shot, idx) in (activeFrShotFilter === 'all' ? frUnavailableScreenshots : frUnavailableScreenshots.filter(s => String(s.source_case ?? '') === activeFrShotFilter))"
-                                :key="'dsu-' + (shot.id || idx)" class="shot-tile-unavail">
-                                <div class="rw-row" style="gap:6px;">
-                                  <span class="shot-tile-unavail-title">Unavailable</span>
-                                  <span v-if="shot.source_case" class="tag tag-mono">Case #{{ shot.source_case }}</span>
-                                </div>
-                                <p v-if="shot.caption" class="shot-tile-unavail-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></p>
-                                <p class="shot-tile-unavail-reason md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
                               </div>
+                              <div v-if="hiddenFrShotsCount > 0" style="margin-top:4px;display:flex;justify-content:center;">
+                                <button type="button" class="btn btn-sm" @click="shotsExpanded = true">Show {{ hiddenFrShotsCount }} more {{ hiddenFrShotsCount === 1 ? 'screenshot' : 'screenshots' }}</button>
+                              </div>
+                              <div v-else-if="filteredFrShots.length > 6 && shotsExpanded" style="margin-top:4px;display:flex;justify-content:center;">
+                                <button type="button" class="btn btn-sm" @click="shotsExpanded = false">Show fewer</button>
+                              </div>
+                              <p v-if="frSections.screenshots?.note" class="fr-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots.note)"></p>
+                            </template>
+                          </template>
+                          <template v-else>
+                            <div v-if="frProtoScreenshots.length === 0" class="fr-shots-empty">
+                              <svg width="36" height="36" class="fr-shots-empty-icon" aria-hidden="true"><use href="#i-image"></use></svg>
+                              <p class="fr-shots-empty-title">No prototype screenshots</p>
+                              <p class="fr-shots-empty-sub">No agreed prototype or reference images were attached to this report.</p>
                             </div>
-                            <div v-if="hiddenFrShotsCount > 0" style="margin-top:4px;display:flex;justify-content:center;">
-                              <button type="button" class="btn btn-sm" @click="shotsExpanded = true">Show {{ hiddenFrShotsCount }} more {{ hiddenFrShotsCount === 1 ? 'screenshot' : 'screenshots' }}</button>
-                            </div>
-                            <div v-else-if="filteredFrShots.length > 6 && shotsExpanded" style="margin-top:4px;display:flex;justify-content:center;">
-                              <button type="button" class="btn btn-sm" @click="shotsExpanded = false">Show fewer</button>
-                            </div>
-                            <p v-if="frSections.screenshots?.note" class="fr-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots.note)"></p>
+                            <template v-else>
+                              <div class="shot-gallery">
+                                <button v-for="sh in visibleFrProtoShots" :key="'dp-' + sh.id" type="button" class="shot-tile"
+                                  :aria-label="'Zoom prototype screenshot ' + sh.caption" @click="openReportLightbox(sh, frProtoGalleryShots)">
+                                  <div class="shot-tile-media">
+                                    <img :src="sh.src" :alt="sh.caption" />
+                                  </div>
+                                  <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(sh.caption, false)"></div>
+                                </button>
+                                <div v-for="(shot, idx) in frProtoUnavailableScreenshots" :key="'dpu-' + (shot.id || idx)" class="shot-tile-unavail">
+                                  <div class="rw-row" style="gap:6px;">
+                                    <span class="shot-tile-unavail-title">Unavailable</span>
+                                  </div>
+                                  <p v-if="shot.caption" class="shot-tile-unavail-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></p>
+                                  <p class="shot-tile-unavail-reason md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Prototype image bytes are unavailable.')"></p>
+                                </div>
+                              </div>
+                              <div v-if="hiddenFrProtoShotsCount > 0" style="margin-top:4px;display:flex;justify-content:center;">
+                                <button type="button" class="btn btn-sm" @click="shotsExpanded = true">Show {{ hiddenFrProtoShotsCount }} more {{ hiddenFrProtoShotsCount === 1 ? 'screenshot' : 'screenshots' }}</button>
+                              </div>
+                              <div v-else-if="frProtoGalleryShots.length > 6 && shotsExpanded" style="margin-top:4px;display:flex;justify-content:center;">
+                                <button type="button" class="btn btn-sm" @click="shotsExpanded = false">Show fewer</button>
+                              </div>
+                            </template>
                           </template>
                         </template>
                         <div v-else-if="frLifecycle === 'generating' || finalReportLoading" style="display:flex;flex-direction:column;gap:8px;">
                           <div class="fr-skel" style="width:88%;"></div>
                           <div class="fr-skel" style="width:62%;"></div>
                         </div>
-                        <p v-else class="fr-sub">{{ frPlaceholderText('Relevant Screenshots') }}</p>
+                        <p v-else class="fr-sub">{{ frPlaceholderText('Screenshots') }}</p>
                       </section>
 
                       <!-- 5. Decisions / Limitations (Borderless Tabs + Mobile ReaderAccordion Parity) -->
@@ -5775,6 +5861,12 @@
                           <div v-else-if="frSections.changes.narrative" class="doc-prose md-doc" v-html="renderMarkdown(frSections.changes.narrative)"></div>
                         </template>
                         <p v-else class="fr-m-sub">{{ frPlaceholderText('Build Report') }}</p>
+                      </section>
+
+                      <section v-if="frCommits.length || frReady" class="fr-m-sec">
+                        <div class="stream-head">
+                          <h2 class="stream-title">Commits <span v-if="frCommits.length" class="stream-count">{{ frCommits.length }}</span></h2>
+                        </div>
                         <div v-if="frCommits.length" class="hairline-list">
                           <div v-for="c in frCommits" :key="'mc-' + c.sha" class="hairline-row" style="padding:3px 0;">
                             <button type="button" class="commit-btn" @click="inspectCommit(c.sha)">
@@ -5790,45 +5882,89 @@
                             </button>
                           </div>
                         </div>
+                        <p v-else class="fr-m-sub">No commits recorded.</p>
                       </section>
 
                       <section class="fr-m-sec">
-                        <div class="stream-head"><h2 class="stream-title">Relevant Screenshots</h2></div>
-                        <template v-if="frReady">
-                          <div v-if="frScreenshots.length === 0" class="fr-shots-empty">
-                            <svg width="36" height="36" class="fr-shots-empty-icon" aria-hidden="true"><use href="#i-image"></use></svg>
-                            <p class="fr-shots-empty-title">No screenshots</p>
-                            <p class="fr-shots-empty-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No UI screenshots were captured for this report.')"></p>
-                          </div>
-                          <div v-else class="shot-gallery">
-                            <button v-for="(shot, i) in frAvailableScreenshots" :key="'ms-' + shot.id + '-' + i" type="button" class="shot-tile"
-                              :aria-label="'Zoom screenshot ' + shot.name" @click="openReportLightbox(shot, frAvailableScreenshots)">
-                              <div class="shot-tile-media">
-                                <img :src="safeReportImageSrc(shot)" :alt="shot.caption || shot.name" />
-                              </div>
-                              <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></div>
+                        <div class="stream-head">
+                          <div class="tabs-bar" style="border-bottom:0;gap:20px;">
+                            <button type="button" class="tab-btn" :class="{ active: finishShotsTab === 'final' }"
+                              style="font-size:18px;padding-top:0;" @click="finishShotsTab = 'final'">
+                              Final Shots <span v-if="frReady && frFinalScreenshots.length" class="tab-count">{{ frFinalScreenshots.length }}</span>
                             </button>
-                            <div v-for="(shot, idx) in frUnavailableScreenshots" :key="'msu-' + (shot.id || idx)" class="shot-tile-unavail">
-                              <span class="shot-tile-unavail-title">Unavailable</span>
-                              <p v-if="shot.caption" class="shot-tile-unavail-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></p>
-                              <p class="shot-tile-unavail-reason md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
-                            </div>
+                            <button type="button" class="tab-btn" :class="{ active: finishShotsTab === 'proto' }"
+                              style="font-size:18px;padding-top:0;" @click="finishShotsTab = 'proto'">
+                              Proto Shots <span v-if="frReady && frProtoScreenshots.length" class="tab-count">{{ frProtoScreenshots.length }}</span>
+                            </button>
                           </div>
+                        </div>
+                        <template v-if="frReady">
+                          <template v-if="finishShotsTab === 'final'">
+                            <div v-if="frFinalScreenshots.length === 0" class="fr-shots-empty">
+                              <svg width="36" height="36" class="fr-shots-empty-icon" aria-hidden="true"><use href="#i-image"></use></svg>
+                              <p class="fr-shots-empty-title">No final screenshots</p>
+                              <p class="fr-shots-empty-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots?.note || 'No final UI screenshots were captured for this report.')"></p>
+                            </div>
+                            <template v-else>
+                              <div v-if="frFinalAvailableScreenshots.length" class="fr-m-carousel">
+                                <button v-for="(shot, i) in frFinalAvailableScreenshots" :key="'ms-' + shot.id + '-' + i" type="button" class="shot-tile fr-m-slide"
+                                  :aria-label="'Zoom screenshot ' + (shot.caption || shot.name)" @click="openReportLightbox(shot, frFinalAvailableScreenshots)">
+                                  <div class="shot-tile-media">
+                                    <img :src="safeReportImageSrc(shot)" :alt="shot.caption || shot.name" />
+                                    <span v-if="shot.source_case != null" class="shot-case-badge">Case #{{ shot.source_case }}</span>
+                                  </div>
+                                  <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></div>
+                                </button>
+                              </div>
+                              <div v-for="(shot, idx) in frFinalUnavailableScreenshots" :key="'msu-' + (shot.id || idx)" class="shot-tile-unavail">
+                                <div class="rw-row" style="gap:6px;">
+                                  <span class="shot-tile-unavail-title">Unavailable</span>
+                                  <span v-if="shot.source_case" class="tag tag-mono">Case #{{ shot.source_case }}</span>
+                                </div>
+                                <p v-if="shot.caption" class="shot-tile-unavail-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></p>
+                                <p class="shot-tile-unavail-reason md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Screenshot bytes are unavailable.')"></p>
+                              </div>
+                              <p v-if="frSections.screenshots?.note" class="fr-m-sub md-inline" v-html="renderInlineMarkdown(frSections.screenshots.note)"></p>
+                            </template>
+                          </template>
+                          <template v-else>
+                            <div v-if="frProtoScreenshots.length === 0" class="fr-shots-empty">
+                              <svg width="36" height="36" class="fr-shots-empty-icon" aria-hidden="true"><use href="#i-image"></use></svg>
+                              <p class="fr-shots-empty-title">No prototype screenshots</p>
+                              <p class="fr-shots-empty-sub">No agreed prototype or reference images were attached to this report.</p>
+                            </div>
+                            <template v-else>
+                              <div v-if="frProtoAvailableScreenshots.length" class="fr-m-carousel">
+                                <button v-for="(shot, i) in frProtoAvailableScreenshots" :key="'mp-' + shot.id + '-' + i" type="button" class="shot-tile fr-m-slide"
+                                  :aria-label="'Zoom prototype screenshot ' + (shot.caption || shot.name)" @click="openReportLightbox(shot, frProtoAvailableScreenshots)">
+                                  <div class="shot-tile-media">
+                                    <img :src="safeReportImageSrc(shot)" :alt="shot.caption || shot.name" />
+                                  </div>
+                                  <div class="shot-tile-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></div>
+                                </button>
+                              </div>
+                              <div v-for="(shot, idx) in frProtoUnavailableScreenshots" :key="'mpu-' + (shot.id || idx)" class="shot-tile-unavail">
+                                <span class="shot-tile-unavail-title">Unavailable</span>
+                                <p v-if="shot.caption" class="shot-tile-unavail-cap md-inline" v-html="renderInlineMarkdown(shot.caption, false)"></p>
+                                <p class="shot-tile-unavail-reason md-inline" v-html="renderInlineMarkdown(shot.unavailable_reason || 'Prototype image bytes are unavailable.')"></p>
+                              </div>
+                            </template>
+                          </template>
                         </template>
-                        <p v-else class="fr-m-sub">{{ frPlaceholderText('Relevant Screenshots') }}</p>
+                        <p v-else class="fr-m-sub">{{ frPlaceholderText('Screenshots') }}</p>
                       </section>
 
                       <section class="fr-m-sec">
                         <div class="stream-head"><h2 class="stream-title">Checks &amp; Done Cases</h2></div>
                         <div v-if="frCommands.length || frDoneCases.length" class="hairline-list">
                           <div v-for="(c, idx) in frCommands" :key="'mcmd-' + idx" class="hairline-row">
-                            <span class="status-inline">
-                              <svg v-if="c.status === 'passed'" width="15" height="15" class="tone-green" aria-hidden="true"><use href="#i-st-done"></use></svg>
-                              <svg v-else-if="c.status === 'failed'" width="15" height="15" class="tone-red" aria-hidden="true"><use href="#i-st-block"></use></svg>
-                              <svg v-else width="15" height="15" class="faint" aria-hidden="true"><use href="#i-st-idle"></use></svg>
+                            <span class="status-inline" style="min-width:0;">
+                              <svg v-if="c.status === 'passed'" width="15" height="15" class="tone-green" style="flex:none;" aria-hidden="true"><use href="#i-st-done"></use></svg>
+                              <svg v-else-if="c.status === 'failed'" width="15" height="15" class="tone-red" style="flex:none;" aria-hidden="true"><use href="#i-st-block"></use></svg>
+                              <svg v-else width="15" height="15" class="faint" style="flex:none;" aria-hidden="true"><use href="#i-st-idle"></use></svg>
                               <code style="font-size:12.5px;">{{ c.command }}</code>
                             </span>
-                            <span class="tag" :class="frCheckBadgeClass(c.status)">{{ frCheckBadgeLabel(c.status) }}</span>
+                            <span class="tag" :class="frCheckBadgeClass(c.status)" style="flex:none;">{{ frCheckBadgeLabel(c.status) }}</span>
                           </div>
                           <div v-for="v in frDoneCases" :key="'mdc-' + v.id" class="hairline-row top-align">
                             <span class="md-inline" style="font-size:13.5px;min-width:0;flex:1;"><span class="mono faint">#{{ v.id }}</span> <span v-html="renderInlineMarkdown(v.label)"></span></span>
@@ -5836,6 +5972,68 @@
                           </div>
                         </div>
                         <p v-else class="fr-m-sub">No checks or verification cases recorded.</p>
+                      </section>
+
+                      <section v-if="frReady || frDecisions.length || frRounds.length" class="fr-m-sec">
+                        <div class="stream-head">
+                          <h2 class="stream-title">Key Decisions &amp; Follow-up Rounds <span v-if="frDecisions.length + frRounds.length" class="stream-count">{{ frDecisions.length + frRounds.length }}</span></h2>
+                        </div>
+                        <div v-if="frReady && frSections.decisions_and_rounds?.narrative" class="md-doc muted" style="font-size:13.5px;" v-html="renderMarkdown(frSections.decisions_and_rounds.narrative)"></div>
+                        <div v-if="frDecisions.length || frRounds.length" class="accordion-list">
+                          <div v-for="(d, idx) in frDecisions" :key="'md-' + idx" class="accordion-item" :class="{ open: isFinishAccordionOpen('mdec-' + idx) }">
+                            <button type="button" class="accordion-trigger" :aria-expanded="isFinishAccordionOpen('mdec-' + idx)" @click="toggleFinishAccordion('mdec-' + idx)">
+                              <span class="acc-head-main">
+                                <span class="acc-title md-inline" v-html="renderInlineMarkdown(d.question || d.answer || 'Decision', false)"></span>
+                              </span>
+                              <svg width="16" height="16" class="accordion-chev" aria-hidden="true"><use href="#i-down"></use></svg>
+                            </button>
+                            <div v-if="isFinishAccordionOpen('mdec-' + idx)" class="accordion-body muted" style="font-size:13.5px;padding-bottom:14px;gap:8px;">
+                              <div v-if="d.answer" class="md-doc" style="color:var(--ink);font-size:13.5px;" v-html="renderMarkdown(d.answer)"></div>
+                              <div v-if="d.why" class="md-doc muted" style="font-size:13px;" v-html="renderMarkdown(d.why)"></div>
+                              <div v-if="d.source" class="acc-source">{{ d.source }}</div>
+                            </div>
+                          </div>
+                          <div v-for="r in frRounds" :key="'mr-' + r.id" class="accordion-item" :class="{ open: isFinishAccordionOpen('mrnd-' + r.id) }">
+                            <button type="button" class="accordion-trigger" :aria-expanded="isFinishAccordionOpen('mrnd-' + r.id)" @click="toggleFinishAccordion('mrnd-' + r.id)">
+                              <span class="acc-head-main">
+                                <span class="acc-title" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                  <svg v-if="r.status === 'done'" width="15" height="15" class="tone-green" aria-hidden="true"><use href="#i-st-done"></use></svg>
+                                  <span class="tag tag-mono">Round {{ r.id }}</span>
+                                  <span class="md-inline" v-html="renderInlineMarkdown(r.summary || ('Round ' + r.id), false)"></span>
+                                </span>
+                                <span v-if="r.source" class="acc-sub">{{ r.source }}</span>
+                              </span>
+                              <svg width="16" height="16" class="accordion-chev" aria-hidden="true"><use href="#i-down"></use></svg>
+                            </button>
+                            <div v-if="isFinishAccordionOpen('mrnd-' + r.id)" class="accordion-body muted" style="font-size:13.5px;padding-bottom:14px;gap:6px;">
+                              <div class="md-doc" style="color:var(--ink);font-size:13.5px;" v-html="renderMarkdown(r.summary || 'Completed.')"></div>
+                            </div>
+                          </div>
+                        </div>
+                        <p v-else-if="frReady && !frSections.decisions_and_rounds?.narrative" class="fr-m-sub">No decisions or follow-up rounds recorded.</p>
+                      </section>
+
+                      <section v-if="frReady || frLimitations.length" class="fr-m-sec">
+                        <div class="stream-head">
+                          <h2 class="stream-title">Remaining Limitations <span v-if="frLimitations.length" class="stream-count">{{ frLimitations.length }}</span></h2>
+                        </div>
+                        <div v-if="frReady && frSections.limitations?.summary" class="md-doc muted" style="font-size:13.5px;" v-html="renderMarkdown(frSections.limitations.summary)"></div>
+                        <div v-if="frLimitations.length" class="accordion-list">
+                          <div v-for="(lim, idx) in frLimitations" :key="'ml-' + idx" class="accordion-item" :class="{ open: isFinishAccordionOpen('mlim-' + idx) }">
+                            <button type="button" class="accordion-trigger" :aria-expanded="isFinishAccordionOpen('mlim-' + idx)" @click="toggleFinishAccordion('mlim-' + idx)">
+                              <span class="acc-head-main">
+                                <span class="acc-title md-inline" v-html="renderInlineMarkdown(lim.title, false)"></span>
+                                <span v-if="lim.kind" class="acc-sub">{{ statusLabel(lim.kind) }}</span>
+                              </span>
+                              <svg width="16" height="16" class="accordion-chev" aria-hidden="true"><use href="#i-down"></use></svg>
+                            </button>
+                            <div v-if="isFinishAccordionOpen('mlim-' + idx)" class="accordion-body muted" style="font-size:13.5px;padding-bottom:14px;gap:6px;">
+                              <div class="md-doc muted" style="font-size:13.5px;" v-html="renderMarkdown(lim.detail)"></div>
+                              <div v-if="lim.source" class="acc-source">{{ lim.source }}</div>
+                            </div>
+                          </div>
+                        </div>
+                        <p v-else-if="!frSections.limitations?.summary" class="fr-m-sub">No remaining limitations recorded.</p>
                       </section>
 
                       <section class="fr-m-sec">
@@ -8401,6 +8599,7 @@
         const inspectorError = ref('');
         const knowledgeRenderMode = ref('rendered');
         const finishOverviewTab = ref('summary');
+        const finishShotsTab = ref('final');
         const finishNotesTab = ref('decisions');
         const openFinishAccordions = ref({});
         function isFinishAccordionOpen(id) { return Boolean(openFinishAccordions.value[id]); }
@@ -11020,6 +11219,7 @@
           shotFilter.value = 'all';
           shotsExpanded.value = false;
           finishOverviewTab.value = 'summary';
+          finishShotsTab.value = 'final';
           finishNotesTab.value = 'decisions';
           openFinishAccordions.value = {};
           closeReportLightbox();
@@ -11788,6 +11988,14 @@
           return Array.isArray(items) ? items : [];
         });
 
+        const frFinalScreenshots = computed(() => {
+          return frScreenshots.value.filter(s => !s || s.kind !== 'prototype');
+        });
+
+        const frProtoScreenshots = computed(() => {
+          return frScreenshots.value.filter(s => s && s.kind === 'prototype');
+        });
+
         const frAvailableScreenshots = computed(() => {
           return frScreenshots.value.filter(s => s && s.status === 'available' && Boolean(safeReportImageSrc(s)));
         });
@@ -11796,13 +12004,38 @@
           return frScreenshots.value.filter(s => !s || s.status !== 'available' || !safeReportImageSrc(s));
         });
 
+        const frFinalAvailableScreenshots = computed(() => {
+          return frFinalScreenshots.value.filter(s => s && s.status === 'available' && Boolean(safeReportImageSrc(s)));
+        });
+
+        const frFinalUnavailableScreenshots = computed(() => {
+          return frFinalScreenshots.value.filter(s => !s || s.status !== 'available' || !safeReportImageSrc(s));
+        });
+
+        const frProtoAvailableScreenshots = computed(() => {
+          return frProtoScreenshots.value.filter(s => s && s.status === 'available' && Boolean(safeReportImageSrc(s)));
+        });
+
+        const frProtoUnavailableScreenshots = computed(() => {
+          return frProtoScreenshots.value.filter(s => !s || s.status !== 'available' || !safeReportImageSrc(s));
+        });
+
         const frGalleryShots = computed(() =>
-          frAvailableScreenshots.value.map((shot, idx) => ({
+          frFinalAvailableScreenshots.value.map((shot, idx) => ({
             ...shot,
             id: shot.id || ('fr-shot-' + idx),
             src: safeReportImageSrc(shot),
             caseId: shot.source_case != null ? String(shot.source_case) : '',
             caption: shot.caption || ('Screenshot ' + (idx + 1)),
+          }))
+        );
+        const frProtoGalleryShots = computed(() =>
+          frProtoAvailableScreenshots.value.map((shot, idx) => ({
+            ...shot,
+            id: shot.id || ('fr-proto-' + idx),
+            src: safeReportImageSrc(shot),
+            caseId: shot.source_case != null ? String(shot.source_case) : '',
+            caption: shot.caption || ('Prototype ' + (idx + 1)),
           }))
         );
         const frShotCases = computed(() => {
@@ -11824,6 +12057,12 @@
         );
         const hiddenFrShotsCount = computed(() =>
           Math.max(0, filteredFrShots.value.length - visibleFrShots.value.length)
+        );
+        const visibleFrProtoShots = computed(() =>
+          shotsExpanded.value ? frProtoGalleryShots.value : frProtoGalleryShots.value.slice(0, 6)
+        );
+        const hiddenFrProtoShotsCount = computed(() =>
+          Math.max(0, frProtoGalleryShots.value.length - visibleFrProtoShots.value.length)
         );
 
         const frInlineBytesTotal = computed(() => {
@@ -12044,6 +12283,9 @@
           shotFilter.value = 'all';
           shotsExpanded.value = false;
         });
+        watch(finishShotsTab, () => {
+          shotsExpanded.value = false;
+        });
 
         return {
           state, loading, connected, snapshotAt, snapshotWarning, evidenceFailure, selectedEvidence, factories, projects, stateDir, factoriesRoot, factoriesRootSource,
@@ -12132,12 +12374,15 @@
           frLifecycle, frReady, frSections, frFacts, frBannerClass, frHeaderBadges,
           frTitle, frTimestamp, frErrorMessage, frPremergeCommand, frGoalOriginal,
           frChangeLines, frPhases, frCommits, frScreenshots, frAvailableScreenshots, frUnavailableScreenshots,
-          frGalleryShots, frShotCases, filteredFrShots, visibleFrShots, hiddenFrShotsCount,
+          frFinalScreenshots, frProtoScreenshots, frFinalAvailableScreenshots, frFinalUnavailableScreenshots,
+          frProtoAvailableScreenshots, frProtoUnavailableScreenshots,
+          frGalleryShots, frProtoGalleryShots, frShotCases, filteredFrShots, visibleFrShots, hiddenFrShotsCount,
+          visibleFrProtoShots, hiddenFrProtoShotsCount,
           frInlineBytesTotal, frScreenshotSummaryLabel, frDecisions, frRounds, frLimitations,
           frCommands, frDoneCases, frIntegration, frIntegrationBadge, frCleanupLabel,
           frStats, frVisibleModels, frCheckStatusBadges, frChecksSummaryValue, frChecksSummaryColor, frPlaceholderText,
           frCommandScope, frCheckBadgeClass, frCheckBadgeLabel,
-          finishOverviewTab, finishNotesTab, openFinishAccordions, isFinishAccordionOpen, toggleFinishAccordion,
+          finishOverviewTab, finishShotsTab, finishNotesTab, openFinishAccordions, isFinishAccordionOpen, toggleFinishAccordion,
           formatReportDuration, formatCompactTokens, formatReportBytes,
           safeReportImageSrc, lightboxImageSrc, lightboxCaseLabel,
           reportLightbox, reportLightboxList, reportLightboxIndex, reportLightboxZoom,
