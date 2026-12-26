@@ -708,6 +708,19 @@ class UiFinalReportTests(unittest.TestCase):
                     r"\.crumb-drop-menu\s*\{[^}]*position:\s*fixed;[^}]*top:\s*58px;",
                     mobile_css,
                 ), "mobile .crumb-drop-menu must use fixed positioning below the 52px topbar so ancestor overflow: hidden does not clip it"
+
+                # Right telemetry rail stays in normal document flow (single page scroll, no inner scrollbar)
+                rail_css = re.search(r"\.telemetry-rail\s*\{([^}]*)\}", html_text)
+                assert rail_css is not None, "expected .telemetry-rail CSS rule"
+                assert "position: static;" in rail_css.group(1)
+                assert "max-height: none;" in rail_css.group(1)
+                assert "overflow: visible;" in rail_css.group(1)
+                assert "overflow-y: auto" not in rail_css.group(1)
+                assert "position: sticky" not in rail_css.group(1)
+
+                # Compact task header omits the redundant .status-strip banner
+                assert 'class="status-strip"' not in html_text
+                assert "status-strip" not in html_text
             finally:
                 proc.terminate()
                 try:

@@ -688,17 +688,6 @@
     .task-head-sub { margin-top: 3px; font-size: 13.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .task-head-meta { display: flex; align-items: center; gap: 8px; flex: none; }
 
-    .status-strip {
-      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-      padding: 9px 14px; border-radius: 11px; background: var(--canvas); border: 1px solid var(--line); font-size: 13px;
-    }
-    .status-strip.state-waiting { background: var(--yellow-bg); border-color: transparent; }
-    .status-strip.state-blocked { background: var(--red-bg); border-color: transparent; }
-    .status-strip.state-running { background: var(--blue-bg); border-color: transparent; }
-    .status-strip-main { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; min-width: 0; flex: 1; }
-    .status-strip-text { font-size: 13px; color: var(--ink); }
-    .status-strip-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
     .work-scroll { flex: 1; min-height: 0; overflow-y: auto; background: var(--paper); display: flex; flex-direction: column; }
     .report-shell {
       width: 100%; max-width: 1400px; margin: 0 auto; padding: 22px 26px 84px;
@@ -768,13 +757,11 @@
     .fr-int-row strong { color: var(--muted); font-weight: 500; }
     .fr-shot-missing { padding: 11px 13px; border-radius: 10px; background: var(--canvas); border: 1px dashed var(--line-strong); display: flex; flex-direction: column; gap: 5px; }
 
-    /* Right Telemetry Rail */
+    /* Right Telemetry Rail (normal document flow — single page scroll, no nested scrollbar) */
     .telemetry-rail {
-      position: sticky; top: 22px; max-height: calc(var(--work-h, 78vh) - 24px);
-      overflow-y: auto; overscroll-behavior: contain; padding-bottom: 16px;
-      display: flex; flex-direction: column; gap: 16px; scrollbar-width: none;
+      position: static; max-height: none; overflow: visible; padding-bottom: 16px;
+      display: flex; flex-direction: column; gap: 16px;
     }
-    .telemetry-rail::-webkit-scrollbar { display: none; }
     .work-scroll.is-proto .telemetry-rail { position: static; max-height: none; height: 100%; }
     .telemetry-rail .fr-card {
       border: 1px solid var(--line); border-radius: 14px; background: var(--paper);
@@ -3666,76 +3653,6 @@
               <span v-if="task.profile" class="tag tag-mono" title="Executor preset">{{ task.profile }}</span>
             </div>
           </header>
-
-          <!-- 2. Contextual Status & Revision-Bound Terminal Command Bar -->
-          <section v-if="['waiting', 'blocked', 'running', 'queued', 'idle'].includes(taskState(task))" class="status-strip" :class="'state-' + taskState(task)" @click="onMarkdownClick">
-            <div class="status-strip-main">
-              <template v-if="taskState(task) === 'waiting'">
-                <span class="tag tag-ac">{{ checkpointLabel(task) }}</span>
-                <span class="status-strip-text md-inline" v-html="renderInlineMarkdown(waitingStripText)"></span>
-              </template>
-              <template v-else-if="taskState(task) === 'blocked'">
-                <span class="tag tag-del">Blocked</span>
-                <span class="status-strip-text md-inline" v-html="renderInlineMarkdown(task.state_reason || task.build_blocker?.question || task.build_blocker?.reason || 'Task stopped with a blocker.')"></span>
-              </template>
-              <template v-else-if="taskState(task) === 'running'">
-                <span class="status-inline tone-blue">
-                  <svg width="15" height="15" class="pulse-ring" aria-hidden="true"><use href="#i-st-run"></use></svg>
-                  Running ({{ stageLabel(activeDisplayStage(task)) }})
-                </span>
-                <span v-if="taskPhaseProgress(task)" class="tag tag-mono">Phases {{ taskPhaseProgress(task) }}</span>
-                <span v-if="activeAttemptSummary(task)" class="tag tag-mono">{{ activeAttemptSummary(task) }}</span>
-                <span v-if="task.state_reason" class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason)"></span>
-              </template>
-              <template v-else-if="taskState(task) === 'queued'">
-                <span class="tag tag-lit">Queued ({{ stageLabel(activeDisplayStage(task)) }})</span>
-              </template>
-              <template v-else>
-                <span class="tag tag-muted">Idle ({{ stageLabel(activeDisplayStage(task)) }})</span>
-                <span class="status-strip-text ink-muted md-inline" v-html="renderInlineMarkdown(task.state_reason || 'No active worker running.')"></span>
-              </template>
-            </div>
-
-            <div class="status-strip-actions">
-              <template v-if="taskState(task) === 'running' || taskState(task) === 'queued'">
-                <span v-if="taskState(task) === 'running' && task.herdr_terminal" class="copy-field">
-                  <code>{{ herdrAttachCommand(task.herdr_terminal) }}</code>
-                  <button type="button" class="copy-field-btn" @click="copyCommand(herdrAttachCommand(task.herdr_terminal), 'Herdr focus')">
-                    {{ copyLabel(herdrAttachCommand(task.herdr_terminal)) }}
-                  </button>
-                </span>
-                <span class="copy-field">
-                  <code>runweld stop {{ task.id }}</code>
-                  <button type="button" class="copy-field-btn" @click="copyCommand('runweld stop ' + task.id, 'Stop command')">
-                    {{ copyLabel('runweld stop ' + task.id) }}
-                  </button>
-                </span>
-              </template>
-              <template v-else-if="taskState(task) === 'blocked'">
-                <span class="copy-field">
-                  <code :title="taskBlockedCommand(task)">{{ taskBlockedCommand(task) }}</code>
-                  <button type="button" class="copy-field-btn" @click="copyCommand(taskBlockedCommand(task), 'Resume command')">
-                    {{ copyLabel(taskBlockedCommand(task)) }}
-                  </button>
-                </span>
-              </template>
-              <template v-else>
-                <span class="copy-field">
-                  <code :title="taskApprovalCommand(task)">{{ taskApprovalCommand(task) }}</code>
-                  <button type="button" class="copy-field-btn" @click="copyCommand(taskApprovalCommand(task), 'Command')">
-                    {{ copyLabel(taskApprovalCommand(task)) }}
-                  </button>
-                </span>
-              </template>
-            </div>
-          </section>
-          <section v-if="task.display_status?.queue?.length" class="status-strip" aria-label="Queued assignments">
-            <div class="rw-col">
-              <div v-for="item in task.display_status.queue" :key="item.kind + ':' + item.position" class="status-strip-text">
-                {{ queueStatusText(item) }}
-              </div>
-            </div>
-          </section>
             </div>
           </div>
 
@@ -9178,54 +9095,6 @@
           ? q.options.map(opt => (opt && typeof opt === 'object') ? (opt.label || opt.text || String(opt)) : String(opt || '')).filter(Boolean)
           : [];
         const clarifyAnswerText = (q) => (q && typeof q === 'object') ? (q.answer || q.decision || '') : '';
-        const waitingStripText = computed(() => {
-          const t = task.value;
-          if (!t) return '';
-          if (t.checkpoint === 'executor-selection') {
-            return t.executor_selection?.options?.some(option => option.command)
-              ? 'Choose a preset before dispatch.'
-              : t.human_prompt;
-          }
-          const openClarifyQs = Array.isArray(clarify.value?.questions) ? clarify.value.questions : [];
-          if (
-            viewedStage.value === 'clarify'
-            && (t.checkpoint === 'clarify-questions' || t.checkpoint === 'clarify-bug' || openClarifyQs.length > 0)
-          ) {
-            const kindWord = t.bug ? 'bug' : 'discovery';
-            if (openClarifyQs.length > 0) {
-              return `${openClarifyQs.length} open ${kindWord} ${openClarifyQs.length === 1 ? 'question' : 'questions'} — review below and answer in terminal`;
-            }
-            return `Open ${kindWord} questions — review below and answer in terminal`;
-          }
-          if (viewedStage.value === 'prototype') {
-            const openProtoQs = Array.isArray(t.discovery?.prototype?.questions) ? t.discovery.prototype.questions : [];
-            if (openProtoQs.length > 0) {
-              const n = openProtoQs.length;
-              return `${n} open prototype ${n === 1 ? 'question' : 'questions'} — review below and answer in terminal`;
-            }
-          }
-          if (viewedStage.value === 'plan') {
-            const openPlanQs = Array.isArray(t.plan?.questions) ? t.plan.questions : [];
-            if (openPlanQs.length > 0 || t.checkpoint === 'plan-questions') {
-              const n = openPlanQs.length;
-              if (n > 0) {
-                return `${n} open plan ${n === 1 ? 'question' : 'questions'} — review below and reply in terminal`;
-              }
-              return 'Open plan questions — review below and reply in terminal';
-            }
-            if (t.plan?.imported && !t.plan.imported.processed) {
-              return `External plan staged (${t.plan.imported.source_name || 'plan.md'}) — run Planner to verify and summarize`;
-            }
-            if (t.plan?.baseline?.blocks_approval && !t.plan?.approved) {
-              const bStatus = t.plan.baseline.status;
-              if (bStatus === 'failed') return 'Baseline preflight failed on base — inspect logs, repair, or accept known failure in terminal';
-              if (bStatus === 'stale') return 'Baseline preflight is stale — re-run baseline preflight before approving';
-              if (bStatus === 'running') return 'Baseline preflight is running on clean base';
-              return 'Baseline preflight has not completed yet — run baseline preflight before approving';
-            }
-          }
-          return t.human_prompt || t.state_reason || 'Waiting for your decision in terminal.';
-        });
         const isEvidenceAvailable = (file) => Boolean(file && file.available !== false);
         const manifest = computed(() => task.value?.evidence?.plan?.find(file => file.id === 'plan:run.toml'));
         const manifestStatus = computed(() => task.value?.plan?.approved ? 'frozen' : 'editable');
@@ -12333,7 +12202,7 @@
           loadInboxStatus, connectInbox, testInboxConnection, syncInboxNow, disconnectInbox,
           renderMarkdown, renderInlineMarkdown, resolveTaskMarkdownTarget, onMarkdownClick, selectedCommit, inspectCommit, stageContent, historyOpen,
           stageHome, stageArtifacts, artifactGroups, showArtifactGroups, artifactGroupOpen, setArtifactGroupOpen, stageArtifactList,
-          artifact, stageHistory, clarify, clarifyItems, prototypeDiscovery, prototypeItems, clarifyQuestionText, clarifyContextText, clarifyOptions, clarifyAnswerText, waitingStripText,
+          artifact, stageHistory, clarify, clarifyItems, prototypeDiscovery, prototypeItems, clarifyQuestionText, clarifyContextText, clarifyOptions, clarifyAnswerText,
           manifest, manifestStatus,
           specFile, planFullFile, planSummaryFile, planImportedFile, handoffFile, scoutReportFiles,
           planOpenQuestions, planQaItems, planDiscussionItems, planRevisions, planRevisionFile, planRevisionLabel, planReadinessInfo,
