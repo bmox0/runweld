@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
 import fcntl
 import json
@@ -13,6 +13,7 @@ import pwd
 from queue import Empty, SimpleQueue
 import re
 import secrets
+import selectors
 import signal
 import socket
 import stat
@@ -183,6 +184,8 @@ def _daemon_record() -> Path:
 
 
 _DISPATCH_DRAIN_SECONDS = 10.0
+_DAEMON_ACTIVE_POLL_SECONDS = 0.25
+_DAEMON_IDLE_SWEEP_SECONDS = 3.0
 _MESSAGE_LIMIT = 1024 * 1024
 _UNSTARTED_DISPATCH = "daemon paused before launch"
 _PRELAUNCH_FAILURE = "worker failed before launch"
@@ -312,15 +315,19 @@ def daemon_status() -> dict[str, Any]:
 
 def pending_notifications() -> list[dict[str, Any]]:
     pending = []
-    for task_ref, st in db.list_tasks():
+    for task_ref, _status in db.list_task_refs(statuses=("active",)):
         directory = notifications_dir(task_ref)
         if not directory.is_dir():
             continue
-        intent = _read(_intent_path(task_ref))
+        st: dict[str, Any] | None = None
+        intent: dict[str, Any] | None = None
         for path in directory.glob("*.json"):
             notice = _read(path)
             if not notice or notice.get("delivered") or "coordinator" in notice:
                 continue
+            if st is None:
+                st = load_state(task_ref)
+                intent = _read(_intent_path(task_ref))
             if is_notice_stale(task_ref, st, notice, intent=intent):
                 continue
             pending.append({k: notice[k] for k in ("task_uid", "outcome", "cause", "next_action")})
@@ -329,19 +336,23 @@ def pending_notifications() -> list[dict[str, Any]]:
 
 def pending_coordinator_deliveries() -> list[dict[str, Any]]:
     pending: list[dict[str, Any]] = []
-    for task_ref, st in db.list_tasks():
+    for task_ref, _status in db.list_task_refs(statuses=("active",)):
         directory = notifications_dir(task_ref)
         if not directory.is_dir():
             continue
-        intent = _read(_intent_path(task_ref))
+        st: dict[str, Any] | None = None
+        intent: dict[str, Any] | None = None
         for path in sorted(directory.glob("*.json")):
             notice = _read(path)
             if not notice or notice.get("delivered") or "coordinator" not in notice:
                 continue
+            if st is None:
+                st = load_state(task_ref)
+                intent = _read(_intent_path(task_ref))
             req_id = str(notice.get("request_id") or path.stem)
             saved = _read(_result_path(task_ref, req_id))
             receipt = saved.get("response") if isinstance(saved.get("response"), dict) else {}
-            if _coordinator_supersede_reason(st, intent, req_id, saved, receipt) != (None, False):
+            if _coordinator_supersede_reason(st, intent or {}, req_id, saved, receipt) != (None, False):
                 continue
             coord = notice.get("coordinator") if isinstance(notice.get("coordinator"), dict) else {}
             raw_addr = coord.get("address")
@@ -716,6 +727,12 @@ def wake_final_report_daemon(
         if name not in binaries and runner and (binary := resolve_binary(runner.binary)):
             binaries[name] = str(Path(binary).absolute())
     host = find_hc(hc_bin)
+    hc_path = str(Path(host).absolute()) if host else None
+    with suppress(OSError):
+        _write(
+            task_ref.task_dir / ".final-report-hints.json",
+            {"runner_bins": binaries, "hc_bin": hc_path},
+        )
     try:
         start_daemon()
     except (OSError, RunweldError) as exc:
@@ -743,7 +760,7 @@ def wake_final_report_daemon(
         "task_id": task_ref.task_id,
         "generation_id": generation_id,
         "runner_bins": binaries,
-        "hc_bin": str(Path(host).absolute()) if host else None,
+        "hc_bin": hc_path,
         "env": dict(os.environ),
     }
     try:
@@ -756,6 +773,7 @@ def wake_final_report_daemon(
 
 
 _INBOX_WAKE_EVENT = threading.Event()
+_DAEMON_WAKE_CALLBACK: Callable[[], None] | None = None
 
 
 def wake_inbox_daemon() -> bool:
@@ -770,6 +788,9 @@ def wake_inbox_daemon() -> bool:
         live_pid = _live_pid(control)
         if live_pid == os.getpid():
             _INBOX_WAKE_EVENT.set()
+            wake_cb = _DAEMON_WAKE_CALLBACK
+            if wake_cb is not None:
+                wake_cb()
             return True
         port = control.get("port")
         auth = control.get("auth")
@@ -963,11 +984,20 @@ def _recovery_progress(task_ref: TaskRef, st: dict[str, Any]) -> str:
 
 
 class _RecoveryHosts:
-    def __init__(self) -> None:
+    def __init__(self, on_probe_done: Callable[[], None] | None = None) -> None:
         self._needed: dict[str | None, None] = {}
         self._readings: dict[str | None, tuple[float, bool]] = {}
         self._results: SimpleQueue[tuple[str | None, bool]] = SimpleQueue()
         self._thread: threading.Thread | None = None
+        self._on_probe_done = on_probe_done
+
+    def active(self) -> bool:
+        return bool(
+            self._needed
+            or self._readings
+            or (self._thread is not None and self._thread.is_alive())
+            or not self._results.empty()
+        )
 
     def ready(self, hc_bin: str | None) -> bool:
         key = hc_bin or os.environ.get("RUNWELD_HC_BIN")
@@ -981,6 +1011,8 @@ class _RecoveryHosts:
             available = hc_status(hc_bin)["server_running"]
         finally:
             self._results.put((hc_bin, available))
+            if self._on_probe_done is not None:
+                self._on_probe_done()
 
     def refresh(self) -> None:
         busy = self._thread is not None and self._thread.is_alive()
@@ -1007,18 +1039,29 @@ def _recovery_host_ready(
     return hosts.ready(hc_bin)
 
 
+def _drop_forwarded(forwarded: dict[tuple[int, str], dict[str, str]], task_pk: int) -> None:
+    for key in [k for k in forwarded if k[0] == task_pk]:
+        forwarded.pop(key, None)
+
+
 def _reconcile(
-    task_ref: TaskRef, st: dict[str, Any], forwarded: dict[tuple[int, str], dict[str, str]],
+    task_ref: TaskRef, forwarded: dict[tuple[int, str], dict[str, str]],
     children: dict[int, subprocess.Popen[bytes]], hosts: _RecoveryHosts,
-) -> None:
+) -> bool:
     intent_path = _intent_path(task_ref)
     if not intent_path.is_file():
-        return
+        _drop_forwarded(forwarded, task_ref.pk)
+        return False
+    preview = _read(intent_path)
+    if preview.get("phase") not in ("queued", "running") or not _owns_intent(task_ref, preview):
+        _drop_forwarded(forwarded, task_ref.pk)
+        return False
     with _control(task_ref, blocking=False):
         intent = _read(intent_path)
         phase = intent.get("phase")
         if phase not in ("queued", "running") or not _owns_intent(task_ref, intent):
-            return
+            _drop_forwarded(forwarded, task_ref.pk)
+            return False
         result_path = _result_path(task_ref, intent["id"])
         saved = _read(result_path)
         paused = saved.get("id") == intent["id"] and (saved.get("response") or {}).get("outcome") == "paused"
@@ -1028,11 +1071,12 @@ def _reconcile(
         if outcome == "waiting_human":
             recover_waiting_notice(task_ref, runtime)
         if saved.get("id") == intent["id"] and not paused:
-            forwarded.pop((task_ref.pk, intent["id"]), None)
+            _drop_forwarded(forwarded, task_ref.pk)
             _write(intent_path, {**intent, "phase": "done"})
-            return
+            return False
         if _live_supervisor(task_ref) is not None:
-            return
+            return True
+        st = load_state(task_ref)
         paused_driver = paused or (outcome == "paused" and runtime.get("pid") == _read(task_ref.task_dir / ".supervisor.json").get("pid"))
         progress = _recovery_progress(task_ref, st)
         faults = intent.get("faults", 0) + 1 if intent.get("progress") == progress and not paused_driver else 0
@@ -1046,7 +1090,7 @@ def _reconcile(
         elif faults <= 1:
             restarting = intent["starts"] > 0
             if restarting and not _recovery_host_ready(task_ref.pk, intent["id"], intent.get("hc_bin"), hosts):
-                return
+                return True
             if restarting and not paused_driver:
                 queue_run_notice(task_ref, "recovering", "The Engine driver exited. Reconciling saved and live work.",
                                  f"runweld task status {task_ref.task_id}", request_id=intent["id"])
@@ -1054,7 +1098,7 @@ def _reconcile(
             try:
                 with _dispatch_control(shared=True):
                     if not _read(_daemon_record()).get("accepting", True):
-                        return
+                        return True
                     if paused:
                         result_path.unlink(missing_ok=True)
                     _write(intent_path, updated)
@@ -1067,14 +1111,16 @@ def _reconcile(
                 result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
             else:
                 children[child.pid] = child
-                return
+                return True
         else:
             failure = record_run_failure(
                 task_ref, st["stage"], "The Engine driver repeatedly exited without recovery progress", state=st,
             )
             result = {"ok": False, "outcome": "failed", "state": "blocked", **failure}
         _save_result(task_ref, intent, result)
+        _drop_forwarded(forwarded, task_ref.pk)
         _write(intent_path, {**intent, "phase": "done"})
+        return False
 
 
 def _coordinator_supersede_reason(
@@ -1146,26 +1192,37 @@ def _log_coordinator_delivery(
         )
 
 
-def _deliver_notices(task_ref: TaskRef) -> None:
-    st = load_state(task_ref)
+def _deliver_notices(task_ref: TaskRef, *, status: str | None = None) -> None:
+    st: dict[str, Any] | None = None
+
+    def _ensure_state() -> dict[str, Any]:
+        nonlocal st
+        if st is None:
+            st = load_state(task_ref)
+        return st
+
     intent = _read(_intent_path(task_ref))
     intent_id = intent.get("id")
-    if st.get("status") == "active" and intent.get("phase") not in ("queued", "running"):
-        runtime = read_run_status(task_ref, state=st)
-        rt_req = runtime.get("request_id")
-        if runtime and not (rt_req and intent_id and intent_id != rt_req):
-            if runtime.get("outcome") == "failed":
-                queue_run_notice(
-                    task_ref,
-                    "blocked",
-                    runtime["error"],
-                    runtime["next_action"],
-                    request_id=rt_req,
-                    state=st,
-                    history_revision=runtime.get("history_revision"),
-                )
-            elif runtime.get("outcome") == "waiting_human":
-                recover_waiting_notice(task_ref, runtime, state=st)
+    if (status is None or status == "active") and intent.get("phase") not in ("queued", "running"):
+        raw_runtime = read_run_status_record(task_ref)
+        if raw_runtime.get("outcome") in ("failed", "waiting_human"):
+            cur_st = _ensure_state()
+            if cur_st.get("status") == "active":
+                runtime = read_run_status(task_ref, state=cur_st)
+                rt_req = runtime.get("request_id")
+                if runtime and not (rt_req and intent_id and intent_id != rt_req):
+                    if runtime.get("outcome") == "failed":
+                        queue_run_notice(
+                            task_ref,
+                            "blocked",
+                            runtime["error"],
+                            runtime["next_action"],
+                            request_id=rt_req,
+                            state=cur_st,
+                            history_revision=runtime.get("history_revision"),
+                        )
+                    elif runtime.get("outcome") == "waiting_human":
+                        recover_waiting_notice(task_ref, runtime, state=cur_st)
     directory = notifications_dir(task_ref)
     if not directory.is_dir():
         return
@@ -1178,11 +1235,21 @@ def _deliver_notices(task_ref: TaskRef) -> None:
                 closed_outcome = f"dismissed:{dismissed}" if dismissed else "delivered"
                 _log_coordinator_delivery(task_ref, req_id, notice.get("coordinator"), closed_outcome)
             continue
+        if status is not None and status != "active":
+            closed_reason = f"task_{status}"
+            update_notification_if_pending(
+                task_ref, path, lambda cur, r=closed_reason: {**cur, "delivered": True, "dismissed": r},
+            )
+            if "coordinator" in notice:
+                req_id = str(notice.get("request_id") or path.stem)
+                _log_coordinator_delivery(task_ref, req_id, notice.get("coordinator"), f"dismissed:{closed_reason}")
+            continue
+        cur_st = _ensure_state()
         if "coordinator" in notice:
             req_id = str(notice.get("request_id") or path.stem)
             saved = _read(_result_path(task_ref, req_id))
             receipt = saved.get("response") if isinstance(saved.get("response"), dict) else {}
-            reason, wait_for_receipt = _coordinator_supersede_reason(st, intent, req_id, saved, receipt)
+            reason, wait_for_receipt = _coordinator_supersede_reason(cur_st, intent, req_id, saved, receipt)
             if reason is not None:
                 update_notification_if_pending(
                     task_ref, path, lambda cur, r=reason: {**cur, "delivered": True, "dismissed": r},
@@ -1229,8 +1296,8 @@ def _deliver_notices(task_ref: TaskRef) -> None:
                     }
                 update_notification_if_pending(task_ref, path, _apply_coord_fail)
         else:
-            if is_notice_stale(task_ref, st, notice, intent=intent):
-                stale_reason = f"task_{st['status']}" if st.get("status") != "active" else "stale"
+            if is_notice_stale(task_ref, cur_st, notice, intent=intent):
+                stale_reason = f"task_{cur_st['status']}" if cur_st.get("status") != "active" else "stale"
                 update_notification_if_pending(
                     task_ref, path, lambda cur, r=stale_reason: {**cur, "delivered": True, "dismissed": r},
                 )
@@ -1257,25 +1324,49 @@ def _deliver_notices(task_ref: TaskRef) -> None:
             update_notification_if_pending(task_ref, path, _apply_op)
 
 
-def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
+def _cleanup_pass(
+    cleaned: set[int],
+    cursor: list[int],
+    *,
+    settled_closed: set[int] | None = None,
+) -> None:
     from runweld.engine.final_report import live_report_driver_pid
     from runweld.engine.task_terminal import close_task_terminal, has_task_terminal_state
     from runweld.engine.worker import cleanup_applied_worker, expire_abandoned_worker_requests
 
-    tasks = db.list_tasks()
-    _reconcile_slots(tasks)
-    candidates = []
-    for tref, _st in tasks:
+    ticket_pks = _reconcile_slots()
+    raw_candidates = db.list_cleanup_attempt_candidates(exclude_ids=cleaned)
+    candidate_pks = {task_pk for _attempt_id, task_pk in raw_candidates}
+    pending_report_pks = {int(meta["task_pk"]) for meta in db.list_pending_final_reports()}
+    tasks = db.list_task_refs()
+    refs_by_pk = {tref.pk: (tref, status) for tref, status in tasks}
+
+    if settled_closed is not None:
+        settled_closed.intersection_update(refs_by_pk)
+        for pk in list(settled_closed):
+            if (
+                refs_by_pk[pk][1] == "active"
+                or pk in ticket_pks
+                or pk in candidate_pks
+                or pk in pending_report_pks
+            ):
+                settled_closed.discard(pk)
+
+    attempts_by_pk: dict[int, list[dict[str, Any]]] = {}
+    for tref, status in tasks:
+        closed = status in ("merged", "completed", "cancelled")
+        if closed and settled_closed is not None and tref.pk in settled_closed:
+            continue
         attempts = db.list_attempts(tref.pk)
+        attempts_by_pk[tref.pk] = attempts
         expire_abandoned_worker_requests(tref, attempts)
-        candidates.extend(
-            (attempt["id"], tref) for attempt in attempts
-            if (attempt["status"] in ("failed", "stopped") or attempt["status"] == "done" and attempt.get("applied_at"))
-            and attempt["provider"] != "shell"
-            and attempt["id"] not in cleaned
-        )
+
+    candidates = [
+        (attempt_id, refs_by_pk[task_pk][0])
+        for attempt_id, task_pk in raw_candidates
+        if task_pk in refs_by_pk
+    ]
     if candidates:
-        candidates.sort()
         # Cap each sweep so new attempt IDs cannot delay a retry.
         ceiling = cursor[1] if len(cursor) > 1 else 0
         remaining = [item for item in candidates if cursor[0] < item[0] <= ceiling]
@@ -1290,59 +1381,88 @@ def _cleanup_pass(cleaned: set[int], cursor: list[int]) -> None:
             except (OSError, RunweldError, ValueError):
                 continue
 
-    for tref, st in tasks:
+    remaining_candidate_pks = {
+        task_pk for attempt_id, task_pk in raw_candidates if attempt_id not in cleaned
+    }
+
+    for tref, status in tasks:
+        closed = status in ("merged", "completed", "cancelled")
+        if closed and settled_closed is not None and tref.pk in settled_closed:
+            continue
+        live_sup = _live_supervisor(tref) is not None
+        lease = db.get_task_lease(tref.pk)
+        lease_alive = bool(lease and db.attempt_process_alive(lease))
+        worktree_ok = True
         try:
-            closed = st.get("status") in ("merged", "completed", "cancelled")
-            live_sup = _live_supervisor(tref) is not None
-            lease = db.get_task_lease(tref.pk)
-            lease_alive = bool(lease and db.attempt_process_alive(lease))
             if closed or (not live_sup and not lease_alive):
                 from runweld.workflow.workspace import cleanup_phase_worktrees_for_task
 
-                cleanup_phase_worktrees_for_task(tref, st)
+                cleanup_phase_worktrees_for_task(tref, {"status": status})
         except (OSError, RunweldError, ValueError):
-            pass
+            worktree_ok = False
+        terminal_ok = True
+        terminal_present = False
+        live_report = False
         try:
-            if not has_task_terminal_state(tref):
-                continue
-            if _live_supervisor(tref) is not None or live_report_driver_pid(tref) is not None:
-                continue
-            intent = _read(_intent_path(tref))
-            intent_active = intent.get("phase") in ("queued", "running", "stopping")
-            lease = db.get_task_lease(tref.pk)
-            lease_alive = bool(lease and db.attempt_process_alive(lease))
-            closed = st.get("status") in ("merged", "completed", "cancelled")
-            if closed or (not intent_active and not lease_alive):
-                close_task_terminal(tref)
+            terminal_present = has_task_terminal_state(tref)
+            if terminal_present:
+                live_report = live_report_driver_pid(tref) is not None
+                if not live_sup and not live_report:
+                    intent = _read(_intent_path(tref))
+                    intent_active = intent.get("phase") in ("queued", "running", "stopping")
+                    if closed or (not intent_active and not lease_alive):
+                        close_task_terminal(tref)
+                        terminal_present = has_task_terminal_state(tref)
         except (OSError, RunweldError, ValueError):
-            continue
+            terminal_ok = False
+        if (
+            closed
+            and settled_closed is not None
+            and worktree_ok
+            and terminal_ok
+            and not terminal_present
+            and not live_sup
+            and not live_report
+            and not lease_alive
+            and tref.pk not in remaining_candidate_pks
+            and tref.pk not in ticket_pks
+            and tref.pk not in pending_report_pks
+        ):
+            attempts = attempts_by_pk.get(tref.pk) or []
+            has_live_or_unapplied = any(
+                a["status"] == "running" or (a["status"] == "done" and not a.get("applied_at"))
+                for a in attempts
+            )
+            if not has_live_or_unapplied:
+                settled_closed.add(tref.pk)
 
 
-def _reconcile_slots(tasks: list[tuple[TaskRef, dict[str, Any]]]) -> None:
+def _reconcile_slots() -> set[int]:
     from runweld.engine.worker import worker_slot_finished
 
     tickets = resource_slots.tickets()
     if not tickets:
-        return
-    by_pk = {task_ref.pk: (task_ref, state) for task_ref, state in tasks}
+        return set()
+    ticket_pks = {int(ticket["task_pk"]) for ticket in tickets}
+    by_pk = {task_ref.pk: (task_ref, status) for task_ref, status in db.list_task_refs(task_pks=ticket_pks)}
     attempts: dict[int, dict[int, dict[str, Any]]] = {}
     host_cache: dict[str | None, dict[str, Any]] = {}
     for ticket in tickets:
         task_pk = ticket["task_pk"]
         if task_pk not in by_pk:
             continue
-        task_ref, state = by_pk[task_pk]
+        task_ref, status = by_pk[task_pk]
         owner_alive = db.pid_matches(ticket["owner_pid"], ticket["owner_start_token"])
         if ticket["attempt_id"] is None:
             request_id = ticket["request_id"]
             if request_id.startswith("report:"):
                 meta = db.get_final_report_meta(task_pk) or {}
-                authorized = state["status"] == "merged" and (
+                authorized = status == "merged" and (
                     meta.get("status") in ("pending", "running") and request_id == f"report:{meta.get('generation_id')}"
                 )
             elif request_id:
                 intent = _read(_intent_path(task_ref))
-                authorized = state["status"] == "active" and intent.get("phase") in ("queued", "running") and (
+                authorized = status == "active" and intent.get("phase") in ("queued", "running") and (
                     intent.get("id") == request_id and _owns_intent(task_ref, intent)
                 )
                 if authorized and not owner_alive:
@@ -1351,7 +1471,7 @@ def _reconcile_slots(tasks: list[tuple[TaskRef, dict[str, Any]]]) -> None:
                         "failed", "waiting_human", "stopped",
                     )
             else:
-                authorized = state["status"] == "active" and owner_alive
+                authorized = status == "active" and owner_alive
             if not authorized:
                 resource_slots.withdraw(task_pk, ticket_id=ticket["id"], owner_pid=ticket["owner_pid"])
             continue
@@ -1373,23 +1493,44 @@ def _reconcile_slots(tasks: list[tuple[TaskRef, dict[str, Any]]]) -> None:
                 resource_slots.release(attempt["id"])
         elif worker_slot_finished(task_ref, attempt, host_cache):
             resource_slots.release(attempt["id"])
+    return ticket_pks
 
 
-def _notice_pass() -> None:
-    tasks = db.list_tasks()
-    live_pks = {tref.pk for tref, _st in tasks}
-    for key in [k for k in _COORDINATOR_LOG_STATE if k[0] not in live_pks]:
+def _notice_pass(*, settled_closed: set[int] | None = None) -> None:
+    tasks = db.list_task_refs()
+    refs_by_pk = {tref.pk: status for tref, status in tasks}
+    for key in [k for k in _COORDINATOR_LOG_STATE if k[0] not in refs_by_pk]:
         _COORDINATOR_LOG_STATE.pop(key, None)
-    for tref, _st in tasks:
+    if settled_closed is not None:
+        settled_closed.intersection_update(refs_by_pk)
+        for pk in list(settled_closed):
+            if refs_by_pk[pk] == "active":
+                settled_closed.discard(pk)
+    for tref, status in tasks:
+        if status != "active" and settled_closed is not None and tref.pk in settled_closed:
+            continue
         try:
-            _deliver_notices(tref)
+            _deliver_notices(tref, status=status)
         except (OSError, RunweldError, ValueError):
             continue
+        if status != "active" and settled_closed is not None:
+            settled_closed.add(tref.pk)
 
 
-def _stop_pass() -> None:
-    for tref, _st in db.list_tasks():
+def _stop_pass(*, settled_closed: set[int] | None = None) -> None:
+    tasks = db.list_task_refs()
+    refs_by_pk = {tref.pk: status for tref, status in tasks}
+    if settled_closed is not None:
+        settled_closed.intersection_update(refs_by_pk)
+        for pk in list(settled_closed):
+            if refs_by_pk[pk] == "active":
+                settled_closed.discard(pk)
+    for tref, status in tasks:
+        if status != "active" and settled_closed is not None and tref.pk in settled_closed:
+            continue
         if _read(_intent_path(tref)).get("phase") != "stopping":
+            if status != "active" and settled_closed is not None:
+                settled_closed.add(tref.pk)
             continue
         try:
             with _control(tref, blocking=False):
@@ -1397,6 +1538,8 @@ def _stop_pass() -> None:
                     _stop_locked(tref)
         except (OSError, RunweldError, ValueError):
             continue
+        if status != "active" and settled_closed is not None and _read(_intent_path(tref)).get("phase") != "stopping":
+            settled_closed.add(tref.pk)
 
 
 def _inbox_pass() -> None:
@@ -1450,25 +1593,38 @@ def _launch_report_driver(
 
 
 def _reconcile_final_reports(
-    tasks_by_pk: dict[int, tuple[TaskRef, dict[str, Any]]],
     forwarded_reports: dict[tuple[int, str], dict[str, Any]],
     report_children: dict[int, subprocess.Popen[bytes]], hosts: _RecoveryHosts,
-) -> None:
+) -> bool:
     from runweld.engine.final_report import live_report_driver_pid
 
-    for meta in db.list_pending_final_reports():
+    pending = db.list_pending_final_reports()
+    if not pending:
+        forwarded_reports.clear()
+        return False
+    pending_pks = [int(meta["task_pk"]) for meta in pending if meta.get("generation_id")]
+    if not pending_pks:
+        forwarded_reports.clear()
+        return False
+    refs_by_pk = {tref.pk: (tref, status) for tref, status in db.list_task_refs(task_pks=pending_pks)}
+    valid_keys: set[tuple[int, str]] = set()
+    has_active_reports = False
+    for meta in pending:
         task_pk = int(meta["task_pk"])
         gen_id = str(meta.get("generation_id") or "")
         if not gen_id:
             continue
-        pair = tasks_by_pk.get(task_pk)
+        pair = refs_by_pk.get(task_pk)
         if pair is None:
             continue
-        tref, st = pair
-        if not tref.task_dir.is_dir() or st.get("status") != "merged":
+        tref, status = pair
+        if not tref.task_dir.is_dir() or status != "merged":
             continue
+        has_active_reports = True
         if live_report_driver_pid(tref) is not None:
+            forwarded_reports.pop((task_pk, gen_id), None)
             continue
+        valid_keys.add((task_pk, gen_id))
         hint = forwarded_reports.get((task_pk, gen_id)) or {}
         saved_hints = _read(tref.task_dir / ".final-report-hints.json")
         runner_bins = hint.get("runner_bins") or saved_hints.get("runner_bins") or {}
@@ -1479,7 +1635,7 @@ def _reconcile_final_reports(
         try:
             with _dispatch_control(shared=True):
                 if not _read(_daemon_record()).get("accepting", True):
-                    return
+                    return True
                 child = _launch_report_driver(
                     tref,
                     gen_id,
@@ -1489,11 +1645,16 @@ def _reconcile_final_reports(
                 )
                 report_children[child.pid] = child
                 forwarded_reports.pop((task_pk, gen_id), None)
+                valid_keys.discard((task_pk, gen_id))
         except (OSError, RunweldError):
             traceback.print_exc()
+    for key in [k for k in forwarded_reports if k not in valid_keys]:
+        forwarded_reports.pop(key, None)
+    return has_active_reports
 
 
 def _serve_daemon() -> None:
+    global _DAEMON_WAKE_CALLBACK
     root = state_dir()
     with (root / "run-daemon.lock").open("a") as lock, socket.socket(socket.AF_INET) as server:
         try:
@@ -1501,16 +1662,55 @@ def _serve_daemon() -> None:
         except BlockingIOError:
             return
         stopping = False
+        wake_closed = False
+        wake_lock = threading.Lock()
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_r, False)
+        os.set_blocking(wake_w, False)
+
+        def _signal_wake() -> None:
+            if wake_closed:
+                return
+            with suppress(OSError):
+                os.write(wake_w, b"\x01")
+
+        def _thread_wake() -> None:
+            with wake_lock:
+                if wake_closed:
+                    return
+                with suppress(OSError):
+                    os.write(wake_w, b"\x01")
+
+        def _drain_wake() -> None:
+            while True:
+                try:
+                    chunk = os.read(wake_r, 4096)
+                    if not chunk:
+                        break
+                except OSError:
+                    break
+
+        in_main_thread = threading.current_thread() is threading.main_thread()
+        prev_sigterm = signal.getsignal(signal.SIGTERM) if in_main_thread else None
+        prev_sigint = signal.getsignal(signal.SIGINT) if in_main_thread else None
+        prev_sigchld = signal.getsignal(signal.SIGCHLD) if in_main_thread else None
 
         def stop(_signal: int, _frame: Any) -> None:
             nonlocal stopping
             stopping = True
+            _signal_wake()
 
-        signal.signal(signal.SIGTERM, stop)
-        signal.signal(signal.SIGINT, stop)
+        def _on_sigchld(_signal: int, _frame: Any) -> None:
+            _signal_wake()
+
+        if in_main_thread:
+            signal.signal(signal.SIGTERM, stop)
+            signal.signal(signal.SIGINT, stop)
+            signal.signal(signal.SIGCHLD, _on_sigchld)
+
         server.bind(("127.0.0.1", 0))
         server.listen(16)
-        server.settimeout(0.25)
+        server.setblocking(False)
         token = secrets.token_hex(32)
         meta = _daemon_record()
         _save_daemon_binaries()
@@ -1520,82 +1720,121 @@ def _serve_daemon() -> None:
         forwarded_reports: dict[tuple[int, str], dict[str, Any]] = {}
         children: dict[int, subprocess.Popen[bytes]] = {}
         report_children: dict[int, subprocess.Popen[bytes]] = {}
-        hosts = _RecoveryHosts()
+        hosts = _RecoveryHosts(on_probe_done=_thread_wake)
         cleaned: set[int] = set()
         cursor = [0]
+        active_intent_pks: set[int] = set()
+        settled_intent_closed: set[int] = set()
+        settled_notice_closed: set[int] = set()
+        settled_cleanup_closed: set[int] = set()
+        settled_stop_closed: set[int] = set()
         notices = cleanup = stops = None
         inbox_flush: threading.Thread | None = None
         inbox_wake_requested = False
         _INBOX_WAKE_EVENT.clear()
-        next_maintenance = 0.0
+        _DAEMON_WAKE_CALLBACK = _thread_wake
+        next_maintenance = time.monotonic() + _DAEMON_ACTIVE_POLL_SECONDS
+        active_work = False
+        selector = selectors.DefaultSelector()
+        selector.register(server, selectors.EVENT_READ, data="server")
+        selector.register(wake_r, selectors.EVENT_READ, data="wake")
         try:
             while not stopping and meta.is_file():
+                now = time.monotonic()
+                wait_seconds = max(0.0, next_maintenance - now)
+                if active_work:
+                    wait_seconds = min(wait_seconds, _DAEMON_ACTIVE_POLL_SECONDS)
                 try:
-                    client, _addr = server.accept()
-                except TimeoutError:
-                    pass
-                else:
-                    with client:
-                        client.settimeout(2)
-                        try:
-                            message = _receive(client)
-                            if not stopping and secrets.compare_digest(message.get("token", ""), token):
-                                if "inbox_wake" in message:
-                                    inbox_wake_requested = True
-                                    _send(client, {"ok": True})
-                                elif "final_report" in message:
-                                    req_fr = message["final_report"]
-                                    tref = resolve_task_ref(project_slug=req_fr["project"], task_id=req_fr["task_id"])
-                                    hc_cand = req_fr.get("hc_bin")
-                                    if _is_executable_path(hc_cand) and hc_cand != os.environ.get("RUNWELD_HC_BIN"):
-                                        os.environ["RUNWELD_HC_BIN"] = hc_cand
-                                        _save_daemon_binaries()
-                                    gen_id = str(req_fr.get("generation_id") or "")
-                                    if not gen_id:
-                                        cur_meta = db.get_final_report_meta(tref.pk)
-                                        gen_id = str((cur_meta or {}).get("generation_id") or "")
-                                    rbins = req_fr.get("runner_bins") if isinstance(req_fr.get("runner_bins"), dict) else {}
-                                    if gen_id:
-                                        forwarded_reports[(tref.pk, gen_id)] = {
-                                            "env": req_fr.get("env") if isinstance(req_fr.get("env"), dict) else _runtime_env(),
-                                            "runner_bins": rbins,
-                                            "hc_bin": hc_cand if _is_executable_path(hc_cand) else None,
-                                        }
-                                        with suppress(OSError):
-                                            _write(
-                                                tref.task_dir / ".final-report-hints.json",
-                                                {
+                    events = selector.select(timeout=wait_seconds)
+                except InterruptedError:
+                    events = []
+                if stopping:
+                    break
+                for key, _mask in events:
+                    if key.data == "wake":
+                        _drain_wake()
+                    elif key.data == "server":
+                        while not stopping:
+                            try:
+                                client, _addr = server.accept()
+                            except BlockingIOError:
+                                break
+                            except OSError:
+                                break
+                            with client:
+                                client.settimeout(2)
+                                try:
+                                    message = _receive(client)
+                                    if not stopping and secrets.compare_digest(message.get("token", ""), token):
+                                        if "inbox_wake" in message:
+                                            inbox_wake_requested = True
+                                            _send(client, {"ok": True})
+                                        elif "final_report" in message:
+                                            req_fr = message["final_report"]
+                                            tref = resolve_task_ref(project_slug=req_fr["project"], task_id=req_fr["task_id"])
+                                            hc_cand = req_fr.get("hc_bin")
+                                            if _is_executable_path(hc_cand) and hc_cand != os.environ.get("RUNWELD_HC_BIN"):
+                                                os.environ["RUNWELD_HC_BIN"] = hc_cand
+                                                _save_daemon_binaries()
+                                            gen_id = str(req_fr.get("generation_id") or "")
+                                            if not gen_id:
+                                                cur_meta = db.get_final_report_meta(tref.pk)
+                                                gen_id = str((cur_meta or {}).get("generation_id") or "")
+                                            rbins = req_fr.get("runner_bins") if isinstance(req_fr.get("runner_bins"), dict) else {}
+                                            if gen_id:
+                                                forwarded_reports[(tref.pk, gen_id)] = {
+                                                    "env": req_fr.get("env") if isinstance(req_fr.get("env"), dict) else _runtime_env(),
                                                     "runner_bins": rbins,
                                                     "hc_bin": hc_cand if _is_executable_path(hc_cand) else None,
-                                                },
-                                            )
-                                    _send(client, {"ok": True})
-                                else:
-                                    request = message["request"]
-                                    tref = resolve_task_ref(project_slug=request["project"], task_id=request["task_id"])
-                                    try:
-                                        ack = _submit(tref, request, forwarded)
-                                    except RunweldError as exc:
-                                        ack = {**_base_result(tref, detach=False), "ok": False,
-                                               "outcome": "failed", "error": exc.message}
-                                    _send(client, ack)
-                        except (OSError, ValueError, KeyError, TypeError, RecursionError, RunweldError):
-                            pass
+                                                }
+                                                with suppress(OSError):
+                                                    _write(
+                                                        tref.task_dir / ".final-report-hints.json",
+                                                        {
+                                                            "runner_bins": rbins,
+                                                            "hc_bin": hc_cand if _is_executable_path(hc_cand) else None,
+                                                        },
+                                                    )
+                                            _send(client, {"ok": True})
+                                        else:
+                                            request = message["request"]
+                                            tref = resolve_task_ref(project_slug=request["project"], task_id=request["task_id"])
+                                            try:
+                                                ack = _submit(tref, request, forwarded)
+                                            except RunweldError as exc:
+                                                ack = {**_base_result(tref, detach=False), "ok": False,
+                                                       "outcome": "failed", "error": exc.message}
+                                            _send(client, ack)
+                                except (OSError, ValueError, KeyError, TypeError, RecursionError, RunweldError):
+                                    pass
                 if stopping:
                     break
                 children = {pid: child for pid, child in children.items() if child.poll() is None}
                 report_children = {pid: child for pid, child in report_children.items() if child.poll() is None}
                 maintain = time.monotonic() >= next_maintenance
                 if maintain:
-                    next_maintenance = time.monotonic() + 3
+                    next_maintenance = time.monotonic() + _DAEMON_IDLE_SWEEP_SECONDS
                     if notices is None or not notices.is_alive():
-                        notices = threading.Thread(target=_notice_pass, daemon=True)
+                        notices = threading.Thread(
+                            target=_notice_pass,
+                            kwargs={"settled_closed": settled_notice_closed},
+                            daemon=True,
+                        )
                         notices.start()
                     if cleanup is None or not cleanup.is_alive():
-                        cleanup = threading.Thread(target=_cleanup_pass, args=(cleaned, cursor), daemon=True)
+                        cleanup = threading.Thread(
+                            target=_cleanup_pass,
+                            args=(cleaned, cursor),
+                            kwargs={"settled_closed": settled_cleanup_closed},
+                            daemon=True,
+                        )
                         cleanup.start()
                     if stops is None or not stops.is_alive():
-                        stops = threading.Thread(target=_stop_pass, daemon=True)
+                        stops = threading.Thread(
+                            target=_stop_pass,
+                            kwargs={"settled_closed": settled_stop_closed},
+                            daemon=True,
+                        )
                         stops.start()
                     inbox_wake_requested = True
                 if _INBOX_WAKE_EVENT.is_set():
@@ -1605,26 +1844,90 @@ def _serve_daemon() -> None:
                     inbox_wake_requested = False
                     inbox_flush = threading.Thread(target=_inbox_pass, daemon=True)
                     inbox_flush.start()
-                all_tasks = db.list_tasks()
-                tasks_by_pk = {tref.pk: (tref, st) for tref, st in all_tasks}
-                for tref, st in all_tasks:
+                if maintain:
+                    all_refs = db.list_task_refs()
+                    all_pks = {tref.pk for tref, _status in all_refs}
+                    settled_intent_closed.intersection_update(all_pks)
+                    active_refs: list[tuple[TaskRef, str]] = []
+                    unsettled_closed_refs: list[tuple[TaskRef, str]] = []
+                    for tref, status in all_refs:
+                        if status == "active":
+                            settled_intent_closed.discard(tref.pk)
+                            active_refs.append((tref, status))
+                        elif tref.pk not in settled_intent_closed:
+                            unsettled_closed_refs.append((tref, status))
+                else:
+                    active_refs = db.list_task_refs(statuses=("active",))
+                    unsettled_closed_refs = []
+                active_pks = {tref.pk for tref, _status in active_refs}
+                unsettled_closed_pks = {tref.pk for tref, _status in unsettled_closed_refs}
+                extra_pks = ({pk for pk, _req_id in forwarded} | active_intent_pks) - active_pks - unsettled_closed_pks
+                extra_refs = db.list_task_refs(task_pks=extra_pks) if extra_pks else []
+                found_pks = active_pks | unsettled_closed_pks | {tref.pk for tref, _status in extra_refs}
+                for pk in extra_pks - found_pks:
+                    _drop_forwarded(forwarded, pk)
+                    active_intent_pks.discard(pk)
+                has_active_intent = False
+                for tref, status in (*active_refs, *extra_refs, *unsettled_closed_refs):
                     if not tref.task_dir.is_dir():
+                        _drop_forwarded(forwarded, tref.pk)
+                        active_intent_pks.discard(tref.pk)
+                        if status != "active":
+                            settled_intent_closed.add(tref.pk)
                         continue
                     if stopping or not _read(meta).get("accepting", True):
                         break
                     try:
-                        _reconcile(tref, st, forwarded, children, hosts)
+                        if _reconcile(tref, forwarded, children, hosts):
+                            has_active_intent = True
+                            active_intent_pks.add(tref.pk)
+                            settled_intent_closed.discard(tref.pk)
+                        else:
+                            active_intent_pks.discard(tref.pk)
+                            if status != "active":
+                                settled_intent_closed.add(tref.pk)
                     except BlockingIOError:
+                        has_active_intent = True
+                        active_intent_pks.add(tref.pk)
+                        settled_intent_closed.discard(tref.pk)
                         continue
                     except Exception:
                         traceback.print_exc()
+                has_pending_reports = False
                 if not stopping and _read(meta).get("accepting", True):
                     try:
-                        _reconcile_final_reports(tasks_by_pk, forwarded_reports, report_children, hosts)
+                        has_pending_reports = _reconcile_final_reports(forwarded_reports, report_children, hosts)
                     except Exception:
                         traceback.print_exc()
                     hosts.refresh()
+                active_work = bool(
+                    children
+                    or report_children
+                    or has_active_intent
+                    or has_pending_reports
+                    or hosts.active()
+                    or forwarded
+                    or forwarded_reports
+                    or inbox_wake_requested
+                    or _INBOX_WAKE_EVENT.is_set()
+                )
         finally:
+            if in_main_thread:
+                if prev_sigterm is not None:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
+                if prev_sigint is not None:
+                    signal.signal(signal.SIGINT, prev_sigint)
+                if prev_sigchld is not None:
+                    signal.signal(signal.SIGCHLD, prev_sigchld)
+            with wake_lock:
+                wake_closed = True
+                _DAEMON_WAKE_CALLBACK = None
+                with suppress(OSError):
+                    selector.close()
+                with suppress(OSError):
+                    os.close(wake_r)
+                with suppress(OSError):
+                    os.close(wake_w)
             meta.unlink(missing_ok=True)
 
 

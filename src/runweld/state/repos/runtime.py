@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from typing import Any
+from typing import Any, Iterable
 
 from runweld.core.schema import utc_now
 from runweld.errors import RunweldError
@@ -298,6 +298,36 @@ def list_attempts(task_pk: int, *, db_file: Path | None = None) -> list[dict[str
             (task_pk,),
         ).fetchall()
     return [_row_to_attempt(r) for r in rows]
+
+
+_SQLITE_NOT_IN_LIMIT = 500
+
+
+def list_cleanup_attempt_candidates(
+    *,
+    exclude_ids: Iterable[int] = (),
+    db_file: Path | None = None,
+) -> list[tuple[int, int]]:
+    """Return `(attempt_id, task_pk)` ordered by `id ASC` for finished non-shell attempts eligible for cleanup."""
+    excluded = {int(attempt_id) for attempt_id in exclude_ids}
+    base_sql = (
+        "SELECT id, task_pk FROM task_attempts "
+        "WHERE provider != 'shell' "
+        "AND (status IN ('failed', 'stopped') OR (status = 'done' AND applied_at IS NOT NULL AND applied_at != ''))"
+    )
+    with readonly(db_file) as conn:
+        if excluded and len(excluded) <= _SQLITE_NOT_IN_LIMIT:
+            sorted_excluded = sorted(excluded)
+            placeholders = ", ".join("?" for _ in sorted_excluded)
+            rows = conn.execute(
+                base_sql + f" AND id NOT IN ({placeholders}) ORDER BY id ASC",
+                tuple(sorted_excluded),
+            ).fetchall()
+            return [(int(r["id"]), int(r["task_pk"])) for r in rows]
+        rows = conn.execute(base_sql + " ORDER BY id ASC").fetchall()
+    if excluded:
+        return [(int(r["id"]), int(r["task_pk"])) for r in rows if int(r["id"]) not in excluded]
+    return [(int(r["id"]), int(r["task_pk"])) for r in rows]
 
 
 def _recoverable_reservation(row: sqlite3.Row) -> bool:

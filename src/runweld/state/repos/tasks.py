@@ -6,7 +6,7 @@ import contextlib
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from runweld.core.models import ProjectRef, TaskRef
 from runweld.core.schema import utc_now
@@ -25,6 +25,18 @@ FROM tasks t
 JOIN projects p ON p.id = t.project_id
 JOIN factories f ON f.name = p.factory_name
 """
+
+_TASK_REF_SELECT = """
+SELECT t.pk, t.project_id AS id, p.factory_name, f.path AS factory_path,
+       p.slug, p.checkout_path, p.remote_url,
+       t.task_id, t.folder, t.task_dir, t.worktree_path,
+       t.status
+FROM tasks t
+JOIN projects p ON p.id = t.project_id
+JOIN factories f ON f.name = p.factory_name
+"""
+
+_SQLITE_IN_CHUNK_SIZE = 500
 
 
 def _row_to_task(row: sqlite3.Row) -> TaskRef:
@@ -159,6 +171,66 @@ def list_tasks(
             tuple(params),
         ).fetchall()
     return [(_row_to_task(r), _decode_state(r)) for r in rows]
+
+
+def list_task_refs(
+    *,
+    statuses: Iterable[str] | None = None,
+    task_pks: Iterable[int] | None = None,
+    project_id: int | None = None,
+    factory_name: str | None = None,
+    db_file: Path | None = None,
+) -> list[tuple[TaskRef, str]]:
+    """Return `(TaskRef, status)` ordered by `(factory_name, slug, folder)` without decoding `state_json`."""
+    base_clauses: list[str] = []
+    base_params: list[Any] = []
+    if statuses is not None:
+        status_list = list(dict.fromkeys(str(s) for s in statuses))
+        if not status_list:
+            return []
+        placeholders = ", ".join("?" for _ in status_list)
+        base_clauses.append(f"t.status IN ({placeholders})")
+        base_params.extend(status_list)
+    if project_id is not None:
+        base_clauses.append("t.project_id = ?")
+        base_params.append(project_id)
+    if factory_name is not None:
+        base_clauses.append("p.factory_name = ?")
+        base_params.append(factory_name)
+
+    unique_pks: list[int] | None = None
+    if task_pks is not None:
+        unique_pks = list(dict.fromkeys(int(pk) for pk in task_pks))
+        if not unique_pks:
+            return []
+
+    rows: list[sqlite3.Row] = []
+    with readonly(db_file) as conn:
+        if unique_pks is None:
+            where = (" WHERE " + " AND ".join(base_clauses)) if base_clauses else ""
+            rows = conn.execute(
+                _TASK_REF_SELECT + where + " ORDER BY p.factory_name, p.slug, t.folder ASC",
+                tuple(base_params),
+            ).fetchall()
+        else:
+            for i in range(0, len(unique_pks), _SQLITE_IN_CHUNK_SIZE):
+                chunk = unique_pks[i : i + _SQLITE_IN_CHUNK_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                clauses = [*base_clauses, f"t.pk IN ({placeholders})"]
+                params = [*base_params, *chunk]
+                rows.extend(
+                    conn.execute(
+                        _TASK_REF_SELECT
+                        + " WHERE "
+                        + " AND ".join(clauses)
+                        + " ORDER BY p.factory_name, p.slug, t.folder ASC",
+                        tuple(params),
+                    ).fetchall()
+                )
+    out = [(_row_to_task(r), str(r["status"])) for r in rows]
+    if unique_pks is not None and len(unique_pks) > _SQLITE_IN_CHUNK_SIZE:
+        out.sort(key=lambda item: (item[0].project.factory.name, item[0].project.slug, item[0].folder))
+    return out
 
 
 def task_activity_timestamps(
