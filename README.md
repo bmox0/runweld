@@ -110,7 +110,7 @@ Foreground and detached runs use the same local execution daemon. It starts auto
 
 - Stop one task with `runweld stop report-search`. After a confirmed stop, resume it with `runweld run report-search --detach`.
 - `runweld daemon stop` pauses coordination across tasks and leaves live workers running. `runweld daemon start` recovers eligible runs. Check `runweld daemon status` for pending notifications.
-- All factories in the same state directory share a default limit of two agents and one engine check at a time. Use `runweld resources show` to inspect the limits and `runweld resources set --agents 3` to change the agent limit live. [Resource configuration](docs/cli.md#resources)
+- All factories in the same state directory share host-wide concurrency limits (`2` agents and `1` engine check by default) with independent FIFO queues. Inspect limits with `runweld resources show [--json]` and adjust them live with `runweld resources set [--agents N] [--checks N] [--json]` without restarting the daemon. See [Host slots and resource queues](#host-slots-and-resource-queues) and [Resource configuration](docs/cli.md#resources).
 - If the outcome is uncertain, inspect the logs, worktree and any landing backup before [acknowledging the interruption](docs/cli.md#recover-an-interrupted-run).
 
 ### 4. Watch the read-only dashboard
@@ -130,6 +130,14 @@ A **factory** groups **projects** that share agent settings, executor profiles a
 One dashboard monitors all factories in the same state directory. You can choose different agents and models for `work` and `personal`. Within `work`, Reports and Accounts share those defaults while each project keeps its own test commands.
 
 Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and isolated Git worktree. The CLI and dashboard use the same seven task states — **Waiting on you**, **Running**, **Queued**, **Blocked**, **Idle**, **Completed**, and **Cancelled**.
+
+### Host slots and resource queues
+
+All factories sharing a `$RUNWELD_STATE_DIR` and execution daemon share host-wide concurrency limits stored in `$RUNWELD_STATE_DIR/local/resources.toml` (defaults: `2` `agents` and `1` `checks`).
+
+- **Independent durable FIFO queues:** Ready agents and engine checks queue independently in arrival order whenever all host slots of that kind are occupied, placing waiting tasks in `Queued` (or showing queued assignments while another assignment is `Running`). Queue order and slot ownership persist across daemon restarts, and a slot is released only after confirmed worker exit. Entering a human wait or running `runweld stop <id>` withdraws queued work; resuming requeues at the tail.
+- **Timeout exclusion & `--max-parallel`:** Time spent waiting in a queue never counts against execution timeouts. Per-task `--max-parallel` (default `3`) still bounds how many independent build phases a single task can dispatch concurrently, while host-wide `agents` and `checks` slots cap total concurrent work across all tasks and factories.
+- **Live controls:** Run `runweld resources show [--json]` to inspect effective limits or `runweld resources set [--agents N] [--checks N] [--json]` (or edit `[slots]` in `$RUNWELD_STATE_DIR/local/resources.toml`) to change them live. Raising a limit admits queued work immediately without a daemon restart; lowering a limit lets running work drain naturally; invalid configuration leaves existing limits intact until repaired or removed (removing the file restores defaults). [Resource configuration](docs/cli.md#resources)
 
 ## Runweld UI
 
@@ -211,7 +219,7 @@ When product rules change, `spec.md` is validated automatically during plan comp
 <details>
 <summary><strong>Build</strong> — Independent phases run in parallel in isolated phase worktrees. Dependent phases become eligible once their prerequisites close.</summary>
 
-Ready phases run in parallel in isolated phase worktrees under the shared host concurrency limits (default `2` agents and `1` engine check; excess work enters `Queued` until a slot opens). Each phase has its own session and assigned territory. Implementers run free territory-scoped local checks (using `[checks].phase` candidates or optional `[checks.phases]` hints) and report their actual outcomes. Before closing a phase, the Engine verifies commits, checks territory boundaries and clean state, and integrates the phase changes. Integrated Review runs the full and mandatory checks.
+Ready phases run in parallel in isolated phase worktrees up to per-task `--max-parallel` (default `3`), bounded by the shared host-wide `agents` (default `2`) and `checks` (default `1`) FIFO queues; excess ready work enters `Queued` in arrival order, and queue wait time is excluded from execution timeouts. Each phase has its own session and assigned territory. Implementers run free territory-scoped local checks (using `[checks].phase` candidates or optional `[checks.phases]` hints) and report their actual outcomes. Before closing a phase, the Engine verifies commits, checks territory boundaries and clean state, and integrates the phase changes. Integrated Review runs the full and mandatory checks.
 
 [![Independent phases run in parallel before dependent work starts](assets/diagrams/stages/build.png)](assets/diagrams/stages/build.png)
 
