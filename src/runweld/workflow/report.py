@@ -369,6 +369,21 @@ def render_task_report(
     created_at = str(state.get("created_at") or "-")
     updated_at = _resolve_updated_at(state, resolved_events)
 
+    finish = state.get("finish") if isinstance(state.get("finish"), dict) else {}
+    acc = (state.get("human_gate") or {}).get("acceptance") if isinstance(state.get("human_gate"), dict) else None
+    is_finished = status in ("merged", "completed", "cancelled")
+
+    raw_accepted = finish.get("accepted_head")
+    if not (isinstance(raw_accepted, str) and raw_accepted.strip()) and is_finished and isinstance(acc, dict):
+        raw_accepted = acc.get("head")
+    accepted_head = raw_accepted.strip() if isinstance(raw_accepted, str) and raw_accepted.strip() else None
+
+    raw_merged = finish.get("merged_commit")
+    merged_head = raw_merged.strip() if isinstance(raw_merged, str) and raw_merged.strip() else None
+
+    raw_replayed = finish.get("replayed")
+    replayed_val: bool | None = raw_replayed if isinstance(raw_replayed, bool) else (False if status == "merged" else None)
+
     lines: list[str] = [
         f"# Task Report: `{task_id}`",
         "",
@@ -380,10 +395,20 @@ def render_task_report(
         f"- **Final Stage:** `{stage}`",
         f"- **Branch:** `{branch}`",
         f"- **Base SHA:** `{base_sha}`",
-        f"- **Created:** {created_at}",
-        f"- **Updated:** {updated_at}",
-        "",
     ]
+    if accepted_head:
+        lines.append(f"- **Accepted HEAD:** `{accepted_head}`")
+    if merged_head:
+        lines.append(f"- **Merged HEAD:** `{merged_head}`")
+    if replayed_val is not None:
+        lines.append(f"- **Replayed:** `{'true' if replayed_val else 'false'}`")
+    lines.extend(
+        [
+            f"- **Created:** {created_at}",
+            f"- **Updated:** {updated_at}",
+            "",
+        ]
+    )
 
     # Discovery, Spec & Plan summary
     discovery = state.get("discovery") if isinstance(state.get("discovery"), dict) else {}

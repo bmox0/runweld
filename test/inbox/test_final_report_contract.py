@@ -1332,6 +1332,317 @@ class FinalReportContractTests(unittest.TestCase):
             self.assertEqual(row["kind"], "final")
             conn.close()
 
+    def test_integration_dual_sha_and_replay_metadata(self) -> None:
+        from runweld.workflow.final_report import _build_integration_facts
+        from runweld.workflow.report import render_task_report
+
+        with tempfile.TemporaryDirectory(prefix="rw-fr-replay-") as td:
+            tmp = Path(td).resolve()
+            sdir = init_state_env(tmp)
+            repo = make_repo(tmp)
+            init_factory(tmp, "work", state_dir=sdir)
+            onboard_repo(repo, factory_name="work", state_dir=sdir)
+
+            # 1. Offline schema advertises optional accepted_head & replayed on both integration views
+            schema = json.loads(
+                run_cli(["finish", "report", "schema", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout
+            )
+            integ_fields = schema["sections"]["integration"]["fields"]
+            self.assertEqual(integ_fields["accepted_head"]["type"], "string")
+            self.assertEqual(integ_fields["accepted_head"]["format"], "git-sha")
+            self.assertTrue(integ_fields["accepted_head"]["nullable"])
+            self.assertFalse(integ_fields["accepted_head"]["required"])
+            self.assertEqual(integ_fields["replayed"]["type"], "boolean")
+            self.assertFalse(integ_fields["replayed"]["required"])
+            rf_integ = schema["top_level_fields"]["recorded_facts"]["properties"]["integration"]["properties"]
+            self.assertEqual(rf_integ["accepted_head"], integ_fields["accepted_head"])
+            self.assertEqual(rf_integ["replayed"], integ_fields["replayed"])
+
+            accepted_sha = "1111111222222233333334444444555555566666"
+            replayed_sha = "abcdef1234567890abcdef1234567890abcdef12"
+
+            # 2. Legacy reports omitting both accepted_head and replayed remain valid
+            legacy_facts = sample_recorded_facts(merge_sha=replayed_sha)
+            self.assertNotIn("accepted_head", legacy_facts["integration"])
+            self.assertNotIn("replayed", legacy_facts["integration"])
+            legacy_ready = assemble_final_report(
+                task_id="rep-legacy",
+                project=f"work/{repo.name}",
+                recorded_facts=legacy_facts,
+                candidates=[],
+                narrative=sample_narrative([]),
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-16T10:05:00Z",
+            )
+            self.assertEqual(validate_final_report(legacy_ready, expected_facts=legacy_facts), [])
+            legacy_pending = assemble_final_report(
+                task_id="rep-legacy",
+                project=f"work/{repo.name}",
+                recorded_facts=legacy_facts,
+                candidates=[],
+                narrative=None,
+                status="pending",
+                revision=1,
+            )
+            self.assertEqual(validate_final_report(legacy_pending, expected_facts=legacy_facts), [])
+
+            # 3. Newly merged direct (replayed=False, identical SHAs) and replayed (replayed=True, distinct SHAs)
+            for label, acc_sha, m_sha, rep_flag in [
+                ("direct-ff", accepted_sha, accepted_sha, False),
+                ("replayed-ff", accepted_sha, replayed_sha, True),
+            ]:
+                facts = sample_recorded_facts(merge_sha=m_sha)
+                facts["integration"]["accepted_head"] = acc_sha
+                facts["integration"]["replayed"] = rep_flag
+
+                ready_doc = assemble_final_report(
+                    task_id=f"rep-{label}",
+                    project=f"work/{repo.name}",
+                    recorded_facts=facts,
+                    candidates=[],
+                    narrative=sample_narrative([]),
+                    status="ready",
+                    revision=1,
+                    mode="agent",
+                    generated_at="2026-12-16T10:05:00Z",
+                )
+                self.assertEqual(ready_doc["sections"][7]["accepted_head"], acc_sha)
+                self.assertEqual(ready_doc["sections"][7]["merge_sha"], m_sha)
+                self.assertIs(ready_doc["sections"][7]["replayed"], rep_flag)
+                self.assertEqual(validate_final_report(ready_doc, expected_facts=facts), [])
+
+                pending_doc = assemble_final_report(
+                    task_id=f"rep-{label}",
+                    project=f"work/{repo.name}",
+                    recorded_facts=facts,
+                    candidates=[],
+                    narrative=None,
+                    status="pending",
+                    revision=1,
+                )
+                self.assertEqual(pending_doc["recorded_facts"]["integration"]["accepted_head"], acc_sha)
+                self.assertIs(pending_doc["recorded_facts"]["integration"]["replayed"], rep_flag)
+                self.assertEqual(validate_final_report(pending_doc, expected_facts=facts), [])
+
+                # Tampering accepted_head or replayed against expected_facts is caught
+                tampered = copy.deepcopy(ready_doc)
+                tampered["sections"][7]["replayed"] = not rep_flag
+                if not rep_flag:
+                    tampered["sections"][7]["accepted_head"] = acc_sha
+                errs = validate_final_report(tampered, expected_facts=facts)
+                self.assertTrue(any("integration" in e.lower() for e in errs), (label, errs))
+
+            # 4. Invalid accepted_head / replayed rejections in both ready (sections[7]) and pending (recorded_facts)
+            replayed_facts = sample_recorded_facts(merge_sha=replayed_sha)
+            replayed_facts["integration"]["accepted_head"] = accepted_sha
+            replayed_facts["integration"]["replayed"] = True
+            valid_ready = assemble_final_report(
+                task_id="rep-invalid",
+                project=f"work/{repo.name}",
+                recorded_facts=replayed_facts,
+                candidates=[],
+                narrative=sample_narrative([]),
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-16T10:05:00Z",
+            )
+            valid_pending = assemble_final_report(
+                task_id="rep-invalid",
+                project=f"work/{repo.name}",
+                recorded_facts=replayed_facts,
+                candidates=[],
+                narrative=None,
+                status="pending",
+                revision=1,
+            )
+
+            cancelled_facts = sample_recorded_facts(
+                outcome="cancelled",
+                mode=None,
+                target=None,
+                merge_sha=None,
+                merge_sha_known=False,
+                cleanup_status="not_applicable",
+                by="Oleg",
+                reason="No longer needed",
+            )
+            valid_cancelled = assemble_final_report(
+                task_id="rep-cancelled",
+                project=f"work/{repo.name}",
+                recorded_facts=cancelled_facts,
+                candidates=[],
+                narrative=sample_narrative([]),
+                status="ready",
+                revision=1,
+                mode="deterministic",
+                generated_at="2026-12-16T10:05:00Z",
+            )
+
+            for label, base_doc, get_integ, mutate, expected_substr in [
+                (
+                    "ready-bad-accepted-sha",
+                    valid_ready,
+                    lambda d: d["sections"][7],
+                    lambda i: i.__setitem__("accepted_head", "not-a-sha"),
+                    "accepted_head",
+                ),
+                (
+                    "pending-bad-accepted-type",
+                    valid_pending,
+                    lambda d: d["recorded_facts"]["integration"],
+                    lambda i: i.__setitem__("accepted_head", 12345),
+                    "accepted_head",
+                ),
+                (
+                    "ready-bad-replayed-type",
+                    valid_ready,
+                    lambda d: d["sections"][7],
+                    lambda i: i.__setitem__("replayed", "true"),
+                    "replayed",
+                ),
+                (
+                    "pending-bad-replayed-null",
+                    valid_pending,
+                    lambda d: d["recorded_facts"]["integration"],
+                    lambda i: i.__setitem__("replayed", None),
+                    "replayed",
+                ),
+                (
+                    "ready-replayed-without-accepted-head-null",
+                    valid_ready,
+                    lambda d: d["sections"][7],
+                    lambda i: i.__setitem__("accepted_head", None),
+                    "accepted_head",
+                ),
+                (
+                    "pending-replayed-without-accepted-head-omitted",
+                    valid_pending,
+                    lambda d: d["recorded_facts"]["integration"],
+                    lambda i: i.pop("accepted_head"),
+                    "accepted_head",
+                ),
+                (
+                    "cancelled-with-replayed-true",
+                    valid_cancelled,
+                    lambda d: d["sections"][7],
+                    lambda i: i.update({"accepted_head": accepted_sha, "replayed": True}),
+                    "replayed",
+                ),
+            ]:
+                bad_doc = copy.deepcopy(base_doc)
+                mutate(get_integ(bad_doc))
+                errs = validate_final_report(bad_doc)
+                self.assertTrue(
+                    any(expected_substr in e.lower() for e in errs),
+                    f"{label}: expected {expected_substr!r} in {errs!r}",
+                )
+
+            # 5. _build_integration_facts emits accepted_head & replayed on merged tasks, leaves non-merged unchanged
+            merged_replayed_state = {
+                "status": "merged",
+                "stage": "finish",
+                "branch": "runweld/replay-task",
+                "run": {"finish": {"how": "ff-only", "target": "main"}},
+                "human_gate": {"acceptance": {"by": "Oleg", "head": accepted_sha}},
+                "finish": {
+                    "merged_at": "2026-12-16T10:00:00Z",
+                    "merged_commit": replayed_sha,
+                    "accepted_head": accepted_sha,
+                    "replayed": True,
+                    "cleanup_pending": [],
+                },
+            }
+            integ_replayed = _build_integration_facts(merged_replayed_state, forbidden_roots=[])
+            self.assertEqual(integ_replayed["accepted_head"], accepted_sha)
+            self.assertEqual(integ_replayed["merge_sha"], replayed_sha)
+            self.assertIs(integ_replayed["replayed"], True)
+
+            # Fallback to human_gate.acceptance.head and default replayed=False when finish fields omitted
+            merged_fallback_state = {
+                "status": "merged",
+                "stage": "finish",
+                "branch": "runweld/direct-task",
+                "run": {"finish": {"how": "ff-only", "target": "main"}},
+                "human_gate": {"acceptance": {"by": "Oleg", "head": accepted_sha}},
+                "finish": {
+                    "merged_at": "2026-12-16T10:00:00Z",
+                    "merged_commit": accepted_sha,
+                    "cleanup_pending": [],
+                },
+            }
+            integ_fallback = _build_integration_facts(merged_fallback_state, forbidden_roots=[])
+            self.assertEqual(integ_fallback["accepted_head"], accepted_sha)
+            self.assertEqual(integ_fallback["merge_sha"], accepted_sha)
+            self.assertIs(integ_fallback["replayed"], False)
+
+            # Non-merged (cancelled) task omits accepted_head and replayed
+            cancelled_state = {
+                "status": "cancelled",
+                "stage": "build",
+                "branch": "runweld/cancel-task",
+                "outcome": {"at": "2026-12-16T10:00:00Z", "stage": "build", "by": "Oleg", "reason": "Stop"},
+                "finish": {},
+            }
+            integ_cancelled = _build_integration_facts(cancelled_state, forbidden_roots=[])
+            self.assertNotIn("accepted_head", integ_cancelled)
+            self.assertNotIn("replayed", integ_cancelled)
+
+            # 6. render_task_report includes Accepted HEAD, Merged HEAD, and Replayed on finished tasks
+            run_cli(
+                ["task", "start", "report-meta", "--goal", "Verify report.md metadata", "--json"],
+                cwd=repo,
+                state_dir=sdir,
+                check=True,
+            )
+            tref = store.resolve_task_ref(repo, task_id="report-meta")
+            base_state = store.load_state(tref)
+
+            # Active unfinished task omits finish SHA/replay metadata
+            active_md = render_task_report(tref, base_state, attempts=[], events=[])
+            self.assertNotIn("Accepted HEAD", active_md)
+            self.assertNotIn("Merged HEAD", active_md)
+            self.assertNotIn("Replayed", active_md)
+
+            # Replayed merged task renders distinct Accepted HEAD, Merged HEAD, and Replayed: true
+            replayed_st = copy.deepcopy(base_state)
+            replayed_st["status"] = "merged"
+            replayed_st["stage"] = "finish"
+            replayed_st["human_gate"]["acceptance"] = {"by": "Oleg", "head": accepted_sha}
+            replayed_st["finish"]["accepted_head"] = accepted_sha
+            replayed_st["finish"]["merged_commit"] = replayed_sha
+            replayed_st["finish"]["replayed"] = True
+            replayed_md = render_task_report(tref, replayed_st, attempts=[], events=[])
+            self.assertIn(f"- **Accepted HEAD:** `{accepted_sha}`", replayed_md)
+            self.assertIn(f"- **Merged HEAD:** `{replayed_sha}`", replayed_md)
+            self.assertIn("- **Replayed:** `true`", replayed_md)
+
+            # Direct merged task renders identical Accepted HEAD and Merged HEAD, and Replayed: false
+            direct_st = copy.deepcopy(base_state)
+            direct_st["status"] = "merged"
+            direct_st["stage"] = "finish"
+            direct_st["human_gate"]["acceptance"] = {"by": "Oleg", "head": accepted_sha}
+            direct_st["finish"]["accepted_head"] = accepted_sha
+            direct_st["finish"]["merged_commit"] = accepted_sha
+            direct_st["finish"]["replayed"] = False
+            direct_md = render_task_report(tref, direct_st, attempts=[], events=[])
+            self.assertIn(f"- **Accepted HEAD:** `{accepted_sha}`", direct_md)
+            self.assertIn(f"- **Merged HEAD:** `{accepted_sha}`", direct_md)
+            self.assertIn("- **Replayed:** `false`", direct_md)
+
+            # Legacy merged task without finish.accepted_head or finish.replayed falls back cleanly
+            legacy_st = copy.deepcopy(base_state)
+            legacy_st["status"] = "merged"
+            legacy_st["stage"] = "finish"
+            legacy_st["human_gate"]["acceptance"] = {"by": "Oleg", "head": accepted_sha}
+            legacy_st["finish"]["merged_commit"] = accepted_sha
+            legacy_md = render_task_report(tref, legacy_st, attempts=[], events=[])
+            self.assertIn(f"- **Accepted HEAD:** `{accepted_sha}`", legacy_md)
+            self.assertIn(f"- **Merged HEAD:** `{accepted_sha}`", legacy_md)
+            self.assertIn("- **Replayed:** `false`", legacy_md)
+
 
 if __name__ == "__main__":
     unittest.main()

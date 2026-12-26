@@ -184,9 +184,11 @@ def read_commit_patch(
                 val = backup.get(key)
                 if isinstance(val, str):
                     allowed.append(val)
-    merged_commit = (state.get("finish") or {}).get("merged_commit")
-    if isinstance(merged_commit, str):
-        allowed.append(merged_commit)
+    finish_state = state.get("finish") or {}
+    for key in ("merged_commit", "accepted_head"):
+        val = finish_state.get(key)
+        if isinstance(val, str):
+            allowed.append(val)
     for landed_entry in list_landed_commits(project, state):
         allowed.append(landed_entry["sha"])
         allowed.append(landed_entry["short_sha"])
@@ -201,14 +203,22 @@ def read_commit_patch(
                     for entry in sec.get("commits") or []:
                         if isinstance(entry, dict) and isinstance(entry.get("sha"), str):
                             allowed.append(entry["sha"])
+                elif isinstance(sec, dict) and sec.get("id") == "integration":
+                    for key in ("merge_sha", "accepted_head"):
+                        val = sec.get(key)
+                        if isinstance(val, str):
+                            allowed.append(val)
             rec_facts = report_doc.get("recorded_facts")
             if isinstance(rec_facts, dict):
                 for entry in rec_facts.get("commits") or []:
                     if isinstance(entry, dict) and isinstance(entry.get("sha"), str):
                         allowed.append(entry["sha"])
                 integ = rec_facts.get("integration")
-                if isinstance(integ, dict) and isinstance(integ.get("merge_sha"), str):
-                    allowed.append(integ["merge_sha"])
+                if isinstance(integ, dict):
+                    for key in ("merge_sha", "accepted_head"):
+                        val = integ.get(key)
+                        if isinstance(val, str):
+                            allowed.append(val)
     if not any(sha.lower() == recorded.lower() for recorded in allowed):
         raise FileNotFoundError
 

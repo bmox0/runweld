@@ -722,6 +722,7 @@ def _collect_commits_for_snapshot(
     tip_candidates = [
         land_v.get("head") if isinstance(land_v, dict) else None,
         acc.get("head") if isinstance(acc, dict) else None,
+        fin.get("accepted_head"),
         worktree_head,
         fin.get("merged_commit"),
     ]
@@ -1363,6 +1364,15 @@ def _build_integration_facts(
             if isinstance(acc, dict) and isinstance(acc.get("by"), str) and acc["by"].strip()
             else None
         )
+        raw_accepted_head = fin_state.get("accepted_head")
+        if not (isinstance(raw_accepted_head, str) and _HEX_SHA_RE.match(raw_accepted_head.strip())):
+            raw_accepted_head = acc.get("head") if isinstance(acc, dict) else None
+        accepted_head = (
+            raw_accepted_head.strip()
+            if isinstance(raw_accepted_head, str) and _HEX_SHA_RE.match(raw_accepted_head.strip())
+            else None
+        )
+        replayed = bool(fin_state.get("replayed", False))
         return {
             "outcome": "merged",
             "at": fin_state.get("merged_at") or utc_now(),
@@ -1372,6 +1382,8 @@ def _build_integration_facts(
             "branch": branch,
             "merge_sha": merge_sha,
             "merge_sha_known": merge_sha_known,
+            "accepted_head": accepted_head,
+            "replayed": replayed,
             "request_url": req_url_clean,
             "cleanup_status": cleanup_status,
             "cleanup_pending": cleanup_pending,

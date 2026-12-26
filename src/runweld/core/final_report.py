@@ -800,8 +800,10 @@ def _validate_integration_obj(integ: Any, *, path: str, include_section_meta: bo
         "by",
         "reason",
     )
-    allowed = ("id", "title", *base_keys) if include_section_meta else base_keys
-    errors = _check_exact_keys(integ, allowed, path=path)
+    optional_keys = ("accepted_head", "replayed")
+    required = ("id", "title", *base_keys) if include_section_meta else base_keys
+    allowed = (*required, *optional_keys)
+    errors = _check_exact_keys(integ, allowed, required=required, path=path)
     if errors:
         return errors
 
@@ -823,6 +825,24 @@ def _validate_integration_obj(integ: Any, *, path: str, include_section_meta: bo
             errors.append(f"{path}.merge_sha_known: cannot be false when merge_sha is present")
     elif integ["merge_sha_known"] is True:
         errors.append(f"{path}.merge_sha: required when merge_sha_known is true")
+
+    accepted_head = integ.get("accepted_head")
+    has_valid_accepted_head = False
+    if "accepted_head" in integ and accepted_head is not None:
+        if not isinstance(accepted_head, str) or not _HEX_SHA_RE.match(accepted_head):
+            errors.append(f"{path}.accepted_head: must be a commit SHA or null")
+        else:
+            has_valid_accepted_head = True
+
+    if "replayed" in integ:
+        replayed = integ["replayed"]
+        if not isinstance(replayed, bool):
+            errors.append(f"{path}.replayed: must be a boolean")
+        elif replayed is True:
+            if outcome != "merged":
+                errors.append(f"{path}.replayed: cannot be true when outcome is {outcome!r}")
+            if not has_valid_accepted_head:
+                errors.append(f"{path}.accepted_head: required valid commit SHA when replayed is true")
 
     if integ["request_url"] is not None:
         if not isinstance(integ["request_url"], str) or not integ["request_url"].startswith(("http://", "https://")):
@@ -1721,6 +1741,42 @@ def final_report_schema() -> dict[str, Any]:
             "forbids_bullets": True,
         },
     }
+    integration_fields = {
+        "outcome": {"type": "string", "enum": list(INTEGRATION_OUTCOMES), "deterministic": True},
+        "at": {"type": "string", "format": "iso-8601-utc", "nullable": True, "deterministic": True},
+        "stage": {"type": "string", "deterministic": True},
+        "mode": {"type": "string", "enum": list(FINISH_MODES), "nullable": True, "deterministic": True},
+        "target": {"type": "string", "nullable": True, "deterministic": True},
+        "branch": {"type": "string", "nullable": True, "deterministic": True},
+        "merge_sha": {"type": "string", "nullable": True, "deterministic": True},
+        "merge_sha_known": {"type": "boolean", "deterministic": True},
+        "accepted_head": {
+            "type": "string",
+            "format": "git-sha",
+            "nullable": True,
+            "required": False,
+            "deterministic": True,
+            "description": (
+                "Optional accepted commit SHA prior to integration (emitted on newly merged tasks; "
+                "required when replayed is true; legacy reports omitting it remain valid)."
+            ),
+        },
+        "replayed": {
+            "type": "boolean",
+            "required": False,
+            "deterministic": True,
+            "description": (
+                "Optional indicator that accepted commits were replayed onto target during Finish "
+                "(emitted on newly merged tasks; may only be true when outcome is merged and "
+                "accepted_head is a valid commit SHA)."
+            ),
+        },
+        "request_url": {"type": "string", "nullable": True, "deterministic": True},
+        "cleanup_status": {"type": "string", "enum": list(CLEANUP_STATUSES), "deterministic": True},
+        "cleanup_pending": {"type": "array", "deterministic": True},
+        "by": {"type": "string", "nullable": True, "deterministic": True},
+        "reason": {"type": "string", "nullable": True, "deterministic": True},
+    }
     return {
         "schema_version": FINAL_REPORT_SCHEMA_VERSION,
         "filename": FINAL_REPORT_FILENAME,
@@ -1745,6 +1801,11 @@ def final_report_schema() -> dict[str, Any]:
                     "title": title_field,
                     "phases": phases,
                     "commits": commits,
+                    "integration": {
+                        "type": "object",
+                        "deterministic": True,
+                        "properties": integration_fields,
+                    },
                 },
             },
             "sections": {"type": "array", "nullable": True, "required": True},
@@ -1882,19 +1943,7 @@ def final_report_schema() -> dict[str, Any]:
                 "fields": {
                     "id": {"const": "integration"},
                     "title": {"const": CANONICAL_SECTION_TITLES["integration"]},
-                    "outcome": {"type": "string", "enum": list(INTEGRATION_OUTCOMES), "deterministic": True},
-                    "at": {"type": "string", "format": "iso-8601-utc", "nullable": True, "deterministic": True},
-                    "stage": {"type": "string", "deterministic": True},
-                    "mode": {"type": "string", "enum": list(FINISH_MODES), "nullable": True, "deterministic": True},
-                    "target": {"type": "string", "nullable": True, "deterministic": True},
-                    "branch": {"type": "string", "nullable": True, "deterministic": True},
-                    "merge_sha": {"type": "string", "nullable": True, "deterministic": True},
-                    "merge_sha_known": {"type": "boolean", "deterministic": True},
-                    "request_url": {"type": "string", "nullable": True, "deterministic": True},
-                    "cleanup_status": {"type": "string", "enum": list(CLEANUP_STATUSES), "deterministic": True},
-                    "cleanup_pending": {"type": "array", "deterministic": True},
-                    "by": {"type": "string", "nullable": True, "deterministic": True},
-                    "reason": {"type": "string", "nullable": True, "deterministic": True},
+                    **integration_fields,
                 },
             },
             "stats": {

@@ -68,7 +68,17 @@ def _finalize_branches(project: Path, st: dict[str, Any]) -> tuple[list[str], bo
         deleted_backups = delete_task_backups(project, st["judge"]["land"]["backups"])
     deleted_branch = False
     if fin.get("delete_branch", True):
-        deleted_branch = delete_merged_branch(project, st["branch"])
+        finish_state = st.get("finish") or {}
+        expected_replayed_head = (
+            finish_state.get("accepted_head")
+            if finish_state.get("replayed") is True
+            else None
+        )
+        deleted_branch = delete_merged_branch(
+            project,
+            st["branch"],
+            expected_replayed_head=expected_replayed_head,
+        )
     return deleted_backups, deleted_branch
 
 
@@ -212,7 +222,7 @@ def finish_apply(args: Any) -> WorkflowResult:
     pre_snapshot: dict[str, Any] | None = None
     div_info: dict[str, Any] = {}
     with mutate_state(task_ref) as st:
-        fin, _acc = _verify_finish_prerequisites(task_ref, st, action="apply", divergence_out=div_info)
+        fin, acc = _verify_finish_prerequisites(task_ref, st, action="apply", divergence_out=div_info)
         how = fin["how"]
         if how == "merge-request":
             mr_data: dict[str, Any] = {"id": tid, "how": how, "branch": st["branch"], "target": fin["target"]}
@@ -227,8 +237,17 @@ def finish_apply(args: Any) -> WorkflowResult:
             return WorkflowResult(data=mr_data, lines=mr_lines)
 
         msg = (st["human_gate"].get("page") or {}).get("message")
-        merge_info = local_merge(project, branch=st["branch"], target=fin["target"], how=how, message=msg)
+        merge_info = local_merge(
+            project,
+            branch=st["branch"],
+            target=fin["target"],
+            how=how,
+            message=msg,
+            expected_head=acc["head"],
+        )
+        st["finish"]["accepted_head"] = merge_info.get("accepted_head") or acc["head"]
         st["finish"]["merged_commit"] = merge_info.get("merged_head") or head_sha(project)
+        st["finish"]["replayed"] = bool(merge_info.get("replayed", False))
         pre_snapshot = snapshot_evidence_before_cleanup(task_ref, st)
         cleanup = _complete_merge_and_cleanup(task_ref, st)
         final_state = json.loads(json.dumps(st))
@@ -253,7 +272,14 @@ def finish_apply(args: Any) -> WorkflowResult:
         "retro": retro_info,
         "pruned": pruned,
     }
-    lines = [f"Merged `{final_state['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
+    if merge_info.get("replayed"):
+        accepted_short = str(merge_info.get("accepted_head") or final_state["finish"]["accepted_head"])[:12]
+        merged_short = str(merge_info["merged_head"])[:12]
+        lines = [
+            f"Merged `{final_state['branch']}` into `{fin['target']}` ({how}, replayed {accepted_short} -> {merged_short})."
+        ]
+    else:
+        lines = [f"Merged `{final_state['branch']}` into `{fin['target']}` ({how}, {merge_info['merged_head'][:12]})."]
     if div_info.get("warning"):
         payload["divergence"] = div_info
         lines.append(f"Warning: {div_info['warning']}")
@@ -295,9 +321,11 @@ def finish_confirm(args: Any) -> WorkflowResult:
     final_state: dict[str, Any] = {}
     pre_snapshot: dict[str, Any] | None = None
     with mutate_state(task_ref) as st:
-        _verify_finish_prerequisites(task_ref, st, action="confirm")
+        _fin, acc = _verify_finish_prerequisites(task_ref, st, action="confirm")
         if not st["finish"].get("request_url"):
             raise RunweldError("no-request-url", "link the PR/MR URL before confirming merge", f"run `runweld finish link <URL> {tid}`")
+        st["finish"]["accepted_head"] = acc["head"]
+        st["finish"]["replayed"] = False
         pre_snapshot = snapshot_evidence_before_cleanup(task_ref, st)
         cleanup = _complete_merge_and_cleanup(task_ref, st)
         final_state = json.loads(json.dumps(st))
@@ -512,6 +540,29 @@ def _check_doc_against_task_state(
                     )
                 if integ.get("merge_sha_known") is not True:
                     errors.append("integration.merge_sha_known: expected true when merged_commit is recorded")
+            accepted_head = fin_state.get("accepted_head")
+            if not (isinstance(accepted_head, str) and accepted_head.strip()):
+                acc_rec = (st.get("human_gate") or {}).get("acceptance")
+                if isinstance(acc_rec, dict) and isinstance(acc_rec.get("head"), str) and acc_rec["head"].strip():
+                    accepted_head = acc_rec["head"]
+            if isinstance(accepted_head, str) and accepted_head.strip():
+                exp_accepted = accepted_head.strip()
+                if "accepted_head" in integ or isinstance(fin_state.get("accepted_head"), str):
+                    if integ.get("accepted_head") != exp_accepted:
+                        errors.append(
+                            f"integration.accepted_head: expected {exp_accepted!r}, got {integ.get('accepted_head')!r}"
+                        )
+            if "replayed" in fin_state and isinstance(fin_state["replayed"], bool):
+                expected_replayed = fin_state["replayed"]
+                if "replayed" in integ or expected_replayed is True:
+                    if integ.get("replayed") is not expected_replayed:
+                        errors.append(
+                            f"integration.replayed: expected {expected_replayed!r}, got {integ.get('replayed')!r}"
+                        )
+            elif "replayed" in integ and integ.get("replayed") is not False:
+                errors.append(
+                    f"integration.replayed: expected False from task state, got {integ.get('replayed')!r}"
+                )
             req_url = fin_state.get("request_url")
             if isinstance(req_url, str) and req_url.strip() and integ.get("request_url") != req_url.strip():
                 errors.append(
