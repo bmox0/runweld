@@ -604,8 +604,12 @@ Examples:
     _add_json(p_inb_sch)
     p_inb_sch.set_defaults(handler=_lazy("runweld.cli.commands.inbox", "cmd_inbox_schema"))
 
-    # 10. tools (inspect, list models, and test installed CLI agent runners: agy, codex, opencode)
-    p_tools = top.add_parser("tools", help="inspect, list models, and test installed CLI agent runners (agy, codex, opencode)")
+    # 10. tools (inspect, list models, and test installed CLI agent runners: agy, claude, codex, opencode)
+    p_tools = top.add_parser(
+        "tools",
+        help="inspect, list models, and test installed CLI agent runners (agy, claude, codex, opencode)",
+        description="Inspect, list models, and test installed CLI agent runners (agy, claude, codex, opencode).",
+    )
     s_tools = p_tools.add_subparsers(dest="l2", metavar="ACTION", required=False)
     p_tools.set_defaults(handler=_lazy("runweld.cli.commands.runtime_ops", "cmd_tools_check"))
     _add_json(p_tools)
@@ -615,13 +619,13 @@ Examples:
     p_tchk.set_defaults(handler=_lazy("runweld.cli.commands.runtime_ops", "cmd_tools_check"))
 
     p_tmod = s_tools.add_parser("models", help="list available models and reasoning efforts for a CLI runner")
-    p_tmod.add_argument("provider", help="runner name (agy|codex|opencode)")
+    p_tmod.add_argument("provider", help="runner name (agy|claude|codex|opencode)")
     p_tmod.add_argument("--refresh", action="store_true", help="query the runner for models (it may use a local cache)")
     _add_json(p_tmod)
     p_tmod.set_defaults(handler=_lazy("runweld.cli.commands.runtime_ops", "cmd_tools_models"))
 
     p_ttest = s_tools.add_parser("test", help="run a minimal read-only connection test against a runner")
-    p_ttest.add_argument("provider", help="runner name (agy|codex|opencode)")
+    p_ttest.add_argument("provider", help="runner name (agy|claude|codex|opencode)")
     p_ttest.add_argument("--model", help="optional model identifier")
     p_ttest.add_argument("--effort", help="optional reasoning effort")
     _add_json(p_ttest)

@@ -22,7 +22,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/ui/build-dark.png">
-  <img src="assets/ui/build-light.png" alt="The report search workspace shows parallel build phases, checks, and commits in the read-only Runweld dashboard.">
+  <img src="assets/ui/build-light.png" alt="The Report search workspace shows the phase graph, parallel build phases, checks, commits, and resolved executors in the Runweld dashboard.">
 </picture>
 
 ## What is Runweld?
@@ -37,7 +37,7 @@ Start with `/runweld` (or `$runweld` in clients that use `$`) in your AI termina
 
 During Preparation (`clarify`, optional `prototype`, and `plan`), you can drive discovery in your native chat or let the Engine run a reactive hot `planner` (`runweld run --prep` / `--message`) with parallel `scout` workers and an optional `prototyper` — or bring an existing external plan (`runweld plan import`) for the `planner` to verify, adapt, and summarize before Iron Gate #1.
 
-Use the **read-only dashboard** (`runweld ui`) to inspect progress, diffs and evidence across projects. Copy commands from the dashboard and run them in your terminal to make decisions.
+Use the **read-only observatory** (`runweld ui`) to inspect progress, diffs, and evidence across projects (General Settings also supports loopback-only Runweld Inbox pairing). Copy commands from the dashboard and run them in your terminal to make decisions.
 
 ## Quick start
 
@@ -103,7 +103,7 @@ Your agent shows the resolved assignments before starting workers. A task can ch
 
 1. **Clarify the scope.** Your agent records questions, answers and decisions. Resume in a fresh terminal with `/runweld resume report-search`.
 2. **Decide whether to prototype.** Approving a variant or skipping Prototype starts plan drafting by default. For a bug (`--bug`), confirm the reproduction command and failing test patch. That approval goes straight to Plan.
-3. **Review the plan and spec at Iron Gate #1.** The Engine prepares `spec.md` (when product rules change), `plan.md`, and `summary.md`. Run `runweld plan review report-search --json` for the saved summary, `execution_summary` and revision. Resolve any `contract_problems` in the draft first. After reviewing them, approve that revision with `runweld approve report-search --revision "<rev>" --by "<name>" --words "<approval>" --detach` — this atomically approves any rule changes, freezes `run.toml`, and opens Build.
+3. **Review the plan and spec at Iron Gate #1.** The Engine prepares `spec.md` (when product rules change), `plan.md`, and `summary.md`, and runs a baseline check on clean `base`. Run `runweld plan review report-search --json` for the saved summary, `execution_summary`, and revision. Resolve any `contract_problems` in the draft first. After reviewing them, approve that revision with `runweld approve report-search --revision "<rev>" --by "<name>" --words "<approval>" --detach` — this atomically approves any rule changes, freezes `run.toml`, and opens Build.
 4. **Follow the build.** The Engine runs checks and independent review, then prepares the commits for acceptance at Human Gate. Use `hc ls` and `hc attach --observe <terminal>` to watch a live attempt.
 
 Foreground and detached runs use the same local execution daemon. It starts automatically. With `--detach`, the CLI returns after launch confirmation or an immediate outcome. If startup is unconfirmed, check `runweld next report-search --details` and `runweld task status report-search --details` before retrying.
@@ -125,19 +125,19 @@ The dashboard opens in your browser on `127.0.0.1`. Use `runweld ui open report-
 
 A **factory** groups **projects** that share agent settings, executor profiles and lessons. Each project links to a Git repository and can have several **tasks** in progress. In the Reports project below, agents are building report search while CSV export awaits your approval.
 
-![Three factories branch into six projects and twelve tasks. Each task shows its current stage or outcome.](assets/diagrams/factory-overview.png)
+![Three factories branch into six projects and twelve tasks across Waiting on you, Running, Queued, and Completed states.](assets/diagrams/factory-overview.png)
 
 One dashboard monitors all factories in the same state directory. You can choose different agents and models for `work` and `personal`. Within `work`, Reports and Accounts share those defaults while each project keeps its own test commands.
 
-Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and isolated Git worktree. The CLI and dashboard use the same six task states — **Waiting on you**, **Running**, **Blocked**, **Idle**, **Completed** and **Cancelled**.
+Runweld stores configuration and task history outside the project repositories. By default, each task gets its own branch and isolated Git worktree. The CLI and dashboard use the same seven task states — **Waiting on you**, **Running**, **Queued**, **Blocked**, **Idle**, **Completed**, and **Cancelled**.
 
 ## Runweld UI
 
-Run `runweld ui` to open the strictly read-only observatory across all factories. Select **Waiting** to find projects or tasks that need a decision. The **Waiting on you** section shows the command to copy. These screenshots use sample data.
+Run `runweld ui` to open the loopback observatory across all factories. All workflow, task, factory, project, and evidence routes are strictly read-only (`GET`/`HEAD` only); General Settings additionally exposes a loopback-only Runweld Inbox pairing and sync panel backed by four origin-checked `POST` routes. Select **Waiting** to find projects or tasks that need a decision, and copy the command from **Waiting on you**. These screenshots use sample data.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/ui/projects-dark.png">
-  <img src="assets/ui/projects-light.png" alt="All Projects filtered to Running shows six repositories across three factories with task counts by status.">
+  <img src="assets/ui/projects-light.png" alt="All Projects filtered to Running shows five repositories across three factories with task counts by status, including Queued.">
 </picture>
 
 <details>
@@ -145,7 +145,7 @@ Run `runweld ui` to open the strictly read-only observatory across all factories
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/ui/tasks-dark.png">
-  <img src="assets/ui/tasks-light.png" alt="The Reports project highlights a plan awaiting approval and a CSV export ready for acceptance above Running, Blocked, Idle and Archive.">
+  <img src="assets/ui/tasks-light.png" alt="The Reports project highlights Weekly digest awaiting plan approval and CSV export ready for acceptance above Running, Queued, Blocked, Idle, and Archive.">
 </picture>
 
 </details>
@@ -155,7 +155,7 @@ Run `runweld ui` to open the strictly read-only observatory across all factories
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/ui/diff-dark.png">
-  <img src="assets/ui/diff-light.png" alt="Side-by-side diff of tags.py showing how report search now matches every selected tag and ignores case.">
+  <img src="assets/ui/diff-light.png" alt="Unified diff of src/search/tags.py in commit c8a174b0 showing how report search now matches every selected tag and ignores case.">
 </picture>
 
 </details>
@@ -165,12 +165,26 @@ Run `runweld ui` to open the strictly read-only observatory across all factories
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/ui/human-gate-dark.png">
-  <img src="assets/ui/human-gate-light.png" alt="Human Gate shows a passing Judge verdict, the CSV export acceptance guide and a revision-specific approval command to copy into the terminal.">
+  <img src="assets/ui/human-gate-light.png" alt="Human Gate for CSV export shows the Acceptance Guide, What Changed, Landed Commits, and a right sidebar with a passing Judge verdict, scope guard, merge settings, and run statistics.">
 </picture>
 
 </details>
 
-Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E screenshots and commit diffs. Copy the command for the reviewed revision, fill in your name and approval words, and run it in the terminal. Stopping the dashboard leaves running tasks alone.
+<details>
+<summary>Inspect a completed task at Finish</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ui/finish-dark.png">
+  <img src="assets/ui/finish-light.png" alt="Finish view for Column preferences shows the Build Report, Commits, Checks and Done Cases, Final Shots and Proto Shots tabs, and a right sidebar with Integration Outcome, Run Statistics, and applied skills.">
+</picture>
+
+</details>
+
+Open a task to inspect its phase graph, checks, sandboxed HTML prototypes, E2E screenshots, commit diffs, and final report. Copy the command for the reviewed revision, fill in your name and approval words, and run it in the terminal. Stopping the dashboard leaves running tasks alone.
+
+### Runweld Inbox
+
+Runweld also supports opt-in, strictly one-way HTTPS publication of sanitized task Session status and ready Final Reports to an external **Runweld Inbox** server. Pair a machine host-wide with `runweld inbox connect` (or from General Settings in `runweld ui`), storing `0600` machine-local credentials in `$RUNWELD_STATE_DIR/local/inbox.toml` with zero secrets in factory repositories. Inspect or control delivery with `runweld inbox status|test|sync|disconnect`, or opt out per factory or project. [Inbox CLI reference](docs/cli.md#inbox)
 
 ## Workflow
 
@@ -188,16 +202,16 @@ Use `runweld run <id> --prep` / `--message "..."` for Engine-driven preparation,
 <details>
 <summary><strong>Plan (Iron Gate #1)</strong> — Confirm shared intent once: optional <code>spec.md</code>, <code>plan.md</code>, concise <code>summary.md</code>, and <code>run.toml</code>.</summary>
 
-When product rules change, `spec.md` is validated automatically during plan compilation and review. Select the task’s requirements, assign each phase local checks and bind each automated Done case to setup, interactions, expected effects and cleanup. See the [run contract](resources/workflow/run-file/references/run-contract.md). While Planner has open questions or an unprocessed external import, Runweld holds back approval across CLI, Engine, and Dashboard. Once ready, the plan revision binds the validated spec digest, `plan.md`, `summary.md`, and `run.toml`. One approval (`--revision`) atomically approves the spec, saves an immutable revision snapshot under `<task>/revisions/<rev>/`, freezes `run.toml`, and opens Build.
+When product rules change, `spec.md` is validated automatically during plan compilation and review. Select the task’s requirements, optional curated Build and Review `[[skills]]`, optional `[checks.phases]` hints (alongside `[checks].phase` candidates), and automated Done cases in `run.toml`. See the [run contract](resources/workflow/run-file/references/run-contract.md). Before Iron Gate #1, Runweld runs a task-scoped **baseline check** on clean `base` (`runweld plan baseline run`, or explicitly accept known failures with `plan baseline accept`; baseline results never satisfy post-build Review checks). While Planner has open questions or an unprocessed external import, Runweld holds back approval across CLI, Engine, and Dashboard. Once ready, the plan revision binds the validated spec digest, `plan.md`, `summary.md`, and `run.toml`. One approval (`--revision`) atomically approves the spec, saves an immutable revision snapshot under `<task>/revisions/<rev>/`, freezes `run.toml`, and opens Build.
 
 [![Unified specification and plan approval at Iron Gate #1 before the build](assets/diagrams/stages/spec-and-plan.png)](assets/diagrams/stages/spec-and-plan.png)
 
 </details>
 
 <details>
-<summary><strong>Build</strong> — Independent phases can run in parallel. Dependent phases become eligible once their prerequisites close.</summary>
+<summary><strong>Build</strong> — Independent phases run in parallel in isolated phase worktrees. Dependent phases become eligible once their prerequisites close.</summary>
 
-By default, up to three phases run at once in the task worktree. Each has its own session and assigned paths. Before closing a phase, the Engine verifies the commits, checks for uncommitted changes in those paths and requires a passing outcome for every approved local phase check. Integrated Review runs the full and mandatory checks.
+Ready phases run in parallel in isolated phase worktrees under the shared host concurrency limits (default `2` agents and `1` engine check; excess work enters `Queued` until a slot opens). Each phase has its own session and assigned territory. Implementers run free territory-scoped local checks (using `[checks].phase` candidates or optional `[checks.phases]` hints) and report their actual outcomes. Before closing a phase, the Engine verifies commits, checks territory boundaries and clean state, and integrates the phase changes. Integrated Review runs the full and mandatory checks.
 
 [![Independent phases run in parallel before dependent work starts](assets/diagrams/stages/build.png)](assets/diagrams/stages/build.png)
 
@@ -206,7 +220,7 @@ By default, up to three phases run at once in the task worktree. Each has its ow
 <details>
 <summary><strong>Review &amp; Judge</strong> — Checks and independent review come first. A fresh Judge evaluates evidence and verifies every diff change against the plan.</summary>
 
-After checks and independent review (plus any eligible fixes), `verifier` exercises every approved automated interaction on the checked revision and records step evidence. Judge uses those same receipts. An unavailable or failed required step blocks pass. Both `reviewer` and `judge` run in fresh sessions with full diagnostic command access while the Engine enforces tracked-file and `HEAD` immutability. The Judge maps every observable diff change in `changes[]` to a real plan/spec reference before issuing `pass`, `round`, `question`, or `evidence-owed`.
+Review runs full and mandatory checks first; `runweld review checks reuse` avoids redundant check reruns on matching clean `HEAD` and inputs. Independent code review classifies findings by severity (`critical`, `major`, `minor`, `improvement` via `review finding --severity`), and any unplanned check or baseline weakenings are tracked as deviations (`review deviation list|approve` for the exact `HEAD`). After eligible fixes, `verifier` exercises every approved automated Done case on the checked revision and writes **verifier-authored step evidence** backed by fresh captures or logs, with explicit mock disclosure whenever any substitution is used (an unavailable or failed required step blocks pass). Both `reviewer` and `judge` run in fresh sessions with full diagnostic command access while the Engine enforces tracked-file and `HEAD` immutability. Judge maps every observable diff change in `changes[]` to a real plan/spec reference before issuing `pass`, `round`, `question`, or `evidence-owed` (and can force a Full review from task base via `evidence-owed --reviewer-scope full`).
 
 [![Code review, fixes, automated verification, and Judge plan-mapped evaluation](assets/diagrams/stages/review-and-judge.png)](assets/diagrams/stages/review-and-judge.png)
 
@@ -224,7 +238,7 @@ Before Human Gate, the Engine backs up the judged branch, records the lander's c
 - **Request changes.** [Record feedback notes](docs/cli.md#7-human-gate-acceptance-page-notes-acceptance) and start a new round with `runweld build round start <id> --run --detach`.
 - **Accept.** Use the Human Gate page revision and the authorized acceptor's own words in `runweld approve <id> --revision "<rev>" --by "<name>" --words "<approval>"`. After acceptance, run `runweld finish apply <id>`.
 
-The default mode (`ff-only`) merges locally without pushing. For pull requests, set `how = "merge-request"` under `[finish]` in `project.toml` before creating the task. Follow the printed instructions, open the request externally and record its URL with `runweld finish link <url> <id>`. After merging, run `runweld finish confirm <id>`. Confirmed integration queues Reporter. To end an active task early, use `runweld task cancel <id> --by "<name>" --reason "<reason>"` to retain the stage, evidence and a deterministic report.
+The default mode (`ff-only`) merges locally without pushing. For pull requests, set `how = "merge-request"` under `[finish]` in `project.toml` before creating the task. Follow the printed instructions, open the request externally and record its URL with `runweld finish link <url> <id>`. After merging, run `runweld finish confirm <id>`. Confirmed integration queues Reporter to build the final report; when a task merits follow-up lessons, run `runweld finish retro <id>` to preview sanitized candidate project or shared lessons before applying them with `--apply`. To end an active task early, use `runweld task cancel <id> --by "<name>" --reason "<reason>"` to retain the stage, evidence and a deterministic report.
 
 <details>
 <summary>Agent roles and handoffs</summary>

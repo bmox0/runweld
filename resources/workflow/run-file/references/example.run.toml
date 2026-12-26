@@ -27,14 +27,17 @@ effort = "high"
 # model = "claude-sonnet-4-6"
 
 [checks]
+phase = ["pnpm test", "pnpm lint"]
 full = ["pnpm test", "pnpm lint", "pnpm typecheck"]
 required = ["pnpm test", "pnpm lint", "pnpm typecheck"]
 
+# Advisory per-phase check hints (implementers choose real territory-scoped local checks):
 [checks.phases]
 "1" = ["pnpm test src/shared/shortcuts/ src/main/settings/", "pnpm lint src/shared/shortcuts/ src/main/settings/", "pnpm exec tsc --noEmit -p src/main/settings/tsconfig.check.json"]
 "2" = ["pnpm test src/renderer/settings/shortcuts/", "pnpm lint src/renderer/settings/shortcuts/", "pnpm exec tsc --noEmit -p src/renderer/settings/shortcuts/tsconfig.check.json"]
 "3" = ["pnpm test src/renderer/keyboard/", "pnpm lint src/renderer/keyboard/", "pnpm exec tsc --noEmit -p src/renderer/keyboard/tsconfig.check.json"]
 
+# Optional rationale explaining why each advisory hint stays scoped to its phase territory:
 [checks.rationale]
 "1" = "src/main/settings/tsconfig.check.json typechecks only settings and the shared shortcuts store."
 "2" = "src/renderer/settings/shortcuts/tsconfig.check.json typechecks the panel and the shared shortcuts interface from Phase 1."
@@ -59,3 +62,10 @@ how = "merge-request"
 target = "main"
 delete_backups = true
 delete_branch = true
+
+# Optional curated Build+Review skills discovered for this task (never clarify- or prototype-only skills):
+# [[skills]]
+# name = "behavioral-testing"
+# scope = "user"
+# path = "/Users/alex/.agents/skills/behavioral-testing/SKILL.md"
+# description = "Enforce behavioral assertions over implementation-coupled UI tests."

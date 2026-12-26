@@ -70,6 +70,18 @@ The part of Runweld responsible for starting work, tracking active attempts and 
 
 The single local process that coordinates authorized runs in a state directory. It can restart while workers continue in their own herdr-core (`hc`) terminals.
 
+**Resource limits and `Queued`**
+
+Host-wide concurrency limits in `$RUNWELD_STATE_DIR/local/resources.toml` (managed via `runweld resources show|set`; defaults: `2` agents and `1` engine check) shared across all factories in a state directory. When ready work waits for an agent or check slot, the task enters the `Queued` state (or shows queued assignments while another assignment is `Running`) and is admitted automatically once capacity frees up.
+
+**Task skills (`[[skills]]`)**
+
+Optional Build and Review skills curated in `<task>/run.toml` (`name`, `scope`, `path`, `description`) from freshly discovered project or user skills and surfaced in `summary.md` under Checks. Clarify- or prototype-only skills are excluded.
+
+**Runweld Inbox**
+
+Opt-in, strictly one-way HTTPS publication of sanitized task Session status and ready Final Reports to an external Inbox server. Configured host-wide via `runweld inbox connect` (or the loopback-only General Settings panel in `runweld ui`) or per-factory via `runweld inbox configure`, with `0600` machine-local credentials and never any secrets in factory repositories.
+
 **Session**
 
 The conversation an agent can continue across compatible attempts. `planner` keeps a hot session across preparation until handoff, `plan import`, or `plan approve`. Each phase has its own session, and sequential fixes and feedback rounds can share a separate session within the task. `scout`, `prototyper`, `reviewer`, `verifier`, `judge`, `lander`, and `reporter` start fresh (`reviewer`, `judge`, and `verifier` in baseline mode are verified not to alter tracked repository files or `HEAD`).
@@ -91,6 +103,14 @@ The assessment of a task branch after the initial build or a feedback round, inc
 **Step evidence**
 
 An ordered receipt of verifier-authored steps for an automated Done case on the checked revision, backed by fresh captures or logs, explicit mock disclosure when any substitution is used, and no secret values. Each step records its outcome and the evidence or reason it could not be reached.
+
+**Check receipts and reuse**
+
+Structured check outcomes recorded by `runweld review checks record` bound to the exact `HEAD`, clean/dirty state, equivalence key, and runtime/environment digest. `runweld review checks reuse` lets later review roles reuse a valid passing receipt on the same clean `HEAD` and inputs instead of rerunning identical checks unless forced with a reason.
+
+**Deviations**
+
+Unplanned check, guardrail, or baseline weakenings detected during Review (`runweld review deviation list`). Each deviation blocks advancement unless fixed or explicitly approved for the exact current `HEAD` via `runweld review deviation approve` with an owner audit trail surfaced in `guide.md`.
 
 **Full and Delta reviews**
 
@@ -119,3 +139,7 @@ The checkpoint where a person reviews the landed change and accepts a specific r
 **Finish**
 
 Integration of the accepted branch and cleanup of the task workspace.
+
+**Retrospective (`finish retro`)**
+
+Post-finish analysis (`runweld finish retro`) of a completed task's report, notes, judge record, plan, review findings, and verification results. Previews sanitized candidate project or shared lessons without modifying files until explicitly approved via `--apply`.
