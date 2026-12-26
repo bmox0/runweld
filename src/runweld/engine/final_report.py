@@ -428,7 +428,7 @@ async def _drive_final_report_async(
     recorded_facts = rec["recorded_facts"]
     candidates = db.list_final_report_candidates(task_ref.pk, include_data=True)
     cand_meta = [
-        {k: c.get(k) for k in ("id", "name", "status", "source_case", "unavailable_reason", "mime_type", "size_bytes")}
+        {k: c.get(k) for k in ("id", "name", "kind", "status", "source_case", "unavailable_reason", "mime_type", "size_bytes")}
         for c in candidates
     ]
 

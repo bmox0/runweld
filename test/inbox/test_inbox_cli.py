@@ -195,19 +195,35 @@ def make_recorded_facts() -> dict[str, Any]:
     }
 
 
-def make_candidate() -> dict[str, Any]:
-    return {
-        "id": "shot-1",
-        "name": "verify.png",
-        "status": "available",
-        "source_case": "1",
-        "unavailable_reason": None,
-        "mime_type": "image/png",
-        "size_bytes": len(PNG_1X1),
-        "sha256": hashlib.sha256(PNG_1X1).hexdigest(),
-        "data_base64": PNG_B64,
-        "data_bytes": PNG_1X1,
-    }
+def make_candidates() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "shot-1",
+            "name": "verify.png",
+            "kind": "final",
+            "status": "available",
+            "source_case": "1",
+            "unavailable_reason": None,
+            "mime_type": "image/png",
+            "size_bytes": len(PNG_1X1),
+            "sha256": hashlib.sha256(PNG_1X1).hexdigest(),
+            "data_base64": PNG_B64,
+            "data_bytes": PNG_1X1,
+        },
+        {
+            "id": "proto-1",
+            "name": "agreed-proto.png",
+            "kind": "prototype",
+            "status": "available",
+            "source_case": None,
+            "unavailable_reason": None,
+            "mime_type": "image/png",
+            "size_bytes": len(PNG_1X1),
+            "sha256": hashlib.sha256(PNG_1X1).hexdigest(),
+            "data_base64": PNG_B64,
+            "data_bytes": PNG_1X1,
+        },
+    ]
 
 
 def make_narrative() -> dict[str, Any]:
@@ -215,7 +231,10 @@ def make_narrative() -> dict[str, Any]:
         "summary": "Inbox CLI verified cleanly.",
         "scope_note": None,
         "changes_narrative": "All six inbox subcommands implemented.",
-        "screenshots": [{"id": "shot-1", "caption": "Inbox CLI verification screenshot"}],
+        "screenshots": [
+            {"id": "shot-1", "caption": "Inbox CLI verification screenshot"},
+            {"id": "proto-1", "caption": "Agreed prototype reference screenshot"},
+        ],
         "screenshots_note": None,
         "decisions_and_rounds_narrative": "No follow-up rounds.",
         "limitations_summary": "None.",
@@ -516,7 +535,7 @@ class InboxCliTests(unittest.TestCase):
                         status="ready",
                         revision=1,
                         recorded_facts=make_recorded_facts(),
-                        candidates=[make_candidate()],
+                        candidates=make_candidates(),
                         narrative=make_narrative(),
                         mode="agent",
                         generated_at="2026-12-18T10:05:00Z",
@@ -587,8 +606,8 @@ class InboxCliTests(unittest.TestCase):
                     rep_body = report_puts[0]["body"]
                     assert rep_body["attachments_mode"] == "inline"
                     shot_sec = next(s for s in rep_body["final_report"]["sections"] if s["id"] == "screenshots")
-                    assert shot_sec["items"][0]["status"] == "available"
-                    assert shot_sec["items"][0]["data_base64"] == PNG_B64
+                    assert [it["kind"] for it in shot_sec["items"]] == ["final", "prototype"]
+                    assert all(it["status"] == "available" and it["data_base64"] == PNG_B64 for it in shot_sec["items"])
                     assert validate_final_report_envelope(rep_body, forbidden_roots=[str(tmp)], secrets=[TOKEN_1]) == []
 
                     # -----------------------------------------------------------------
@@ -613,9 +632,10 @@ class InboxCliTests(unittest.TestCase):
                     none_body = none_puts[0]["body"]
                     assert none_body["attachments_mode"] == "none"
                     none_shot_sec = next(s for s in none_body["final_report"]["sections"] if s["id"] == "screenshots")
-                    shot = none_shot_sec["items"][0]
-                    assert shot["status"] == "unavailable"
-                    assert shot["data_base64"] is None
+                    assert [it["kind"] for it in none_shot_sec["items"]] == ["final", "prototype"]
+                    for shot in none_shot_sec["items"]:
+                        assert shot["status"] == "unavailable"
+                        assert shot["data_base64"] is None
                     # Commit diffs MUST remain intact when attachments = "none"
                     none_changes_sec = next(s for s in none_body["final_report"]["sections"] if s["id"] == "changes")
                     assert none_changes_sec["title"] == "Build Report"

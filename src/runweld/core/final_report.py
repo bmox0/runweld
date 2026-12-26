@@ -70,6 +70,8 @@ SCREENSHOT_FIELDS = (
     "sha256",
     "data_base64",
 )
+SCREENSHOT_OPTIONAL_FIELDS = ("kind",)
+SCREENSHOT_KINDS = ("final", "prototype")
 SCREENSHOT_STATUSES = ("available", "unavailable")
 COMMAND_STATUSES = ("passed", "failed", "not_run")
 DONE_CASE_STATUSES = ("passed", "failed", "not_run", "not_reached")
@@ -440,9 +442,19 @@ def validate_screenshot_entry(
     if not isinstance(item, dict):
         return [f"{path}: must be an object"]
 
-    errors = _check_exact_keys(item, SCREENSHOT_FIELDS, path=path)
+    errors = _check_exact_keys(
+        item,
+        (*SCREENSHOT_FIELDS, *SCREENSHOT_OPTIONAL_FIELDS),
+        required=SCREENSHOT_FIELDS,
+        path=path,
+    )
     if errors:
         return errors
+
+    if "kind" in item:
+        kind = item["kind"]
+        if not isinstance(kind, str) or kind not in SCREENSHOT_KINDS:
+            errors.append(f"{path}.kind: must be one of {SCREENSHOT_KINDS}, got {kind!r}")
 
     if not _is_nonempty_str(item["id"]):
         errors.append(f"{path}.id: must be a non-empty string")
@@ -1256,6 +1268,12 @@ def _validate_agreement_with_candidates(
             errors.append(f"sections[3].items[{idx}].id: screenshot {sid!r} is outside the candidate set")
             continue
         cand = by_id[sid]
+        expected_kind = cand.get("kind") or "final"
+        actual_kind = item["kind"] if "kind" in item else "final"
+        if actual_kind != expected_kind:
+            errors.append(
+                f"sections[3].items[{idx}].kind: altered deterministic candidate field does not match captured evidence"
+            )
         for field in (
             "name",
             "status",
@@ -1452,6 +1470,7 @@ def assemble_final_report(
                 "id": cand["id"],
                 "name": cand["name"],
                 "caption": sel["caption"],
+                "kind": cand.get("kind") or "final",
                 "status": cand["status"],
                 "source_case": cand.get("source_case"),
                 "unavailable_reason": cand.get("unavailable_reason"),
@@ -1882,6 +1901,8 @@ def final_report_schema() -> dict[str, Any]:
             "max_decoded_bytes": MAX_IMAGE_BYTES,
             "max_caption_chars": MAX_CAPTION_CHARS,
             "required_fields": list(SCREENSHOT_FIELDS),
+            "optional_fields": list(SCREENSHOT_OPTIONAL_FIELDS),
+            "kinds": list(SCREENSHOT_KINDS),
             "statuses": list(SCREENSHOT_STATUSES),
         },
         "narrative_response": {

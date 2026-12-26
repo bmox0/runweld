@@ -189,15 +189,16 @@ def save_final_report_candidates(
             conn.execute(
                 """
                 INSERT INTO task_final_report_candidates(
-                    task_pk, candidate_id, seq, name, status, source_case,
+                    task_pk, candidate_id, seq, name, kind, status, source_case,
                     unavailable_reason, mime_type, size_bytes, sha256, data_blob
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_pk,
                     str(cand["id"]),
                     seq,
                     str(cand["name"]),
+                    str(cand.get("kind") or "final"),
                     str(cand["status"]),
                     cand.get("source_case"),
                     cand.get("unavailable_reason"),
@@ -217,9 +218,9 @@ def list_final_report_candidates(
 ) -> list[dict[str, Any]]:
     """Load persisted screenshot candidates for `task_pk` in deterministic order."""
     cols = (
-        "candidate_id, name, status, source_case, unavailable_reason, mime_type, size_bytes, sha256, data_blob"
+        "candidate_id, name, kind, status, source_case, unavailable_reason, mime_type, size_bytes, sha256, data_blob"
         if include_data
-        else "candidate_id, name, status, source_case, unavailable_reason, mime_type, size_bytes, sha256"
+        else "candidate_id, name, kind, status, source_case, unavailable_reason, mime_type, size_bytes, sha256"
     )
     with readonly(db_file) as conn:
         rows = conn.execute(
@@ -231,6 +232,7 @@ def list_final_report_candidates(
         item: dict[str, Any] = {
             "id": str(r["candidate_id"]),
             "name": str(r["name"]),
+            "kind": str(r["kind"] or "final"),
             "status": str(r["status"]),
             "source_case": r["source_case"],
             "unavailable_reason": r["unavailable_reason"],

@@ -53,12 +53,12 @@ Done: Follow a passing cycle with an unverified round -> no stale pass carries f
 
 ## inline-screenshots
 
-Only final-version screenshots from the latest applicable verification cycle and final image artifacts qualify; superseded captures, prototypes (including HTML previews), and unrelated files are excluded. Eligible bytes are retained durably before cleanup for selection and later retries without creating separate attachment files, and only selected images are published in the ready report.
+Final-version screenshots from the latest applicable verification cycle, final image artifacts, and eligible prototype/reference image artifacts qualify; superseded captures, raw HTML previews, and unrelated files are excluded. Eligible bytes are retained durably before cleanup for selection and later retries without creating separate attachment files, and only selected images are published in the ready report.
 
-Each screenshot entry carries its identity, caption (at most 500 characters), availability status, optional source case, and either a verified inline PNG, JPEG, or WebP payload (up to 3 MiB decoded, matching MIME type, byte count, and SHA-256) or an explicit `unavailable` reason with no fabricated payload.
-Why: Visual evidence must survive workspace deletion without silently substituting stale captures or relying on local file paths.
-Done: Supply a pre-round capture, a prototype, a current worktree capture, and a final image artifact, clean up the workspace, fail once, and retry -> only the two eligible images can be selected and their decoded bytes match the originals.
-Done: Accept a 3 MiB image with a 500-character caption; mark missing, unsupported, corrupt, or oversized source images `unavailable` with reasons while preserving associated case results.
+Each screenshot entry carries its identity, caption (at most 500 characters), availability status, optional source case, optional kind (`final` or `prototype`, emitted on newly generated reports while legacy reports without `kind` remain valid and default to `final`), and either a verified inline PNG, JPEG, or WebP payload (up to 3 MiB decoded, matching MIME type, byte count, and SHA-256) or an explicit `unavailable` reason with no fabricated payload.
+Why: Readers and mobile Inbox views need both final screenshots and agreed prototype/reference images to survive workspace deletion with clear separation, while still excluding stale captures and raw HTML previews and keeping legacy reports valid.
+Done: Supply a pre-round capture, an HTML prototype preview, an eligible prototype PNG, a current worktree capture, and a final image artifact, clean up the workspace, fail once, and retry -> only the eligible final and prototype images can be selected with distinct `final` vs `prototype` kinds and intact bytes, while the stale capture and HTML preview remain excluded.
+Done: Accept a 3 MiB image with a 500-character caption, validate legacy reports omitting `kind`, and mark missing, unsupported, corrupt, or oversized source images `unavailable` with reasons while preserving associated case results.
 
 ## contract-validation
 

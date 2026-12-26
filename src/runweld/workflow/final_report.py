@@ -169,10 +169,12 @@ def _unavailable_candidate(
     reason: str,
     forbidden_roots: list[str],
     secrets: tuple[str, ...] = (),
+    kind: str = "final",
 ) -> dict[str, Any]:
     return {
         "id": candidate_id,
         "name": _scrub_text(name, forbidden_roots=forbidden_roots, secrets=secrets) or "image",
+        "kind": kind,
         "status": "unavailable",
         "source_case": source_case,
         "unavailable_reason": _scrub_text(reason, forbidden_roots=forbidden_roots, secrets=secrets),
@@ -192,6 +194,7 @@ def _inspect_image_candidate(
     trusted_bases: list[Path],
     forbidden_roots: list[str],
     secrets: tuple[str, ...] = (),
+    kind: str = "final",
 ) -> dict[str, Any]:
     """Inspect a candidate image file using bounded direct reads, rejecting symlinks, oversized or corrupt data."""
     name = _scrub_text(raw_path.name or "image", forbidden_roots=forbidden_roots, secrets=secrets) or "image"
@@ -206,6 +209,7 @@ def _inspect_image_candidate(
             reason="symlink image paths are not allowed",
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            kind=kind,
         )
 
     ext = path.suffix.lower()
@@ -218,6 +222,7 @@ def _inspect_image_candidate(
                 reason="source image file is missing",
                 forbidden_roots=forbidden_roots,
                 secrets=secrets,
+                kind=kind,
             )
         return _unavailable_candidate(
             candidate_id=candidate_id,
@@ -226,6 +231,7 @@ def _inspect_image_candidate(
             reason=f"unsupported image format `{ext}` (only PNG, JPEG, and WebP are supported)",
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            kind=kind,
         )
 
     try:
@@ -239,6 +245,7 @@ def _inspect_image_candidate(
                 reason=f"image exceeds 3 MiB limit ({MAX_IMAGE_BYTES} bytes)",
                 forbidden_roots=forbidden_roots,
                 secrets=secrets,
+                kind=kind,
             )
         return _unavailable_candidate(
             candidate_id=candidate_id,
@@ -247,6 +254,7 @@ def _inspect_image_candidate(
             reason=str(exc.message),
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            kind=kind,
         )
     except FileNotFoundError:
         return _unavailable_candidate(
@@ -256,6 +264,7 @@ def _inspect_image_candidate(
             reason="source image file is missing",
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            kind=kind,
         )
     except OSError as exc:
         if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1), errno.ENOTDIR):
@@ -271,6 +280,7 @@ def _inspect_image_candidate(
             reason=reason,
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            kind=kind,
         )
 
     if not raw:
@@ -281,6 +291,7 @@ def _inspect_image_candidate(
             reason="source image file is empty",
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            kind=kind,
         )
 
     mime = detect_image_mime(raw)
@@ -292,11 +303,13 @@ def _inspect_image_candidate(
             reason="corrupt or unsupported image data (expected PNG, JPEG, or WebP)",
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            kind=kind,
         )
 
     return {
         "id": candidate_id,
         "name": name,
+        "kind": kind,
         "status": "available",
         "source_case": source_case,
         "unavailable_reason": None,
@@ -784,6 +797,40 @@ def _collect_commits_for_snapshot(
     return commits
 
 
+def _walk_artifact_dir(root_dir: Path) -> list[Path]:
+    """Walk `root_dir` deterministically without following symlinked subdirectories."""
+    entries: list[Path] = []
+    stack: list[Path] = [root_dir]
+    while stack:
+        cur_dir = stack.pop()
+        try:
+            children = sorted(cur_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for child in children:
+            if child.name.startswith("."):
+                continue
+            if child.is_symlink():
+                entries.append(child)
+            elif child.is_dir():
+                stack.append(child)
+            elif child.is_file():
+                entries.append(child)
+    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
+    return entries
+
+
+def _resolve_prototype_artifact_path(task_ref: TaskRef, raw_path: str) -> Path:
+    p = Path(raw_path.strip())
+    if p.is_absolute():
+        return p
+    for base in (task_ref.task_dir / "artifacts", task_ref.task_dir, task_ref.worktree, task_ref.project.checkout):
+        cand = base / p
+        if cand.exists() or cand.is_symlink():
+            return cand
+    return task_ref.task_dir / p
+
+
 def _collect_candidates_and_attachments(
     task_ref: TaskRef,
     state: dict[str, Any],
@@ -794,27 +841,9 @@ def _collect_candidates_and_attachments(
     secrets: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, Any]], dict[int, tuple[bool, str | None]]]:
     """Capture eligible screenshot candidates and per-case attachment availability before cleanup."""
-    if applicable_cycle is None or not reviewed_head:
-        return [], {}
-
     trusted_bases = [task_ref.task_dir, task_ref.worktree, task_ref.project.checkout]
-    cycle_id = applicable_cycle.get("id")
-    results = [
-        r
-        for r in (applicable_cycle.get("results") or [])
-        if isinstance(r, dict)
-        and r.get("head") == reviewed_head
-        and (r.get("cycle") is None or r.get("cycle") == cycle_id)
-    ]
-
-    # Latest record per (case_n, width) at reviewed_head so re-runs at the same width supersede old captures
-    # while distinct widths for the same case are all preserved.
-    latest_by_case_width: dict[tuple[int, Any], dict[str, Any]] = {}
-    for rec in results:
-        case_n = rec.get("case")
-        if not isinstance(case_n, int):
-            continue
-        latest_by_case_width[(case_n, rec.get("width"))] = rec
+    resolved_task_dir = task_ref.task_dir.resolve()
+    artifacts_dir = resolved_task_dir / "artifacts"
 
     candidates: list[dict[str, Any]] = []
     case_attachments: dict[int, tuple[bool, str | None]] = {}
@@ -830,89 +859,146 @@ def _collect_candidates_and_attachments(
         used_ids.add(cid)
         return cid
 
-    for (case_n, _width), rec in sorted(latest_by_case_width.items(), key=lambda kv: (kv[0][0], str(kv[0][1] or ""))):
-        raw_cap = rec.get("capture")
-        if not isinstance(raw_cap, str) or not raw_cap.strip():
-            continue
-        cap_path = Path(raw_cap.strip())
-        if not cap_path.is_absolute():
-            cap_path = task_ref.task_dir / "artifacts" / cap_path
-        rebased = _rebase_without_resolving_tail(cap_path, trusted_bases)
+    if applicable_cycle is not None and reviewed_head:
+        cycle_id = applicable_cycle.get("id")
+        results = [
+            r
+            for r in (applicable_cycle.get("results") or [])
+            if isinstance(r, dict)
+            and r.get("head") == reviewed_head
+            and (r.get("cycle") is None or r.get("cycle") == cycle_id)
+        ]
 
-        if _is_prototype_path(rebased, task_ref.task_dir):
-            continue
+        # Latest record per (case_n, width) at reviewed_head so re-runs at the same width supersede old captures
+        # while distinct widths for the same case are all preserved.
+        latest_by_case_width: dict[tuple[int, Any], dict[str, Any]] = {}
+        for rec in results:
+            case_n = rec.get("case")
+            if not isinstance(case_n, int):
+                continue
+            latest_by_case_width[(case_n, rec.get("width"))] = rec
 
-        ext = rebased.suffix.lower()
-        if ext in _LOG_EXTS and ext not in _ALL_IMAGE_EXTS:
-            # Non-image capture (e.g., .log): check existence for attachment_unavailable flag only.
-            if rebased.is_symlink() or not rebased.is_file():
-                case_attachments[case_n] = (True, "capture file is missing")
+        for (case_n, _width), rec in sorted(latest_by_case_width.items(), key=lambda kv: (kv[0][0], str(kv[0][1] or ""))):
+            raw_cap = rec.get("capture")
+            if not isinstance(raw_cap, str) or not raw_cap.strip():
+                continue
+            cap_path = Path(raw_cap.strip())
+            if not cap_path.is_absolute():
+                cap_path = task_ref.task_dir / "artifacts" / cap_path
+            rebased = _rebase_without_resolving_tail(cap_path, trusted_bases)
+
+            if _is_prototype_path(rebased, task_ref.task_dir):
+                continue
+
+            ext = rebased.suffix.lower()
+            if ext in _LOG_EXTS and ext not in _ALL_IMAGE_EXTS:
+                # Non-image capture (e.g., .log): check existence for attachment_unavailable flag only.
+                if rebased.is_symlink() or not rebased.is_file():
+                    case_attachments[case_n] = (True, "capture file is missing")
+                else:
+                    case_attachments.setdefault(case_n, (False, None))
+                continue
+
+            cid = _unique_id(f"case-{case_n}")
+            cand = _inspect_image_candidate(
+                rebased,
+                candidate_id=cid,
+                source_case=str(case_n),
+                trusted_bases=trusted_bases,
+                forbidden_roots=forbidden_roots,
+                secrets=secrets,
+                kind="final",
+            )
+            candidates.append(cand)
+            admitted_paths.add(os.path.normpath(str(rebased)))
+            if cand["status"] == "unavailable":
+                case_attachments[case_n] = (True, cand["unavailable_reason"])
             else:
                 case_attachments.setdefault(case_n, (False, None))
-            continue
 
-        cid = _unique_id(f"case-{case_n}")
-        cand = _inspect_image_candidate(
-            rebased,
-            candidate_id=cid,
-            source_case=str(case_n),
-            trusted_bases=trusted_bases,
-            forbidden_roots=forbidden_roots,
-            secrets=secrets,
-        )
-        candidates.append(cand)
-        admitted_paths.add(os.path.normpath(str(rebased)))
-        if cand["status"] == "unavailable":
-            case_attachments[case_n] = (True, cand["unavailable_reason"])
-        else:
-            case_attachments.setdefault(case_n, (False, None))
+        # Standalone final image artifacts under <task_dir>/artifacts/final/<reviewed-head>/
+        final_root = artifacts_dir / "final"
+        final_head_dir = final_root / reviewed_head
 
-    # Standalone final image artifacts under <task_dir>/artifacts/final/<reviewed-head>/
-    resolved_task_dir = task_ref.task_dir.resolve()
-    artifacts_dir = resolved_task_dir / "artifacts"
-    final_root = artifacts_dir / "final"
-    final_head_dir = final_root / reviewed_head
-
-    if (
-        not artifacts_dir.is_symlink()
-        and not final_root.is_symlink()
-        and not final_head_dir.is_symlink()
-        and final_head_dir.is_dir()
-    ):
-        entries: list[Path] = []
-        # Walk manually without following symlinked subdirectories.
-        stack: list[Path] = [final_head_dir]
-        while stack:
-            cur_dir = stack.pop()
-            try:
-                children = sorted(cur_dir.iterdir(), key=lambda p: p.name)
-            except OSError:
-                continue
-            for child in children:
-                if child.name.startswith("."):
+        if (
+            not artifacts_dir.is_symlink()
+            and not final_root.is_symlink()
+            and not final_head_dir.is_symlink()
+            and final_head_dir.is_dir()
+        ):
+            final_seq = 0
+            for entry in _walk_artifact_dir(final_head_dir):
+                if os.path.normpath(str(entry)) in admitted_paths:
                     continue
-                if child.is_symlink():
-                    entries.append(child)
-                elif child.is_dir():
-                    stack.append(child)
-                elif child.is_file():
-                    entries.append(child)
+                if _is_prototype_path(entry, task_ref.task_dir):
+                    continue
+                ext = entry.suffix.lower()
+                if not entry.is_symlink() and ext not in _ALL_IMAGE_EXTS:
+                    # Unrelated non-image files (e.g., notes.txt, metadata.json) are excluded.
+                    continue
+                if entry.is_symlink() and ext and ext not in _ALL_IMAGE_EXTS:
+                    continue
+                final_seq += 1
+                cid = _unique_id(f"final-{final_seq}")
+                cand = _inspect_image_candidate(
+                    entry,
+                    candidate_id=cid,
+                    source_case=None,
+                    trusted_bases=trusted_bases,
+                    forbidden_roots=forbidden_roots,
+                    secrets=secrets,
+                    kind="final",
+                )
+                candidates.append(cand)
+                admitted_paths.add(os.path.normpath(str(entry)))
 
-        entries.sort(key=lambda p: p.relative_to(final_head_dir).as_posix())
-        final_seq = 0
-        for entry in entries:
-            if os.path.normpath(str(entry)) in admitted_paths:
-                continue
-            if _is_prototype_path(entry, task_ref.task_dir):
+    # Eligible prototype/reference image artifacts (captured even without final verification captures).
+    proto_seq = 0
+    discovery = state.get("discovery") if isinstance(state.get("discovery"), dict) else {}
+    proto_bucket = discovery.get("prototype") if isinstance(discovery.get("prototype"), dict) else {}
+    raw_proto_art = proto_bucket.get("artifact") if proto_bucket.get("status") != "skipped" else None
+    if isinstance(raw_proto_art, str) and raw_proto_art.strip():
+        proto_path = _resolve_prototype_artifact_path(task_ref, raw_proto_art)
+        rebased_proto = _rebase_without_resolving_tail(proto_path, trusted_bases)
+        proto_ext = rebased_proto.suffix.lower()
+        norm_proto = os.path.normpath(str(rebased_proto))
+        if (
+            norm_proto not in admitted_paths
+            and proto_ext not in _PROTOTYPE_EXTS
+            and proto_ext in _ALL_IMAGE_EXTS
+        ):
+            proto_seq += 1
+            cid = _unique_id(f"proto-{proto_seq}")
+            cand = _inspect_image_candidate(
+                rebased_proto,
+                candidate_id=cid,
+                source_case=None,
+                trusted_bases=trusted_bases,
+                forbidden_roots=forbidden_roots,
+                secrets=secrets,
+                kind="prototype",
+            )
+            candidates.append(cand)
+            admitted_paths.add(norm_proto)
+
+    proto_dirs: list[Path] = []
+    proto_art_dir = artifacts_dir / "prototypes"
+    if not artifacts_dir.is_symlink() and not proto_art_dir.is_symlink() and proto_art_dir.is_dir():
+        proto_dirs.append(proto_art_dir)
+    proto_root_dir = resolved_task_dir / "prototype"
+    if not proto_root_dir.is_symlink() and proto_root_dir.is_dir():
+        proto_dirs.append(proto_root_dir)
+
+    for proto_dir in proto_dirs:
+        for entry in _walk_artifact_dir(proto_dir):
+            norm_entry = os.path.normpath(str(entry))
+            if norm_entry in admitted_paths:
                 continue
             ext = entry.suffix.lower()
-            if not entry.is_symlink() and ext not in _ALL_IMAGE_EXTS:
-                # Unrelated non-image files (e.g., notes.txt, metadata.json) are excluded.
+            if ext in _PROTOTYPE_EXTS or ext not in _ALL_IMAGE_EXTS:
                 continue
-            if entry.is_symlink() and ext and ext not in _ALL_IMAGE_EXTS:
-                continue
-            final_seq += 1
-            cid = _unique_id(f"final-{final_seq}")
+            proto_seq += 1
+            cid = _unique_id(f"proto-{proto_seq}")
             cand = _inspect_image_candidate(
                 entry,
                 candidate_id=cid,
@@ -920,9 +1006,10 @@ def _collect_candidates_and_attachments(
                 trusted_bases=trusted_bases,
                 forbidden_roots=forbidden_roots,
                 secrets=secrets,
+                kind="prototype",
             )
             candidates.append(cand)
-            admitted_paths.add(os.path.normpath(str(entry)))
+            admitted_paths.add(norm_entry)
 
     return candidates, case_attachments
 

@@ -1517,6 +1517,220 @@ Waits: none
             finally:
                 stop_test_runtime(repo, sdir)
 
+    def test_prototype_image_capture_and_exclusion_on_closure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="runweld-fr-proto-capture-") as tmp:
+            tmp_path = Path(tmp)
+            sdir = init_state_env(tmp_path)
+            repo = make_repo(tmp_path)
+            init_factory(tmp_path, "personal", state_dir=sdir)
+            onboard_repo(repo, factory_name="personal", state_dir=sdir)
+            try:
+                # ------------------------------------------------------------------
+                # 1. Merged task with pre-round capture, HTML preview, prototype PNG/WebP,
+                #    prototype symlink, current worktree capture, and final artifact
+                # ------------------------------------------------------------------
+                tref, rev_head, _land_head = advance_to_finish(
+                    repo,
+                    sdir,
+                    "proto-merge",
+                    how="ff-only",
+                    with_final_artifact=True,
+                )
+                art_dir = tref.task_dir / "artifacts"
+                proto_art_dir = art_dir / "prototypes"
+                proto_art_dir.mkdir(parents=True, exist_ok=True)
+                agreed_proto = proto_art_dir / "agreed-screen.png"
+                agreed_proto.write_bytes(PNG_BYTES)
+                (proto_art_dir / "notes.txt").write_text("unrelated prototype note", encoding="utf-8")
+
+                outside_png = tmp_path / "outside-proto.png"
+                outside_png.write_bytes(PNG_BYTES)
+                os.symlink(outside_png, proto_art_dir / "linked-proto.png")
+
+                proto_root_dir = tref.task_dir / "prototype"
+                proto_root_dir.mkdir(parents=True, exist_ok=True)
+                mobile_proto = proto_root_dir / "mobile-ref.webp"
+                mobile_proto.write_bytes(WEBP_BYTES)
+                (proto_root_dir / "storyboard.htm").write_text("<html>storyboard</html>", encoding="utf-8")
+
+                # Add a superseded cycle 1 pre-round capture and a current cycle 2 worktree capture
+                stale_cap = art_dir / "stale-pre-round.png"
+                stale_cap.write_bytes(PNG_BYTES)
+                (repo / ".git" / "info" / "exclude").write_text("__pycache__/\n", encoding="utf-8")
+                wt_cap_dir = tref.worktree / "__pycache__"
+                wt_cap_dir.mkdir(exist_ok=True)
+                wt_cap = wt_cap_dir / "current-wt.png"
+                wt_cap.write_bytes(PNG_BYTES)
+
+                with store.mutate_state(tref) as st:
+                    st["discovery"]["prototype"]["artifact"] = str(agreed_proto)
+                    cur_cycle = st["review"]["cycles"][-1]
+                    cur_cycle["id"] = 2
+                    cur_cycle["round"] = 1
+                    for r in cur_cycle["results"]:
+                        r["cycle"] = 2
+                    cur_cycle["results"][0]["capture"] = str(wt_cap)
+                    for v in (st.get("judge", {}).get("verdicts") or []):
+                        v["cycle"] = 2
+                    st["review"]["cycles"].insert(
+                        0,
+                        {
+                            "id": 1,
+                            "round": None,
+                            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "checks": [],
+                            "results": [
+                                {
+                                    "case": 1,
+                                    "outcome": "passed",
+                                    "capture": str(stale_cap),
+                                    "detail": None,
+                                    "cycle": 1,
+                                    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                }
+                            ],
+                            "reviews": [],
+                            "findings": [],
+                            "fixes": [],
+                        },
+                    )
+                    st["rounds"] = [
+                        {
+                            "n": 1,
+                            "kind": "human",
+                            "status": "done",
+                            "notes": [],
+                            "report": {"became": "Aligned layout", "commits": []},
+                        }
+                    ]
+                    for b in (st.get("judge", {}).get("land", {}).get("backups") or []):
+                        b["cycle"] = 2
+
+                ff_out = json.loads(
+                    run_cli(["finish", "apply", "proto-merge", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+                )
+                assert ff_out["status"] == "merged"
+                assert not tref.worktree.exists()
+
+                cands = db.list_final_report_candidates(tref.pk, include_data=True)
+                by_name = {c["name"]: c for c in cands}
+
+                assert "current-wt.png" in by_name, by_name
+                assert "hero.jpg" in by_name, by_name
+                assert "agreed-screen.png" in by_name, by_name
+                assert "mobile-ref.webp" in by_name, by_name
+                assert "linked-proto.png" in by_name, by_name
+
+                # Excluded: stale capture, HTML previews, unrelated text
+                assert "stale-pre-round.png" not in by_name, by_name
+                assert "preview.html" not in by_name, by_name
+                assert "storyboard.htm" not in by_name, by_name
+                assert "notes.txt" not in by_name, by_name
+
+                # Distinct kinds and intact bytes (and deduplication of agreed-screen.png)
+                assert sum(1 for c in cands if c["name"] == "agreed-screen.png") == 1
+                assert by_name["current-wt.png"]["kind"] == "final"
+                assert by_name["current-wt.png"]["status"] == "available"
+                assert base64.b64decode(by_name["current-wt.png"]["data_base64"]) == PNG_BYTES
+
+                assert by_name["hero.jpg"]["kind"] == "final"
+                assert by_name["hero.jpg"]["status"] == "available"
+                assert base64.b64decode(by_name["hero.jpg"]["data_base64"]) == JPEG_BYTES
+
+                assert by_name["agreed-screen.png"]["kind"] == "prototype"
+                assert by_name["agreed-screen.png"]["id"].startswith("proto-")
+                assert by_name["agreed-screen.png"]["source_case"] is None
+                assert by_name["agreed-screen.png"]["status"] == "available"
+                assert base64.b64decode(by_name["agreed-screen.png"]["data_base64"]) == PNG_BYTES
+
+                assert by_name["mobile-ref.webp"]["kind"] == "prototype"
+                assert by_name["mobile-ref.webp"]["id"].startswith("proto-")
+                assert by_name["mobile-ref.webp"]["status"] == "available"
+                assert base64.b64decode(by_name["mobile-ref.webp"]["data_base64"]) == WEBP_BYTES
+
+                assert by_name["linked-proto.png"]["kind"] == "prototype"
+                assert by_name["linked-proto.png"]["status"] == "unavailable"
+                assert "symlink" in (by_name["linked-proto.png"]["unavailable_reason"] or "").lower()
+
+                # ------------------------------------------------------------------
+                # 2. Early closure with NO review cycle still captures saved prototype images
+                # ------------------------------------------------------------------
+                run_cli(
+                    ["task", "start", "proto-early", "--goal", "Early close with prototype PNG", "--json"],
+                    cwd=repo,
+                    state_dir=sdir,
+                    check=True,
+                )
+                tref_early = store.resolve_task_ref(repo, task_id="proto-early")
+                complete_clarify("proto-early", result="Agreed early scope", cwd=repo, state_dir=sdir)
+                early_proto_dir = tref_early.task_dir / "artifacts" / "prototypes"
+                early_proto_dir.mkdir(parents=True, exist_ok=True)
+                early_png = early_proto_dir / "early-mockup.png"
+                early_png.write_bytes(PNG_BYTES)
+                (early_proto_dir / "preview.html").write_text("<html>preview</html>", encoding="utf-8")
+                run_cli(["prototype", "start", "proto-early", "--json"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(
+                    ["prototype", "save", "proto-early", "--artifact", str(early_png), "--result", "Saved PNG mockup", "--json"],
+                    cwd=repo,
+                    state_dir=sdir,
+                    check=True,
+                )
+                run_cli(
+                    ["task", "cancel", "proto-early", "--by", "alice", "--reason", "Paused design", "--json"],
+                    cwd=repo,
+                    state_dir=sdir,
+                    check=True,
+                )
+                early_cands = db.list_final_report_candidates(tref_early.pk, include_data=True)
+                assert len(early_cands) == 1, early_cands
+                assert early_cands[0]["id"] == "proto-1"
+                assert early_cands[0]["name"] == "early-mockup.png"
+                assert early_cands[0]["kind"] == "prototype"
+                assert early_cands[0]["status"] == "available"
+                assert base64.b64decode(early_cands[0]["data_base64"]) == PNG_BYTES
+                chk_early = json.loads(
+                    run_cli(["finish", "report", "check", "proto-early", "--json"], cwd=repo, state_dir=sdir, check=True).stdout
+                )
+                assert chk_early["valid"] is True, chk_early
+
+                # ------------------------------------------------------------------
+                # 3. Skipped prototype must NOT retain a previously saved draft artifact
+                # ------------------------------------------------------------------
+                run_cli(
+                    ["task", "start", "proto-skipped", "--goal", "Skipped prototype with prior draft", "--json"],
+                    cwd=repo,
+                    state_dir=sdir,
+                    check=True,
+                )
+                tref_skip = store.resolve_task_ref(repo, task_id="proto-skipped")
+                complete_clarify("proto-skipped", result="Agreed scope without prototype", cwd=repo, state_dir=sdir)
+                draft_png = tref_skip.task_dir / "artifacts" / "draft.png"
+                draft_png.parent.mkdir(parents=True, exist_ok=True)
+                draft_png.write_bytes(PNG_BYTES)
+                run_cli(["prototype", "start", "proto-skipped", "--json"], cwd=repo, state_dir=sdir, check=True)
+                run_cli(
+                    ["prototype", "save", "proto-skipped", "--artifact", str(draft_png), "--result", "Draft PNG", "--json"],
+                    cwd=repo,
+                    state_dir=sdir,
+                    check=True,
+                )
+                run_cli(
+                    ["prototype", "skip", "proto-skipped", "--by", "alice", "--words", "Skip prototype", "--json"],
+                    cwd=repo,
+                    state_dir=sdir,
+                    check=True,
+                )
+                run_cli(
+                    ["task", "cancel", "proto-skipped", "--by", "alice", "--reason", "Cancelled after skip", "--json"],
+                    cwd=repo,
+                    state_dir=sdir,
+                    check=True,
+                )
+                skip_cands = db.list_final_report_candidates(tref_skip.pk, include_data=True)
+                assert skip_cands == [], skip_cands
+            finally:
+                stop_test_runtime(repo, sdir)
+
 
 if __name__ == "__main__":
     unittest.main()

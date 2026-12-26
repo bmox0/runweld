@@ -24,14 +24,17 @@ from runweld.core.final_report import (
     MAX_DECISIONS_NARRATIVE_CHARS,
     MAX_LIMITATIONS_SUMMARY_CHARS,
     MAX_SCREENSHOTS_NOTE_CHARS,
+    SCREENSHOT_KINDS,
     assemble_final_report,
     redact_report_secrets,
     sanitize_text,
     validate_final_report,
     validate_reporter_narrative,
+    validate_screenshot_entry,
 )
-from runweld.core.schema import NAMED_AGENT_ROLES, resolve_role_executor
-from runweld.state import store
+from runweld.core.schema import NAMED_AGENT_ROLES, SCHEMA_VERSION, resolve_role_executor
+from runweld.state import connection as state_conn
+from runweld.state import db, store
 
 
 def make_png(width: int = 1, height: int = 1) -> bytes:
@@ -1170,6 +1173,164 @@ class FinalReportContractTests(unittest.TestCase):
             assert explicit_sec not in (failed_sec_doc["error"] or "")
             assert "tok_1234567890abcd" not in (failed_sec_doc["error"] or "")
             assert validate_final_report(failed_sec_doc, expected_facts=titled_facts, secrets=[explicit_sec]) == []
+
+    def test_final_report_inline_screenshots_kind_contract_and_sqlite_migration(self) -> None:
+        import sqlite3
+
+        self.assertEqual(SCREENSHOT_KINDS, ("final", "prototype"))
+
+        with tempfile.TemporaryDirectory(prefix="rw-fr-kind-") as td:
+            tmp = Path(td).resolve()
+            sdir = init_state_env(tmp)
+            repo = make_repo(tmp)
+            init_factory(tmp, "work", state_dir=sdir)
+            onboard_repo(repo, factory_name="work", state_dir=sdir)
+
+            # Schema exposes optional_fields and kinds without changing required_fields.
+            schema = json.loads(
+                run_cli(["finish", "report", "schema", "--json"], cwd=tmp, state_dir=sdir, check=True).stdout
+            )
+            img_limits = schema["image_limits"]
+            self.assertEqual(img_limits["optional_fields"], ["kind"])
+            self.assertEqual(img_limits["kinds"], ["final", "prototype"])
+            self.assertNotIn("kind", img_limits["required_fields"])
+
+            png_bytes = make_png()
+            webp_bytes = make_webp()
+            final_cand = make_candidate("shot-1", "final.png", png_bytes, mime_type="image/png", source_case="Done 1")
+            proto_cand = {
+                **make_candidate("proto-1", "proto.webp", webp_bytes, mime_type="image/webp", source_case=None),
+                "kind": "prototype",
+            }
+            candidates = [final_cand, proto_cand]
+            facts = sample_recorded_facts()
+            narrative = sample_narrative(
+                [
+                    ("shot-1", "Final capture"),
+                    ("proto-1", "Approved prototype image"),
+                ]
+            )
+
+            # Newly assembled reports emit `kind` (defaulting legacy candidates without kind to "final").
+            ready_doc = assemble_final_report(
+                task_id="kind-check",
+                project=f"work/{repo.name}",
+                recorded_facts=facts,
+                candidates=candidates,
+                narrative=narrative,
+                status="ready",
+                revision=1,
+                mode="agent",
+                generated_at="2026-12-16T10:05:00Z",
+            )
+            items = ready_doc["sections"][3]["items"]
+            self.assertEqual([it["kind"] for it in items], ["final", "prototype"])
+            self.assertEqual(validate_final_report(ready_doc, expected_facts=facts, candidates=candidates), [])
+
+            # Legacy report omitting `kind` remains valid (and defaults to `final`).
+            legacy_doc = copy.deepcopy(ready_doc)
+            legacy_doc["sections"][3]["items"] = [copy.deepcopy(items[0])]
+            del legacy_doc["sections"][3]["items"][0]["kind"]
+            self.assertEqual(validate_screenshot_entry(legacy_doc["sections"][3]["items"][0]), [])
+            self.assertEqual(validate_final_report(legacy_doc, expected_facts=facts, candidates=candidates), [])
+
+            # Invalid kind values are rejected.
+            for bad_kind in ("invalid", "", None, 123):
+                bad_entry = {**items[0], "kind": bad_kind}
+                errs = validate_screenshot_entry(bad_entry)
+                self.assertTrue(any(".kind" in e for e in errs), (bad_kind, errs))
+
+            # Candidate agreement enforces kind: flipping final <-> prototype is rejected.
+            flipped_doc = copy.deepcopy(ready_doc)
+            flipped_doc["sections"][3]["items"][1]["kind"] = "final"
+            errs = validate_final_report(flipped_doc, expected_facts=facts, candidates=candidates)
+            self.assertTrue(any("kind" in e.lower() for e in errs), errs)
+
+            # Omitting kind on a prototype candidate also violates candidate agreement.
+            omitted_proto_doc = copy.deepcopy(ready_doc)
+            del omitted_proto_doc["sections"][3]["items"][1]["kind"]
+            errs = validate_final_report(omitted_proto_doc, expected_facts=facts, candidates=candidates)
+            self.assertTrue(any("kind" in e.lower() for e in errs), errs)
+
+            # SQLite candidate persistence preserves kind across save/list (with and without data).
+            run_cli(
+                ["task", "start", "kind-check", "--goal", "Check screenshot kind", "--json"],
+                cwd=repo,
+                state_dir=sdir,
+                check=True,
+            )
+            tref = store.resolve_task_ref(repo, task_id="kind-check")
+            db.save_final_report_candidates(tref.pk, candidates)
+            loaded_full = db.list_final_report_candidates(tref.pk, include_data=True)
+            self.assertEqual([(c["id"], c["kind"]) for c in loaded_full], [("shot-1", "final"), ("proto-1", "prototype")])
+            loaded_meta = db.list_final_report_candidates(tref.pk, include_data=False)
+            self.assertEqual([(c["id"], c["kind"]) for c in loaded_meta], [("shot-1", "final"), ("proto-1", "prototype")])
+
+            # Additive migration: legacy DB table without `kind` column migrates cleanly with DEFAULT 'final'.
+            legacy_db = tmp / "legacy.db"
+            conn = sqlite3.connect(str(legacy_db))
+            conn.row_factory = sqlite3.Row
+            conn.executescript(
+                f"""
+                CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO schema_meta(key, value) VALUES ('schema_version', '{SCHEMA_VERSION}');
+                CREATE TABLE factories (name TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+                CREATE TABLE projects (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    factory_name TEXT NOT NULL,
+                    slug TEXT NOT NULL,
+                    checkout_path TEXT NOT NULL UNIQUE,
+                    remote_url TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE tasks (
+                    pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL,
+                    task_id TEXT NOT NULL,
+                    folder TEXT NOT NULL,
+                    task_dir TEXT NOT NULL UNIQUE,
+                    worktree_path TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    base_sha TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    bug INTEGER NOT NULL DEFAULT 0,
+                    port INTEGER,
+                    state_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE task_final_report_candidates (
+                    task_pk INTEGER NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    source_case TEXT,
+                    unavailable_reason TEXT,
+                    mime_type TEXT,
+                    size_bytes INTEGER,
+                    sha256 TEXT,
+                    data_blob BLOB,
+                    PRIMARY KEY (task_pk, candidate_id)
+                );
+                INSERT INTO factories VALUES ('f', '/tmp/f', '2026-01-01T00:00:00Z');
+                INSERT INTO projects VALUES (1, 'f', 'p', '/tmp/p', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO tasks VALUES (1, 1, 't1', 't1', '/tmp/t1', '/tmp/w1', 'b', 'abc', 'active', 'build', 'g', 0, NULL, '{{}}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO task_final_report_candidates VALUES (1, 'shot-1', 0, 'legacy.png', 'unavailable', NULL, 'missing', NULL, NULL, NULL, NULL);
+                """
+            )
+            conn.commit()
+            state_conn.ensure_schema(conn)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_final_report_candidates)").fetchall()}
+            self.assertIn("kind", cols)
+            row = conn.execute(
+                "SELECT kind FROM task_final_report_candidates WHERE task_pk = 1 AND candidate_id = 'shot-1'"
+            ).fetchone()
+            self.assertEqual(row["kind"], "final")
+            conn.close()
 
 
 if __name__ == "__main__":

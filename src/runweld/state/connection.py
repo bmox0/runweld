@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS task_final_report_candidates (
     candidate_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
     name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'final',
     status TEXT NOT NULL,
     source_case TEXT,
     unavailable_reason TEXT,
@@ -255,6 +256,9 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE task_leases ADD COLUMN worker_start_token TEXT NOT NULL DEFAULT ''")
     if "herdr_terminal" not in lease_cols:
         conn.execute("ALTER TABLE task_leases ADD COLUMN herdr_terminal TEXT NOT NULL DEFAULT ''")
+    cand_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_final_report_candidates)").fetchall()}
+    if "kind" not in cand_cols:
+        conn.execute("ALTER TABLE task_final_report_candidates ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'")
     row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
     if row is None:
         conn.execute(

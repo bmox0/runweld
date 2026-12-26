@@ -71,6 +71,9 @@ call_record = {
     ),
     "prompt_has_patch_key": '"patch":' in prompt,
     "prompt_has_files_meta": '"files":' in prompt and '"additions":' in prompt and '"binary":' in prompt,
+    "prompt_has_kind_meta": '"kind":' in prompt,
+    "prompt_has_proto_kind": '"kind": "prototype"' in prompt,
+    "prompt_has_final_kind": '"kind": "final"' in prompt,
     "prompt_len": len(prompt),
 }
 with (ctrl_dir / "calls.jsonl").open("a", encoding="utf-8") as fh:
@@ -98,10 +101,12 @@ if mode == "provider_fail":
     print(json.dumps({"type": "error", "message": "simulated upstream rate limit"}), flush=True)
     sys.exit(1)
 
-valid_shot_id = None
+valid_shot_ids = []
 shot_id_file = ctrl_dir / "shot_id"
 if shot_id_file.exists():
-    valid_shot_id = shot_id_file.read_text(encoding="utf-8").strip() or None
+    raw_ids = shot_id_file.read_text(encoding="utf-8").strip()
+    if raw_ids:
+        valid_shot_ids = [s.strip() for s in raw_ids.split(",") if s.strip()]
 
 if mode == "bad_once" and not call_record["prompt_has_correction"]:
     narrative = {
@@ -137,7 +142,10 @@ elif mode == "always_bad":
         "caveats": [],
     }
 else:
-    shots = [{"id": valid_shot_id, "caption": "Verified final screenshot"}] if valid_shot_id else []
+    shots = [
+        {"id": sid, "caption": f"Verified screenshot {sid}"}
+        for sid in valid_shot_ids
+    ]
     narrative = {
         "summary": "The task completed and was verified cleanly. All recorded evidence is summarized below.",
         "scope_note": None,
@@ -765,6 +773,68 @@ for line in sys.stdin:
         )
         self.assertTrue(res.ok, res.error)
         self.assertEqual(res.text, "perm=reject")
+
+    def test_7_prototype_and_final_screenshot_propagation_and_retry(self):
+        tref = self._advance_to_finish("t-proto", finish_how="ff-only", add_screenshot=True)
+        proto_dir = tref.task_dir / "artifacts" / "prototypes"
+        proto_dir.mkdir(parents=True, exist_ok=True)
+        proto_png = proto_dir / "agreed-ui.png"
+        proto_png.write_bytes(PNG_1X1)
+        (proto_dir / "preview.html").write_text("<html>preview</html>", encoding="utf-8")
+
+        # Fail the first generation attempt, then retry after worktree cleanup
+        (self.ctrl_dir / "mode").write_text("provider_fail", encoding="utf-8")
+        self._clear_calls()
+        res = json.loads(self.cli("finish", "apply", "t-proto", "--json").stdout)
+        self.assertEqual(res["status"], "merged")
+        self.assertFalse(tref.worktree.exists())
+
+        self.wait_for(
+            lambda: m if (m := db.get_final_report_meta(tref.pk)) and m["status"] == "failed" else None,
+            "expected first reporter attempt to fail cleanly",
+            tref=tref,
+        )
+
+        cands = db.list_final_report_candidates(tref.pk, include_data=True)
+        by_name = {c["name"]: c for c in cands}
+        self.assertIn("case-1.png", by_name)
+        self.assertIn("agreed-ui.png", by_name)
+        self.assertNotIn("preview.html", by_name)
+        self.assertEqual(by_name["case-1.png"]["kind"], "final")
+        self.assertEqual(by_name["agreed-ui.png"]["kind"], "prototype")
+
+        # Retry with Reporter selecting both final and prototype candidates
+        (self.ctrl_dir / "mode").write_text("ok", encoding="utf-8")
+        (self.ctrl_dir / "shot_id").write_text(
+            f"{by_name['case-1.png']['id']},{by_name['agreed-ui.png']['id']}",
+            encoding="utf-8",
+        )
+        self._clear_calls()
+        self.cli("finish", "report", "t-proto", "--json")
+        meta = self.wait_for(
+            lambda: m if (m := db.get_final_report_meta(tref.pk)) and m["status"] == "ready" else None,
+            "expected retry to publish ready report with final and prototype screenshots",
+            tref=tref,
+        )
+        self.assertEqual(meta["mode"], "agent")
+
+        calls = self._read_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["prompt_has_kind_meta"])
+        self.assertTrue(calls[0]["prompt_has_final_kind"])
+        self.assertTrue(calls[0]["prompt_has_proto_kind"])
+
+        doc = json.loads((tref.task_dir / "final-report.json").read_text(encoding="utf-8"))
+        shot_items = doc["sections"][3]["items"]
+        self.assertEqual(len(shot_items), 2)
+        items_by_name = {it["name"]: it for it in shot_items}
+        self.assertEqual(items_by_name["case-1.png"]["kind"], "final")
+        self.assertEqual(base64.b64decode(items_by_name["case-1.png"]["data_base64"]), PNG_1X1)
+        self.assertEqual(items_by_name["agreed-ui.png"]["kind"], "prototype")
+        self.assertEqual(base64.b64decode(items_by_name["agreed-ui.png"]["data_base64"]), PNG_1X1)
+
+        chk = json.loads(self.cli("finish", "report", "check", "t-proto", "--json").stdout)
+        self.assertTrue(chk["valid"], chk)
 
 
 if __name__ == "__main__":
