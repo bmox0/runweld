@@ -16,7 +16,7 @@ svg { font-family: "Chalkboard SE", "Comic Sans MS", system-ui, sans-serif; fill
 .legend, .edge { font-size: 16px }
 .edge { fill: #564b5d }
 .box { stroke: var(--line); stroke-width: 1.7; stroke-linejoin: round }
-.doc { fill: var(--paper) } .cli { fill: #ece8f3 } .agent { fill: #e6f1ec } .human { fill: #ffe7ac }
+.doc { fill: var(--paper) } .cli { fill: #ece8f3 } .agent { fill: #e6f1ec } .human { fill: #ffe7ac } .queue { fill: #e8eef9 }
 .wire { fill: none; stroke: var(--line); stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round }
 .rule { stroke: #c9c3c8; fill: none }
 
@@ -49,9 +49,10 @@ function branch(x, y, to, centers) {
   }
 }
 for (const [x, s, f] of [
-  [821, 'Waiting on you', 'human'],
-  [994, 'Running', 'agent'],
-  [1120, 'Completed', 'cli'],
+  [700, 'Waiting on you', 'human'],
+  [862, 'Running', 'agent'],
+  [975, 'Queued', 'queue'],
+  [1088, 'Completed', 'cli'],
 ])
   svg += `<rect x="${x}" y="42" width="15" height="15" rx="3" class="box ${f}"/>` + text(x + 24, 55, s, 'legend', 'start')
 for (const [x, s, caption] of [
@@ -93,8 +94,11 @@ state.factories.forEach(({ name }, i) => {
     const examples = project === 'Reports' ? tasks.slice(1, 3) : tasks
     examples.forEach(({ plan, stage, state }, k) => {
       const task = plan.title
-      const color = { running: 'agent', waiting: 'human', completed: 'cli' }[state]
-      stage = { 'human-gate': 'Human Gate', finish: 'Merged' }[stage] || stage[0].toUpperCase() + stage.slice(1)
+      const color = { running: 'agent', waiting: 'human', queued: 'queue', completed: 'cli' }[state]
+      const statusText =
+        state === 'queued'
+          ? 'Queued'
+          : { 'human-gate': 'Human Gate', finish: 'Merged' }[stage] || stage[0].toUpperCase() + stage.slice(1)
       node(
         901,
         py + 48 * (k - 0.5),
@@ -102,7 +106,7 @@ state.factories.forEach(({ name }, i) => {
         40,
         text(16, 26, task, 'task', 'start') +
           '<path class="rule" style="stroke:#514956;opacity:.35" d="M218 7v26"/>' +
-          text(276, 26, stage, 'body'),
+          text(276, 26, statusText, 'body'),
         color,
       )
     })
@@ -180,7 +184,7 @@ flow(
     [
       ['agent', 'Draft spec, plan and summary', 'Write spec.md, plan.md and summary.md'],
       ['in', 'cli', 'External plan import', 'Planner verifies, adapts and summarizes'],
-      ['out', 'cli', 'Deterministic checks', 'Validate spec, phases and territories'],
+      ['out', 'cli', 'Validate &amp; baseline', 'Check plan, territories and baseline'],
     ],
     [
       ['human', 'Iron Gate #1 · Approve plan', 'Confirm shared intent with --revision'],
@@ -199,7 +203,7 @@ flow(
     ],
     [
       ['cli', 'Review the current revision', 'Run checks and independent review'],
-      ['in', 'agent', 'Verifier', 'Run every automated Done case'],
+      ['in', 'agent', 'Verifier', 'Run Done cases with step receipts'],
       ['ask', 'agent', 'Fix and recheck', 'Resolve failures and repeat review'],
     ],
     [
@@ -219,7 +223,7 @@ flow(
     [
       ['cli', 'runweld finish apply', 'Integrate accepted work and clean up'],
       ['out', 'cli', 'Local merge or PR/MR', 'ff-only, no-ff or merge-request'],
-      ['out', 'agent', 'Reporter', 'Generate async portable final report'],
+      ['out', 'agent', 'Reporter &amp; Retro', 'Final report; conditional finish retro'],
     ],
   ],
 )
@@ -273,7 +277,7 @@ flow(
     [
       ['cli', 'Validate spec and compile', 'Reject placeholders, cycles and overlaps'],
       ['in', 'doc', 'Base rules', 'Check spec.md against docs/spec/'],
-      ['in', 'doc', 'run.toml', 'Executors, checks and finish mode'],
+      ['in', 'doc', 'run.toml', 'Executors, checks, [[skills]], finish'],
     ],
     [
       ['agent', 'Write concise summary.md', 'Free-form human retelling (≤ 350 words)'],
@@ -282,6 +286,7 @@ flow(
     [
       ['cli', 'runweld plan review --json', 'Bind spec, plan, summary and run.toml'],
       ['in', 'doc', 'Plan readiness', 'draft → valid → ready for approval'],
+      ['in', 'cli', 'Baseline check', 'Verify clean base before approval'],
     ],
     [
       ['human', 'Iron Gate #1 · Approve once', 'Use runweld approve with --revision'],
@@ -299,20 +304,20 @@ flow(
 flow(
   'build',
   'Build',
-  'Phases share the task worktree. Each phase has its own session and assigned files. Up to three phases run at once by default.',
+  'Parallel phases run in isolated phase worktrees. Host defaults cap concurrency at 2 agents and 1 check.',
   [
     [
-      ['cli', 'P1 · Query format complete', 'Find ready phases and available worker slots'],
+      ['cli', 'P1 · Query format complete', 'Find ready phases within host limits'],
       ['in', 'doc', 'Approved plan', 'Territories, checks and dependencies'],
     ],
     [
-      ['cli', 'Dispatch independent phases', 'Give each worker a brief and its own hc terminal'],
-      [1, 'agent', 'P2 · Search index', 'Build the index and run checks'],
-      [1, 'agent', 'P3 · Tag matching', 'Match tags and run checks'],
+      ['cli', 'Dispatch independent phases', 'Isolated phase worktrees and hc tabs'],
+      [1, 'agent', 'P2 · Search index', 'Build index, run local phase checks'],
+      [1, 'agent', 'P3 · Tag matching', 'Match tags, run local phase checks'],
     ],
-    [['cli', 'Validate each report', 'Verify commits, assigned paths and check results']],
+    [['cli', 'Validate each report', 'Check commits, paths and local checks']],
     [
-      ['cli', 'Close each phase', 'P4 becomes ready when both P2 and P3 close'],
+      ['cli', 'Close each phase', 'Merge phase commits; P4 becomes ready'],
       null,
       [-1, 'agent', 'Rejected report', 'Fix the issue and resubmit'],
     ],
@@ -344,7 +349,7 @@ flow(
       [-1, 'agent', 'Fix and recheck', 'Commit fixes and repeat checks'],
     ],
     [
-      ['agent', 'Verifier runs Done cases', 'Check every automated Done case'],
+      ['agent', 'Verifier runs Done cases', 'Record step receipts for each case'],
       ['out', 'cli', 'Manual-only plan', 'Skip verifier cleanly to Judge'],
       ['out', 'doc', 'Human Gate cases', 'Save manual cases for Iron Gate #2'],
     ],
@@ -387,7 +392,7 @@ flow(
     [
       ['cli', 'runweld finish apply', 'Check the approved finish mode'],
       ['out', 'cli', 'Local · ff-only or no-ff', 'Merge and clean up without pushing'],
-      ['out', 'agent', 'Reporter', 'Generate async final-report.json'],
+      ['out', 'agent', 'Reporter &amp; Retro', 'Final report; conditional finish retro'],
     ],
     [
       ['human', 'External integration only', 'Push and open the pull or merge request'],
@@ -397,7 +402,7 @@ flow(
     [
       ['cli', 'runweld finish confirm', 'Record the external merge and clean up'],
       ['in', 'human', 'Merge externally', 'Confirm only after the merge'],
-      ['out', 'agent', 'Reporter', 'Generate async final-report.json'],
+      ['out', 'agent', 'Reporter &amp; Retro', 'Final report; conditional finish retro'],
     ],
   ],
 )
@@ -405,7 +410,7 @@ flow(
 flow(
   'roles-and-handoffs',
   'Roles and handoffs',
-  'All 9 roles inherit [executors.default] unless overridden. Active roles run commands freely while Engine verifies invariants.',
+  'Primary and Secondary tiers assign all 9 roles unless overridden. Active roles run commands while Engine verifies invariants.',
   [
     [
       ['agent', 'Planner (hot session)', 'Guide prep, adapt imports, draft Plan'],
@@ -425,7 +430,7 @@ flow(
     [
       ['agent', 'Reviewer (fresh)', 'Review commits (tracked files immutable)'],
       ['in', 'doc', 'Review range', 'Inspect exact diff and project rules'],
-      ['out', 'agent', 'Verifier (fresh)', 'Run every automated Done case'],
+      ['out', 'agent', 'Verifier (fresh)', 'Run Done cases with step receipts'],
     ],
     [
       ['agent', 'Judge (fresh)', 'Map changes[] refs (tracked immutable)'],
@@ -440,7 +445,7 @@ flow(
     [
       ['human', 'Iron Gate #2 and Finish', 'Accept in terminal and integrate work'],
       ['in', 'doc', 'Read-only UI', 'Inspect guide, diffs and reports'],
-      ['out', 'agent', 'Reporter (tool-less)', 'Generate portable final report'],
+      ['out', 'agent', 'Reporter &amp; Retro', 'Final report; conditional finish retro'],
     ],
   ],
 )
