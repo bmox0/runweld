@@ -119,7 +119,8 @@ NARRATIVE_FIELDS = (
     "caveats",
 )
 
-_HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+_HEX_SHA_RE = HEX_SHA_RE
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # Patterns matching machine-local paths while avoiding false positives on URLs or repo-relative paths.
@@ -169,7 +170,7 @@ def _validate_optional_title(value: Any, *, path: str) -> list[str]:
     return []
 
 
-def _validate_concise_text(
+def validate_concise_text(
     value: Any,
     *,
     path: str,
@@ -194,6 +195,9 @@ def _validate_concise_text(
     if len(value) > max_chars:
         errors.append(f"{path}: exceeds {max_chars} character limit (got {len(value)})")
     return errors
+
+
+_validate_concise_text = validate_concise_text
 
 
 def _is_iso_utc(val: Any) -> bool:
@@ -615,7 +619,7 @@ def _validate_commit_files(files: Any, *, path: str) -> list[str]:
     return errors
 
 
-def _validate_commits(commits: Any, *, path: str) -> list[str]:
+def validate_commits(commits: Any, *, path: str = "commits") -> list[str]:
     if not isinstance(commits, list):
         return [f"{path}: must be a list"]
     errors: list[str] = []
@@ -636,6 +640,9 @@ def _validate_commits(commits: Any, *, path: str) -> list[str]:
         if "files" in c:
             errors.extend(_validate_commit_files(c["files"], path=f"{cp}.files"))
     return errors
+
+
+_validate_commits = validate_commits
 
 
 def _validate_decisions(decisions: Any, *, path: str) -> list[str]:
@@ -659,7 +666,7 @@ def _validate_decisions(decisions: Any, *, path: str) -> list[str]:
     return errors
 
 
-def _validate_rounds(rounds: Any, *, path: str) -> list[str]:
+def validate_rounds(rounds: Any, *, path: str = "rounds") -> list[str]:
     if not isinstance(rounds, list):
         return [f"{path}: must be a list"]
     errors: list[str] = []
@@ -680,7 +687,10 @@ def _validate_rounds(rounds: Any, *, path: str) -> list[str]:
     return errors
 
 
-def _validate_commands(commands: Any, *, path: str) -> list[str]:
+_validate_rounds = validate_rounds
+
+
+def validate_commands(commands: Any, *, path: str = "commands") -> list[str]:
     if not isinstance(commands, list):
         return [f"{path}: must be a list"]
     errors: list[str] = []
@@ -711,7 +721,10 @@ def _validate_commands(commands: Any, *, path: str) -> list[str]:
     return errors
 
 
-def _validate_done_cases(cases: Any, *, path: str) -> list[str]:
+_validate_commands = validate_commands
+
+
+def validate_done_cases(cases: Any, *, path: str = "done_cases") -> list[str]:
     if not isinstance(cases, list):
         return [f"{path}: must be a list"]
     errors: list[str] = []
@@ -743,6 +756,9 @@ def _validate_done_cases(cases: Any, *, path: str) -> list[str]:
         if dc.get("attachment_note") is not None and not isinstance(dc.get("attachment_note"), str):
             errors.append(f"{dp}.attachment_note: must be a string or null")
     return errors
+
+
+_validate_done_cases = validate_done_cases
 
 
 def _validate_limitation_items(items: Any, *, path: str) -> list[str]:

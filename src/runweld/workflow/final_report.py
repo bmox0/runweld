@@ -1014,6 +1014,264 @@ def _collect_candidates_and_attachments(
     return candidates, case_attachments
 
 
+def collect_task_rounds(
+    state: dict[str, Any],
+    *,
+    forbidden_roots: list[str] | tuple[str, ...] = (),
+    secrets: tuple[str, ...] | list[str] = (),
+) -> list[dict[str, Any]]:
+    """Extract sanitized follow-up round records matching the Final Report / Session schema."""
+    roots = list(forbidden_roots)
+    secs = tuple(secrets)
+    notes = [n for n in (state.get("notes") or []) if isinstance(n, dict)]
+    notes_by_n = {n.get("n"): n for n in notes if n.get("n") is not None}
+    rounds_out: list[dict[str, Any]] = []
+    for rnd in state.get("rounds") or []:
+        if not isinstance(rnd, dict):
+            continue
+        raw_n = rnd.get("n")
+        if isinstance(raw_n, bool):
+            continue
+        try:
+            rn = int(raw_n or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if rn < 1:
+            continue
+        rsource = str(rnd.get("kind") or "human").strip() or "human"
+        rstatus = str(rnd.get("status") or "open").strip() or "open"
+        rep = rnd.get("report") if isinstance(rnd.get("report"), dict) else {}
+        summary_parts: list[str] = []
+        if isinstance(rep.get("became"), str) and rep["became"].strip():
+            summary_parts.append(rep["became"].strip())
+        elif isinstance(rnd.get("conflict"), str) and rnd["conflict"].strip():
+            summary_parts.append(f"Conflict: {rnd['conflict'].strip()}")
+        else:
+            for nn in rnd.get("notes") or []:
+                note = notes_by_n.get(nn)
+                if note and isinstance(note.get("text"), str) and note["text"].strip():
+                    summary_parts.append(note["text"].strip())
+        if summary_parts:
+            rsummary = _scrub_text("; ".join(summary_parts), forbidden_roots=roots, secrets=secs)
+        else:
+            rsummary = ""
+        if not rsummary:
+            rsummary = f"Round {rn} ({rsource}, {rstatus})"
+        rounds_out.append(
+            {
+                "id": rn,
+                "source": rsource,
+                "status": rstatus,
+                "summary": rsummary,
+            }
+        )
+    return rounds_out
+
+
+def _collect_checks_for_cycle(
+    state: dict[str, Any],
+    *,
+    applicable_cycle: dict[str, Any] | None,
+    reviewed_head: str | None,
+    case_attachments: dict[int, tuple[bool, str | None]],
+    forbidden_roots: list[str],
+    secrets: tuple[str, ...] = (),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Extract sanitized check commands and Done-case results for an applicable review cycle."""
+    plan = state.get("plan") if isinstance(state.get("plan"), dict) else {}
+    checks_cfg = ((state.get("run") or {}).get("checks") or {}) if isinstance(state.get("run"), dict) else {}
+    full_cmds = [str(c) for c in (checks_cfg.get("full") or []) if isinstance(c, str) and c.strip()]
+    req_cmds = [str(c) for c in (checks_cfg.get("required") or []) if isinstance(c, str) and c.strip()]
+    full_set = set(full_cmds)
+    req_set = set(req_cmds)
+    union_cmds = list(dict.fromkeys([*full_cmds, *req_cmds]))
+
+    latest_checks: dict[str, dict[str, Any]] = {}
+    if applicable_cycle is not None and reviewed_head:
+        for rec in applicable_cycle.get("checks") or []:
+            if isinstance(rec, dict) and rec.get("head") == reviewed_head and isinstance(rec.get("cmd"), str):
+                latest_checks[rec["cmd"]] = rec
+
+    commands_out: list[dict[str, Any]] = []
+    for cmd in union_cmds:
+        rec = latest_checks.get(cmd)
+        if rec is not None and isinstance(rec.get("exit_code"), int):
+            code = int(rec["exit_code"])
+            commands_out.append(
+                {
+                    "command": _scrub_text(cmd, forbidden_roots=forbidden_roots, secrets=secrets),
+                    "in_full": cmd in full_set,
+                    "in_required": cmd in req_set,
+                    "status": "passed" if code == 0 else "failed",
+                    "exit_code": code,
+                    "detail": f"exit {code}" if code != 0 else None,
+                }
+            )
+        else:
+            commands_out.append(
+                {
+                    "command": _scrub_text(cmd, forbidden_roots=forbidden_roots, secrets=secrets),
+                    "in_full": cmd in full_set,
+                    "in_required": cmd in req_set,
+                    "status": "not_run",
+                    "exit_code": None,
+                    "detail": None,
+                }
+            )
+
+    latest_results: dict[int, dict[str, Any]] = {}
+    if applicable_cycle is not None and reviewed_head:
+        for rec in applicable_cycle.get("results") or []:
+            if (
+                isinstance(rec, dict)
+                and rec.get("head") == reviewed_head
+                and (rec.get("cycle") is None or rec.get("cycle") == applicable_cycle.get("id"))
+                and isinstance(rec.get("case"), int)
+            ):
+                latest_results[rec["case"]] = rec
+
+    done_cases_out: list[dict[str, Any]] = []
+    for dc in plan.get("done_cases") or []:
+        if not isinstance(dc, dict) or not isinstance(dc.get("n"), int):
+            continue
+        case_n = int(dc["n"])
+        label = _scrub_text(str(dc.get("text") or f"Done case #{case_n}").strip(), forbidden_roots=forbidden_roots, secrets=secrets) or f"Done case #{case_n}"
+        rec = latest_results.get(case_n)
+        att_unavail, att_note = case_attachments.get(case_n, (False, None))
+        if rec is not None:
+            raw_out = str(rec.get("outcome") or "not-reached")
+            mapped_status = "not_reached" if raw_out == "not-reached" else raw_out
+            if mapped_status not in ("passed", "failed", "not_reached"):
+                mapped_status = "not_run"
+            raw_detail = rec.get("detail")
+            detail = _scrub_text(str(raw_detail).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(raw_detail, str) and raw_detail.strip() else None
+            if mapped_status == "not_reached" and not detail:
+                detail = "not reached during verification"
+            done_cases_out.append(
+                {
+                    "id": str(case_n),
+                    "label": label,
+                    "status": mapped_status,
+                    "detail": detail,
+                    "attachment_unavailable": bool(att_unavail),
+                    "attachment_note": _scrub_text(att_note, forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(att_note, str) and att_note.strip() else None,
+                }
+            )
+        else:
+            done_cases_out.append(
+                {
+                    "id": str(case_n),
+                    "label": label,
+                    "status": "not_run",
+                    "detail": "manual check" if dc.get("manual") else None,
+                    "attachment_unavailable": False,
+                    "attachment_note": None,
+                }
+            )
+    return commands_out, done_cases_out
+
+
+def collect_task_commits(
+    task_ref: TaskRef,
+    state: dict[str, Any],
+    *,
+    forbidden_roots: list[str] | None = None,
+    secrets: tuple[str, ...] | list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Collect chronological task commits with phase/round attribution and full sanitized per-file diffs."""
+    roots = task_forbidden_roots(task_ref, state) if forbidden_roots is None else list(forbidden_roots)
+    secs = task_report_secrets(task_ref) if secrets is None else tuple(secrets)
+    wt_head = _safe_worktree_head(task_ref, state)
+    return _collect_commits_for_snapshot(
+        task_ref,
+        state,
+        worktree_head=wt_head,
+        forbidden_roots=roots,
+        secrets=secs,
+    )
+
+
+def collect_task_checks(
+    task_ref: TaskRef,
+    state: dict[str, Any],
+    *,
+    forbidden_roots: list[str] | None = None,
+    secrets: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    """Collect sanitized verification check commands and Done-case records for the applicable review cycle."""
+    roots = task_forbidden_roots(task_ref, state) if forbidden_roots is None else list(forbidden_roots)
+    secs = task_report_secrets(task_ref) if secrets is None else tuple(secrets)
+    wt_head = _safe_worktree_head(task_ref, state)
+    applicable_cycle, reviewed_head = _resolve_applicable_review_cycle(state, wt_head)
+    case_attachments: dict[int, tuple[bool, str | None]] = {}
+    if applicable_cycle is not None and reviewed_head:
+        _, case_attachments = _collect_candidates_and_attachments(
+            task_ref,
+            state,
+            applicable_cycle=applicable_cycle,
+            reviewed_head=reviewed_head,
+            forbidden_roots=roots,
+            secrets=secs,
+        )
+    commands_out, done_cases_out = _collect_checks_for_cycle(
+        state,
+        applicable_cycle=applicable_cycle,
+        reviewed_head=reviewed_head,
+        case_attachments=case_attachments,
+        forbidden_roots=roots,
+        secrets=secs,
+    )
+    return {"commands": commands_out, "done_cases": done_cases_out}
+
+
+def collect_task_screenshots(
+    task_ref: TaskRef,
+    state: dict[str, Any],
+    *,
+    allowed_kinds: tuple[str, ...] | frozenset[str] = ("prototype", "final"),
+    forbidden_roots: list[str] | None = None,
+    secrets: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    """Collect validated screenshot items filtered by `allowed_kinds` (`prototype` / `final`) without `data_bytes`."""
+    roots = task_forbidden_roots(task_ref, state) if forbidden_roots is None else list(forbidden_roots)
+    secs = task_report_secrets(task_ref) if secrets is None else tuple(secrets)
+    kinds = frozenset(allowed_kinds)
+    applicable_cycle: dict[str, Any] | None = None
+    reviewed_head: str | None = None
+    if "final" in kinds:
+        wt_head = _safe_worktree_head(task_ref, state)
+        applicable_cycle, reviewed_head = _resolve_applicable_review_cycle(state, wt_head)
+    candidates, _ = _collect_candidates_and_attachments(
+        task_ref,
+        state,
+        applicable_cycle=applicable_cycle,
+        reviewed_head=reviewed_head,
+        forbidden_roots=roots,
+        secrets=secs,
+    )
+    items: list[dict[str, Any]] = []
+    for cand in candidates:
+        kind = str(cand.get("kind") or "final")
+        if kind not in kinds:
+            continue
+        items.append(
+            {
+                "id": cand["id"],
+                "name": cand["name"],
+                "caption": str(cand.get("caption") or ""),
+                "kind": kind,
+                "status": cand["status"],
+                "source_case": cand.get("source_case"),
+                "unavailable_reason": cand.get("unavailable_reason"),
+                "mime_type": cand.get("mime_type"),
+                "size_bytes": cand.get("size_bytes"),
+                "sha256": cand.get("sha256"),
+                "data_base64": cand.get("data_base64"),
+            }
+        )
+    return {"items": items, "note": None}
+
+
 def snapshot_evidence_before_cleanup(
     task_ref: TaskRef,
     state: dict[str, Any],
@@ -1283,36 +1541,7 @@ def build_recorded_facts(
 
     # 5. Rounds
     notes = [n for n in (state.get("notes") or []) if isinstance(n, dict)]
-    notes_by_n = {n.get("n"): n for n in notes if n.get("n") is not None}
-    rounds_out: list[dict[str, Any]] = []
-    for rnd in state.get("rounds") or []:
-        if not isinstance(rnd, dict):
-            continue
-        rn = int(rnd.get("n") or 0)
-        if rn < 1:
-            continue
-        rsource = str(rnd.get("kind") or "human").strip() or "human"
-        rstatus = str(rnd.get("status") or "open").strip() or "open"
-        rep = rnd.get("report") if isinstance(rnd.get("report"), dict) else {}
-        summary_parts: list[str] = []
-        if isinstance(rep.get("became"), str) and rep["became"].strip():
-            summary_parts.append(rep["became"].strip())
-        elif isinstance(rnd.get("conflict"), str) and rnd["conflict"].strip():
-            summary_parts.append(f"Conflict: {rnd['conflict'].strip()}")
-        else:
-            for nn in rnd.get("notes") or []:
-                note = notes_by_n.get(nn)
-                if note and isinstance(note.get("text"), str) and note["text"].strip():
-                    summary_parts.append(note["text"].strip())
-        rsummary = _scrub_text("; ".join(summary_parts), forbidden_roots=forbidden_roots, secrets=secrets) if summary_parts else f"Round {rn} ({rsource}, {rstatus})"
-        rounds_out.append(
-            {
-                "id": rn,
-                "source": rsource,
-                "status": rstatus,
-                "summary": rsummary,
-            }
-        )
+    rounds_out = collect_task_rounds(state, forbidden_roots=forbidden_roots, secrets=secrets)
 
     # 6. Commands & Done cases matched to the applicable cycle & reviewed HEAD
     review_obj = state.get("review") if isinstance(state.get("review"), dict) else {}
@@ -1320,97 +1549,15 @@ def build_recorded_facts(
     app_cycle_id = snap.get("applicable_cycle_id")
     reviewed_head = snap.get("reviewed_head")
     applicable_cycle = next((c for c in cycles if c.get("id") == app_cycle_id), None) if app_cycle_id is not None else None
-
-    checks_cfg = ((state.get("run") or {}).get("checks") or {}) if isinstance(state.get("run"), dict) else {}
-    full_cmds = [str(c) for c in (checks_cfg.get("full") or []) if isinstance(c, str) and c.strip()]
-    req_cmds = [str(c) for c in (checks_cfg.get("required") or []) if isinstance(c, str) and c.strip()]
-    full_set = set(full_cmds)
-    req_set = set(req_cmds)
-    union_cmds = list(dict.fromkeys([*full_cmds, *req_cmds]))
-
-    latest_checks: dict[str, dict[str, Any]] = {}
-    if applicable_cycle is not None and reviewed_head:
-        for rec in applicable_cycle.get("checks") or []:
-            if isinstance(rec, dict) and rec.get("head") == reviewed_head and isinstance(rec.get("cmd"), str):
-                latest_checks[rec["cmd"]] = rec
-
-    commands_out: list[dict[str, Any]] = []
-    for cmd in union_cmds:
-        rec = latest_checks.get(cmd)
-        if rec is not None and isinstance(rec.get("exit_code"), int):
-            code = int(rec["exit_code"])
-            commands_out.append(
-                {
-                    "command": _scrub_text(cmd, forbidden_roots=forbidden_roots, secrets=secrets),
-                    "in_full": cmd in full_set,
-                    "in_required": cmd in req_set,
-                    "status": "passed" if code == 0 else "failed",
-                    "exit_code": code,
-                    "detail": f"exit {code}" if code != 0 else None,
-                }
-            )
-        else:
-            commands_out.append(
-                {
-                    "command": _scrub_text(cmd, forbidden_roots=forbidden_roots, secrets=secrets),
-                    "in_full": cmd in full_set,
-                    "in_required": cmd in req_set,
-                    "status": "not_run",
-                    "exit_code": None,
-                    "detail": None,
-                }
-            )
-
-    latest_results: dict[int, dict[str, Any]] = {}
-    if applicable_cycle is not None and reviewed_head:
-        for rec in applicable_cycle.get("results") or []:
-            if (
-                isinstance(rec, dict)
-                and rec.get("head") == reviewed_head
-                and (rec.get("cycle") is None or rec.get("cycle") == applicable_cycle.get("id"))
-                and isinstance(rec.get("case"), int)
-            ):
-                latest_results[rec["case"]] = rec
-
     case_attachments: dict[int, tuple[bool, str | None]] = snap.get("case_attachments") or {}
-    done_cases_out: list[dict[str, Any]] = []
-    for dc in plan.get("done_cases") or []:
-        if not isinstance(dc, dict) or not isinstance(dc.get("n"), int):
-            continue
-        case_n = int(dc["n"])
-        label = _scrub_text(str(dc.get("text") or f"Done case #{case_n}").strip(), forbidden_roots=forbidden_roots, secrets=secrets) or f"Done case #{case_n}"
-        rec = latest_results.get(case_n)
-        att_unavail, att_note = case_attachments.get(case_n, (False, None))
-        if rec is not None:
-            raw_out = str(rec.get("outcome") or "not-reached")
-            mapped_status = "not_reached" if raw_out == "not-reached" else raw_out
-            if mapped_status not in ("passed", "failed", "not_reached"):
-                mapped_status = "not_run"
-            raw_detail = rec.get("detail")
-            detail = _scrub_text(str(raw_detail).strip(), forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(raw_detail, str) and raw_detail.strip() else None
-            if mapped_status == "not_reached" and not detail:
-                detail = "not reached during verification"
-            done_cases_out.append(
-                {
-                    "id": str(case_n),
-                    "label": label,
-                    "status": mapped_status,
-                    "detail": detail,
-                    "attachment_unavailable": bool(att_unavail),
-                    "attachment_note": _scrub_text(att_note, forbidden_roots=forbidden_roots, secrets=secrets) if isinstance(att_note, str) and att_note.strip() else None,
-                }
-            )
-        else:
-            done_cases_out.append(
-                {
-                    "id": str(case_n),
-                    "label": label,
-                    "status": "not_run",
-                    "detail": "manual check" if dc.get("manual") else None,
-                    "attachment_unavailable": False,
-                    "attachment_note": None,
-                }
-            )
+    commands_out, done_cases_out = _collect_checks_for_cycle(
+        state,
+        applicable_cycle=applicable_cycle,
+        reviewed_head=reviewed_head,
+        case_attachments=case_attachments,
+        forbidden_roots=forbidden_roots,
+        secrets=secrets,
+    )
 
     # 7. Limitations (unreached Done cases + deferred judge items + deferred human items)
     limitations_out: list[dict[str, Any]] = []

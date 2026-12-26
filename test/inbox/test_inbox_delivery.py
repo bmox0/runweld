@@ -894,7 +894,14 @@ Waits: 2, 3
                         assert graph_session["seq"] > previous_seq
                         previous_seq = graph_session["seq"]
                         expected_phases = [
-                            {"id": n, "title": title, "status": status, "waits": deps}
+                            {
+                                "id": n,
+                                "title": title,
+                                "status": status,
+                                "waits": deps,
+                                "summary": None,
+                                "commits": [],
+                            }
                             for n, (title, status, deps) in enumerate(zip(titles, statuses, waits, strict=True), start=1)
                         ]
                         current = (
@@ -913,6 +920,14 @@ Waits: 2, 3
                             "current_phase": current,
                             "review_cycles": 2,
                             "rounds": 1,
+                            "round_items": [
+                                {
+                                    "id": 1,
+                                    "source": "human",
+                                    "status": "done",
+                                    "summary": "Round 1 (human, done)",
+                                }
+                            ],
                             "attempts": 3,
                         }, graph_session["progress"]
 
@@ -1003,7 +1018,10 @@ Waits: 2, 3
                     secrets_path.write_bytes(valid_secrets.replace(b"FORCE_COLOR = 1", b"FORCE_COLOR = 2"))
                     closed_session, inline_sections = capture_graph_pair(revision=2, attachments="inline")
                     assert closed_session["seq"] > graph_session["seq"]
-                    assert closed_session["progress"] == graph_session["progress"]
+                    expected_closed_progress = json.loads(json.dumps(graph_session["progress"]))
+                    expected_closed_progress["phases"][0]["summary"] = phase_summary
+                    expected_closed_progress["phases"][0]["commits"] = [phase_commit]
+                    assert closed_session["progress"] == expected_closed_progress
                     assert inline_sections["integration"]["cleanup_status"] == "pending"
                     inline_shot = inline_sections["screenshots"]["items"][0]
                     assert (inline_shot["status"], inline_shot["data_base64"]) == ("available", PNG_B64)
@@ -1014,7 +1032,7 @@ Waits: 2, 3
                     secrets_path.write_bytes(valid_secrets.replace(b"FORCE_COLOR = 1", b"FORCE_COLOR = 3"))
                     refreshed_session, refreshed_sections = capture_graph_pair(revision=3, attachments="inline")
                     assert refreshed_session["seq"] > closed_session["seq"]
-                    assert refreshed_session["progress"] == graph_session["progress"]
+                    assert refreshed_session["progress"] == expected_closed_progress
                     assert refreshed_sections["changes"] == inline_sections["changes"]
                     assert refreshed_sections["screenshots"] == inline_sections["screenshots"]
                     assert refreshed_sections["integration"]["cleanup_status"] == "pending"
@@ -1150,6 +1168,419 @@ Waits: 2, 3
                 body2 = server.requests[0]["body"]
                 self.assertNotIn("title", body2)
                 self.assertIn("goal", body2)
+        finally:
+            server.stop()
+            if old_state_dir is None:
+                os.environ.pop("RUNWELD_STATE_DIR", None)
+            else:
+                os.environ["RUNWELD_STATE_DIR"] = old_state_dir
+            if old_disable_wake is None:
+                os.environ.pop("RUNWELD_DISABLE_INBOX_WAKE", None)
+            else:
+                os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = old_disable_wake
+
+    def test_inbox_staged_session_assembly_and_attachments(self) -> None:
+        old_state_dir = os.environ.get("RUNWELD_STATE_DIR")
+        old_disable_wake = os.environ.get("RUNWELD_DISABLE_INBOX_WAKE")
+        server = MockInboxServer()
+        server.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                state_dir = tmp_path / "state"
+                os.environ["RUNWELD_STATE_DIR"] = str(state_dir)
+                os.environ["RUNWELD_DISABLE_INBOX_WAKE"] = "1"
+                db_file = state_dir / "runweld.db"
+
+                fac_root = state_dir / "factories" / "personal"
+                fac_root.mkdir(parents=True, exist_ok=True)
+                fac = db.register_factory("personal", fac_root, db_file=db_file)
+                write_factory_config(
+                    fac,
+                    {
+                        "name": "personal",
+                        "pipeline": {"max_auto_rounds": 2},
+                        "inbox": {
+                            "enabled": True,
+                            "url": server.url,
+                            "recipient": "oleg",
+                            "attachments": "inline",
+                        },
+                    },
+                )
+                write_factory_inbox_secret(fac, TOKEN)
+
+                # Real git repo so commit diff extraction runs end-to-end
+                repo = tmp_path / "repo"
+                repo.mkdir()
+                git_env = {
+                    **os.environ,
+                    "GIT_AUTHOR_NAME": "Tester",
+                    "GIT_AUTHOR_EMAIL": "tester@example.com",
+                    "GIT_COMMITTER_NAME": "Tester",
+                    "GIT_COMMITTER_EMAIL": "tester@example.com",
+                }
+                subprocess.run(["git", "init", "-b", "main"], cwd=repo, env=git_env, check=True, stdout=subprocess.DEVNULL)
+                (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+                subprocess.run(["git", "add", "app.py"], cwd=repo, env=git_env, check=True)
+                subprocess.run(["git", "commit", "-m", "init"], cwd=repo, env=git_env, check=True, stdout=subprocess.DEVNULL)
+                base_sha = subprocess.run(
+                    ["git", "rev-parse", "HEAD"], cwd=repo, env=git_env, check=True, capture_output=True, text=True
+                ).stdout.strip()
+
+                proj = db.register_project(fac.name, "app", repo, db_file=db_file)
+                write_project_file(proj, {"slug": "app"})
+                local_secret = "super_local_secret_xyz987"
+                write_local_secrets(proj, env={"API_KEY": local_secret})
+
+                wt = tmp_path / "wt-staged"
+                subprocess.run(
+                    ["git", "worktree", "add", "-b", "runweld/staged-task", str(wt), "main"],
+                    cwd=repo,
+                    env=git_env,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                (wt / "app.py").write_text(f"VALUE = 2  # {local_secret}\n", encoding="utf-8")
+                subprocess.run(["git", "add", "app.py"], cwd=wt, env=git_env, check=True)
+                subprocess.run(
+                    ["git", "commit", "-m", f"feat: update {wt}/app.py"],
+                    cwd=wt,
+                    env=git_env,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+                commit_sha = subprocess.run(
+                    ["git", "rev-parse", "HEAD"], cwd=wt, env=git_env, check=True, capture_output=True, text=True
+                ).stdout.strip()
+
+                task_dir = proj.tasks_root / "2026-12-26-staged-task"
+                task_dir.mkdir(parents=True, exist_ok=True)
+                (task_dir / "artifacts" / "prototypes").mkdir(parents=True, exist_ok=True)
+                (task_dir / "artifacts" / "prototypes" / "proto.png").write_bytes(PNG_1X1)
+                (task_dir / "artifacts" / "final" / commit_sha).mkdir(parents=True, exist_ok=True)
+                (task_dir / "artifacts" / "final" / commit_sha / "final.png").write_bytes(PNG_1X1)
+                (task_dir / "spec.md").write_text(
+                    f"""# Staged Session Spec
+
+## Why
+Deliver staged fields without leaking {wt} or {local_secret}.
+
+## Spec
+
++ inbox#new-rule
+New rule body referencing {wt}/app.py.
+Why: Needed for tests.
+Done: Works.
+
+~ inbox#updated-rule
+Updated rule body with {local_secret}.
+Why: Keep updated.
+
+- inbox#removed-rule
+Why: Deprecated.
+""",
+                    encoding="utf-8",
+                )
+
+                run_cfg = {
+                    "profile": "fast",
+                    "tiers": {
+                        "primary": {"provider": "agy", "model": "gemini-4-neon", "effort": "high"},
+                        "secondary": {"provider": "agy", "model": "gemini-4-neon", "effort": "medium"},
+                    },
+                    "checks": {
+                        "full": ["scripts/check"],
+                        "required": ["scripts/check", "scripts/test test/inbox/test_inbox_delivery.py"],
+                    },
+                    "finish": {"how": "ff-only", "target": "main"},
+                }
+                st = initial_task_state(
+                    task_id="staged-task",
+                    folder="2026-12-26-staged-task",
+                    goal="Verify staged Session assembly",
+                    bug=False,
+                    branch="runweld/staged-task",
+                    base=base_sha,
+                    worktree=str(wt),
+                    run_config=run_cfg,
+                )
+                st["discovery"]["clarify"]["questions"] = [
+                    {"question": f"Use {wt}/config?", "context": "Need target path", "options": ["A", "B"]}
+                ]
+                st["discovery"]["clarify"]["qa"] = [
+                    {"question": "Earlier question?", "answer": f"Answered without {local_secret}"}
+                ]
+                st["discovery"]["prototype"]["questions"] = ["Keep mobile layout?"]
+                st["discovery"]["prototype"]["qa"] = [{"question": "Theme?", "answer": "Dark"}]
+                st["plan"]["questions"] = ["Split phase 2?"]
+                st["plan"]["qa"] = [{"question": "Scope?", "answer": "Session v1 only"}]
+                st["plan"]["phases"] = [
+                    {
+                        "n": 1,
+                        "title": "Build core",
+                        "status": "done",
+                        "waits": [],
+                        "report": {"became": f"Finished {wt}/app.py", "commits": [commit_sha]},
+                    },
+                    {
+                        "n": 2,
+                        "title": "Verify",
+                        "status": "in progress",
+                        "waits": [1],
+                    },
+                ]
+                st["plan"]["done_cases"] = [{"n": 1, "text": "Renders staged screens"}]
+                st["decisions"] = [
+                    {"question": "Keep v1?", "answer": "Yes", "why": "Backward compatibility", "source": "human"}
+                ]
+                st["rounds"] = [
+                    {
+                        "n": 1,
+                        "kind": "review",
+                        "status": "done",
+                        "report": {"became": f"Fixed {wt}/app.py with {local_secret}"},
+                    }
+                ]
+                st["review"]["cycles"] = [
+                    {
+                        "id": 1,
+                        "round": 1,
+                        "head": commit_sha,
+                        "checks": [
+                            {"cmd": "scripts/check", "head": commit_sha, "exit_code": 0},
+                            {"cmd": "scripts/test test/inbox/test_inbox_delivery.py", "head": commit_sha, "exit_code": 0},
+                        ],
+                        "results": [
+                            {"case": 1, "head": commit_sha, "cycle": 1, "outcome": "passed", "detail": "All good"}
+                        ],
+                    }
+                ]
+                st["judge"]["auto_rounds_extra"] = 1
+
+                tref = db.insert_task(
+                    proj,
+                    task_id="staged-task",
+                    folder="2026-12-26-staged-task",
+                    task_dir=task_dir,
+                    worktree=wt,
+                    state=st,
+                    db_file=db_file,
+                )
+
+                def flush_session() -> dict[str, Any]:
+                    server.clear()
+                    assert db.enqueue_inbox_for_task(tref.pk, kind="session", force=True, db_file=db_file)
+                    res = flush_inbox_outbox(task_pk=tref.pk, kind="session", db_file=db_file)
+                    self.assertEqual(res["delivered"], 1, res)
+                    self.assertEqual(len(server.requests), 1)
+                    body = server.requests[0]["body"]
+                    self.assertEqual(validate_session_payload(body, secrets=[TOKEN, local_secret]), [])
+                    wire = json.dumps(body)
+                    self.assertNotIn(str(tmp_path), wire)
+                    self.assertNotIn(TOKEN, wire)
+                    self.assertNotIn(local_secret, wire)
+                    return body
+
+                # 1. clarify (feature): qa waiting-first then answered; later-stage fields are null
+                s_clarify = flush_session()
+                self.assertEqual(s_clarify["attachments_mode"], "inline")
+                self.assertEqual([item["status"] for item in s_clarify["qa"]], ["waiting", "answered"])
+                self.assertIn("Options: A, B", s_clarify["qa"][0]["body"])
+                self.assertIsNone(s_clarify["spec"])
+                self.assertIsNone(s_clarify["run_config"])
+                self.assertIsNone(s_clarify["commits"])
+                self.assertIsNone(s_clarify["checks"])
+                self.assertIsNone(s_clarify["screenshots"])
+
+                # 1b. clarify (bug task) reads discovery.bug bucket
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["bug"] = True
+                    m["discovery"]["bug"]["questions"] = ["Does repro fail on main?"]
+                    m["discovery"]["bug"]["qa"] = [{"question": "Logs?", "answer": "Attached"}]
+                s_bug = flush_session()
+                self.assertEqual(
+                    s_bug["qa"],
+                    [
+                        {"question": "Does repro fail on main?", "status": "waiting", "body": None},
+                        {"question": "Logs?", "status": "answered", "body": "Attached"},
+                    ],
+                )
+
+                # 2. prototype: qa + prototype-only screenshots (no final screenshot)
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["bug"] = False
+                    m["stage"] = "prototype"
+                s_proto = flush_session()
+                self.assertEqual([item["status"] for item in s_proto["qa"]], ["waiting", "answered"])
+                self.assertIsNone(s_proto["spec"])
+                self.assertIsNone(s_proto["run_config"])
+                self.assertIsNone(s_proto["commits"])
+                self.assertIsNone(s_proto["checks"])
+                self.assertIsNotNone(s_proto["screenshots"])
+                proto_items = s_proto["screenshots"]["items"]
+                self.assertEqual(len(proto_items), 1)
+                self.assertEqual(proto_items[0]["kind"], "prototype")
+                self.assertEqual(proto_items[0]["status"], "available")
+                self.assertEqual(proto_items[0]["data_base64"], PNG_B64)
+                self.assertNotIn("data_bytes", proto_items[0])
+
+                # 3. plan: qa + spec + run_config; no commits/checks/screenshots
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["stage"] = "plan"
+                s_plan = flush_session()
+                self.assertEqual([item["status"] for item in s_plan["qa"]], ["waiting", "answered"])
+                self.assertEqual(
+                    [(e["name"], e["kind"]) for e in s_plan["spec"]],
+                    [
+                        ("inbox#new-rule", "new"),
+                        ("inbox#updated-rule", "updated"),
+                        ("inbox#removed-rule", "removed"),
+                    ],
+                )
+                self.assertEqual(s_plan["run_config"]["profile"], "fast")
+                self.assertEqual(s_plan["run_config"]["build"], "agy / gemini-4-neon / medium")
+                self.assertEqual(
+                    s_plan["run_config"]["review"],
+                    "full: agy / gemini-4-neon / high; delta: agy / gemini-4-neon / medium",
+                )
+                self.assertEqual(s_plan["run_config"]["judge"], "agy / gemini-4-neon / high")
+                self.assertEqual(s_plan["run_config"]["integration"], "ff-only -> main")
+                self.assertEqual(s_plan["run_config"]["max_rounds"], 3)
+                self.assertIsNone(s_plan["commits"])
+                self.assertIsNone(s_plan["checks"])
+                self.assertIsNone(s_plan["screenshots"])
+
+                # 4. build without blocker: qa is None, progress has summary/commits/round_items
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["stage"] = "build"
+                s_build = flush_session()
+                self.assertIsNone(s_build["qa"])
+                self.assertIsNotNone(s_build["spec"])
+                self.assertIsNotNone(s_build["run_config"])
+                self.assertIsNone(s_build["commits"])
+                self.assertIsNone(s_build["checks"])
+                self.assertIsNone(s_build["screenshots"])
+                self.assertEqual(s_build["progress"]["rounds"], 1)
+                self.assertEqual(len(s_build["progress"]["round_items"]), 1)
+                self.assertEqual(
+                    s_build["progress"]["round_items"][0]["summary"],
+                    "Fixed app.py with [redacted]",
+                )
+                self.assertEqual(s_build["progress"]["phases"][0]["commits"], [commit_sha])
+                self.assertIn("app.py", s_build["progress"]["phases"][0]["summary"])
+
+                # 4b. build with build_blocker: qa has waiting blocker first, then decisions; questions preserved
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["build_blocker"] = {"reason": "question", "question": "Allow fallback mode?"}
+                s_blocker = flush_session()
+                self.assertEqual(s_blocker["questions"], ["Allow fallback mode?"])
+                self.assertEqual([item["status"] for item in s_blocker["qa"]], ["waiting", "answered"])
+                self.assertEqual(s_blocker["qa"][0]["question"], "Allow fallback mode?")
+                self.assertEqual(s_blocker["qa"][1]["question"], "Keep v1?")
+
+                # 5. judge with unanswered pending_question: qa has waiting judge question first, then decisions
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["build_blocker"] = None
+                    m["stage"] = "judge"
+                    m["judge"]["pending_question"] = {
+                        "text": "Accept minor deviation?",
+                        "asked_at": "2026-12-26T10:00:00Z",
+                        "answer": None,
+                        "answered_at": None,
+                    }
+                s_judge = flush_session()
+                self.assertEqual([item["status"] for item in s_judge["qa"]], ["waiting", "answered"])
+                self.assertEqual(s_judge["qa"][0]["question"], "Accept minor deviation?")
+                self.assertEqual(s_judge["qa"][1]["question"], "Keep v1?")
+
+                # 6. human-gate (attachments = inline): commits with diffs, checks, both prototype & final screenshots
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["judge"]["pending_question"] = None
+                    m["stage"] = "human-gate"
+                    m["plan"]["phases"][1]["status"] = "done"
+                s_hg = flush_session()
+                self.assertIsNone(s_hg["qa"])
+                self.assertEqual(len(s_hg["commits"]), 1)
+                self.assertEqual(s_hg["commits"][0]["sha"], commit_sha)
+                self.assertEqual(s_hg["commits"][0]["files"][0]["path"], "app.py")
+                self.assertIn("+VALUE = 2", s_hg["commits"][0]["files"][0]["patch"])
+                self.assertEqual(len(s_hg["checks"]["commands"]), 2)
+                self.assertEqual(s_hg["checks"]["done_cases"][0]["status"], "passed")
+                hg_kinds = {item["kind"] for item in s_hg["screenshots"]["items"]}
+                self.assertEqual(hg_kinds, {"prototype", "final"})
+                self.assertTrue(all(item["status"] == "available" for item in s_hg["screenshots"]["items"]))
+
+                # 6b. human-gate (attachments = none): strips screenshot bytes, keeps commit diffs
+                cfg = read_factory_config(fac)
+                cfg["inbox"]["attachments"] = "none"
+                write_factory_config(fac, cfg)
+                s_hg_none = flush_session()
+                self.assertEqual(s_hg_none["attachments_mode"], "none")
+                self.assertIn("+VALUE = 2", s_hg_none["commits"][0]["files"][0]["patch"])
+                self.assertTrue(all(item["status"] == "unavailable" for item in s_hg_none["screenshots"]["items"]))
+                self.assertTrue(all(item["data_base64"] is None for item in s_hg_none["screenshots"]["items"]))
+
+                # 7. finish before Final Report ready (with worktree removed): falls back to frozen recorded_facts
+                cfg["inbox"]["attachments"] = "inline"
+                write_factory_config(fac, cfg)
+                with db.mutate_task_state(tref.pk, db_file=db_file) as m:
+                    m["stage"] = "finish"
+                    m["status"] = "merged"
+                    m["finish"]["merged_commit"] = commit_sha
+                live_state = db.load_task_state(tref.pk, db_file=db_file)
+                frozen_facts = build_recorded_facts(tref, live_state)
+                publish_final_report_document(
+                    tref,
+                    status="pending",
+                    revision=1,
+                    recorded_facts=frozen_facts,
+                    candidates=[],
+                    narrative=None,
+                    mode=None,
+                    generated_at=None,
+                    db_file=db_file,
+                )
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", str(wt)],
+                    cwd=repo,
+                    env=git_env,
+                    check=True,
+                )
+                self.assertFalse(wt.exists())
+
+                s_fin_pending = flush_session()
+                self.assertEqual(s_fin_pending["final_report_status"], "pending")
+                self.assertIsNone(s_fin_pending["screenshots"])
+                self.assertEqual(len(s_fin_pending["commits"]), 1)
+                self.assertIn("+VALUE = 2", s_fin_pending["commits"][0]["files"][0]["patch"])
+                self.assertEqual(len(s_fin_pending["checks"]["commands"]), 2)
+
+                # 7b. finish once Final Report is ready: commits, checks, screenshots are all None
+                publish_final_report_document(
+                    tref,
+                    status="ready",
+                    revision=2,
+                    recorded_facts=frozen_facts,
+                    candidates=[],
+                    narrative={**make_narrative(), "screenshots": []},
+                    mode="agent",
+                    generated_at="2026-12-26T10:15:00Z",
+                    db_file=db_file,
+                )
+                s_fin_ready = flush_session()
+                self.assertEqual(s_fin_ready["final_report_status"], "ready")
+                self.assertIsNone(s_fin_ready["commits"])
+                self.assertIsNone(s_fin_ready["checks"])
+                self.assertIsNone(s_fin_ready["screenshots"])
+
+                # 8. [inbox].fields filtering omits excluded staged fields cleanly
+                cfg["inbox"]["fields"] = ["title", "goal", "summary"]
+                write_factory_config(fac, cfg)
+                s_filtered = flush_session()
+                for omitted in ("qa", "spec", "run_config", "commits", "checks", "screenshots", "progress"):
+                    self.assertNotIn(omitted, s_filtered)
         finally:
             server.stop()
             if old_state_dir is None:

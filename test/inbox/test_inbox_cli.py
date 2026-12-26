@@ -24,6 +24,7 @@ from runweld.core.inbox import (
     INBOX_ALLOWED_FIELDS,
     INBOX_ATTACHMENT_MODES,
     INBOX_CONTRACT_VERSION,
+    INBOX_DEFAULT_FIELDS,
     INBOX_HEADER_CONTRACT_VERSION,
     INBOX_HEADER_DELIVERY_ID,
     INBOX_NOTIFY_HINTS,
@@ -33,6 +34,7 @@ from runweld.core.inbox import (
     validate_session_payload,
 )
 from runweld.engine.supervisor import stop_daemon
+from runweld.factory.config import write_local_secrets
 from runweld.state import db
 from runweld.ui.snapshot import build_global_snapshot
 from runweld.workflow.final_report import publish_final_report_document
@@ -846,6 +848,514 @@ class InboxCliTests(unittest.TestCase):
                         assert secret not in ui_snap, "Bearer token leaked in UI /api/state!"
                         assert secret not in log_text, "Bearer token leaked in run-daemon.log!"
                         assert secret not in outbox_dump, "Bearer token leaked in SQLite inbox_outbox!"
+                finally:
+                    stop_daemon()
+                    if server is not None:
+                        server.stop()
+
+    def test_inbox_cli_staged_session_schema_configure_and_sync(self) -> None:
+        all_cli_outputs: list[str] = []
+        local_secret = "rw_cli_local_api_secret_778899"
+
+        def run_cli(
+            *args: str,
+            env: dict[str, str],
+            cwd: Path | None = None,
+            stdin_text: str | None = None,
+            expect_rc: int | None = 0,
+        ) -> subprocess.CompletedProcess[str]:
+            proc = subprocess.run(
+                [RUNWELD_BIN, *args],
+                cwd=str(cwd) if cwd else None,
+                env=env,
+                input=stdin_text,
+                text=True,
+                capture_output=True,
+                timeout=20,
+            )
+            all_cli_outputs.append(proc.stdout)
+            all_cli_outputs.append(proc.stderr)
+            if expect_rc is not None and proc.returncode != expect_rc:
+                raise AssertionError(
+                    f"Command {args!r} exited {proc.returncode} (expected {expect_rc})\n"
+                    f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+                )
+            return proc
+
+        with tempfile.TemporaryDirectory(prefix="rw-inbox-cli-staged-") as tmp_str:
+            tmp = Path(tmp_str)
+            state_dir = tmp / "state"
+            env = dict(os.environ)
+            env["RUNWELD_STATE_DIR"] = str(state_dir)
+            env_nowake = dict(env)
+            env_nowake["RUNWELD_DISABLE_INBOX_WAKE"] = "1"
+
+            server: MockInboxServer | None = None
+            with patch.dict(os.environ, {"RUNWELD_STATE_DIR": str(state_dir)}, clear=False):
+                try:
+                    # -----------------------------------------------------------------
+                    # 1. Offline `runweld inbox schema --json` documents full Session v1
+                    # -----------------------------------------------------------------
+                    schema_res = run_cli("inbox", "schema", "--json", env=env)
+                    schema = json.loads(schema_res.stdout)
+                    expected_fields = [
+                        "title",
+                        "goal",
+                        "reason",
+                        "progress",
+                        "questions",
+                        "qa",
+                        "summary",
+                        "spec",
+                        "run_config",
+                        "commits",
+                        "checks",
+                        "screenshots",
+                        "integration",
+                        "stats",
+                    ]
+                    assert schema["contract_version"] == INBOX_CONTRACT_VERSION
+                    assert len(expected_fields) == 14
+                    assert schema["allowed_fields"] == expected_fields
+                    assert schema["default_fields"] == expected_fields
+                    assert schema["allowed_fields"] == list(INBOX_ALLOWED_FIELDS)
+                    assert schema["default_fields"] == list(INBOX_DEFAULT_FIELDS)
+                    assert "attachments_mode" in schema["session_optional_envelope_fields"]
+                    assert schema["session_attachments_mode"]["optional"] is True
+                    assert schema["session_attachments_mode"]["enum"] == list(INBOX_ATTACHMENT_MODES)
+                    assert schema["session_attachments_mode"]["default"] == "inline"
+
+                    progress_schema = schema["session_progress"]
+                    assert progress_schema["rounds"]["type"] == "integer"
+                    assert progress_schema["round_items"]["optional"] is True
+                    assert progress_schema["round_items"]["items"]["required"] == [
+                        "id",
+                        "source",
+                        "status",
+                        "summary",
+                    ]
+                    phase_props = progress_schema["phases"]["items"]["properties"]
+                    assert phase_props["summary"]["optional"] is True
+                    assert phase_props["commits"]["optional"] is True
+                    assert phase_props["commits"]["items"] == {"type": "string", "format": "git-sha"}
+
+                    assert schema["session_qa"]["optional"] is True
+                    assert schema["session_qa"]["nullable"] is True
+                    assert schema["session_qa"]["items"]["required"] == ["question", "status", "body"]
+                    assert schema["session_qa"]["items"]["properties"]["status"]["enum"] == ["waiting", "answered"]
+
+                    assert schema["session_spec"]["optional"] is True
+                    assert schema["session_spec"]["nullable"] is True
+                    assert schema["session_spec"]["items"]["required"] == ["name", "kind", "body"]
+                    assert schema["session_spec"]["items"]["properties"]["kind"]["enum"] == [
+                        "new",
+                        "updated",
+                        "removed",
+                    ]
+
+                    assert schema["session_run_config"]["optional"] is True
+                    assert schema["session_run_config"]["nullable"] is True
+                    assert schema["session_run_config"]["required"] == [
+                        "profile",
+                        "build",
+                        "review",
+                        "judge",
+                        "integration",
+                        "max_rounds",
+                    ]
+
+                    assert schema["session_commits"]["optional"] is True
+                    assert schema["session_commits"]["nullable"] is True
+                    assert schema["session_checks"]["optional"] is True
+                    assert schema["session_checks"]["nullable"] is True
+                    assert schema["session_checks"]["required"] == ["commands", "done_cases"]
+
+                    assert schema["session_screenshots"]["optional"] is True
+                    assert schema["session_screenshots"]["nullable"] is True
+                    assert schema["session_screenshots"]["required"] == ["items", "note"]
+                    assert schema["session_screenshots"]["kinds"] == ["final", "prototype"]
+                    assert schema["session_screenshots"]["max_image_bytes"] == 3 * 1024 * 1024
+
+                    assert schema["forbidden_data"]["forbids_shell_commands"] is True
+                    assert schema["forbidden_data"]["shell_commands_exceptions"] == [
+                        "checks.commands",
+                        "checks.commands[*].command",
+                    ]
+
+                    # -----------------------------------------------------------------
+                    # 2. Setup factory + repo + loopback stub + `inbox configure --fields`
+                    # -----------------------------------------------------------------
+                    run_cli("factory", "init", "personal", "--json", env=env)
+                    run_cli(
+                        "profile",
+                        "add",
+                        "fast",
+                        "--factory",
+                        "personal",
+                        "--primary",
+                        "gemini-4-neon",
+                        "--primary-provider",
+                        "agy",
+                        "--primary-effort",
+                        "high",
+                        "--secondary",
+                        "gemini-4-neon",
+                        "--secondary-provider",
+                        "agy",
+                        "--secondary-effort",
+                        "medium",
+                        "--json",
+                        env=env,
+                    )
+                    repo = tmp / "proj"
+                    init_git_repo(repo)
+                    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+                    subprocess.run(["git", "add", "app.py"], cwd=repo, check=True)
+                    subprocess.run(["git", "commit", "-q", "-m", "add app"], cwd=repo, check=True)
+
+                    run_cli(
+                        "project",
+                        "onboard",
+                        "--factory",
+                        "personal",
+                        "--profile",
+                        "fast",
+                        "--slug",
+                        "proj",
+                        "--json",
+                        env=env,
+                        cwd=repo,
+                    )
+
+                    server = MockInboxServer()
+                    server.expected_token = TOKEN_1
+                    server.start()
+
+                    # Unknown field name rejected
+                    bad_fields = run_cli(
+                        "inbox",
+                        "configure",
+                        "-f",
+                        "personal",
+                        "--url",
+                        server.url,
+                        "--recipient",
+                        "tester",
+                        "--fields",
+                        "title,qa,not_a_real_field",
+                        env=env,
+                        expect_rc=1,
+                    )
+                    assert "not_a_real_field" in bad_fields.stderr
+
+                    # All 14 allowlisted fields accepted and persisted
+                    cfg_res = run_cli(
+                        "inbox",
+                        "configure",
+                        "-f",
+                        "personal",
+                        "--url",
+                        server.url,
+                        "--recipient",
+                        "tester",
+                        "--fields",
+                        ",".join(expected_fields),
+                        "--attachments",
+                        "inline",
+                        "--token-stdin",
+                        "--json",
+                        env=env,
+                        stdin_text=f"{TOKEN_1}\n",
+                    )
+                    cfg_data = json.loads(cfg_res.stdout)
+                    assert cfg_data["ok"] is True
+                    assert cfg_data["fields"] == expected_fields
+                    assert cfg_data["attachments"] == "inline"
+
+                    st_data = json.loads(run_cli("inbox", "status", "-f", "personal", "--json", env=env).stdout)
+                    assert st_data["factories"][0]["fields"] == expected_fields
+
+                    # -----------------------------------------------------------------
+                    # 3. Create task with worktree commit, spec.md, screenshots, Q&A, checks
+                    # -----------------------------------------------------------------
+                    proj_ref = db.get_project_by_key("personal", "proj")
+                    assert proj_ref is not None
+                    write_local_secrets(proj_ref, env={"API_KEY": local_secret})
+
+                    run_cli(
+                        "task",
+                        "start",
+                        "staged-cli",
+                        "--goal",
+                        f"Deliver staged CLI payload without leaking {tmp}/secret.txt",
+                        "-p",
+                        "personal/proj",
+                        "--json",
+                        env=env_nowake,
+                    )
+                    pair = db.get_task(proj_ref.id, "staged-cli")
+                    assert pair is not None
+                    tref, _st = pair
+
+                    wt = tref.worktree
+                    assert wt is not None and wt.is_dir()
+                    (wt / "app.py").write_text(f"VALUE = 2  # {local_secret}\n", encoding="utf-8")
+                    subprocess.run(["git", "add", "app.py"], cwd=wt, check=True)
+                    subprocess.run(["git", "commit", "-q", "-m", "feat: update app"], cwd=wt, check=True)
+                    commit_sha = subprocess.run(
+                        ["git", "rev-parse", "HEAD"], cwd=wt, check=True, capture_output=True, text=True
+                    ).stdout.strip()
+
+                    (tref.task_dir / "artifacts" / "prototypes").mkdir(parents=True, exist_ok=True)
+                    (tref.task_dir / "artifacts" / "prototypes" / "proto.png").write_bytes(PNG_1X1)
+                    (tref.task_dir / "artifacts" / "final" / commit_sha).mkdir(parents=True, exist_ok=True)
+                    (tref.task_dir / "artifacts" / "final" / commit_sha / "final.png").write_bytes(PNG_1X1)
+                    (tref.task_dir / "spec.md").write_text(
+                        f"""# Staged CLI Spec
+
+## Why
+Test staged CLI delivery without leaking {wt} or {local_secret}.
+
+## Spec
+
++ inbox#cli-added
+New rule body referencing {wt}/app.py.
+Why: Needed for CLI test.
+Done: Works.
+
+~ inbox#cli-updated
+Updated rule body with {local_secret}.
+Why: Keep updated.
+
+- inbox#cli-removed
+Why: Deprecated.
+""",
+                        encoding="utf-8",
+                    )
+
+                    with db.mutate_task_state(tref.pk) as m:
+                        m["stage"] = "clarify"
+                        m.setdefault("run", {})["checks"] = {
+                            "full": ["scripts/check"],
+                            "required": ["scripts/check", "scripts/test test/inbox/test_inbox_cli.py"],
+                        }
+                        m["discovery"]["clarify"]["questions"] = [
+                            {
+                                "question": f"Confirm path {wt}/app.py?",
+                                "context": "Scope check",
+                                "options": ["Yes", "No"],
+                            }
+                        ]
+                        m["discovery"]["clarify"]["qa"] = [
+                            {"question": "Prior question?", "answer": f"Answered without {local_secret}"}
+                        ]
+                        m["discovery"]["prototype"]["questions"] = ["Keep compact header?"]
+                        m["discovery"]["prototype"]["qa"] = [{"question": "Theme?", "answer": "Dark"}]
+                        m["plan"]["questions"] = ["Split phase 2?"]
+                        m["plan"]["qa"] = [{"question": "Scope?", "answer": "Session v1 only"}]
+                        m["plan"]["phases"] = [
+                            {
+                                "n": 1,
+                                "title": "Core update",
+                                "status": "done",
+                                "waits": [],
+                                "report": {"became": f"Updated {wt}/app.py", "commits": [commit_sha]},
+                            },
+                            {
+                                "n": 2,
+                                "title": "Verify CLI",
+                                "status": "in progress",
+                                "waits": [1],
+                            },
+                        ]
+                        m["plan"]["done_cases"] = [{"n": 1, "text": "CLI sync delivers staged payloads"}]
+                        m["decisions"] = [
+                            {
+                                "question": "Keep v1?",
+                                "answer": "Yes",
+                                "why": "Backward compatibility",
+                                "source": "human",
+                            }
+                        ]
+                        m["rounds"] = [
+                            {
+                                "n": 1,
+                                "kind": "review",
+                                "status": "done",
+                                "report": {"became": f"Fixed {wt}/app.py with {local_secret}"},
+                            }
+                        ]
+                        m["review"]["cycles"] = [
+                            {
+                                "id": 1,
+                                "round": 1,
+                                "head": commit_sha,
+                                "checks": [
+                                    {"cmd": "scripts/check", "head": commit_sha, "exit_code": 0},
+                                    {
+                                        "cmd": "scripts/test test/inbox/test_inbox_cli.py",
+                                        "head": commit_sha,
+                                        "exit_code": 0,
+                                    },
+                                ],
+                                "results": [
+                                    {"case": 1, "head": commit_sha, "cycle": 1, "outcome": "passed", "detail": "OK"}
+                                ],
+                            }
+                        ]
+
+                    expected_lid = build_letter_id("personal", "proj", tref.folder)
+                    expected_path = f"/v1/ingest/tasks/{encode_letter_id_segment(expected_lid)}/session"
+
+                    def sync_session(allowed_fields: list[str]) -> dict[str, Any]:
+                        server.clear()
+                        res = run_cli("inbox", "sync", "staged-cli", "-p", "personal/proj", "--json", env=env_nowake)
+                        sync_data = json.loads(res.stdout)
+                        assert sync_data["ok"] is True
+                        assert sync_data["delivered"] >= 1
+                        puts = [r for r in server.snapshot() if r["method"] == "PUT" and r["path"] == expected_path]
+                        assert len(puts) == 1
+                        body = puts[0]["body"]
+                        assert (
+                            validate_session_payload(
+                                body,
+                                allowed_fields=allowed_fields,
+                                forbidden_roots=[str(tmp)],
+                                secrets=[TOKEN_1, local_secret],
+                            )
+                            == []
+                        )
+                        wire = json.dumps(body)
+                        assert str(tmp) not in wire
+                        assert TOKEN_1 not in wire
+                        assert local_secret not in wire
+                        return body
+
+                    # -----------------------------------------------------------------
+                    # 4. Staged delivery across clarify -> prototype -> plan -> build -> human-gate
+                    # -----------------------------------------------------------------
+                    # 4a. clarify: qa waiting-first then answered; later-stage fields null
+                    s_clarify = sync_session(expected_fields)
+                    assert s_clarify["attachments_mode"] == "inline"
+                    assert [item["status"] for item in s_clarify["qa"]] == ["waiting", "answered"]
+                    assert "Options: Yes, No" in s_clarify["qa"][0]["body"]
+                    assert s_clarify["spec"] is None
+                    assert s_clarify["run_config"] is None
+                    assert s_clarify["commits"] is None
+                    assert s_clarify["checks"] is None
+                    assert s_clarify["screenshots"] is None
+
+                    # 4b. prototype: qa + prototype-only screenshots
+                    with db.mutate_task_state(tref.pk) as m:
+                        m["stage"] = "prototype"
+                    s_proto = sync_session(expected_fields)
+                    assert [item["status"] for item in s_proto["qa"]] == ["waiting", "answered"]
+                    assert s_proto["spec"] is None
+                    assert s_proto["run_config"] is None
+                    assert s_proto["commits"] is None
+                    assert s_proto["checks"] is None
+                    assert s_proto["screenshots"] is not None
+                    assert [it["kind"] for it in s_proto["screenshots"]["items"]] == ["prototype"]
+                    assert s_proto["screenshots"]["items"][0]["status"] == "available"
+                    assert s_proto["screenshots"]["items"][0]["data_base64"] == PNG_B64
+
+                    # 4c. plan: qa + spec + run_config; no commits/checks/screenshots
+                    with db.mutate_task_state(tref.pk) as m:
+                        m["stage"] = "plan"
+                    s_plan = sync_session(expected_fields)
+                    assert [item["status"] for item in s_plan["qa"]] == ["waiting", "answered"]
+                    assert [(e["name"], e["kind"]) for e in s_plan["spec"]] == [
+                        ("inbox#cli-added", "new"),
+                        ("inbox#cli-updated", "updated"),
+                        ("inbox#cli-removed", "removed"),
+                    ]
+                    assert s_plan["run_config"]["profile"] == "fast"
+                    assert s_plan["run_config"]["build"] == "agy / gemini-4-neon / medium"
+                    assert (
+                        s_plan["run_config"]["review"]
+                        == "full: agy / gemini-4-neon / high; delta: agy / gemini-4-neon / medium"
+                    )
+                    assert s_plan["run_config"]["judge"] == "agy / gemini-4-neon / high"
+                    assert s_plan["run_config"]["integration"] == "ff-only -> main"
+                    assert isinstance(s_plan["run_config"]["max_rounds"], int)
+                    assert s_plan["commits"] is None
+                    assert s_plan["checks"] is None
+                    assert s_plan["screenshots"] is None
+
+                    # 4d. build: no qa without blocker, progress extensions populated; blocker populates qa + questions
+                    with db.mutate_task_state(tref.pk) as m:
+                        m["stage"] = "build"
+                    s_build = sync_session(expected_fields)
+                    assert s_build["qa"] is None
+                    assert s_build["spec"] is not None
+                    assert s_build["run_config"] is not None
+                    assert s_build["commits"] is None
+                    assert s_build["checks"] is None
+                    assert s_build["screenshots"] is None
+                    assert s_build["progress"]["rounds"] == 1
+                    assert len(s_build["progress"]["round_items"]) == 1
+                    assert s_build["progress"]["phases"][0]["commits"] == [commit_sha]
+                    assert "app.py" in (s_build["progress"]["phases"][0]["summary"] or "")
+
+                    with db.mutate_task_state(tref.pk) as m:
+                        m["build_blocker"] = {"reason": "question", "question": "Allow fallback mode?"}
+                    s_blocker = sync_session(expected_fields)
+                    assert s_blocker["questions"] == ["Allow fallback mode?"]
+                    assert [item["status"] for item in s_blocker["qa"]] == ["waiting", "answered"]
+                    assert s_blocker["qa"][0]["question"] == "Allow fallback mode?"
+                    assert s_blocker["qa"][1]["question"] == "Keep v1?"
+
+                    # 4e. human-gate (attachments = "inline"): commits with diffs, checks, prototype + final screenshots
+                    with db.mutate_task_state(tref.pk) as m:
+                        m["build_blocker"] = None
+                        m["stage"] = "human-gate"
+                        m["plan"]["phases"][1]["status"] = "done"
+                    s_hg_inline = sync_session(expected_fields)
+                    assert s_hg_inline["attachments_mode"] == "inline"
+                    assert s_hg_inline["qa"] is None
+                    assert len(s_hg_inline["commits"]) == 1
+                    assert s_hg_inline["commits"][0]["sha"] == commit_sha
+                    assert "+VALUE = 2" in (s_hg_inline["commits"][0]["files"][0]["patch"] or "")
+                    assert len(s_hg_inline["checks"]["commands"]) == 2
+                    assert s_hg_inline["checks"]["done_cases"][0]["status"] == "passed"
+                    assert {it["kind"] for it in s_hg_inline["screenshots"]["items"]} == {"prototype", "final"}
+                    assert all(
+                        it["status"] == "available" and it["data_base64"] == PNG_B64
+                        for it in s_hg_inline["screenshots"]["items"]
+                    )
+
+                    # 4f. human-gate (attachments = "none"): strips screenshot bytes, preserves commit diffs
+                    run_cli("inbox", "configure", "-f", "personal", "--attachments", "none", "--json", env=env_nowake)
+                    s_hg_none = sync_session(expected_fields)
+                    assert s_hg_none["attachments_mode"] == "none"
+                    assert "+VALUE = 2" in (s_hg_none["commits"][0]["files"][0]["patch"] or "")
+                    assert len(s_hg_none["checks"]["commands"]) == 2
+                    assert {it["kind"] for it in s_hg_none["screenshots"]["items"]} == {"prototype", "final"}
+                    assert all(
+                        it["status"] == "unavailable" and it["data_base64"] is None
+                        for it in s_hg_none["screenshots"]["items"]
+                    )
+
+                    # 4g. Excluding staged fields via `inbox configure --fields` omits them cleanly
+                    reduced_fields = ["title", "goal", "summary"]
+                    run_cli(
+                        "inbox",
+                        "configure",
+                        "-f",
+                        "personal",
+                        "--fields",
+                        ",".join(reduced_fields),
+                        "--json",
+                        env=env_nowake,
+                    )
+                    s_reduced = sync_session(reduced_fields)
+                    for omitted in ("qa", "spec", "run_config", "commits", "checks", "screenshots", "progress"):
+                        assert omitted not in s_reduced
+
+                    # Verify zero secret leaks in any CLI stdout/stderr
+                    combined_cli = "\n".join(all_cli_outputs)
+                    assert TOKEN_1 not in combined_cli
+                    assert local_secret not in combined_cli
                 finally:
                     stop_daemon()
                     if server is not None:

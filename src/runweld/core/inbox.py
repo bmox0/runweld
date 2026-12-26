@@ -12,11 +12,24 @@ from typing import Any
 import urllib.parse
 
 from runweld.core.final_report import (
+    ALLOWED_IMAGE_MIME_TYPES,
     FINAL_REPORT_STATUSES,
+    HEX_SHA_RE,
+    MAX_IMAGE_BYTES,
+    MAX_SCREENSHOTS_NOTE_CHARS,
+    SCREENSHOT_KINDS,
     final_report_schema,
     find_local_paths,
+    find_report_secrets,
+    redact_report_secrets,
     sanitize_text,
+    validate_commands,
+    validate_commits,
+    validate_concise_text,
+    validate_done_cases,
     validate_final_report,
+    validate_rounds,
+    validate_screenshot_entry,
 )
 from runweld.core.io import atomic_write_text, sha256_text, toml_str, toml_val
 from runweld.core.models import host_inbox_path
@@ -36,7 +49,13 @@ INBOX_ALLOWED_FIELDS = (
     "reason",
     "progress",
     "questions",
+    "qa",
     "summary",
+    "spec",
+    "run_config",
+    "commits",
+    "checks",
+    "screenshots",
     "integration",
     "stats",
 )
@@ -99,7 +118,20 @@ INBOX_SESSION_ENVELOPE_FIELDS = (
     "notify_key",
 )
 
+INBOX_SESSION_OPTIONAL_ENVELOPE_FIELDS = ("attachments_mode",)
+
 _SESSION_PHASE_FIELDS = ("id", "title", "status", "waits")
+_SESSION_PHASE_OPTIONAL_FIELDS = ("summary", "commits")
+_SESSION_PHASE_ALLOWED_FIELDS = (*_SESSION_PHASE_FIELDS, *_SESSION_PHASE_OPTIONAL_FIELDS)
+
+INBOX_QA_STATUSES = ("waiting", "answered")
+INBOX_SPEC_KINDS = ("new", "updated", "removed")
+_RUN_CONFIG_FIELDS = ("profile", "build", "review", "judge", "integration", "max_rounds")
+_CHECKS_COMMAND_PATH_RE = re.compile(r"^checks\.commands\[\d+\]\.command$")
+_SESSION_SCREENSHOT_BASE64_PATH_RE = re.compile(r"^screenshots\.items\[\d+\]\.data_base64$")
+_FINAL_REPORT_SCREENSHOT_BASE64_PATH_RE = re.compile(
+    r"^final_report\.sections\[\d+\]\.items\[\d+\]\.data_base64$"
+)
 
 INBOX_FINAL_REPORT_ENVELOPE_FIELDS = (
     "contract_version",
@@ -750,20 +782,50 @@ def compute_final_report_notify(
 def _sanitize_value(
     value: Any,
     *,
+    path: str = "",
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
     secrets: list[str] | tuple[str, ...] | None = None,
+    skip_path_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> Any:
     if isinstance(value, str):
         cleaned = sanitize_text(value, forbidden_roots=forbidden_roots)
-        return redact_inbox_secret(cleaned, *(secrets or ()))
+        return redact_report_secrets(cleaned, *(secrets or ()))
     if isinstance(value, list):
-        return [_sanitize_value(item, forbidden_roots=forbidden_roots, secrets=secrets) for item in value]
+        return [
+            _sanitize_value(
+                item,
+                path=f"{path}[{idx}]",
+                forbidden_roots=forbidden_roots,
+                secrets=secrets,
+                skip_path_patterns=skip_path_patterns,
+            )
+            for idx, item in enumerate(value)
+        ]
     if isinstance(value, dict):
-        return {
-            str(k): _sanitize_value(v, forbidden_roots=forbidden_roots, secrets=secrets)
-            for k, v in value.items()
-        }
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            kstr = str(k)
+            child_path = f"{path}.{kstr}" if path else kstr
+            if (v is None or isinstance(v, str)) and any(pat.match(child_path) for pat in skip_path_patterns):
+                out[kstr] = v
+            else:
+                out[kstr] = _sanitize_value(
+                    v,
+                    path=child_path,
+                    forbidden_roots=forbidden_roots,
+                    secrets=secrets,
+                    skip_path_patterns=skip_path_patterns,
+                )
+        return out
     return value
+
+
+def _is_allowed_command_key(key_lower: str, child_path: str) -> bool:
+    if key_lower == "commands" and child_path == "checks.commands":
+        return True
+    if key_lower == "command" and _CHECKS_COMMAND_PATH_RE.match(child_path):
+        return True
+    return False
 
 
 def _check_payload_safety_recursive(
@@ -772,7 +834,7 @@ def _check_payload_safety_recursive(
     path: str,
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
     secrets: list[str] | tuple[str, ...] | None = None,
-    skip_keys: frozenset[str] = frozenset(),
+    skip_path_patterns: tuple[re.Pattern[str], ...] = (),
     check_forbidden_keys: bool = True,
 ) -> list[str]:
     errors: list[str] = []
@@ -780,20 +842,27 @@ def _check_payload_safety_recursive(
         hits = find_local_paths(value, forbidden_roots=forbidden_roots)
         if hits:
             errors.append(f"{path}: contains forbidden local path ({hits[0]!r})")
-        for sec in secrets or ():
-            if isinstance(sec, str) and sec.strip() and sec.strip() in value:
-                errors.append(f"{path}: contains forbidden secret value")
-                break
+        for reason in find_report_secrets(value, secrets=secrets):
+            label = "forbidden secret value" if reason == "forbidden local secret" else reason
+            errors.append(f"{path}: contains {label}")
     elif isinstance(value, dict):
         for k, v in value.items():
             kstr = str(k)
             child_path = f"{path}.{kstr}" if path else kstr
-            if check_forbidden_keys and kstr.lower() in _FORBIDDEN_PAYLOAD_KEYS:
+            klower = kstr.lower()
+            if (
+                check_forbidden_keys
+                and klower in _FORBIDDEN_PAYLOAD_KEYS
+                and not _is_allowed_command_key(klower, child_path)
+            ):
                 errors.append(f"{child_path}: forbidden payload key {kstr!r}")
             khits = find_local_paths(kstr, forbidden_roots=forbidden_roots)
             if khits:
                 errors.append(f"{child_path}: key contains forbidden local path ({khits[0]!r})")
-            if kstr in skip_keys:
+            for reason in find_report_secrets(kstr, secrets=secrets):
+                label = "forbidden secret value" if reason == "forbidden local secret" else reason
+                errors.append(f"{child_path}: key contains {label}")
+            if (v is None or isinstance(v, str)) and any(pat.match(child_path) for pat in skip_path_patterns):
                 continue
             errors.extend(
                 _check_payload_safety_recursive(
@@ -801,7 +870,7 @@ def _check_payload_safety_recursive(
                     path=child_path,
                     forbidden_roots=forbidden_roots,
                     secrets=secrets,
-                    skip_keys=skip_keys,
+                    skip_path_patterns=skip_path_patterns,
                     check_forbidden_keys=check_forbidden_keys,
                 )
             )
@@ -813,7 +882,7 @@ def _check_payload_safety_recursive(
                     path=f"{path}[{idx}]",
                     forbidden_roots=forbidden_roots,
                     secrets=secrets,
-                    skip_keys=skip_keys,
+                    skip_path_patterns=skip_path_patterns,
                     check_forbidden_keys=check_forbidden_keys,
                 )
             )
@@ -830,11 +899,21 @@ def _validate_session_phase_snapshot(progress: dict[str, Any]) -> list[str]:
     for index, phase in enumerate(phases):
         path = f"progress.phases[{index}]"
         for field in phase:
-            if field not in _SESSION_PHASE_FIELDS:
+            if field not in _SESSION_PHASE_ALLOWED_FIELDS:
                 errors.append(f"{path}.{field}: unexpected field")
         for field in ("title", "status"):
             if not isinstance(phase.get(field), str):
                 errors.append(f"{path}.{field}: must be a string")
+        if "summary" in phase and phase["summary"] is not None and not isinstance(phase["summary"], str):
+            errors.append(f"{path}.summary: must be a string or null")
+        if "commits" in phase:
+            commits = phase["commits"]
+            if not isinstance(commits, list):
+                errors.append(f"{path}.commits: must be a list of commit SHAs")
+            else:
+                for cidx, sha in enumerate(commits):
+                    if not isinstance(sha, str) or not HEX_SHA_RE.match(sha):
+                        errors.append(f"{path}.commits[{cidx}]: invalid commit SHA {sha!r}")
     if errors:
         return errors
 
@@ -856,6 +935,160 @@ def _validate_session_phase_snapshot(progress: dict[str, Any]) -> list[str]:
     return errors
 
 
+def _validate_exact_keys(obj: dict[str, Any], expected: tuple[str, ...], *, path: str) -> list[str]:
+    errors: list[str] = []
+    expected_set = set(expected)
+    for k in sorted(set(obj.keys()) - expected_set):
+        errors.append(f"{path}: unexpected field {k!r}")
+    for k in sorted(expected_set - set(obj.keys())):
+        errors.append(f"{path}: missing required field {k!r}")
+    return errors
+
+
+def _validate_session_qa(qa: Any, *, path: str = "qa") -> list[str]:
+    if qa is None:
+        return []
+    if not isinstance(qa, list):
+        return [f"{path}: must be a list or null"]
+    errors: list[str] = []
+    for idx, item in enumerate(qa):
+        ip = f"{path}[{idx}]"
+        if not isinstance(item, dict):
+            errors.append(f"{ip}: must be an object")
+            continue
+        key_errors = _validate_exact_keys(item, ("question", "status", "body"), path=ip)
+        if key_errors:
+            errors.extend(key_errors)
+            continue
+        if not _is_nonempty_str(item["question"]):
+            errors.append(f"{ip}.question: must be a non-empty string")
+        if item["status"] not in INBOX_QA_STATUSES:
+            errors.append(f"{ip}.status: must be one of {INBOX_QA_STATUSES}, got {item['status']!r}")
+        if item["body"] is not None and not isinstance(item["body"], str):
+            errors.append(f"{ip}.body: must be a string or null")
+    return errors
+
+
+def _validate_session_spec(spec: Any, *, path: str = "spec") -> list[str]:
+    if spec is None:
+        return []
+    if not isinstance(spec, list):
+        return [f"{path}: must be a list or null"]
+    errors: list[str] = []
+    for idx, item in enumerate(spec):
+        ip = f"{path}[{idx}]"
+        if not isinstance(item, dict):
+            errors.append(f"{ip}: must be an object")
+            continue
+        key_errors = _validate_exact_keys(item, ("name", "kind", "body"), path=ip)
+        if key_errors:
+            errors.extend(key_errors)
+            continue
+        if not _is_nonempty_str(item["name"]):
+            errors.append(f"{ip}.name: must be a non-empty string")
+        if item["kind"] not in INBOX_SPEC_KINDS:
+            errors.append(f"{ip}.kind: must be one of {INBOX_SPEC_KINDS}, got {item['kind']!r}")
+        if not isinstance(item["body"], str):
+            errors.append(f"{ip}.body: must be a string")
+    return errors
+
+
+def _validate_session_run_config(run_config: Any, *, path: str = "run_config") -> list[str]:
+    if run_config is None:
+        return []
+    if not isinstance(run_config, dict):
+        return [f"{path}: must be an object or null"]
+    errors = _validate_exact_keys(run_config, _RUN_CONFIG_FIELDS, path=path)
+    if errors:
+        return errors
+    for str_field in ("profile", "build", "review", "judge", "integration"):
+        val = run_config[str_field]
+        if val is not None and not _is_nonempty_str(val):
+            errors.append(f"{path}.{str_field}: must be a non-empty string or null")
+    max_rounds = run_config["max_rounds"]
+    if max_rounds is not None and (not _is_int(max_rounds) or max_rounds < 0):
+        errors.append(f"{path}.max_rounds: must be an integer >= 0 or null")
+    return errors
+
+
+def _validate_session_checks(checks: Any, *, path: str = "checks") -> list[str]:
+    if checks is None:
+        return []
+    if not isinstance(checks, dict):
+        return [f"{path}: must be an object or null"]
+    errors = _validate_exact_keys(checks, ("commands", "done_cases"), path=path)
+    if errors:
+        return errors
+    errors.extend(validate_commands(checks["commands"], path=f"{path}.commands"))
+    errors.extend(validate_done_cases(checks["done_cases"], path=f"{path}.done_cases"))
+    return errors
+
+
+def _validate_session_screenshots(
+    screenshots: Any,
+    *,
+    attachments_mode: str,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    path: str = "screenshots",
+) -> list[str]:
+    if screenshots is None:
+        return []
+    if not isinstance(screenshots, dict):
+        return [f"{path}: must be an object or null"]
+    errors = _validate_exact_keys(screenshots, ("items", "note"), path=path)
+    if errors:
+        return errors
+    errors.extend(
+        validate_concise_text(
+            screenshots["note"],
+            path=f"{path}.note",
+            max_chars=MAX_SCREENSHOTS_NOTE_CHARS,
+            nullable=True,
+            check_headings=False,
+            unit="single line",
+        )
+    )
+    items = screenshots["items"]
+    if not isinstance(items, list):
+        errors.append(f"{path}.items: must be a list")
+        return errors
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(items):
+        ip = f"{path}.items[{idx}]"
+        errors.extend(validate_screenshot_entry(item, path=ip, forbidden_roots=forbidden_roots))
+        if isinstance(item, dict):
+            if "kind" not in item:
+                errors.append(f"{ip}.kind: required field (must be one of {SCREENSHOT_KINDS})")
+            sid = item.get("id")
+            if isinstance(sid, str):
+                if sid in seen_ids:
+                    errors.append(f"{ip}.id: duplicate screenshot id {sid!r}")
+                seen_ids.add(sid)
+            if attachments_mode == "none" and (
+                item.get("status") == "available" or item.get("data_base64") is not None
+            ):
+                errors.append(
+                    f"{ip}: inline image bytes must be stripped when attachments_mode is 'none'"
+                )
+    return errors
+
+
+def _strip_session_screenshots(screenshots: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of Session `screenshots` with available image bytes stripped to `unavailable` entries."""
+    out = copy.deepcopy(screenshots)
+    items = out.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict) and item.get("status") == "available":
+                item["status"] = "unavailable"
+                item["unavailable_reason"] = "Omitted by Inbox policy (attachments = none)"
+                item["mime_type"] = None
+                item["size_bytes"] = None
+                item["sha256"] = None
+                item["data_base64"] = None
+    return out
+
+
 def validate_session_payload(
     payload: Any,
     *,
@@ -869,6 +1102,7 @@ def validate_session_payload(
 
     errors: list[str] = []
     env_set = set(INBOX_SESSION_ENVELOPE_FIELDS)
+    opt_env_set = set(INBOX_SESSION_OPTIONAL_ENVELOPE_FIELDS)
     opt_allowed = set(INBOX_ALLOWED_FIELDS if allowed_fields is None else allowed_fields)
     unknown_opt = opt_allowed - set(INBOX_ALLOWED_FIELDS)
     if unknown_opt:
@@ -877,7 +1111,7 @@ def validate_session_payload(
     for req in INBOX_SESSION_ENVELOPE_FIELDS:
         if req not in payload:
             errors.append(f"payload: missing required envelope field {req!r}")
-    for extra in sorted(set(payload.keys()) - env_set - opt_allowed):
+    for extra in sorted(set(payload.keys()) - env_set - opt_env_set - opt_allowed):
         errors.append(f"payload: unexpected or disallowed field {extra!r}")
 
     if errors:
@@ -932,6 +1166,16 @@ def validate_session_payload(
             f"notify_hint: must be one of {INBOX_SESSION_NOTIFY_HINTS}, got {payload['notify_hint']!r}"
         )
 
+    eff_attachments_mode = INBOX_DEFAULT_ATTACHMENTS
+    if "attachments_mode" in payload:
+        att_mode = payload["attachments_mode"]
+        if att_mode not in INBOX_ATTACHMENT_MODES:
+            errors.append(
+                f"attachments_mode: must be one of {INBOX_ATTACHMENT_MODES}, got {att_mode!r}"
+            )
+        else:
+            eff_attachments_mode = att_mode
+
     # Validate optional allowlisted fields if present
     if "title" in payload and payload["title"] is not None:
         raw_title = payload["title"]
@@ -946,12 +1190,36 @@ def validate_session_payload(
         if dict_opt in payload and payload[dict_opt] is not None and not isinstance(payload[dict_opt], dict):
             errors.append(f"{dict_opt}: must be an object or null")
     progress = payload.get("progress")
-    if isinstance(progress, dict) and "phases" in progress:
-        errors.extend(_validate_session_phase_snapshot(progress))
+    if isinstance(progress, dict):
+        if "phases" in progress:
+            errors.extend(_validate_session_phase_snapshot(progress))
+        if "rounds" in progress and (not _is_int(progress["rounds"]) or progress["rounds"] < 0):
+            errors.append("progress.rounds: must be an integer >= 0")
+        if "round_items" in progress:
+            errors.extend(validate_rounds(progress["round_items"], path="progress.round_items"))
     if "questions" in payload:
         qs = payload["questions"]
         if not isinstance(qs, list) or not all(_is_nonempty_str(q) for q in qs):
             errors.append("questions: must be a list of non-empty strings")
+    if "qa" in payload:
+        errors.extend(_validate_session_qa(payload["qa"], path="qa"))
+    if "spec" in payload:
+        errors.extend(_validate_session_spec(payload["spec"], path="spec"))
+    if "run_config" in payload:
+        errors.extend(_validate_session_run_config(payload["run_config"], path="run_config"))
+    if "commits" in payload and payload["commits"] is not None:
+        errors.extend(validate_commits(payload["commits"], path="commits"))
+    if "checks" in payload:
+        errors.extend(_validate_session_checks(payload["checks"], path="checks"))
+    if "screenshots" in payload:
+        errors.extend(
+            _validate_session_screenshots(
+                payload["screenshots"],
+                attachments_mode=eff_attachments_mode,
+                forbidden_roots=forbidden_roots,
+                path="screenshots",
+            )
+        )
 
     errors.extend(
         _check_payload_safety_recursive(
@@ -959,6 +1227,7 @@ def validate_session_payload(
             path="",
             forbidden_roots=forbidden_roots,
             secrets=secrets,
+            skip_path_patterns=(_SESSION_SCREENSHOT_BASE64_PATH_RE,),
             check_forbidden_keys=True,
         )
     )
@@ -988,13 +1257,20 @@ def build_session_payload(
     outcome: str | None = None,
     notify_hint: str | None = None,
     notify_key: str | None = None,
+    attachments_mode: str = INBOX_DEFAULT_ATTACHMENTS,
     selected_fields: list[str] | tuple[str, ...] | None = None,
     title: str | None = None,
     goal: str | None = None,
     reason: str | None = None,
     progress: dict[str, Any] | None = None,
     questions: list[str] | None = None,
+    qa: list[dict[str, Any]] | None = None,
     summary: str | None = None,
+    spec: list[dict[str, Any]] | None = None,
+    run_config: dict[str, Any] | None = None,
+    commits: list[dict[str, Any]] | None = None,
+    checks: dict[str, Any] | None = None,
+    screenshots: dict[str, Any] | None = None,
     integration: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     forbidden_roots: list[str] | tuple[str, ...] | None = None,
@@ -1069,7 +1345,23 @@ def build_session_payload(
         "final_report_revision": final_report_revision,
         "notify_hint": eff_hint,
         "notify_key": eff_key,
+        "attachments_mode": attachments_mode,
     }
+
+    prepared_screenshots: dict[str, Any] | None = None
+    if screenshots is not None:
+        shots_copy = (
+            _strip_session_screenshots(screenshots)
+            if attachments_mode == "none" and isinstance(screenshots, dict)
+            else copy.deepcopy(screenshots)
+        )
+        prepared_screenshots = _sanitize_value(
+            shots_copy,
+            path="screenshots",
+            forbidden_roots=forbidden_roots,
+            secrets=secrets,
+            skip_path_patterns=(_SESSION_SCREENSHOT_BASE64_PATH_RE,),
+        )
 
     optional_values: dict[str, Any] = {
         "title": sanitized_title,
@@ -1079,9 +1371,25 @@ def build_session_payload(
         if progress is not None
         else None,
         "questions": sanitized_questions,
+        "qa": _sanitize_value(copy.deepcopy(qa), forbidden_roots=forbidden_roots, secrets=secrets)
+        if qa is not None
+        else None,
         "summary": _sanitize_value(summary, forbidden_roots=forbidden_roots, secrets=secrets)
         if summary is not None
         else None,
+        "spec": _sanitize_value(copy.deepcopy(spec), forbidden_roots=forbidden_roots, secrets=secrets)
+        if spec is not None
+        else None,
+        "run_config": _sanitize_value(copy.deepcopy(run_config), forbidden_roots=forbidden_roots, secrets=secrets)
+        if run_config is not None
+        else None,
+        "commits": _sanitize_value(copy.deepcopy(commits), forbidden_roots=forbidden_roots, secrets=secrets)
+        if commits is not None
+        else None,
+        "checks": _sanitize_value(copy.deepcopy(checks), forbidden_roots=forbidden_roots, secrets=secrets)
+        if checks is not None
+        else None,
+        "screenshots": prepared_screenshots,
         "integration": _sanitize_value(copy.deepcopy(integration), forbidden_roots=forbidden_roots, secrets=secrets)
         if integration is not None
         else None,
@@ -1219,7 +1527,7 @@ def validate_final_report_envelope(
                 path="final_report",
                 forbidden_roots=forbidden_roots,
                 secrets=secrets,
-                skip_keys=frozenset({"data_base64"}),
+                skip_path_patterns=(_FINAL_REPORT_SCREENSHOT_BASE64_PATH_RE,),
                 check_forbidden_keys=False,
             )
         )
@@ -1356,6 +1664,17 @@ def inbox_contract_schema() -> dict[str, Any]:
             },
         },
         "session_envelope_fields": list(INBOX_SESSION_ENVELOPE_FIELDS),
+        "session_optional_envelope_fields": list(INBOX_SESSION_OPTIONAL_ENVELOPE_FIELDS),
+        "session_attachments_mode": {
+            "optional": True,
+            "type": "string",
+            "enum": list(INBOX_ATTACHMENT_MODES),
+            "default": INBOX_DEFAULT_ATTACHMENTS,
+            "description": (
+                "Optional top-level Session field indicating whether inline screenshot bytes are included ('inline') "
+                "or stripped to schema-valid unavailable entries ('none'). Omitted by legacy v1 payloads."
+            ),
+        },
         "session_title": {
             "optional": True,
             "type": ["string", "null"],
@@ -1369,6 +1688,27 @@ def inbox_contract_schema() -> dict[str, Any]:
         "session_progress": {
             "optional": True,
             "description": "Omitted when progress is excluded from [inbox].fields.",
+            "rounds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Integer count of follow-up rounds (preserved for v1 backward compatibility).",
+            },
+            "round_items": {
+                "optional": True,
+                "type": "array",
+                "description": "Structured follow-up round records matching Final Report rounds.",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "source", "status", "summary"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1},
+                        "source": {"type": "string", "non_empty": True},
+                        "status": {"type": "string", "non_empty": True},
+                        "summary": {"type": "string", "non_empty": True},
+                    },
+                },
+            },
             "phases": {
                 "optional": True,
                 "type": "array",
@@ -1396,9 +1736,119 @@ def inbox_contract_schema() -> dict[str, Any]:
                                 "An empty list identifies a root. Every ID must identify another phase in the snapshot."
                             ),
                         },
+                        "summary": {
+                            "optional": True,
+                            "type": ["string", "null"],
+                            "description": "Optional sanitized phase completion summary.",
+                        },
+                        "commits": {
+                            "optional": True,
+                            "type": "array",
+                            "items": {"type": "string", "format": "git-sha"},
+                            "description": "Optional recorded commit SHAs for this phase.",
+                        },
                     },
                 },
             },
+        },
+        "session_qa": {
+            "optional": True,
+            "nullable": True,
+            "type": ["array", "null"],
+            "stages": ["clarify", "prototype", "plan", "build (waiting blocker)", "judge (waiting question)"],
+            "description": (
+                "Stage Q&A and waiting product decision items ordered waiting-first then answered; "
+                "null on non-applicable stages. Omitted when qa is excluded from [inbox].fields."
+            ),
+            "items": {
+                "type": "object",
+                "required": ["question", "status", "body"],
+                "additionalProperties": False,
+                "properties": {
+                    "question": {"type": "string", "non_empty": True},
+                    "status": {"type": "string", "enum": list(INBOX_QA_STATUSES)},
+                    "body": {"type": ["string", "null"]},
+                },
+            },
+        },
+        "session_spec": {
+            "optional": True,
+            "nullable": True,
+            "type": ["array", "null"],
+            "stages": ["plan", "build", "review", "judge", "human-gate", "finish"],
+            "description": (
+                "Parsed task spec deltas on plan and later (null when no spec rules change or on earlier stages). "
+                "Omitted when spec is excluded from [inbox].fields."
+            ),
+            "items": {
+                "type": "object",
+                "required": ["name", "kind", "body"],
+                "additionalProperties": False,
+                "properties": {
+                    "name": {"type": "string", "non_empty": True},
+                    "kind": {"type": "string", "enum": list(INBOX_SPEC_KINDS)},
+                    "body": {"type": "string"},
+                },
+            },
+        },
+        "session_run_config": {
+            "optional": True,
+            "nullable": True,
+            "type": ["object", "null"],
+            "stages": ["plan", "build", "review", "judge", "human-gate", "finish"],
+            "required": list(_RUN_CONFIG_FIELDS),
+            "additionalProperties": False,
+            "description": (
+                "Effective task execution configuration on plan and later (null on earlier stages). "
+                "Omitted when run_config is excluded from [inbox].fields."
+            ),
+            "properties": {
+                "profile": {"type": ["string", "null"]},
+                "build": {"type": ["string", "null"]},
+                "review": {"type": ["string", "null"]},
+                "judge": {"type": ["string", "null"]},
+                "integration": {"type": ["string", "null"]},
+                "max_rounds": {"type": ["integer", "null"], "minimum": 0},
+            },
+        },
+        "session_commits": {
+            "optional": True,
+            "nullable": True,
+            "type": ["array", "null"],
+            "stages": ["human-gate", "finish (before final_report_status == 'ready')"],
+            "description": (
+                "Recorded commits with full sanitized per-file unified diffs matching Final Report commit objects. "
+                "Emitted on human-gate and pre-ready finish; null otherwise. Omitted when commits is excluded from [inbox].fields."
+            ),
+        },
+        "session_checks": {
+            "optional": True,
+            "nullable": True,
+            "type": ["object", "null"],
+            "stages": ["human-gate", "finish (before final_report_status == 'ready')"],
+            "required": ["commands", "done_cases"],
+            "additionalProperties": False,
+            "description": (
+                "Sanitized verification check commands and Done-case records matching Final Report checks. "
+                "Emitted on human-gate and pre-ready finish; null otherwise. Omitted when checks is excluded from [inbox].fields."
+            ),
+        },
+        "session_screenshots": {
+            "optional": True,
+            "nullable": True,
+            "type": ["object", "null"],
+            "stages": ["prototype (prototype only)", "human-gate (prototype and final)"],
+            "required": ["items", "note"],
+            "additionalProperties": False,
+            "max_image_bytes": MAX_IMAGE_BYTES,
+            "allowed_mime_types": list(ALLOWED_IMAGE_MIME_TYPES),
+            "kinds": list(SCREENSHOT_KINDS),
+            "note_max_chars": MAX_SCREENSHOTS_NOTE_CHARS,
+            "description": (
+                "Validated PNG/JPEG/WebP screenshots (up to 3 MiB) with kind 'prototype' or 'final'. "
+                "Prototype stage includes prototype captures only; human-gate includes prototype and final captures; "
+                "null on all other stages. Under attachments_mode='none', available items are stripped to schema-valid unavailable entries."
+            ),
         },
         "allowed_fields": list(INBOX_ALLOWED_FIELDS),
         "default_fields": list(INBOX_DEFAULT_FIELDS),
@@ -1417,6 +1867,10 @@ def inbox_contract_schema() -> dict[str, Any]:
             "forbids_raw_api_state": True,
             "forbids_local_paths": True,
             "forbids_shell_commands": True,
+            "shell_commands_exceptions": [
+                "checks.commands",
+                "checks.commands[*].command",
+            ],
             "forbids_logs": True,
             "forbids_process_ids": True,
             "forbids_hc_terminals": True,

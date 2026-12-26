@@ -422,6 +422,7 @@ class InboxContractTests(unittest.TestCase):
             "current_phase": {"n": 2, "title": "Next", "status": "waiting"},
             "review_cycles": 2,
             "rounds": 1,
+            "round_items": [],
             "attempts": 2,
         }
         assert build_session_payload(**session_args, progress=legacy_progress)["progress"] == legacy_progress
@@ -449,10 +450,10 @@ class InboxContractTests(unittest.TestCase):
             **session_args, progress=progress, forbidden_roots=["/Users/alice/dev/app"], secrets=[secret_val]
         )
         assert snapshot["progress"]["phases"] == [
-            {"id": 20, "title": "First file.py with [redacted]", "status": "waiting", "waits": [10]},
-            {"id": 30, "title": "Second", "status": "in progress", "waits": [10]},
-            {"id": 10, "title": "Root", "status": "done", "waits": []},
-            {"id": 40, "title": "Join", "status": "waiting", "waits": [30, 20]},
+            {"id": 20, "title": "First file.py with [redacted]", "status": "waiting", "waits": [10], "summary": None, "commits": []},
+            {"id": 30, "title": "Second", "status": "in progress", "waits": [10], "summary": None, "commits": []},
+            {"id": 10, "title": "Root", "status": "done", "waits": [], "summary": None, "commits": []},
+            {"id": 40, "title": "Join", "status": "waiting", "waits": [30, 20], "summary": None, "commits": []},
         ]
         assert snapshot["progress"]["phases_total"] == 4
         assert snapshot["progress"]["phases_done"] == 1
@@ -943,6 +944,563 @@ class InboxContractTests(unittest.TestCase):
         assert len(bounded_secret_sess["title"]) <= 100
         assert "tok1" not in bounded_secret_sess["title"]
         assert validate_session_payload(bounded_secret_sess, secrets=["tok1"]) == []
+
+    def test_inbox_ingest_v1_contract_extended_schema(self) -> None:
+        expected_fields = [
+            "title",
+            "goal",
+            "reason",
+            "progress",
+            "questions",
+            "qa",
+            "summary",
+            "spec",
+            "run_config",
+            "commits",
+            "checks",
+            "screenshots",
+            "integration",
+            "stats",
+        ]
+        assert list(INBOX_ALLOWED_FIELDS) == expected_fields
+        assert list(INBOX_DEFAULT_FIELDS) == expected_fields
+
+        schema = inbox_contract_schema()
+        assert schema["contract_version"] == 1
+        assert schema["allowed_fields"] == expected_fields
+        assert schema["default_fields"] == expected_fields
+        assert "attachments_mode" in schema["session_optional_envelope_fields"]
+        assert schema["session_attachments_mode"]["optional"] is True
+        assert schema["session_attachments_mode"]["enum"] == ["inline", "none"]
+        assert schema["session_attachments_mode"]["default"] == "inline"
+
+        phase_props = schema["session_progress"]["phases"]["items"]["properties"]
+        assert "summary" in phase_props
+        assert "commits" in phase_props
+        assert schema["session_progress"]["rounds"]["type"] == "integer"
+        assert schema["session_progress"]["round_items"]["optional"] is True
+
+        for key in (
+            "session_qa",
+            "session_spec",
+            "session_run_config",
+            "session_commits",
+            "session_checks",
+            "session_screenshots",
+        ):
+            assert key in schema, f"missing {key} in inbox_contract_schema()"
+            assert schema[key]["optional"] is True
+
+        assert schema["forbidden_data"]["forbids_shell_commands"] is True
+        assert "checks.commands" in schema["forbidden_data"]["shell_commands_exceptions"]
+        assert "checks.commands[*].command" in schema["forbidden_data"]["shell_commands_exceptions"]
+
+    def test_inbox_ingest_v1_contract_staged_fields_and_attachments(self) -> None:
+        png = make_png()
+        png_b64 = base64.b64encode(png).decode("ascii")
+        png_sha = hashlib.sha256(png).hexdigest()
+        secret_val = "rwi_staged_secret_777"
+
+        base_kwargs = dict(
+            factory="personal",
+            project="personal/runweld",
+            task_id="inbox-session-v1",
+            folder="2026-12-26-inbox-session-v1",
+            recipient="oleg",
+            seq=4,
+            status="active",
+            stage="human-gate",
+            display_state="waiting",
+            created_at="2026-12-26T10:00:00Z",
+            updated_at="2026-12-26T10:05:00Z",
+            sent_at="2026-12-26T10:06:00Z",
+        )
+        qa_items = [
+            {"question": "Ship to /Users/alice/app?", "status": "waiting", "body": None},
+            {
+                "question": "Use token?",
+                "status": "answered",
+                "body": f"Use env var instead of {secret_val}",
+            },
+        ]
+        spec_items = [
+            {
+                "name": "inbox#ingest-v1-contract",
+                "kind": "updated",
+                "body": "Extend Session payload for /Users/alice/app",
+            },
+            {
+                "name": "inbox#old-rule",
+                "kind": "removed",
+                "body": "",
+            },
+        ]
+        run_config = {
+            "profile": "default",
+            "build": "agy / gemini-4-neon / medium",
+            "review": "agy / gemini-4-neon / high",
+            "judge": "agy / gemini-4-neon / high",
+            "integration": "ff-only -> main",
+            "max_rounds": 3,
+        }
+        commits = [
+            {
+                "sha": "1111111222222233333334444444555555566666",
+                "subject": "feat: add session fields",
+                "phase_id": 1,
+                "files": [
+                    {
+                        "path": "src/runweld/core/inbox.py",
+                        "old_path": None,
+                        "status": "modified",
+                        "additions": 10,
+                        "deletions": 2,
+                        "binary": False,
+                        "patch": f"@@ -1 +1 @@\n-old /Users/alice/app/x\n+new {secret_val}\n",
+                    }
+                ],
+            }
+        ]
+        checks = {
+            "commands": [
+                {
+                    "command": "scripts/test test/inbox/test_inbox_contract.py",
+                    "in_full": True,
+                    "in_required": True,
+                    "status": "passed",
+                    "exit_code": 0,
+                    "detail": "ok in /Users/alice/app",
+                }
+            ],
+            "done_cases": [
+                {
+                    "id": "Done 1",
+                    "label": "Schema renders offline",
+                    "status": "passed",
+                    "detail": "Verified",
+                    "attachment_unavailable": False,
+                    "attachment_note": None,
+                }
+            ],
+        }
+        screenshots = {
+            "items": [
+                {
+                    "id": "proto-1",
+                    "name": "proto.png",
+                    "caption": "Prototype from /Users/alice/app",
+                    "kind": "prototype",
+                    "status": "available",
+                    "source_case": None,
+                    "unavailable_reason": None,
+                    "mime_type": "image/png",
+                    "size_bytes": len(png),
+                    "sha256": png_sha,
+                    "data_base64": png_b64,
+                },
+                {
+                    "id": "final-1",
+                    "name": "final.png",
+                    "caption": "Final screen",
+                    "kind": "final",
+                    "status": "available",
+                    "source_case": "Done 1",
+                    "unavailable_reason": None,
+                    "mime_type": "image/png",
+                    "size_bytes": len(png),
+                    "sha256": png_sha,
+                    "data_base64": png_b64,
+                },
+            ],
+            "note": "Captured for /Users/alice/app",
+        }
+
+        # Inline mode preserves validated screenshot bytes and sanitized commit diffs
+        inline_payload = build_session_payload(
+            **base_kwargs,
+            attachments_mode="inline",
+            qa=qa_items,
+            spec=spec_items,
+            run_config=run_config,
+            commits=commits,
+            checks=checks,
+            screenshots=screenshots,
+            forbidden_roots=["/Users/alice/app"],
+            secrets=[secret_val],
+        )
+        assert inline_payload["attachments_mode"] == "inline"
+        assert validate_session_payload(
+            inline_payload,
+            forbidden_roots=["/Users/alice/app"],
+            secrets=[secret_val],
+        ) == []
+        assert "/Users/alice" not in inline_payload["qa"][0]["question"]
+        assert secret_val not in inline_payload["qa"][1]["body"]
+        assert "/Users/alice" not in inline_payload["commits"][0]["files"][0]["patch"]
+        assert secret_val not in inline_payload["commits"][0]["files"][0]["patch"]
+        assert inline_payload["screenshots"]["items"][0]["data_base64"] == png_b64
+        assert inline_payload["screenshots"]["items"][1]["kind"] == "final"
+
+        # None mode strips only screenshot bytes to schema-valid unavailable entries while preserving diffs
+        none_payload = build_session_payload(
+            **base_kwargs,
+            attachments_mode="none",
+            qa=qa_items,
+            spec=spec_items,
+            run_config=run_config,
+            commits=commits,
+            checks=checks,
+            screenshots=screenshots,
+            forbidden_roots=["/Users/alice/app"],
+            secrets=[secret_val],
+        )
+        assert none_payload["attachments_mode"] == "none"
+        assert validate_session_payload(
+            none_payload,
+            forbidden_roots=["/Users/alice/app"],
+            secrets=[secret_val],
+        ) == []
+        for item in none_payload["screenshots"]["items"]:
+            assert item["status"] == "unavailable"
+            assert item["data_base64"] is None
+            assert item["mime_type"] is None
+            assert item["size_bytes"] is None
+            assert item["sha256"] is None
+            assert item["unavailable_reason"]
+        assert "@@ -1 +1 @@" in none_payload["commits"][0]["files"][0]["patch"]
+
+        # Validator rejects available screenshot when attachments_mode == "none"
+        bad_none = copy.deepcopy(inline_payload)
+        bad_none["attachments_mode"] = "none"
+        assert any("attachments_mode" in err or "stripped" in err for err in validate_session_payload(bad_none))
+
+        # Excluding new fields omits them cleanly
+        minimal = build_session_payload(
+            **base_kwargs,
+            selected_fields=["goal", "summary"],
+            qa=qa_items,
+            spec=spec_items,
+            run_config=run_config,
+            commits=commits,
+            checks=checks,
+            screenshots=screenshots,
+        )
+        for omitted in ("qa", "spec", "run_config", "commits", "checks", "screenshots"):
+            assert omitted not in minimal
+        assert validate_session_payload(minimal, allowed_fields=["goal", "summary"]) == []
+
+        # Reject malformed staged fields
+        bad_qa = copy.deepcopy(inline_payload)
+        bad_qa["qa"] = [{"question": "Q", "status": "pending", "body": None}]
+        assert any("qa[0].status" in err for err in validate_session_payload(bad_qa))
+
+        bad_spec = copy.deepcopy(inline_payload)
+        bad_spec["spec"] = [{"name": "a#b", "kind": "modified", "body": "x"}]
+        assert any("spec[0].kind" in err for err in validate_session_payload(bad_spec))
+
+        bad_rc = copy.deepcopy(inline_payload)
+        bad_rc["run_config"]["max_rounds"] = True
+        assert any("run_config.max_rounds" in err for err in validate_session_payload(bad_rc))
+
+        bad_shot_kind = copy.deepcopy(inline_payload)
+        del bad_shot_kind["screenshots"]["items"][0]["kind"]
+        assert any("screenshots.items[0].kind" in err for err in validate_session_payload(bad_shot_kind))
+
+        bad_shot_dup = copy.deepcopy(inline_payload)
+        bad_shot_dup["screenshots"]["items"][1]["id"] = "proto-1"
+        assert any("duplicate screenshot id" in err for err in validate_session_payload(bad_shot_dup))
+
+    def test_inbox_ingest_v1_contract_scoped_command_key_safety(self) -> None:
+        base = build_session_payload(
+            factory="personal",
+            project="personal/runweld",
+            task_id="cmd-safety",
+            folder="2026-12-26-cmd-safety",
+            recipient="oleg",
+            seq=1,
+            status="active",
+            stage="human-gate",
+            display_state="waiting",
+            created_at="2026-12-26T10:00:00Z",
+            sent_at="2026-12-26T10:01:00Z",
+            checks={
+                "commands": [
+                    {
+                        "command": "scripts/check",
+                        "in_full": True,
+                        "in_required": True,
+                        "status": "passed",
+                        "exit_code": 0,
+                        "detail": None,
+                    }
+                ],
+                "done_cases": [],
+            },
+        )
+        assert validate_session_payload(base) == []
+
+        # Forbidden `command` / `commands` outside checks.commands[*].command are rejected
+        bad_progress_cmds = copy.deepcopy(base)
+        bad_progress_cmds["progress"] = {"commands": ["ls"]}
+        assert any("forbidden payload key" in err for err in validate_session_payload(bad_progress_cmds))
+
+        bad_progress_cmd = copy.deepcopy(base)
+        bad_progress_cmd["progress"] = {"command": "ls"}
+        assert any("forbidden payload key" in err for err in validate_session_payload(bad_progress_cmd))
+
+        bad_checks_cmd = copy.deepcopy(base)
+        bad_checks_cmd["checks"]["command"] = "ls"
+        assert any("forbidden payload key" in err for err in validate_session_payload(bad_checks_cmd))
+
+        # Other forbidden keys (e.g. pid) remain rejected inside checks
+        bad_checks_pid = copy.deepcopy(base)
+        bad_checks_pid["checks"]["pid"] = 999
+        assert any("forbidden payload key 'pid'" in err for err in validate_session_payload(bad_checks_pid))
+
+        bad_cmd_pid = copy.deepcopy(base)
+        bad_cmd_pid["checks"]["commands"][0]["pid"] = 999
+        assert any("forbidden payload key 'pid'" in err for err in validate_session_payload(bad_cmd_pid))
+
+        # Local paths and secrets inside checks.commands are rejected
+        bad_cmd_path = copy.deepcopy(base)
+        bad_cmd_path["checks"]["commands"][0]["command"] = "/Users/alice/bin/test"
+        assert any("forbidden local path" in err for err in validate_session_payload(bad_cmd_path))
+
+        bad_cmd_bearer = copy.deepcopy(base)
+        bad_cmd_bearer["checks"]["commands"][0]["detail"] = "Authorization: Bearer super_secret_token_12345"
+        assert any("forbidden bearer token" in err for err in validate_session_payload(bad_cmd_bearer))
+
+    def test_inbox_phase_snapshots_summary_commits_round_items_and_legacy_v1(self) -> None:
+        # 1. Extended progress with phase summary, commits, integer rounds, and round_items
+        payload = build_session_payload(
+            factory="personal",
+            project="personal/runweld",
+            task_id="phase-ext",
+            folder="2026-12-26-phase-ext",
+            recipient="oleg",
+            seq=2,
+            status="active",
+            stage="build",
+            display_state="running",
+            created_at="2026-12-26T10:00:00Z",
+            sent_at="2026-12-26T10:02:00Z",
+            progress={
+                "phases_total": 2,
+                "phases_done": 1,
+                "current_phase": {"n": 2, "title": "Wire engine", "status": "in progress"},
+                "review_cycles": 1,
+                "rounds": 1,
+                "attempts": 2,
+                "phases": [
+                    {
+                        "id": 1,
+                        "title": "Contract",
+                        "status": "done",
+                        "waits": [],
+                        "summary": "Added Session v1 contract",
+                        "commits": ["abcdef1234567890"],
+                    },
+                    {
+                        "id": 2,
+                        "title": "Wire engine",
+                        "status": "in progress",
+                        "waits": [1],
+                        "summary": None,
+                        "commits": [],
+                    },
+                ],
+                "round_items": [
+                    {
+                        "id": 1,
+                        "source": "review",
+                        "status": "done",
+                        "summary": "Fixed edge case in validator",
+                    }
+                ],
+            },
+        )
+        assert validate_session_payload(payload) == []
+
+        # Reject invalid phase summary, invalid commit SHA, and malformed round_items
+        bad_summary = copy.deepcopy(payload)
+        bad_summary["progress"]["phases"][0]["summary"] = 123
+        assert any("progress.phases[0].summary" in err for err in validate_session_payload(bad_summary))
+
+        bad_sha = copy.deepcopy(payload)
+        bad_sha["progress"]["phases"][0]["commits"] = ["not-a-sha"]
+        assert any("progress.phases[0].commits[0]" in err for err in validate_session_payload(bad_sha))
+
+        bad_round_items = copy.deepcopy(payload)
+        bad_round_items["progress"]["round_items"] = [{"id": 0, "source": "review", "status": "done", "summary": "x"}]
+        assert any("progress.round_items[0].id" in err for err in validate_session_payload(bad_round_items))
+
+        # 2. Legacy v1 payload omitting attachments_mode, phase summary/commits, round_items, and all 6 new fields
+        legacy_v1 = {
+            "contract_version": 1,
+            "kind": "session",
+            "letter_id": "personal/runweld:2026-12-26-legacy-v1",
+            "recipient": "oleg",
+            "factory": "personal",
+            "project": "personal/runweld",
+            "task_id": "legacy-v1",
+            "folder": "2026-12-26-legacy-v1",
+            "seq": 1,
+            "sent_at": "2026-12-26T10:00:00Z",
+            "status": "active",
+            "stage": "build",
+            "display_state": "running",
+            "updated_at": "2026-12-26T10:00:00Z",
+            "created_at": "2026-12-26T09:50:00Z",
+            "last_activity_at": "2026-12-26T09:59:00Z",
+            "final_report_status": None,
+            "final_report_revision": None,
+            "notify_hint": "none",
+            "notify_key": "session:personal/runweld:2026-12-26-legacy-v1:none:build:running",
+            "goal": "Legacy goal",
+            "progress": {
+                "phases_total": 1,
+                "phases_done": 0,
+                "current_phase": {"n": 1, "title": "Only phase", "status": "in progress"},
+                "review_cycles": 0,
+                "rounds": 0,
+                "attempts": 1,
+                "phases": [
+                    {"id": 1, "title": "Only phase", "status": "in progress", "waits": []},
+                ],
+            },
+            "questions": [],
+        }
+        assert validate_session_payload(legacy_v1) == []
+
+    def test_inbox_ingest_v1_contract_scoped_data_base64_safety(self) -> None:
+        secret = "super_secret_token_999999"
+        forbidden_root = "/Users/alice/private/repo"
+        png = make_png()
+        png_b64 = base64.b64encode(png).decode("ascii")
+        png_sha = hashlib.sha256(png).hexdigest()
+
+        base = build_session_payload(
+            factory="personal",
+            project="personal/runweld",
+            task_id="b64-safety",
+            folder="2026-12-26-b64-safety",
+            recipient="oleg",
+            seq=1,
+            status="active",
+            stage="human-gate",
+            display_state="waiting",
+            created_at="2026-12-26T10:00:00Z",
+            sent_at="2026-12-26T10:01:00Z",
+            screenshots={
+                "items": [
+                    {
+                        "id": "shot-1",
+                        "name": "shot.png",
+                        "caption": "Valid screenshot",
+                        "kind": "final",
+                        "status": "available",
+                        "source_case": None,
+                        "unavailable_reason": None,
+                        "mime_type": "image/png",
+                        "size_bytes": len(png),
+                        "sha256": png_sha,
+                        "data_base64": png_b64,
+                    }
+                ],
+                "note": None,
+            },
+            forbidden_roots=[forbidden_root],
+            secrets=[secret],
+        )
+        assert validate_session_payload(base, forbidden_roots=[forbidden_root], secrets=[secret]) == []
+        assert base["screenshots"]["items"][0]["data_base64"] == png_b64
+
+        # `data_base64` nested inside free-form dicts (`stats`, `progress`, `integration`) must NOT skip safety checks
+        for field in ("stats", "progress", "integration"):
+            tampered = copy.deepcopy(base)
+            tampered[field] = {
+                "data_base64": {
+                    "command": "rm -rf /",
+                    "commands": ["cat /etc/passwd"],
+                    "pid": 4242,
+                    "path": f"{forbidden_root}/secret.txt",
+                    "token": f"Bearer {secret}",
+                }
+            }
+            errs = validate_session_payload(tampered, forbidden_roots=[forbidden_root], secrets=[secret])
+            assert any("forbidden payload key 'command'" in e for e in errs), (field, errs)
+            assert any("forbidden payload key 'commands'" in e for e in errs), (field, errs)
+            assert any("forbidden payload key 'pid'" in e for e in errs), (field, errs)
+            assert any("forbidden local path" in e for e in errs), (field, errs)
+            assert any("forbidden secret value" in e or "forbidden bearer token" in e for e in errs), (field, errs)
+
+        # `build_session_payload` must sanitize string values under `data_base64` outside `screenshots.items[*].data_base64`
+        sanitized = build_session_payload(
+            factory="personal",
+            project="personal/runweld",
+            task_id="b64-sanitize",
+            folder="2026-12-26-b64-sanitize",
+            recipient="oleg",
+            seq=2,
+            status="active",
+            stage="build",
+            display_state="running",
+            created_at="2026-12-26T10:00:00Z",
+            sent_at="2026-12-26T10:01:00Z",
+            stats={"data_base64": f"Edited {forbidden_root}/src/app.py with {secret}"},
+            forbidden_roots=[forbidden_root],
+            secrets=[secret],
+        )
+        assert forbidden_root not in sanitized["stats"]["data_base64"]
+        assert secret not in sanitized["stats"]["data_base64"]
+        assert "src/app.py" in sanitized["stats"]["data_base64"]
+        assert validate_session_payload(sanitized, forbidden_roots=[forbidden_root], secrets=[secret]) == []
+
+    def test_inbox_session_progress_round_items_scrubbing_matches_final_report(self) -> None:
+        from runweld.workflow.final_report import collect_task_rounds
+
+        secret = "round_secret_token_999"
+        roots = ["/Users/alice/wt", "/workspace/repo"]
+        st = {
+            "plan": {"phases": []},
+            "rounds": [
+                {
+                    "n": 1,
+                    "kind": "human",
+                    "status": "done",
+                    "report": {"became": f"Fixed /Users/alice/wt/src/app.py with {secret}"},
+                },
+                {
+                    "n": 2,
+                    "kind": "human",
+                    "status": "done",
+                    "report": {"became": "/workspace/repo/"},
+                },
+            ],
+        }
+        expected_rounds = collect_task_rounds(st, forbidden_roots=roots, secrets=[secret])
+        progress = _build_session_progress(st, [], forbidden_roots=roots, secrets=[secret])
+        assert progress["round_items"] == expected_rounds
+        assert progress["round_items"][0]["summary"] == "Fixed src/app.py with [redacted]"
+        assert progress["round_items"][1]["summary"] == "Round 2 (human, done)"
+
+        payload = build_session_payload(
+            factory="personal",
+            project="personal/runweld",
+            task_id="round-scrub",
+            folder="2026-12-26-round-scrub",
+            recipient="oleg",
+            seq=1,
+            status="active",
+            stage="build",
+            display_state="running",
+            created_at="2026-12-26T10:00:00Z",
+            sent_at="2026-12-26T10:01:00Z",
+            progress=progress,
+            forbidden_roots=roots,
+            secrets=[secret],
+        )
+        assert validate_session_payload(payload, forbidden_roots=roots, secrets=[secret]) == []
 
 
 if __name__ == "__main__":

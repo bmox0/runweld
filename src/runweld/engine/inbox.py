@@ -17,9 +17,10 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from runweld.core.final_report import FINAL_REPORT_FILENAME, sanitize_text
+from runweld.core.final_report import FINAL_REPORT_FILENAME, HEX_SHA_RE, sanitize_text
 from runweld.core.inbox import (
     INBOX_CONTRACT_VERSION,
+    INBOX_DEFAULT_ATTACHMENTS,
     INBOX_HEADER_CONTRACT_VERSION,
     INBOX_HEADER_DELIVERY_ID,
     INBOX_LOOPBACK_HOSTS,
@@ -37,20 +38,30 @@ from runweld.core.inbox import (
     write_host_inbox_config,
 )
 from runweld.core.io import read_direct_bytes, sha256_text
+from runweld.core.machine import question_text
 from runweld.core.models import FactoryRef, ProjectRef, TaskRef, state_dir
 from runweld.core.phase_graph import phase_dependencies
-from runweld.core.schema import effective_task_title, utc_now
+from runweld.core.schema import effective_task_title, resolve_role_executor, utc_now
 from runweld.engine.status import classify_task_status, last_worker_result, queue_lines
 from runweld.errors import RunweldError
 from runweld.factory.config import (
     env_value_is_secret,
+    factory_max_auto_rounds,
     read_factory_inbox_secret,
     read_local_secrets,
     resolve_effective_inbox_policy,
 )
+from runweld.spec.engine import parse_spec_draft
 from runweld.state import db
 from runweld.state.repos.resource_slots import slot_snapshot
-from runweld.workflow.final_report import task_forbidden_roots
+from runweld.state.store import effective_task_run
+from runweld.workflow.final_report import (
+    collect_task_checks,
+    collect_task_commits,
+    collect_task_rounds,
+    collect_task_screenshots,
+    task_forbidden_roots,
+)
 
 DEFAULT_TIMEOUT_SECONDS = 8.0
 _INITIAL_BACKOFF_SECONDS = 5
@@ -61,6 +72,8 @@ _USER_AGENT = f"runweld-inbox-publisher/{INBOX_CONTRACT_VERSION}"
 
 _TRANSIENT_HTTP_STATUSES = frozenset({408, 429})
 _AUTH_PAUSE_HTTP_STATUSES = frozenset({401, 403})
+_PLAN_AND_LATER_STAGES = frozenset({"plan", "build", "review", "judge", "human-gate", "finish"})
+_SPEC_OP_KIND: dict[str, str] = {"+": "new", "~": "updated", "-": "removed"}
 
 _CATALOG_SYNC_LOCK = threading.Lock()
 _LAST_SYNCED_CATALOG_BY_HOST: dict[tuple[str, str, str], str] = {}
@@ -339,7 +352,13 @@ def _collect_task_secrets(task_ref: TaskRef, token: str) -> list[str]:
     return secrets_list
 
 
-def _build_session_progress(st: dict[str, Any], attempts: list[dict[str, Any]]) -> dict[str, Any]:
+def _build_session_progress(
+    st: dict[str, Any],
+    attempts: list[dict[str, Any]],
+    *,
+    forbidden_roots: list[str] | tuple[str, ...] | None = None,
+    secrets: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
     plan = st.get("plan") if isinstance(st.get("plan"), dict) else {}
     raw_phases = plan.get("phases")
     dependencies, _ = phase_dependencies(raw_phases, id_key="n")
@@ -368,19 +387,224 @@ def _build_session_progress(st: dict[str, Any], attempts: list[dict[str, Any]]) 
         "current_phase": current_phase,
         "review_cycles": len(cycles),
         "rounds": len(rounds),
+        "round_items": collect_task_rounds(
+            st,
+            forbidden_roots=forbidden_roots or (),
+            secrets=secrets or (),
+        ),
         "attempts": len(run_attempts),
     }
     if dependencies is not None:
-        progress["phases"] = [
-            {
-                "id": p["n"],
-                "title": str(p.get("title") or ""),
-                "status": str(p.get("status") or "waiting"),
-                "waits": dependencies[p["n"]],
-            }
-            for p in phases
-        ]
+        phase_items: list[dict[str, Any]] = []
+        for p in phases:
+            rep = p.get("report") if isinstance(p.get("report"), dict) else None
+            became = rep.get("became") if rep else None
+            summary = str(became).strip() if isinstance(became, str) and became.strip() else None
+            ph_commits = [
+                c.strip()
+                for c in ((rep.get("commits") or []) if rep else [])
+                if isinstance(c, str) and HEX_SHA_RE.match(c.strip())
+            ]
+            phase_items.append(
+                {
+                    "id": p["n"],
+                    "title": str(p.get("title") or ""),
+                    "status": str(p.get("status") or "waiting"),
+                    "waits": dependencies[p["n"]],
+                    "summary": summary,
+                    "commits": ph_commits,
+                }
+            )
+        progress["phases"] = phase_items
     return progress
+
+
+def _format_waiting_question_body(item: Any) -> str | None:
+    if not isinstance(item, dict):
+        return None
+    parts: list[str] = []
+    ctx = item.get("context")
+    if isinstance(ctx, str) and ctx.strip():
+        parts.append(ctx.strip())
+    raw_opts = item.get("options")
+    if isinstance(raw_opts, list):
+        opts = [o.strip() for o in raw_opts if isinstance(o, str) and o.strip()]
+        if opts:
+            parts.append("Options: " + ", ".join(opts))
+    return "\n".join(parts) if parts else None
+
+
+def _extract_bucket_qa(bucket: dict[str, Any]) -> list[dict[str, Any]]:
+    waiting: list[dict[str, Any]] = []
+    for item in bucket.get("questions") or []:
+        if not isinstance(item, (str, dict)):
+            continue
+        q_txt = question_text(item).strip()
+        if not q_txt:
+            continue
+        waiting.append(
+            {
+                "question": q_txt,
+                "status": "waiting",
+                "body": _format_waiting_question_body(item),
+            }
+        )
+    answered: list[dict[str, Any]] = []
+    for item in bucket.get("qa") or []:
+        if not isinstance(item, dict):
+            continue
+        q_txt = question_text(item).strip()
+        if not q_txt:
+            continue
+        raw_ans = item.get("answer")
+        body = raw_ans.strip() if isinstance(raw_ans, str) and raw_ans.strip() else None
+        answered.append(
+            {
+                "question": q_txt,
+                "status": "answered",
+                "body": body,
+            }
+        )
+    return [*waiting, *answered]
+
+
+def _build_session_qa(st: dict[str, Any], stage: str) -> list[dict[str, Any]] | None:
+    if stage == "clarify":
+        discovery = st.get("discovery") if isinstance(st.get("discovery"), dict) else {}
+        bucket_key = "bug" if st.get("bug") else "clarify"
+        bucket = discovery.get(bucket_key) if isinstance(discovery.get(bucket_key), dict) else {}
+        return _extract_bucket_qa(bucket)
+    if stage == "prototype":
+        discovery = st.get("discovery") if isinstance(st.get("discovery"), dict) else {}
+        bucket = discovery.get("prototype") if isinstance(discovery.get("prototype"), dict) else {}
+        return _extract_bucket_qa(bucket)
+    if stage == "plan":
+        plan = st.get("plan") if isinstance(st.get("plan"), dict) else {}
+        return _extract_bucket_qa(plan)
+
+    waiting: list[dict[str, Any]] = []
+    blocker = st.get("build_blocker")
+    if isinstance(blocker, dict):
+        bq = blocker.get("question")
+        if isinstance(bq, str) and bq.strip():
+            raw_reason = blocker.get("reason")
+            body = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else None
+            waiting.append({"question": bq.strip(), "status": "waiting", "body": body})
+
+    judge_obj = st.get("judge") if isinstance(st.get("judge"), dict) else {}
+    pq = judge_obj.get("pending_question")
+    if isinstance(pq, dict):
+        pq_text = pq.get("text")
+        pq_ans = pq.get("answer")
+        has_answer = isinstance(pq_ans, str) and bool(pq_ans.strip())
+        if isinstance(pq_text, str) and pq_text.strip() and not has_answer:
+            waiting.append({"question": pq_text.strip(), "status": "waiting", "body": None})
+
+    if not waiting:
+        return None
+
+    answered: list[dict[str, Any]] = []
+    for dec in st.get("decisions") or []:
+        if not isinstance(dec, dict):
+            continue
+        dq = str(dec.get("question") or "").strip()
+        if not dq:
+            continue
+        dans = str(dec.get("answer") or "").strip()
+        dwhy = str(dec.get("why") or "").strip()
+        if dans and dwhy:
+            body: str | None = f"{dans}\n{dwhy}"
+        else:
+            body = dans or dwhy or None
+        answered.append({"question": dq, "status": "answered", "body": body})
+    return [*waiting, *answered]
+
+
+def _build_session_spec(task_ref: TaskRef, stage: str) -> list[dict[str, Any]] | None:
+    if stage not in _PLAN_AND_LATER_STAGES:
+        return None
+    spec_path = task_ref.task_dir / "spec.md"
+    if spec_path.is_symlink() or not spec_path.is_file():
+        return None
+    try:
+        text = read_direct_bytes(spec_path).decode("utf-8")
+    except (OSError, UnicodeDecodeError, RunweldError):
+        return None
+    parsed = parse_spec_draft(text)
+    if parsed.get("none"):
+        return None
+    entries = parsed.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return None
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        kind = _SPEC_OP_KIND.get(str(entry.get("op") or ""))
+        area = str(entry.get("area") or "").strip()
+        rule = str(entry.get("rule") or "").strip()
+        if not kind or not area or not rule:
+            continue
+        raw_body = entry.get("body")
+        body = "\n".join(str(line) for line in raw_body).strip() if isinstance(raw_body, list) else ""
+        out.append({"name": f"{area}#{rule}", "kind": kind, "body": body})
+    return out or None
+
+
+def _format_executor_label(executor: dict[str, Any]) -> str | None:
+    parts = [
+        str(executor.get(k)).strip()
+        for k in ("provider", "model", "effort")
+        if isinstance(executor.get(k), str) and str(executor.get(k)).strip()
+    ]
+    return " / ".join(parts) if parts else None
+
+
+def _build_session_run_config(
+    task_ref: TaskRef,
+    st: dict[str, Any],
+    stage: str,
+) -> dict[str, Any] | None:
+    if stage not in _PLAN_AND_LATER_STAGES:
+        return None
+    try:
+        run_cfg, _, _ = effective_task_run(task_ref.task_dir, st, direct=True)
+    except (RunweldError, OSError, ValueError):
+        run_cfg = st.get("run") if isinstance(st.get("run"), dict) else {}
+
+    raw_profile = run_cfg.get("profile")
+    profile = raw_profile.strip() if isinstance(raw_profile, str) and raw_profile.strip() else None
+
+    build_label = _format_executor_label(resolve_role_executor(run_cfg, "implementer"))
+    rev_full = _format_executor_label(resolve_role_executor(run_cfg, "reviewer", reviewer_scope="full"))
+    rev_delta = _format_executor_label(resolve_role_executor(run_cfg, "reviewer", reviewer_scope="delta"))
+    if rev_full and rev_delta and rev_full != rev_delta:
+        review_label: str | None = f"full: {rev_full}; delta: {rev_delta}"
+    else:
+        review_label = rev_full or rev_delta
+    judge_label = _format_executor_label(resolve_role_executor(run_cfg, "judge"))
+
+    fin_cfg = run_cfg.get("finish") if isinstance(run_cfg.get("finish"), dict) else {}
+    how = str(fin_cfg.get("how") or "ff-only").strip() or "ff-only"
+    target = str(fin_cfg.get("target") or "main").strip() or "main"
+    integration = f"{how} -> {target}"
+
+    try:
+        base_rounds = factory_max_auto_rounds(task_ref.project.factory)
+    except (OSError, RunweldError, ValueError):
+        base_rounds = 1
+    judge_obj = st.get("judge") if isinstance(st.get("judge"), dict) else {}
+    raw_extra = judge_obj.get("auto_rounds_extra")
+    extra = int(raw_extra) if isinstance(raw_extra, int) and not isinstance(raw_extra, bool) and raw_extra > 0 else 0
+
+    return {
+        "profile": profile,
+        "build": build_label,
+        "review": review_label,
+        "judge": judge_label,
+        "integration": integration,
+        "max_rounds": max(0, int(base_rounds) + extra),
+    }
 
 
 def _build_session_questions(
@@ -511,6 +735,76 @@ def _assemble_session_for_delivery(
     fr_meta = db.get_final_report_meta(task_ref.pk, db_file=db_file)
     forbidden_roots = task_forbidden_roots(task_ref, st)
 
+    stage = str(st.get("stage") or "clarify")
+    fr_status = str(fr_meta["status"]) if fr_meta and fr_meta.get("status") else None
+    fr_revision = int(fr_meta["revision"]) if fr_meta and fr_meta.get("revision") else None
+    selected_set = set(policy["fields"])
+
+    qa = _build_session_qa(st, stage) if "qa" in selected_set else None
+    spec = _build_session_spec(task_ref, stage) if "spec" in selected_set else None
+    run_config = _build_session_run_config(task_ref, st, stage) if "run_config" in selected_set else None
+
+    commits: list[dict[str, Any]] | None = None
+    checks: dict[str, Any] | None = None
+    emit_evidence = stage == "human-gate" or (stage == "finish" and fr_status != "ready")
+    if emit_evidence and ("commits" in selected_set or "checks" in selected_set):
+        frozen_facts: dict[str, Any] | None = None
+        if stage == "finish":
+            fr_rec = db.get_final_report_record(task_ref.pk, db_file=db_file)
+            if isinstance(fr_rec, dict) and isinstance(fr_rec.get("recorded_facts"), dict):
+                frozen_facts = fr_rec["recorded_facts"]
+        if "commits" in selected_set:
+            frozen_commits = frozen_facts.get("commits") if frozen_facts else None
+            if (
+                stage == "finish"
+                and isinstance(frozen_commits, list)
+                and (frozen_commits or not task_ref.worktree.is_dir())
+            ):
+                commits = frozen_commits
+            else:
+                commits = collect_task_commits(
+                    task_ref,
+                    st,
+                    forbidden_roots=forbidden_roots,
+                    secrets=secrets,
+                )
+        if "checks" in selected_set:
+            frozen_cmds = frozen_facts.get("commands") if frozen_facts else None
+            frozen_cases = frozen_facts.get("done_cases") if frozen_facts else None
+            if (
+                stage == "finish"
+                and isinstance(frozen_cmds, list)
+                and isinstance(frozen_cases, list)
+                and (frozen_cmds or frozen_cases or not task_ref.worktree.is_dir())
+            ):
+                checks = {"commands": frozen_cmds, "done_cases": frozen_cases}
+            else:
+                checks = collect_task_checks(
+                    task_ref,
+                    st,
+                    forbidden_roots=forbidden_roots,
+                    secrets=secrets,
+                )
+
+    screenshots: dict[str, Any] | None = None
+    if "screenshots" in selected_set:
+        if stage == "prototype":
+            screenshots = collect_task_screenshots(
+                task_ref,
+                st,
+                allowed_kinds=("prototype",),
+                forbidden_roots=forbidden_roots,
+                secrets=secrets,
+            )
+        elif stage == "human-gate":
+            screenshots = collect_task_screenshots(
+                task_ref,
+                st,
+                allowed_kinds=("prototype", "final"),
+                forbidden_roots=forbidden_roots,
+                secrets=secrets,
+            )
+
     created_at = ts_info.get("created_at") or str(st.get("created_at") or now_iso)
     updated_at = ts_info.get("updated_at") or now_iso
     last_activity_at = ts_info.get("last_activity_at") or updated_at
@@ -524,23 +818,35 @@ def _assemble_session_for_delivery(
         host_id=policy.get("host_id"),
         seq=seq,
         status=str(st.get("status") or "active"),
-        stage=str(st.get("stage") or "clarify"),
+        stage=stage,
         display_state="idle" if queued else str(disp["state"]),
         created_at=created_at,
         updated_at=updated_at,
         last_activity_at=last_activity_at,
-        final_report_status=str(fr_meta["status"]) if fr_meta and fr_meta.get("status") else None,
-        final_report_revision=int(fr_meta["revision"]) if fr_meta and fr_meta.get("revision") else None,
+        final_report_status=fr_status,
+        final_report_revision=fr_revision,
         sent_at=now_iso,
         checkpoint=disp.get("checkpoint"),
         outcome=disp.get("outcome"),
+        attachments_mode=str(policy.get("attachments") or INBOX_DEFAULT_ATTACHMENTS),
         selected_fields=policy["fields"],
         title=effective_task_title(st),
         goal=str(st.get("goal") or "").strip() or None,
         reason=reason or None,
-        progress=_build_session_progress(st, attempts),
+        progress=_build_session_progress(
+            st,
+            attempts,
+            forbidden_roots=forbidden_roots,
+            secrets=secrets,
+        ),
         questions=_build_session_questions(st, disp, last_worker),
+        qa=qa,
         summary=summary,
+        spec=spec,
+        run_config=run_config,
+        commits=commits,
+        checks=checks,
+        screenshots=screenshots,
         integration=_build_session_integration(st),
         stats=_build_session_stats(st, attempts),
         forbidden_roots=forbidden_roots,
@@ -586,7 +892,7 @@ def _assemble_final_report_for_delivery(
         seq=seq,
         final_report=doc,
         expected_facts=report["recorded_facts"] or None,
-        attachments=str(policy["attachments"]),
+        attachments=str(policy.get("attachments") or INBOX_DEFAULT_ATTACHMENTS),
         sent_at=now_iso,
         forbidden_roots=forbidden_roots,
         secrets=secrets,
