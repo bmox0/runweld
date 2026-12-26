@@ -584,6 +584,42 @@ class TestRunweldBriefsHandoffsGuides(unittest.TestCase):
     def test_briefs_handoffs_and_guides(self) -> None:
         asyncio.run(_run_suite())
 
+    def test_visual_design_verification_prompts_and_guides(self) -> None:
+        """[build#visual-design-verification] Prompts and workflow guides document opt-in visual checks and phase scoping."""
+        repo_root = Path(__file__).resolve().parents[2]
+        verifier_prompt = (repo_root / "resources" / "prompts" / "verifier.md").read_text(encoding="utf-8")
+        judge_prompt = (repo_root / "resources" / "prompts" / "judge.md").read_text(encoding="utf-8")
+        planner_prompt = (repo_root / "resources" / "prompts" / "planner.md").read_text(encoding="utf-8")
+        impl_phase_prompt = (repo_root / "resources" / "prompts" / "implementer-phase.md").read_text(encoding="utf-8")
+        impl_agent = (repo_root / "resources" / "agents" / "implementer.md").read_text(encoding="utf-8")
+        verify_guide = (repo_root / "resources" / "workflow" / "verify" / "GUIDE.md").read_text(encoding="utf-8")
+        build_guide = (repo_root / "resources" / "workflow" / "build" / "GUIDE.md").read_text(encoding="utf-8")
+        judge_guide = (repo_root / "resources" / "workflow" / "build" / "references" / "judge.md").read_text(encoding="utf-8")
+        plan_guide = (repo_root / "resources" / "workflow" / "plan" / "GUIDE.md").read_text(encoding="utf-8")
+        run_contract = (repo_root / "resources" / "workflow" / "run-file" / "references" / "run-contract.md").read_text(encoding="utf-8")
+
+        for doc in (verifier_prompt, verify_guide):
+            low = doc.lower()
+            assert "comparison" in low
+            assert "missing_data" in low and "not_comparable" in low and "regression" in low
+            assert "non-visual" in low
+
+        for doc in (judge_prompt, judge_guide):
+            low = doc.lower()
+            assert "prototype" in low or "reference" in low
+            assert "comparison" in low
+            assert "evidence-owed" in low
+
+        for doc in (planner_prompt, plan_guide, run_contract):
+            low = doc.lower()
+            assert "visual" in low
+            assert "non-visual" in low
+
+        for doc in (impl_phase_prompt, impl_agent, build_guide):
+            low = doc.lower()
+            assert "territory" in low
+            assert "full-system" in low or "full e2e" in low or "full visual" in low
+
 
 if __name__ == "__main__":
     unittest.main()

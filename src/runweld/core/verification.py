@@ -20,6 +20,103 @@ _FAILURE = re.compile(
 )
 _UNAVAILABLE = re.compile(r'(?m)^\s*NOT REACHED\b|"(?:status|outcome|result)"\s*:\s*"not-reached"')
 
+COMPARISON_VERDICTS = (
+    "match",
+    "reference_update",
+    "accepted_deviation",
+    "regression",
+    "not_comparable",
+    "missing_data",
+)
+COMPARISON_FAILING_VERDICTS = ("regression", "not_comparable", "missing_data")
+COMPARISON_DIFFERENCES_REQUIRED_VERDICTS = ("reference_update", "accepted_deviation", "regression")
+_COMPARISON_FIELDS = (
+    "reference",
+    "data_confirmed",
+    "conditions_comparable",
+    "conditions",
+    "differences",
+    "verdict",
+)
+
+
+def _normalize_comparison(
+    raw: Any,
+    *,
+    step: str,
+    outcome: str,
+    secrets: tuple[str, ...],
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise RunweldError("bad-steps", f"{step}: comparison must be an object")
+    if raw.keys() - set(_COMPARISON_FIELDS):
+        raise RunweldError("bad-steps", f"{step}: unrecognized comparison fields")
+
+    raw_ref = raw.get("reference")
+    if not isinstance(raw_ref, str) or not _text(raw_ref) or "\n" in raw_ref or "\r" in raw_ref:
+        raise RunweldError("bad-steps", f"{step}: comparison.reference must be a non-empty single-line string")
+    reference = raw_ref.strip()
+
+    data_confirmed = raw.get("data_confirmed")
+    if not isinstance(data_confirmed, bool):
+        raise RunweldError("bad-steps", f"{step}: comparison.data_confirmed must be a boolean")
+
+    conditions_comparable = raw.get("conditions_comparable")
+    if not isinstance(conditions_comparable, bool):
+        raise RunweldError("bad-steps", f"{step}: comparison.conditions_comparable must be a boolean")
+
+    raw_conditions = raw.get("conditions")
+    if raw_conditions is not None:
+        if not isinstance(raw_conditions, str) or not _text(raw_conditions):
+            raise RunweldError("bad-steps", f"{step}: comparison.conditions must be nonempty text when provided")
+        conditions: str | None = raw_conditions.strip()
+    else:
+        conditions = None
+
+    raw_differences = raw.get("differences")
+    if raw_differences is not None:
+        if not isinstance(raw_differences, str) or not _text(raw_differences):
+            raise RunweldError("bad-steps", f"{step}: comparison.differences must be nonempty text when provided")
+        differences: str | None = raw_differences.strip()
+    else:
+        differences = None
+
+    verdict = raw.get("verdict")
+    if not isinstance(verdict, str) or verdict not in COMPARISON_VERDICTS:
+        raise RunweldError(
+            "bad-steps",
+            f"{step}: comparison.verdict must be one of {', '.join(COMPARISON_VERDICTS)}",
+        )
+
+    if any(
+        secret in reference or secret in (conditions or "") or secret in (differences or "")
+        for secret in secrets
+    ):
+        raise RunweldError("secret-evidence", f"{step}: remove machine-local secrets from evidence")
+
+    if verdict in COMPARISON_DIFFERENCES_REQUIRED_VERDICTS and not differences:
+        raise RunweldError("bad-steps", f"{step}: comparison verdict {verdict!r} requires non-empty differences")
+
+    if outcome == "passed":
+        if not data_confirmed:
+            raise RunweldError("bad-steps", f"{step}: cannot pass visual comparison when data_confirmed is false")
+        if not conditions_comparable:
+            raise RunweldError(
+                "bad-steps",
+                f"{step}: cannot pass visual comparison when conditions_comparable is false",
+            )
+        if verdict in COMPARISON_FAILING_VERDICTS:
+            raise RunweldError("bad-steps", f"{step}: cannot pass visual comparison with verdict {verdict!r}")
+
+    return {
+        "reference": reference,
+        "data_confirmed": data_confirmed,
+        "conditions_comparable": conditions_comparable,
+        "conditions": conditions,
+        "differences": differences,
+        "verdict": verdict,
+    }
+
 
 def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip()) and "\0" not in value
@@ -62,7 +159,7 @@ def normalize_steps(
             raise RunweldError("bad-steps", f"duplicate step name: {step}")
         seen_steps.add(step)
         outcome, capture, detail, mock = (item.get(f) for f in ("outcome", "capture", "detail", "mock"))
-        if item.keys() - {"step", "outcome", "capture", "detail", "mock", "sha256"}:
+        if item.keys() - {"step", "outcome", "capture", "detail", "mock", "sha256", "comparison"}:
             raise RunweldError("bad-steps", f"{step}: unrecognized outcome fields")
         if outcome not in VERIFY_OUTCOMES:
             raise RunweldError("bad-steps", f"{step}: outcome must be passed, failed, or not-reached")
@@ -72,6 +169,12 @@ def normalize_steps(
             if not _text(mock) or "\n" in mock or "\r" in mock:
                 raise RunweldError("bad-steps", f"{step}: mock must be a non-empty single-line string when provided")
             mock = mock.strip()
+        raw_comparison = item.get("comparison")
+        comparison = (
+            _normalize_comparison(raw_comparison, step=step, outcome=outcome, secrets=secrets)
+            if raw_comparison is not None
+            else None
+        )
         if any(
             secret in (detail or "") or secret in str(capture or "") or secret in (mock or "")
             for secret in secrets
@@ -118,14 +221,17 @@ def normalize_steps(
             if details and (not observation or "" in details or observation in details):
                 raise RunweldError("bad-capture", f"{step}: identical captures require a distinct observation for each step")
             details.add(observation)
-        steps.append({
+        step_out: dict[str, Any] = {
             "step": step,
             "outcome": outcome,
             "capture": str(path) if path is not None else None,
             "detail": detail.strip() if detail else None,
             "mock": mock,
             "sha256": digest,
-        })
+        }
+        if comparison is not None:
+            step_out["comparison"] = comparison
+        steps.append(step_out)
     return steps
 
 

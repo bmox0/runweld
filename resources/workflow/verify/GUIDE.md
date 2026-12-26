@@ -9,15 +9,16 @@ Read [SESSIONS.md](../../references/SESSIONS.md) and the approved task run file.
 
 ## Design and run verification
 
-- Inspect `## Done` and the actual implementation in the worktree. Use the configured `[runtime]` (`dev`, `url`, `e2e`) and `[requirements]` harness. Use machine-local credentials via `runweld project secrets` and keep secret values out of captures and `detail`.
-- Author and run a clear, ordered sequence of verification steps for each automated Done case — covering setup, real execution/interactions against the built system, observable assertions, and cleanup. Exercise the required widths and devices for UI work. Continue independent steps and cleanup after failures, and record any blocked dependent steps in order as `not-reached`.
-- Use a fresh file under task artifacts for each step and each retry. Record real UI screenshots at the required widths, or command/HTTP/API logs for non-UI evidence. See the [browser guide](../browser-test/GUIDE.md).
+- Inspect `## Done` and the worktree implementation. Use `[runtime]` (`dev`, `url`, `e2e`), `[requirements]`, and `runweld project secrets` (keeping secrets out of captures/`detail`).
+- Run ordered steps per automated Done case (setup, real interactions, assertions, cleanup) at required widths. Continue independent steps/cleanup after failures and record blocked steps as `not-reached`.
+- Save a fresh artifact file per step and retry: UI screenshots or command/HTTP/API logs. See the [browser guide](../browser-test/GUIDE.md).
+- **Visual design verification (opt-in):** when `## Done` or agreed prototype/reference artifacts require visual checks, confirm required data/state first, align comparable conditions (viewport, theme, scale, insets, scroll, animation; re-capture on mismatch), and compare against the agreed reference (allowing minor pixel tolerance). Visual match never satisfies non-visual E2E; non-visual tasks add no visual checks.
 
 ## Record step evidence
 
-Each step has a unique single-line `step` name and an `outcome`. Use `passed` with `capture`, `failed` with `capture` and `detail`, or `not-reached` with `detail` explaining the unavailable environment or prerequisite. Disclose any mock or substitution used in `mock`. A capture path is relative to task artifacts or an absolute path inside them.
+Each step has a unique single-line `step` and `outcome`: `passed` (with `capture`), `failed` (`capture` + `detail`), or `not-reached` (`detail`). Disclose substitutions in `mock`. Capture paths stay inside task artifacts. For visual comparisons, include `comparison` (`reference`, `data_confirmed`, `conditions_comparable`, optional `conditions`/`differences`, and `verdict`: `match | reference_update | accepted_deviation | regression | not_comparable | missing_data`); `passed` is refused if `data_confirmed`/`conditions_comparable` is false or `verdict` is `regression`/`not_comparable`/`missing_data`, and `reference_update`/`accepted_deviation`/`regression` require `differences`. Omit `comparison` on non-visual steps.
 
-For example, a setup entry is `{"step":"setup","outcome":"passed","capture":"case-1/run-2/seed.log"}`. Report all executed steps in execution order in the same non-empty array. The case outcome comes from the entire receipt: a failed step or captured failure leaves the case `failed` even if later steps pass, and any remaining `not-reached` step leaves the case `not-reached`. A retry retains the prior result.
+Example step: `{"step":"setup","outcome":"passed","capture":"case-1/run-2/seed.log"}`. Report all steps in execution order. Any failed step or captured failure fails the case even if later steps pass; any remaining `not-reached` step marks the case `not-reached`. Retries retain prior results.
 
 Autonomous Verifiers return the `results` array in the brief. In guided mode, save the ordered step array as `steps.json` and record it:
 

@@ -18,7 +18,7 @@ from runweld.state.store import (
     read_task_run_toml,
     resolve_task_ref,
 )
-from runweld.workflow.review import current_verify_results, verify_brief_lines
+from runweld.workflow.review import agreed_reference_paths, current_verify_results, judge_verify_lines, verify_brief_lines
 from cli_helpers import git_run, init_state_env, make_repo, onboard_repo, run_cli, verification_steps
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -366,6 +366,200 @@ console.log(JSON.stringify(await runScenario(page, process.argv[2], null)))
 
             helper_steps = verification_steps(ref.task_dir, 1)
             assert [s["step"] for s in helper_steps] == ["setup", "verify", "cleanup"]
+
+    def test_visual_reference_surfacing_and_non_visual_neutrality(self):
+        """[build#visual-design-verification] Surface agreed references and comparison receipts only for visual tasks."""
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp).resolve()
+            state_dir = init_state_env(tmp)
+            repo = make_repo(tmp)
+            onboard_repo(repo, state_dir=state_dir)
+
+            # 1. Visual task with agreed prototype artifact, prototype directory images, and symlink to skip.
+            vis_task = json.loads(run_cli(
+                ["task", "start", "vis-ui", "--goal", "Verify Finish layout visually", "--json"],
+                cwd=repo, state_dir=state_dir, check=True,
+            ).stdout)
+            vis_tree = Path(vis_task["worktree"])
+            vis_ref = resolve_task_ref(cwd=vis_tree)
+            vis_artifacts = vis_ref.task_dir / "artifacts"
+            vis_head = git_run(["rev-parse", "HEAD"], cwd=vis_tree)
+
+            proto_dir = vis_artifacts / "prototypes"
+            proto_dir.mkdir(parents=True, exist_ok=True)
+            main_proto = proto_dir / "desktop-v2.png"
+            main_proto.write_bytes(b"\x89PNG\r\n\x1a\nproto-desktop")
+            alt_proto_dir = vis_ref.task_dir / "prototype"
+            alt_proto_dir.mkdir(parents=True, exist_ok=True)
+            mobile_proto = alt_proto_dir / "mobile-v2.png"
+            mobile_proto.write_bytes(b"\x89PNG\r\n\x1a\nproto-mobile")
+            # Symlinked file and dotfile must be ignored.
+            (proto_dir / "linked.png").symlink_to(vis_tree / "README.md")
+            (proto_dir / ".DS_Store").write_bytes(b"junk")
+
+            with mutate_state(vis_ref) as st:
+                st["stage"] = "review"
+                st["discovery"]["prototype"] = {
+                    "status": "done",
+                    "artifact": str(main_proto),
+                }
+                st["plan"]["done_cases"] = [
+                    {"n": 1, "text": "Finish view matches desktop-v2 and mobile-v2 references", "manual": False},
+                ]
+                st["run"]["checks"] = {}
+                st["run"]["runtime"]["e2e"] = "Verify Finish view at 1280px and 390px"
+                st["review"]["cycles"] = [{
+                    "id": 1, "head": vis_head, "results": [], "checks": [], "findings": [], "fixes": [],
+                    "reviews": [{"assignment": "cycle-1-initial", "range": f"{vis_head}..{vis_head}", "head": vis_head}],
+                }]
+
+            v_brief = json.loads(run_cli(
+                ["review", "verify", "brief", "--json"], cwd=vis_tree, state_dir=state_dir, check=True,
+            ).stdout)
+            v_brief_text = Path(v_brief["brief"]).read_text(encoding="utf-8")
+            assert str(main_proto) in v_brief_text, v_brief_text
+            assert str(mobile_proto) in v_brief_text, v_brief_text
+            assert "linked.png" not in v_brief_text, v_brief_text
+            assert ".DS_Store" not in v_brief_text, v_brief_text
+            assert v_brief_text.count(str(main_proto)) == 1, v_brief_text
+
+            # Record visual verification steps with comparison receipts (one match, one regression).
+            (vis_artifacts / "actual-desktop.png").write_bytes(b"\x89PNG\r\n\x1a\nactual-desktop")
+            (vis_artifacts / "actual-mobile.png").write_bytes(b"\x89PNG\r\n\x1a\nactual-mobile")
+            vis_steps = [
+                {
+                    "step": "desktop-1280",
+                    "outcome": "passed",
+                    "capture": "actual-desktop.png",
+                    "comparison": {
+                        "reference": "prototypes/desktop-v2.png",
+                        "data_confirmed": True,
+                        "conditions_comparable": True,
+                        "conditions": "1280x800 light theme, scrolled top",
+                        "verdict": "match",
+                    },
+                },
+                {
+                    "step": "mobile-390",
+                    "outcome": "failed",
+                    "capture": "actual-mobile.png",
+                    "detail": "Commits heading wraps onto two lines",
+                    "comparison": {
+                        "reference": "prototype/mobile-v2.png",
+                        "data_confirmed": True,
+                        "conditions_comparable": True,
+                        "differences": "Commits section heading wraps awkwardly at 390px",
+                        "verdict": "regression",
+                    },
+                },
+            ]
+            rec = json.loads(run_cli(
+                ["review", "verify", "result", "--case", "1", "--cycle", "1", "--head", vis_head,
+                 "--steps-json", json.dumps(vis_steps), "--json"],
+                cwd=vis_tree, state_dir=state_dir, check=True,
+            ).stdout)
+            assert rec["outcome"] == "failed", rec
+            assert rec["steps"][0]["comparison"]["verdict"] == "match"
+            assert rec["steps"][1]["comparison"]["verdict"] == "regression"
+
+            j_brief = json.loads(run_cli(
+                ["judge", "brief", "--json"], cwd=vis_tree, state_dir=state_dir, check=True,
+            ).stdout)
+            j_brief_text = Path(j_brief["brief"]).read_text(encoding="utf-8")
+            for expected in (
+                str(main_proto),
+                str(mobile_proto),
+                str(vis_artifacts / "actual-desktop.png"),
+                str(vis_artifacts / "actual-mobile.png"),
+                "verdict=match",
+                "verdict=regression",
+                "prototypes/desktop-v2.png",
+                "Commits section heading wraps awkwardly at 390px",
+            ):
+                assert expected in j_brief_text, (expected, j_brief_text)
+            assert "linked.png" not in j_brief_text, j_brief_text
+
+            # 2. Non-visual task with no prototype/reference artifacts and no comparison receipts.
+            plain_task = json.loads(run_cli(
+                ["task", "start", "plain-cli", "--goal", "Add CLI flag", "--json"],
+                cwd=repo, state_dir=state_dir, check=True,
+            ).stdout)
+            plain_tree = Path(plain_task["worktree"])
+            plain_ref = resolve_task_ref(cwd=plain_tree)
+            plain_artifacts = plain_ref.task_dir / "artifacts"
+            plain_head = git_run(["rev-parse", "HEAD"], cwd=plain_tree)
+
+            with mutate_state(plain_ref) as st:
+                st["stage"] = "review"
+                st["plan"]["done_cases"] = [{"n": 1, "text": "CLI flag prints version", "manual": False}]
+                st["run"]["checks"] = {}
+                st["run"]["runtime"]["e2e"] = "Run cli --version"
+                st["review"]["cycles"] = [{
+                    "id": 1, "head": plain_head, "results": [], "checks": [], "findings": [], "fixes": [],
+                    "reviews": [{"assignment": "cycle-1-initial", "range": f"{plain_head}..{plain_head}", "head": plain_head}],
+                }]
+
+            st_plain = load_state(plain_ref)
+            plain_ctx, _ = verify_brief_lines(st_plain, st_plain["plan"]["done_cases"], task_dir=plain_ref.task_dir)
+            assert not any("prototype" in line.lower() or "reference" in line.lower() for line in plain_ctx), plain_ctx
+
+            (plain_artifacts / "cli-out.log").write_text("v1.0.0\n")
+            run_cli(
+                ["review", "verify", "result", "--case", "1", "--cycle", "1", "--head", plain_head,
+                 "--steps-json", json.dumps([{"step": "run", "outcome": "passed", "capture": "cli-out.log"}]), "--json"],
+                cwd=plain_tree, state_dir=state_dir, check=True,
+            )
+            st_plain = load_state(plain_ref)
+            j_lines = judge_verify_lines(st_plain, st_plain["review"]["cycles"][0], plain_head, plain_artifacts)
+            joined_j = "\n".join(j_lines)
+            assert "prototype" not in joined_j.lower(), joined_j
+            assert "comparison:" not in joined_j.lower(), joined_j
+
+    def test_agreed_reference_paths_resolves_artifacts_relative_and_checks_symlinks_under_resolved_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            real_base = root / "real_base"
+            task_dir_real = real_base / "task"
+            artifacts_dir = task_dir_real / "artifacts"
+            artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+            # Symlinked ancestor simulating macOS /var -> /private/var
+            alias_base = root / "alias_base"
+            alias_base.symlink_to(real_base)
+            task_dir_unresolved = alias_base / "task"
+
+            # 1. Artifacts-relative path ("design-v2.png" under <task>/artifacts/design-v2.png)
+            rel_design = artifacts_dir / "design-v2.png"
+            rel_design.write_bytes(b"\x89PNG\r\n\x1a\ndesign-v2")
+            st_rel = {
+                "discovery": {"prototype": {"status": "done", "artifact": "design-v2.png"}},
+                "plan": {"done_cases": [{"n": 1, "text": "Matches design-v2", "manual": False}]},
+                "run": {"checks": {}, "runtime": {"e2e": "Verify UI"}},
+                "review": {"cycles": [{"id": 1, "head": "abc123", "results": []}]},
+            }
+            refs_rel = agreed_reference_paths(st_rel, task_dir_real)
+            assert refs_rel == [str(rel_design)], refs_rel
+            ctx_lines, _ = verify_brief_lines(st_rel, st_rel["plan"]["done_cases"], task_dir=task_dir_real)
+            assert any(str(rel_design) in line for line in ctx_lines), ctx_lines
+            j_lines = judge_verify_lines(st_rel, st_rel["review"]["cycles"][0], "abc123", artifacts_dir)
+            assert any(str(rel_design) in line for line in j_lines), j_lines
+
+            # 2. Absolute resolved artifact path through an intermediate symlink dir inside task_dir
+            #    when task_dir itself is passed via an unresolved symlinked ancestor.
+            external_dir = root / "external"
+            external_dir.mkdir(parents=True, exist_ok=True)
+            external_png = external_dir / "secret.png"
+            external_png.write_bytes(b"\x89PNG\r\n\x1a\nsecret")
+            (artifacts_dir / "linkdir").symlink_to(external_dir)
+
+            resolved_through_linkdir = task_dir_real.resolve() / "artifacts" / "linkdir" / "secret.png"
+            st_sym = {"discovery": {"prototype": {"status": "done", "artifact": str(resolved_through_linkdir)}}}
+            assert agreed_reference_paths(st_sym, task_dir_unresolved) == []
+
+            # Legitimate resolved artifact path under task_dir_real.resolve() is still accepted.
+            resolved_legit = rel_design.resolve()
+            st_legit = {"discovery": {"prototype": {"status": "done", "artifact": str(resolved_legit)}}}
+            assert agreed_reference_paths(st_legit, task_dir_unresolved) == [str(resolved_legit)]
 
 
 if __name__ == "__main__":

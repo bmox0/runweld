@@ -32,7 +32,7 @@ propose it with the reason, and the human decides (`runweld help guide epic`).
   committing to a risky design (`runweld prototype guide`).
 - Inspect the affected codebase paths, interfaces, relevant guides, and
   `runweld spec list` areas before splitting work into phases.
-- Inspect `<task>/run.toml` (`runweld task config show`, `runweld task config check`; see `runweld help guide run-file`) before approval freezes it: keep mandatory/full checks, configure only task-needed `[requirements]` and `[runtime]` settings, add optional `[checks.phases]` hints only when helpful, and curate only Build+Review skills into `[[skills]]` (do not carry discovery-only or prototype-only skills into Build/Review). Keep local secret values out of drafts and artifacts.
+- Inspect `<task>/run.toml` (`runweld task config show`, `runweld task config check`; see `runweld help guide run-file`) before approval: keep mandatory/full checks, configure task-needed `[requirements]`/`[runtime]`, optional `[checks.phases]` hints, and Build+Review `[[skills]]` only (no discovery/prototype-only skills). Keep secrets out of drafts and artifacts.
 - Write `<task>/spec.md` and `<task>/plan.md` in the project's document language from
   [environment-contract.md](references/environment-contract.md). Use the original
   conversation language for human messages and the gate guide, per
@@ -107,7 +107,7 @@ Before showing it:
 - **The spec.** If product rules change, write `<task>/spec.md` and verify it passes
   `runweld spec check`; otherwise write `none` or omit it.
 - **Short title.** Refine the single-line task title (<=100 chars) with `runweld task title [TASK_ID] --title "..."` without altering `goal`.
-- **What e2e cannot do.** `## Done` defines observable behavior and `[runtime]` + `[requirements]` define the harness; `verifier` authors its own ordered steps for every automated Done case in Review. Mark look-only cases `— you check` for Human Gate. Configure only task-needed harness settings in `<task>/run.toml`. Resolve missing automation before approval.
+- **What e2e cannot do.** `## Done` defines observable behavior and `[runtime]` + `[requirements]` define the harness; `verifier` authors ordered steps in Review. Visual checks against an agreed prototype/reference are opt-in in `## Done` (allowing minor pixel tolerance) and `[runtime]`/`[requirements]`; non-visual tasks add none. Phase checks stay scoped to isolated territory (no full-system startup or full E2E per phase). Mark look-only cases `— you check`. Resolve missing automation before approval.
 
 Run `runweld plan compile` until validation passes; compilation validates `<task>/spec.md`
 and updates task state without recording consent.

@@ -26,7 +26,7 @@ from runweld.core.schema import (
     VERIFY_OUTCOMES,
     default_finding_severity,
 )
-from runweld.core.verification import case_outcome, normalize_steps
+from runweld.core.verification import COMPARISON_VERDICTS, case_outcome, normalize_steps
 from runweld.errors import RunweldError
 
 GUIDE_CLI_COMMANDS = frozenset({
@@ -2015,6 +2015,7 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
     if kind == "verifier":
         expected_cases = list(context.get("expected_cases") or [])
         outcomes_str = " | ".join(VERIFY_OUTCOMES)
+        verdicts_str = " | ".join(COMPARISON_VERDICTS)
         cases_req = (
             f"Cover EVERY expected Done case exactly once: {', '.join(f'#{c}' for c in expected_cases)}."
             if expected_cases
@@ -2044,7 +2045,14 @@ def _schema_body(kind: str, context: dict[str, Any]) -> str:
             "- Author your own clear ordered `steps` (unique single-line step names) matching how you verified the built implementation. "
             "The case outcome is derived from the step outcomes.\n"
             "- Save a fresh capture for every passed or failed step. "
-            "Explain every failed or not-reached step. Continue independent checks and cleanup."
+            "Explain every failed or not-reached step. Continue independent checks and cleanup.\n"
+            "- For visual comparison steps only (omit on non-visual steps), include optional `comparison`: "
+            f'`{{"reference": "<agreed reference/prototype version or path>", "data_confirmed": true, '
+            f'"conditions_comparable": true, "conditions": "<aligned viewport/theme/scale/insets/scroll/moment or null>", '
+            f'"differences": "<observed differences or null>", "verdict": "{verdicts_str}"}}`. '
+            "Passing is rejected when `data_confirmed` or `conditions_comparable` is false or `verdict` is "
+            "`regression`, `not_comparable`, or `missing_data`; `differences` is required for `reference_update`, "
+            "`accepted_deviation`, and `regression`."
         )
 
     if kind == "baseline_verifier":

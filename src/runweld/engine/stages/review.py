@@ -489,7 +489,7 @@ class ReviewStageMixin:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
             v_ec = resolve_role_executor(st["run"], "verifier")
             v_brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
-            runtime_lines, case_lines = verify_brief_lines(st, missing_case_objs)
+            runtime_lines, case_lines = verify_brief_lines(st, missing_case_objs, task_dir=tdir)
             v_kn_lines = (
                 ([kn_block] if kn_block else [])
                 + runtime_lines

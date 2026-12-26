@@ -1097,7 +1097,93 @@ def verify_secret_values(task_ref: TaskRef) -> tuple[str, ...]:
     return tuple(values)
 
 
-def verify_brief_lines(st: dict[str, Any], cases: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+def _has_symlink_under(path: Path, root: Path) -> bool:
+    """Return True if `path` or any component between `root` and `path` is a symlink."""
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        return path.is_symlink()
+    cur = root
+    if cur.is_symlink():
+        return True
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def agreed_reference_paths(st: dict[str, Any], task_dir: Path | None = None) -> list[str]:
+    """Return deduplicated, symlink-free paths to agreed prototype/reference artifacts."""
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def _add(candidate: Path, *, root: Path | None = None) -> None:
+        if ".." in candidate.parts:
+            return
+        if root is not None:
+            if _has_symlink_under(candidate, root):
+                return
+        elif candidate.is_symlink():
+            return
+        try:
+            if not candidate.is_file():
+                return
+            resolved = str(candidate.resolve())
+        except OSError:
+            return
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        out.append(str(candidate))
+
+    proto = ((st.get("discovery") or {}).get("prototype") or {})
+    if isinstance(proto, dict) and proto.get("status") != "skipped":
+        raw_artifact = proto.get("artifact")
+        if isinstance(raw_artifact, str) and raw_artifact.strip():
+            art_path = Path(raw_artifact.strip())
+            if not art_path.is_absolute():
+                if task_dir is not None:
+                    for base in (task_dir / "artifacts", task_dir):
+                        cand = base / art_path
+                        if cand.exists() or cand.is_symlink():
+                            _add(cand, root=task_dir)
+                            break
+            else:
+                root: Path | None = None
+                if task_dir is not None:
+                    if art_path.is_relative_to(task_dir):
+                        root = task_dir
+                    else:
+                        resolved_task_dir = task_dir.resolve()
+                        if art_path.is_relative_to(resolved_task_dir):
+                            root = resolved_task_dir
+                _add(art_path, root=root)
+
+    if task_dir is not None:
+        for base_dir in (task_dir / "artifacts" / "prototypes", task_dir / "prototype"):
+            if _has_symlink_under(base_dir, task_dir) or not base_dir.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+                dp = Path(dirpath)
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if not d.startswith(".") and not (dp / d).is_symlink()
+                )
+                for fname in sorted(filenames):
+                    if fname.startswith("."):
+                        continue
+                    _add(dp / fname, root=task_dir)
+
+    return out
+
+
+def verify_brief_lines(
+    st: dict[str, Any],
+    cases: list[dict[str, Any]],
+    *,
+    task_dir: Path | None = None,
+) -> tuple[list[str], list[str]]:
     run = st["run"]
     problems = verification_problems(run, st["plan"]["done_cases"])
     if problems:
@@ -1118,6 +1204,11 @@ def verify_brief_lines(st: dict[str, Any], cases: list[dict[str, Any]]) -> tuple
                 "record `not-reached` if still unavailable without affecting unrelated cases)*"
             )
         context.append(req_line)
+    refs = agreed_reference_paths(st, task_dir)
+    if refs:
+        context.append("- **Agreed prototype/reference artifacts:**")
+        for ref_path in refs:
+            context.append(f"  - `{ref_path}`")
     lines = [f"### Case {case['n']}: {case['text']}" for case in cases]
     return context, lines or ["- No automated Done cases."]
 
@@ -1209,9 +1300,18 @@ def require_passing_verification(
         )
 
 
-def judge_verify_lines(st: dict[str, Any], cycle: dict[str, Any], head: str, artifacts: Path) -> list[str]:
+def judge_verify_lines(
+    st: dict[str, Any],
+    cycle: dict[str, Any],
+    head: str,
+    artifacts: Path,
+    *,
+    task_dir: Path | None = None,
+) -> list[str]:
+    tdir = task_dir if task_dir is not None else artifacts.parent
+    refs = agreed_reference_paths(st, tdir)
     results = current_verify_results(st, cycle, head, artifacts)
-    lines = []
+    lines: list[str] = []
     for case in st["plan"]["done_cases"]:
         if case["manual"]:
             continue
@@ -1225,8 +1325,27 @@ def judge_verify_lines(st: dict[str, Any], cycle: dict[str, Any], head: str, art
             detail = f" — {step['detail']}" if step["detail"] else ""
             capture = f" — `{step['capture']}`" if step["capture"] else ""
             mock = f" — mock: {step['mock']}" if step["mock"] else ""
-            lines.append(f"  - `{step['step']}` — {step['outcome']}{detail}{capture}{mock}")
-    return ["", "## Verification steps", "", *lines] if lines else []
+            comp_txt = ""
+            comp = step.get("comparison")
+            if isinstance(comp, dict):
+                parts = [
+                    f"verdict={comp['verdict']}",
+                    f"ref=`{comp['reference']}`",
+                    f"data_confirmed={str(comp['data_confirmed']).lower()}",
+                    f"conditions_comparable={str(comp['conditions_comparable']).lower()}",
+                ]
+                if comp.get("conditions"):
+                    parts.append(f"conditions={comp['conditions']}")
+                if comp.get("differences"):
+                    parts.append(f"differences={comp['differences']}")
+                comp_txt = f" — comparison: {', '.join(parts)}"
+            lines.append(f"  - `{step['step']}` — {step['outcome']}{detail}{capture}{mock}{comp_txt}")
+    out: list[str] = []
+    if refs:
+        out.extend(["", "## Agreed prototype/reference artifacts", "", *(f"- `{p}`" for p in refs)])
+    if lines:
+        out.extend(["", "## Verification steps", "", *lines])
+    return out
 
 
 def require_cycle_evidence_ready(
@@ -2009,7 +2128,7 @@ def review_verify_brief(args: Any) -> WorkflowResult:
         auto_cases = [c for c in auto_cases if c["n"] in wanted]
 
     brief_path = tdir / "briefs" / f"verify-cycle-{cycle['id']}.md"
-    context, case_lines = verify_brief_lines(st, auto_cases)
+    context, case_lines = verify_brief_lines(st, auto_cases, task_dir=tdir)
     knowledge_lines.extend(context)
     knowledge_lines.extend(verified_passing_check_lines(cycle, cur_head, task_dir=tdir))
     content = render_prompt(

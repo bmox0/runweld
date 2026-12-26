@@ -27,7 +27,7 @@ Each phase starts a separate session. A compatible grant or result correction ca
 
 Inspect `runweld task status [TASK_ID] --details`, the worktree and the run and attempt logs. Check `runweld daemon status` for pending notifications. A saved result may still await application. For `needs_inspection` or an unverified attempt or lease, plain `run` and daemon restart leave the step blocked. After inspection, the operator can use `runweld run [TASK_ID] --clear-blocker` to resume eligible work. Approvals, live workers and round limits still apply.
 
-Run relevant local checks covering each phase's territory (using project candidates or suggested commands as appropriate). Before changing behavior, reproduce it with a failing test at the affected seam, then verify green and exercise the neighboring behavior relevant to this change. Run global checks in integrated Review.
+Run relevant local checks covering each phase's isolated territory (using project candidates or suggested commands as appropriate) without starting the full system or running full visual frame sets or full E2E suites per phase. Before changing behavior, reproduce it with a failing test at the affected seam, then verify green and exercise the neighboring behavior relevant to this change. Run global checks, E2E, and opt-in visual design verification in integrated Review.
 
 ## Stage commands (manual / inspection)
 
